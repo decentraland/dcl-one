@@ -163,9 +163,24 @@ fn log_source(producer: &str) -> sqlx::Result<(&'static str, &'static str)> {
 /// between the page and this statement. Replay and backfill take the same
 /// cursor lock. Never change the seed or step past a catalogue wait.
 pub(crate) async fn finish_empty(
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    producer: &'static str,
+    ceiling: i64,
+) -> sqlx::Result<()> {
+    finish_empty_on(
+        tx,
+        producer,
+        ceiling,
+        (ChainNet::Ethereum.chain_id(), ChainNet::Matic.chain_id()),
+    )
+    .await
+}
+
+pub(super) async fn finish_empty_on(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     producer: &'static str,
     ceiling: i64,
+    trade_chains: (i64, i64),
 ) -> sqlx::Result<()> {
     let (table, kind) = log_source(producer)?;
     if matches!(kind, "order_successful" | "bid_accepted") {
@@ -174,7 +189,27 @@ pub(crate) async fn finish_empty(
     let (net, indexes) = reads(producer).ok_or_else(|| {
         sqlx::Error::InvalidArgument(format!("unknown notification producer {producer}"))
     })?;
-    let ready = super::chain_walk::ready_sql("i", "timezone('UTC', statement_timestamp())");
+    // Sales are capped at the publication captured by the pass, even if the
+    // walk has since moved ahead. Bids read the lower of two published folds.
+    // Transfers and rental starts require the whole walk to be ready.
+    let now = "timezone('UTC', statement_timestamp())";
+    let ready = match producer {
+        SALES_TRADED_ETHEREUM | SALES_TRADED_MATIC => {
+            crate::chain_index::catalogue::published_sql_on(
+                "i",
+                now,
+                trade_chains.0,
+                trade_chains.1,
+            )
+        }
+        BID_RECEIVED | SALES_MINT_MATIC => crate::chain_index::catalogue::published_sql_on(
+            "i",
+            now,
+            ChainNet::Ethereum.chain_id(),
+            ChainNet::Matic.chain_id(),
+        ),
+        _ => super::chain_walk::ready_sql("i", now),
+    };
     let range = format!(
         "FROM {table} e WHERE e.network = $1 AND e.block_number <= b.upto \
          AND (e.block_number, e.log_index) > (c.block_number, c.log_index)"
@@ -1002,6 +1037,55 @@ mod tests {
         }
         assert!(!pending(pool, TRANSFER_RECEIVED, 42).await.unwrap());
         assert!(pending(pool, TRANSFER_RECEIVED, 43).await.unwrap());
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn empty_pages_respect_the_configured_chain_and_the_last_published_fold() {
+        use crate::market::transfer_notices::tests::{PrivateDb, publish};
+        let Some(db) = PrivateDb::create("noticetail").await else {
+            return;
+        };
+        let pool = &db.pool;
+        for producer in [SALES_TRADED_MATIC, BID_RECEIVED, SALES_MINT_MATIC] {
+            seed(pool, producer, None, 10, 0).await.unwrap();
+        }
+        for (indexer, head) in [
+            (INDEXER_TRADE_EVENTS, 50),
+            (INDEXER_NFT, 43),
+            (INDEXER_SALES, 48),
+        ] {
+            publish(pool, indexer, "matic", head, head).await;
+        }
+        sqlx::raw_sql(
+            "UPDATE shop.chain_cursor SET last_block = 60,
+                chain_id = CASE WHEN indexer = 'trade_events' THEN 80002 ELSE 137 END;
+             INSERT INTO shop.trade_event (network,block_number,log_index,block_time,marketplace_address,kind,caller,hashed_signature,tx_hash)
+             SELECT 'matic',n,0,n,'0xa','signature_cancelled','0xb','0xc','0xtx' FROM generate_series(11,60) n;
+             INSERT INTO shop.sale_event (network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,bid_id,buyer,tx_hash)
+             SELECT 'matic',n,0,n,'bid_cancelled','0xa','0xb',n,'bid','0xc','0x' || repeat('0',64)
+             FROM generate_series(11,60) n;"
+        ).execute(pool).await.unwrap();
+        for (producer, chain, ceiling, expected) in [
+            (SALES_TRADED_MATIC, 137, 60, 10),
+            (SALES_TRADED_MATIC, 80_002, 45, 45),
+            (BID_RECEIVED, 80_002, i64::MAX, 43),
+            (SALES_MINT_MATIC, 80_002, 60, 48),
+        ] {
+            let mut tx = pool.begin().await.unwrap();
+            lock(&mut tx, producer).await.unwrap();
+            finish_empty_on(tx, producer, ceiling, (11_155_111, chain))
+                .await
+                .unwrap();
+            let cursor: (i64, i64) = sqlx::query_as(
+                "SELECT block_number, seed_block FROM shop.notification_cursor WHERE producer = $1",
+            )
+            .bind(producer)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(cursor, (expected, 10), "{producer}");
+        }
         db.drop().await;
     }
 

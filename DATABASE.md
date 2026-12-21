@@ -5422,7 +5422,11 @@ probe starts the locked page read, where the handler resolves recipients,
 applies catalogue waits and queues notifications with cursor advancement.
 An empty locked page may advance past at least 32 unrelated logs. It checks
 all required publications and verifies the absence of matching logs in the
-same statement, bounded by the slowest index. Replay seeds stay unchanged.
+same statement, bounded by the slowest index. Trade events use the configured
+chain for each network. Bids and sales may use the latest published fold
+while the walk advances. Sales also keep the pass's original ceiling.
+Transfers and rental starts require fully caught-up folds. Replay seeds
+stay unchanged.
 A zero lag gauge includes a verified absence of pending events even when
 the stored cursor trails the publication.
 A signed `shop.tip_claim` is required for a tip. A MANA publication with

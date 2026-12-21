@@ -604,7 +604,7 @@ async fn drain(
             .fetch_all(&mut *txn)
             .await?;
         if rows.is_empty() {
-            notice_cursor::finish_empty(txn, producer, published).await?;
+            notice_cursor::finish_empty_on(txn, producer, published, links.trade_chains).await?;
             // Nothing left up to `published`.
             notice_cursor::report_lag(producer, published, published);
             break;
