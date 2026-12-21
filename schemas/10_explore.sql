@@ -1258,12 +1258,10 @@ INSERT INTO explore.road_positions (position) VALUES
 
 -- ── explorer statics: satellite renders, the world manifest, event posters ─
 
--- Each row below is a keyed index into the ONE blob store
--- (<STORAGE_ROOT_FOLDER>/contents/<shard>/<blob_cid>, hash-addressed and
--- immutable once landed): it names the upstream object the bytes came from,
--- when they landed (fetched_at) and when the upstream last confirmed them
--- (checked_at). No blob is ever unlinked by these writers (the store is
--- shared); a store-wide sweep must count blob_cid here as a reference.
+-- Each row below references immutable bytes in the shared blob store
+-- (<STORAGE_ROOT_FOLDER>/contents/<shard>/<blob_cid>). A store-wide sweep
+-- must count every blob_cid here as a reference. Source validators and
+-- check times describe the last writer of each object.
 
 -- The satellite renderer loads the index of local PNGs at startup and when
 -- the projection revision changes. Each 17x17-parcel region is keyed by its

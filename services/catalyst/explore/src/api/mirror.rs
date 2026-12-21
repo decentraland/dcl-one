@@ -262,11 +262,27 @@ pub struct PassReport {
     pub age_secs: Option<i64>,
 }
 
+// Keep pass history for rollback without exposing a retired job's last
+// failure or growing age on either status endpoint.
+const RETIRED: &[&str] = &["satellite"];
+
+/// The admin console expects whole rows with their original column names.
+pub async fn admin_rows(pool: &PgPool) -> sqlx::Result<Vec<Value>> {
+    sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM explore_api.mirror_passes t
+         WHERE mirror <> ALL($1) ORDER BY mirror",
+    )
+    .bind(RETIRED)
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn report(pool: &PgPool) -> sqlx::Result<Vec<PassReport>> {
     let rows: Vec<PassRow> = sqlx::query_as(
         "SELECT mirror, passes, items, cursor, started_at, completed_at, last_error
-         FROM explore_api.mirror_passes ORDER BY mirror",
+         FROM explore_api.mirror_passes WHERE mirror <> ALL($1) ORDER BY mirror",
     )
+    .bind(RETIRED)
     .fetch_all(pool)
     .await?;
     let now = chrono::Utc::now().naive_utc();

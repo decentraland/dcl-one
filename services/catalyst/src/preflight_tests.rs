@@ -92,11 +92,7 @@ fn serve_refuses_a_mirror_taking_user_writes_without_a_score_api() {
 #[test]
 fn serve_refuses_populated_satellite_download_settings_without_printing_values() {
     let (config, map) = parsed(&[DB, STANDALONE]);
-    for name in [
-        "SATELLITE_MIRROR_UPSTREAM_URL",
-        "SATELLITE_MIRROR_INTERVAL_SECS",
-        "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM",
-    ] {
+    for &name in catalyst_config::posture::RETIRED_SATELLITE_SETTINGS {
         for retired in [name.to_owned(), format!("{name}_FILE")] {
             let check = |value: &str| {
                 crate::serve_preflight(&config, &|key| {

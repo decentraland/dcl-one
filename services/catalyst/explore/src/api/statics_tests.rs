@@ -383,6 +383,7 @@ async fn satellite_tiles_follow_local_regions_across_cache_hits_and_restart() {
     };
     let stub = Arc::new(Stub::default());
     let addr = serve_stub(stub.clone()).await;
+    // Point all Explorer sources, including the JPEG source, at a counting stub.
     let settings = || Settings::for_tests(super::tests::sources_at(addr));
     let dir = tmp_dir();
     let node = node_at(settings(), db.pool.clone(), &dir.0).await;
@@ -392,7 +393,6 @@ async fn satellite_tiles_follow_local_regions_across_cache_hits_and_restart() {
         .bind_authority(db.pool.clone());
     let app = router(node.clone());
 
-    // Point all Explorer sources, including the JPEG source, at a counting stub.
     let control = node
         .http
         .get(format!("http://{addr}/manifest.json"))
@@ -475,10 +475,13 @@ async fn satellite_tiles_follow_local_regions_across_cache_hits_and_restart() {
     );
 
     // A historical pass marker survives startup and cannot trigger an import.
-    sqlx::query("INSERT INTO explore_api.mirror_passes (mirror, passes) VALUES ('satellite', 7)")
-        .execute(&db.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO explore_api.mirror_passes (mirror, passes, last_error)
+         VALUES ('satellite', 7, 'obsolete source'), ('lists', 2, 'current error')",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
     drop(app);
     drop(node);
     let restarted = node_at(settings(), db.pool.clone(), &dir.0).await;
@@ -487,8 +490,80 @@ async fn satellite_tiles_follow_local_regions_across_cache_hits_and_restart() {
     assert_eq!(call(&app, "/satellite/9/256/255.png", &[]).await.2, updated);
     assert_eq!(call(&app, "/satellite/9/273/255", &[]).await.2, east);
     assert_eq!(pass_row(&db.pool, "satellite").await.0, 7);
+    let (status, _, body) = call(&app, "/mirrors", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let report: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(report["satelliteRegions"], 2);
+    let passes = report["mirrors"].as_array().unwrap();
+    assert_eq!(passes.len(), 1);
+    assert_eq!(passes[0]["mirror"], "lists");
+    assert_eq!(passes[0]["lastError"], "current error");
+    let admin = mirror::admin_rows(&db.pool).await.unwrap();
+    assert_eq!(admin.len(), 1);
+    assert_eq!(admin[0]["mirror"], "lists");
+    assert_eq!(admin[0]["last_error"], "current error");
     assert_eq!(stub.hits_prefixed("/"), 1, "only the control request");
 
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn satellite_revisions_replace_cached_tiles_on_both_replicas_without_mirrors() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    let mut replicas = Vec::new();
+    for _ in 0..2 {
+        let pool = PgPoolOptions::new()
+            .max_connections(3)
+            .connect_with((*db.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let mut settings = Settings::for_tests(Sources::defaults());
+        settings.mirrors_enabled = false;
+        let node = node_at(settings, pool, &dir.0).await;
+        let jobs = Jobs::new().with_fleet_jobs(false);
+        node.spawn_projection_reload(&jobs, Duration::from_millis(20));
+        replicas.push((node.clone(), router(node), jobs));
+    }
+
+    // Warm the same tile on each reader, then change its bytes at the same
+    // coordinates and finally remove it. Only the SQL revision wakes readers.
+    let path = "/satellite/9/256/255.png";
+    for (_, app, _) in &replicas {
+        assert_eq!(pixel(&call(app, path, &[]).await.2, 128, 128)[3], 0);
+    }
+    for color in [Some([200, 10, 10, 255]), Some([10, 200, 10, 255]), None] {
+        let before = replicas
+            .iter()
+            .map(|(node, _, _)| node.satellite.generation())
+            .collect::<Vec<_>>();
+        if let Some(rgba) = color {
+            store_region(&replicas[0].0, 0, "full", rgba).await;
+        } else {
+            sqlx::query("DELETE FROM explore.satellite_region")
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        for ((node, app, _), generation) in replicas.iter().zip(before) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while node.satellite.generation() == generation {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("each replica follows the committed satellite revision");
+            let (status, _, png) = call(app, path, &[]).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(pixel(&png, 128, 128), color.unwrap_or([0; 4]));
+        }
+    }
+    for (node, _, jobs) in replicas {
+        jobs.shutdown(Duration::from_secs(2)).await;
+        node.pool.close().await;
+    }
     db.teardown().await;
 }
 
