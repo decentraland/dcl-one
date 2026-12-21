@@ -10,7 +10,7 @@ use super::{
     service_module_definition::{
         BiStreamsResponse, ClientStreamsResponse, ServerStreamsResponse, UnaryResponse,
     },
-    stream_protocol::Generator,
+    stream_protocol::{Generator, stream_ack},
     transport::{Transport, TransportError},
 };
 use prost::Message;
@@ -30,15 +30,17 @@ use tracing::info;
 #[derive(Default)]
 pub struct ServerMessagesHandler {
     pub streams_handler: Arc<StreamsHandler>,
-    listeners: Mutex<HashMap<u32, UnboundedSender<StreamPackage>>>,
+    listeners: parking_lot::Mutex<HashMap<u32, UnboundedSender<StreamMessage>>>,
 }
 
 impl ServerMessagesHandler {
     pub fn new() -> Self {
-        Self {
-            streams_handler: Arc::new(StreamsHandler::new()),
-            listeners: Mutex::new(HashMap::new()),
-        }
+        Self::default()
+    }
+
+    pub(super) fn disconnect(&self) {
+        self.streams_handler.disconnected.cancel();
+        self.listeners.lock().clear();
     }
 
     /// Runs the handler in a spawned task, so requests are processed concurrently.
@@ -101,7 +103,13 @@ impl ServerMessagesHandler {
         port_id: u32,
         procedure_handler: ServerStreamsResponse,
     ) {
-        let mut closed = transport.wait_closed();
+        let closed = async {
+            tokio::select! {
+                _ = self.streams_handler.disconnected.cancelled() => {}
+                _ = transport.wait_closed() => {}
+            }
+        };
+        tokio::pin!(closed);
         let opening = tokio::select! {
             biased;
             _ = &mut closed => return,
@@ -137,23 +145,29 @@ impl ServerMessagesHandler {
             error!(?error, "Stream open ACK sender dropped");
             return;
         }
-        drop(closed);
-        let generator = match procedure_handler.await {
+        let setup = tokio::select! {
+            biased;
+            _ = &mut closed => return,
+            result = procedure_handler => result,
+        };
+        let generator = match setup {
             Ok(generator) => generator,
             Err(error) => {
-                send_remote_error(transport, message_number, error).await;
+                send_remote_error(transport.clone(), message_number, error).await;
                 return;
             }
         };
-        if let Err(error) = self
-            .streams_handler
-            .send_streams_through_transport(transport.clone(), generator, port_id, message_number)
-            .await
+        let result = tokio::select! {
+            biased;
+            _ = &mut closed => return,
+            result = self.streams_handler.send_streams_through_transport(transport.clone(), generator, port_id, message_number) => result,
+        };
+        if let Err(error) = result
             && !matches!(error, CommonError::TransportWasClosed)
         {
             error!(?error, "Error sending a server stream");
             send_remote_error(
-                transport,
+                transport.clone(),
                 message_number,
                 ServerError::UnexpectedErrorOnTransport.into(),
             )
@@ -161,68 +175,179 @@ impl ServerMessagesHandler {
         }
     }
 
-    /// Runs the handler in a spawned task, so requests are processed concurrently.
-    pub fn process_client_streams_request<T: Transport + ?Sized + 'static>(
-        self: Arc<Self>,
-        transport: Arc<T>,
-        message_number: u32,
-        client_stream_id: u32,
-        procedure_handler: ClientStreamsResponse,
-        listener: UnboundedSender<(RpcMessageTypes, u32, StreamMessage)>,
-    ) {
-        tokio::spawn(async move {
-            self.register_listener(client_stream_id, listener).await;
-            match procedure_handler.await {
-                Ok(procedure_response) => {
-                    self.send_response(transport, message_number, procedure_response)
-                        .await;
-                }
-                Err(procedure_remote_err) => {
-                    send_remote_error(transport, message_number, procedure_remote_err).await;
-                }
-            }
-        });
-    }
-
-    /// Runs the handler in a spawned task, so requests are processed concurrently.
-    pub fn process_bidir_streams_request<T: Transport + ?Sized + 'static>(
+    pub(super) fn process_client_streams_request<T: Transport + ?Sized + 'static>(
         self: Arc<Self>,
         transport: Arc<T>,
         message_number: u32,
         port_id: u32,
         client_stream_id: u32,
-        listener: UnboundedSender<(RpcMessageTypes, u32, StreamMessage)>,
-        procedure_handler: BiStreamsResponse,
+        procedure: impl FnOnce(Generator<Vec<u8>>) -> ClientStreamsResponse + Send + 'static,
     ) {
-        tokio::spawn(async move {
-            self.register_listener(client_stream_id, listener).await;
-            self.serve_stream(transport, message_number, port_id, procedure_handler)
-                .await;
+        self.clone().with_client_input(
+            transport.clone(),
+            message_number,
+            port_id,
+            client_stream_id,
+            move |input| async move {
+                match procedure(input).await {
+                    Ok(response) => {
+                        self.send_response(transport, message_number, response)
+                            .await
+                    }
+                    Err(error) => send_remote_error(transport, message_number, error).await,
+                }
+            },
+        );
+    }
+
+    pub(super) fn process_bidir_streams_request<T: Transport + ?Sized + 'static>(
+        self: Arc<Self>,
+        transport: Arc<T>,
+        message_number: u32,
+        port_id: u32,
+        client_stream_id: u32,
+        procedure: impl FnOnce(Generator<Vec<u8>>) -> BiStreamsResponse + Send + 'static,
+    ) {
+        self.clone().with_client_input(
+            transport.clone(),
+            message_number,
+            port_id,
+            client_stream_id,
+            move |input| async move {
+                self.serve_stream(transport, message_number, port_id, procedure(input))
+                    .await;
+            },
+        );
+    }
+
+    // Publish the listener before acknowledging the open. The client may send its
+    // first frame as soon as the ACK arrives. All sends stay off the server loop.
+    fn with_client_input<T: Transport + ?Sized + 'static, F: Future<Output = ()> + Send>(
+        self: Arc<Self>,
+        transport: Arc<T>,
+        message_number: u32,
+        port_id: u32,
+        id: u32,
+        handle: impl FnOnce(Generator<Vec<u8>>) -> F + Send + 'static,
+    ) {
+        let (sender, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        self.listeners.lock().insert(id, sender);
+        crate::task::spawn(async move {
+            let run = async {
+                transport
+                    .send(stream_ack(port_id, id, 0, false).encode_to_vec())
+                    .await?;
+                let (input, source) = Generator::create();
+                let procedure = handle(input);
+                tokio::pin!(procedure);
+                let finished = loop {
+                    let frame = tokio::select! {
+                        biased;
+                        _ = &mut procedure => break true,
+                        _ = source.closed() => break false,
+                        frame = frames.recv() => frame,
+                    };
+                    let Some(frame) = frame else { break false };
+                    if frame.closed {
+                        break false;
+                    }
+                    // The peer can half-close before the ACK send returns. Commit the
+                    // acknowledged payload before observing EOF on the next iteration.
+                    transport
+                        .send(stream_ack(port_id, id, frame.sequence_id, false).encode_to_vec())
+                        .await?;
+                    if source.r#yield(frame.payload).await.is_err() {
+                        break false;
+                    }
+                };
+                drop(source);
+                frames.close();
+                self.forget_closed_input(id);
+                // Also drain senders that acquired a slot just before close.
+                while let Some(frame) = frames.recv().await {
+                    if !frame.closed
+                        && let Err(error) = transport
+                            .send(stream_ack(port_id, id, frame.sequence_id, true).encode_to_vec())
+                            .await
+                    {
+                        // The procedure may already have replied.
+                        if !matches!(error, TransportError::Closed) {
+                            error!(?error, "Error closing RPC input stream");
+                        }
+                        break;
+                    }
+                }
+                if !finished {
+                    procedure.await;
+                }
+                Ok::<(), TransportError>(())
+            };
+            tokio::select! {
+                biased;
+                _ = self.streams_handler.disconnected.cancelled() => {}
+                _ = transport.wait_closed() => {}
+                result = run => if let Err(error) = result && !matches!(error, TransportError::Closed) {
+                    error!(?error, "Error acknowledging RPC input stream");
+                    send_remote_error(
+                        transport.clone(),
+                        message_number,
+                        ServerError::UnexpectedErrorOnTransport.into(),
+                    ).await;
+                }
+            }
+            drop(frames);
+            self.forget_closed_input(id);
         });
     }
 
-    pub fn notify_new_client_stream(self: Arc<Self>, message_number: u32, payload: Vec<u8>) {
-        tokio::spawn(async move {
-            let lock = self.listeners.lock().await;
-            let listener = lock.get(&message_number);
-            if let Some(listener) = listener {
-                if let Ok(stream_message) = StreamMessage::decode(payload.as_slice()) {
-                    if listener
-                        .send((
-                            RpcMessageTypes::StreamMessage,
-                            message_number,
-                            stream_message,
-                        ))
-                        .is_err()
-                    {
-                        error!(
-                            "> ServerMessagesHandler > notify_new_client_stream > Error while sending through the listener, channel seems to be closed "
-                        );
-                    }
-                } else {
-                    error!(
-                        "> ServerMessagesHandler > notify_new_client_stream > Error while decoding payload into StreamMessage, something is corrupted or bad implemented"
-                    );
+    fn forget_closed_input(&self, id: u32) {
+        let mut listeners = self.listeners.lock();
+        // A late cleanup must leave a replacement with the same ID alone.
+        if listeners.get(&id).is_some_and(UnboundedSender::is_closed) {
+            listeners.remove(&id);
+        }
+    }
+
+    pub(super) fn notify_new_client_stream<T: Transport + ?Sized + 'static>(
+        &self,
+        transport: Arc<T>,
+        message_number: u32,
+        payload: Vec<u8>,
+    ) {
+        let message = match StreamMessage::decode(payload.as_slice()) {
+            Ok(message) => message,
+            Err(error) => {
+                error!(?error, "Error decoding RPC input stream message");
+                return;
+            }
+        };
+        // Resolve the destination on the server loop, in frame order.
+        let listener = self.listeners.lock().get(&message_number).cloned();
+        let undelivered = match listener {
+            Some(listener) => match listener.send(message) {
+                Ok(()) => return,
+                Err(error) => error.0,
+            },
+            None => message,
+        };
+        if undelivered.closed || undelivered.ack {
+            return;
+        }
+        // The procedure stopped reading. Release a live peer waiting for its ACK.
+        let ack = stream_ack(
+            undelivered.port_id,
+            message_number,
+            undelivered.sequence_id,
+            true,
+        );
+        let disconnected = self.streams_handler.disconnected.clone();
+        crate::task::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = disconnected.cancelled() => {}
+                _ = transport.wait_closed() => {}
+                result = transport.send(ack.encode_to_vec()) => if let Err(error) = result && !matches!(error, TransportError::Closed) {
+                    error!(?error, "Error closing RPC input stream");
                 }
             }
         });
@@ -294,20 +419,6 @@ impl ServerMessagesHandler {
         receiver.ok_or(ServerResultError::Internal(
             ServerInternalError::TransportError,
         ))
-    }
-
-    pub async fn register_listener(
-        &self,
-        message_id: u32,
-        callback: UnboundedSender<(RpcMessageTypes, u32, StreamMessage)>,
-    ) {
-        let mut lock = self.listeners.lock().await;
-        lock.insert(message_id, callback);
-    }
-
-    pub async fn unregister_listener(&self, message_id: u32) {
-        let mut lock = self.listeners.lock().await;
-        lock.remove(&message_id);
     }
 }
 
@@ -517,6 +628,7 @@ fn ack_key(port: u32, message: u32, sequence: u32) -> AckKey {
 /// Holds the per-message acknowledge listeners that pace stream sending.
 #[derive(Default)]
 pub struct StreamsHandler {
+    disconnected: CancellationToken,
     ack_listeners: parking_lot::Mutex<HashMap<AckKey, OneShotSender<Vec<u8>>>>,
 }
 
@@ -539,17 +651,26 @@ struct BoundedStreamLifetime<T: Transport + ?Sized + 'static> {
     port: u32,
     message: u32,
     armed: bool,
+    disconnected: CancellationToken,
 }
 impl<T: Transport + ?Sized + 'static> Drop for BoundedStreamLifetime<T> {
     fn drop(&mut self) {
         if self.armed {
+            let disconnected = self.disconnected.clone();
             let transport = self.transport.clone();
             let sequence = self.sequence.load(std::sync::atomic::Ordering::Relaxed);
             let port = self.port;
             let message = self.message;
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn(async move {
-                    StreamsHandler::close_bounded_stream(transport, sequence, message, port).await;
+                    StreamsHandler::close_bounded_stream(
+                        transport,
+                        sequence,
+                        message,
+                        port,
+                        &disconnected,
+                    )
+                    .await;
                 });
             }
         }
@@ -572,9 +693,7 @@ impl StreamsHandler {
         }
     }
     pub fn new() -> Self {
-        Self {
-            ack_listeners: parking_lot::Mutex::new(HashMap::new()),
-        }
+        Self::default()
     }
 
     async fn close_stream<T: Transport + ?Sized>(
@@ -731,6 +850,7 @@ impl StreamsHandler {
             port: port_id,
             message: message_number,
             armed: true,
+            disconnected: self.disconnected.clone(),
         };
         let mut sequence = 0;
         let mut closed = transport.wait_closed();
@@ -834,7 +954,14 @@ impl StreamsHandler {
         }
         // A clean terminal frame is the existing caller's retry signal. Confirm physical
         // writer completion; failed cleanup retires the socket instead of a fatal RemoteError.
-        Self::close_bounded_stream(transport.clone(), sequence, message_number, port_id).await;
+        Self::close_bounded_stream(
+            transport.clone(),
+            sequence,
+            message_number,
+            port_id,
+            &self.disconnected,
+        )
+        .await;
         lifetime.armed = false;
         Ok(())
     }
@@ -844,6 +971,7 @@ impl StreamsHandler {
         sequence: u32,
         message: u32,
         port: u32,
+        disconnected: &CancellationToken,
     ) {
         use super::transport::{GuardedDelivery, GuardedSend};
         let expires_at = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
@@ -864,14 +992,13 @@ impl StreamsHandler {
             expires_at,
             cancel: tokio_util::sync::CancellationToken::new(),
         };
-        if !matches!(
-            tokio::time::timeout_at(
-                expires_at,
-                transport.send_guarded(terminal.encode_to_vec(), delivery)
-            )
-            .await,
-            Ok(Ok(GuardedSend::Sent))
-        ) {
+        let result = tokio::select! {
+            biased;
+            _ = disconnected.cancelled() => return,
+            _ = transport.wait_closed() => return,
+            result = tokio::time::timeout_at(expires_at, transport.send_guarded(terminal.encode_to_vec(), delivery)) => result,
+        };
+        if !matches!(result, Ok(Ok(GuardedSend::Sent))) {
             transport.close().await;
         }
     }
@@ -997,13 +1124,16 @@ mod tests {
     use crate::rpc::drpc::transport::memory::MemoryTransport;
     use std::time::Duration;
 
-    struct FailingTerminal {
+    struct RecordingTransport {
         writes: UnboundedSender<Vec<u8>>,
         disconnected: bool,
+        closed: CancellationToken,
+        hold_ack: Option<Arc<tokio::sync::Notify>>,
+        fail_open: bool,
     }
 
     #[async_trait::async_trait]
-    impl Transport for FailingTerminal {
+    impl Transport for RecordingTransport {
         async fn receive(&self) -> Result<Vec<u8>, TransportError> {
             unreachable!()
         }
@@ -1013,8 +1143,15 @@ mod tests {
                 parse_header(&bytes),
                 Some((RpcMessageTypes::StreamMessage, _))
             ) && StreamMessage::decode(bytes.as_slice()).unwrap().closed;
+            let fail_open = self.fail_open
+                && matches!(parse_header(&bytes), Some((RpcMessageTypes::StreamAck, _)));
+            let data_ack = matches!(parse_header(&bytes), Some((RpcMessageTypes::StreamAck, _)))
+                && StreamMessage::decode(bytes.as_slice()).unwrap().sequence_id > 0;
             self.writes.send(bytes).unwrap();
-            if !terminal {
+            if data_ack && let Some(hold) = &self.hold_ack {
+                hold.notified().await;
+            }
+            if !terminal && !fail_open {
                 Ok(())
             } else if self.disconnected {
                 Err(TransportError::Closed)
@@ -1023,7 +1160,51 @@ mod tests {
             }
         }
 
-        async fn close(&self) {}
+        async fn send_guarded(
+            &self,
+            bytes: Vec<u8>,
+            _: crate::rpc::drpc::transport::GuardedDelivery,
+        ) -> Result<crate::rpc::drpc::transport::GuardedSend, TransportError> {
+            self.writes.send(bytes).unwrap();
+            Ok(crate::rpc::drpc::transport::GuardedSend::Sent)
+        }
+
+        async fn wait_closed(&self) {
+            self.closed.cancelled().await;
+        }
+
+        async fn close(&self) {
+            self.closed.cancel();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_peer_receives_the_procedure_error_and_a_closed_one_gets_no_write() {
+        let (writes, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let transport = Arc::new(RecordingTransport {
+            writes,
+            disconnected: false,
+            closed: CancellationToken::new(),
+            hold_ack: None,
+            fail_open: false,
+        });
+        let error = RemoteError {
+            error_code: 42,
+            error_message: "procedure failed".into(),
+            ..Default::default()
+        };
+        send_remote_error(transport.clone(), 7, error.clone()).await;
+        let bytes = frames.try_recv().unwrap();
+        assert_eq!(
+            parse_header(&bytes),
+            Some((RpcMessageTypes::RemoteErrorResponse, 7))
+        );
+        let received = RemoteError::decode(bytes.as_slice()).unwrap();
+        assert_eq!(received.error_code, error.error_code);
+        assert_eq!(received.error_message, error.error_message);
+        transport.close().await;
+        send_remote_error(transport, 8, error).await;
+        assert!(frames.recv().await.is_none());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1033,9 +1214,12 @@ mod tests {
             let (writes, mut frames) = tokio::sync::mpsc::unbounded_channel();
             let (generator, _) = Generator::create();
             handler.clone().process_server_streams_request(
-                Arc::new(FailingTerminal {
+                Arc::new(RecordingTransport {
                     writes,
                     disconnected,
+                    closed: CancellationToken::new(),
+                    hold_ack: None,
+                    fail_open: false,
                 }),
                 7,
                 1,
@@ -1087,6 +1271,312 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(handler.streams_handler.pending_ack_count(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_cancels_a_pending_stream_procedure_after_open_ack() {
+        let handler = Arc::new(ServerMessagesHandler::new());
+        let (peer, transport) = MemoryTransport::create();
+        let (started, setup) = oneshot_channel();
+        let (guard, released) = oneshot_channel::<()>();
+        handler.clone().process_server_streams_request(
+            Arc::new(transport),
+            7,
+            1,
+            Box::pin(async move {
+                let _guard = guard;
+                started.send(()).unwrap();
+                std::future::pending().await
+            }),
+        );
+        peer.receive().await.unwrap();
+        handler.streams_handler.complete_test_ack(1, 7, 0, vec![]);
+        setup.await.unwrap();
+        drop(peer);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), released)
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(handler.streams_handler.pending_ack_count(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bidi_disconnect_releases_both_the_input_and_the_pending_output_ack() {
+        let handler = Arc::new(ServerMessagesHandler::new());
+        let (peer, transport) = MemoryTransport::create();
+        let transport = Arc::new(transport);
+        let weak = Arc::downgrade(&transport);
+        handler
+            .clone()
+            .process_bidir_streams_request(transport.clone(), 7, 1, 3, |input| {
+                Box::pin(async move { Ok(input) })
+            });
+        let listener = handler.listeners.lock().get(&3).unwrap().clone();
+        assert_eq!(
+            parse_header(&peer.receive().await.unwrap()),
+            Some((RpcMessageTypes::StreamAck, 3))
+        );
+        assert_eq!(
+            parse_header(&peer.receive().await.unwrap()),
+            Some((RpcMessageTypes::StreamMessage, 7))
+        );
+        handler.streams_handler.complete_test_ack(1, 7, 0, vec![]);
+        handler.notify_new_client_stream(
+            transport.clone(),
+            3,
+            StreamMessage {
+                port_id: 1,
+                sequence_id: 1,
+                payload: vec![12],
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        );
+        assert_eq!(
+            parse_header(&peer.receive().await.unwrap()),
+            Some((RpcMessageTypes::StreamAck, 3))
+        );
+        let echo = peer.receive().await.unwrap();
+        assert_eq!(
+            StreamMessage::decode(echo.as_slice()).unwrap().payload,
+            vec![12]
+        );
+        assert_eq!(handler.streams_handler.pending_ack_count(), 1);
+        drop(transport);
+        drop(peer);
+        tokio::time::timeout(Duration::from_secs(1), listener.closed())
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert!(handler.listeners.lock().is_empty());
+        assert_eq!(handler.streams_handler.pending_ack_count(), 0);
+        assert!(
+            weak.upgrade().is_none(),
+            "the input generator still owns the transport"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_input_open_releases_the_listener_and_reports_only_to_a_live_peer() {
+        for disconnected in [false, true] {
+            let handler = Arc::new(ServerMessagesHandler::new());
+            let (writes, mut frames) = tokio::sync::mpsc::unbounded_channel();
+            let transport = Arc::new(RecordingTransport {
+                writes,
+                disconnected,
+                closed: CancellationToken::new(),
+                hold_ack: None,
+                fail_open: true,
+            });
+            handler
+                .clone()
+                .process_client_streams_request(transport, 7, 1, 3, |_| {
+                    panic!("a failed open cannot start the procedure")
+                });
+            let open = frames.recv().await.unwrap();
+            assert_eq!(parse_header(&open), Some((RpcMessageTypes::StreamAck, 3)));
+            if !disconnected {
+                let error = frames.recv().await.unwrap();
+                assert_eq!(
+                    parse_header(&error),
+                    Some((RpcMessageTypes::RemoteErrorResponse, 7))
+                );
+                assert_eq!(RemoteError::decode(error.as_slice()).unwrap().error_code, 5);
+            }
+            assert!(frames.recv().await.is_none());
+            assert!(handler.listeners.lock().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn half_close_during_ack_preserves_the_final_payload_and_reply() {
+        let handler = Arc::new(ServerMessagesHandler::new());
+        let (writes, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let transport = Arc::new(RecordingTransport {
+            writes,
+            disconnected: false,
+            closed: CancellationToken::new(),
+            hold_ack: Some(hold.clone()),
+            fail_open: false,
+        });
+        handler
+            .clone()
+            .process_client_streams_request(transport.clone(), 7, 1, 3, |mut input| {
+                Box::pin(async move {
+                    let payload = input.next().await.unwrap();
+                    assert!(input.next().await.is_none());
+                    Ok(payload)
+                })
+            });
+        frames.recv().await.unwrap();
+        let data = StreamMessage {
+            port_id: 1,
+            sequence_id: 1,
+            payload: vec![123],
+            ..Default::default()
+        };
+        handler.notify_new_client_stream(transport.clone(), 3, data.encode_to_vec());
+        let ack = frames.recv().await.unwrap();
+        assert!(StreamMessage::decode(ack.as_slice()).unwrap().ack);
+        let close = StreamMessage {
+            closed: true,
+            payload: vec![],
+            ..data
+        };
+        handler.notify_new_client_stream(transport, 3, close.encode_to_vec());
+        tokio::task::yield_now().await;
+        hold.notify_one();
+        let reply = tokio::time::timeout(Duration::from_secs(1), frames.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            Response::decode(reply.as_slice()).unwrap().payload,
+            vec![123]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_early_reply_releases_a_live_sender_with_a_queued_or_late_item() {
+        for queued in [true, false] {
+            let handler = Arc::new(ServerMessagesHandler::new());
+            let (peer, transport) = MemoryTransport::create();
+            let transport = Arc::new(transport);
+            handler
+                .clone()
+                .process_client_streams_request(transport.clone(), 7, 1, 3, |_| {
+                    Box::pin(async { Ok(vec![7]) })
+                });
+            let item = StreamMessage {
+                port_id: 1,
+                sequence_id: 1,
+                payload: vec![8],
+                ..Default::default()
+            };
+            if queued {
+                handler.notify_new_client_stream(transport.clone(), 3, item.encode_to_vec());
+            }
+            assert_eq!(
+                parse_header(&peer.receive().await.unwrap()),
+                Some((RpcMessageTypes::StreamAck, 3))
+            );
+            assert_eq!(
+                parse_header(&peer.receive().await.unwrap()),
+                Some((RpcMessageTypes::Response, 7))
+            );
+            if !queued {
+                handler.notify_new_client_stream(transport.clone(), 3, item.encode_to_vec());
+            }
+            let closed = tokio::time::timeout(Duration::from_secs(1), peer.receive())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                StreamMessage::decode(closed.as_slice()).unwrap(),
+                stream_ack(1, 3, 1, true)
+            );
+            assert!(handler.listeners.lock().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_disconnect_stops_bounded_output_without_a_fallback_write() {
+        for bidi in [true, false] {
+            let handler = Arc::new(ServerMessagesHandler::new());
+            let (writes, mut frames) = tokio::sync::mpsc::unbounded_channel();
+            let transport = Arc::new(RecordingTransport {
+                writes,
+                disconnected: false,
+                closed: CancellationToken::new(),
+                hold_ack: None,
+                fail_open: false,
+            });
+            let (output, source) = Generator::bounded(1, Duration::from_secs(30));
+            let (started, ready) = oneshot_channel();
+            let setup: ServerStreamsResponse = Box::pin(async move {
+                started.send(()).unwrap();
+                Ok(output)
+            });
+            if bidi {
+                handler
+                    .clone()
+                    .process_bidir_streams_request(transport, 7, 1, 3, |_| setup);
+                frames.recv().await.unwrap();
+            } else {
+                handler
+                    .clone()
+                    .process_server_streams_request(transport, 7, 1, setup);
+            }
+            frames.recv().await.unwrap();
+            handler.streams_handler.complete_test_ack(1, 7, 0, vec![]);
+            ready.await.unwrap();
+            handler.disconnect();
+            tokio::time::timeout(Duration::from_secs(1), source.closed())
+                .await
+                .unwrap();
+            assert!(frames.recv().await.is_none());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn replacing_an_input_id_cannot_let_old_cleanup_remove_its_successor() {
+        let handler = Arc::new(ServerMessagesHandler::new());
+        let (peer, transport) = MemoryTransport::create();
+        let transport = Arc::new(transport);
+        let (dropped, released) = oneshot_channel();
+        handler.clone().process_client_streams_request(
+            transport.clone(),
+            7,
+            1,
+            3,
+            move |mut input| {
+                Box::pin(async move {
+                    assert!(input.next().await.is_none());
+                    dropped.send(()).unwrap();
+                    Ok(vec![])
+                })
+            },
+        );
+        peer.receive().await.unwrap();
+        handler
+            .clone()
+            .process_client_streams_request(transport.clone(), 8, 1, 3, |mut input| {
+                Box::pin(async move { Ok(input.next().await.unwrap()) })
+            });
+        tokio::time::timeout(Duration::from_secs(1), released)
+            .await
+            .unwrap()
+            .unwrap();
+        let replacement = handler.listeners.lock().get(&3).unwrap().clone();
+        handler.notify_new_client_stream(
+            transport.clone(),
+            3,
+            StreamMessage {
+                port_id: 1,
+                sequence_id: 1,
+                payload: vec![8],
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        );
+        let response = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let bytes = peer.receive().await.unwrap();
+                if parse_header(&bytes) == Some((RpcMessageTypes::Response, 8)) {
+                    break Response::decode(bytes.as_slice()).unwrap();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(response.payload, vec![8]);
+        tokio::time::timeout(Duration::from_secs(1), replacement.closed())
+            .await
+            .unwrap();
+        assert!(handler.listeners.lock().is_empty());
     }
 
     #[tokio::test(start_paused = true)]

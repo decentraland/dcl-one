@@ -11,10 +11,28 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    CommonError,
     rpc_protocol::{RpcMessageTypes, StreamMessage, parse::build_message_identifier},
     transport::{Transport, TransportError},
 };
+
+pub(super) fn stream_ack(
+    port_id: u32,
+    message_number: u32,
+    sequence_id: u32,
+    closed: bool,
+) -> StreamMessage {
+    StreamMessage {
+        port_id,
+        sequence_id,
+        message_identifier: build_message_identifier(
+            RpcMessageTypes::StreamAck as u32,
+            message_number,
+        ),
+        ack: !closed,
+        closed,
+        payload: vec![],
+    }
+}
 
 pub struct StreamProtocol<T: Transport + ?Sized> {
     port_id: u32,
@@ -55,17 +73,7 @@ impl<T: Transport + ?Sized + 'static> StreamProtocol<T> {
                     Some(msg) => {
                         self.last_received_sequence_id += 1;
                         self.was_open = true;
-                        let stream_message = StreamMessage {
-                            port_id: self.port_id,
-                            sequence_id: self.last_received_sequence_id,
-                            message_identifier: build_message_identifier(
-                                RpcMessageTypes::StreamAck as u32,
-                                self.message_number,
-                            ),
-                            payload: vec![],
-                            closed: false,
-                            ack: true,
-                        };
+                        let stream_message = stream_ack(self.port_id, self.message_number, self.last_received_sequence_id, false);
 
                         if let Err(err) = self.transport
                             .send(stream_message.encode_to_vec())
@@ -115,18 +123,12 @@ impl<T: Transport + ?Sized + 'static> StreamProtocol<T> {
     }
 
     pub(crate) async fn acknowledge_open(&self) -> Result<(), TransportError> {
-        let stream_message = StreamMessage {
-            port_id: self.port_id,
-            sequence_id: self.last_received_sequence_id,
-            message_identifier: build_message_identifier(
-                RpcMessageTypes::StreamAck as u32,
-                self.message_number,
-            ),
-            payload: vec![],
-            closed: false,
-            ack: true,
-        };
-
+        let stream_message = stream_ack(
+            self.port_id,
+            self.message_number,
+            self.last_received_sequence_id,
+            false,
+        );
         self.transport.send(stream_message.encode_to_vec()).await
     }
 
@@ -135,26 +137,8 @@ impl<T: Transport + ?Sized + 'static> StreamProtocol<T> {
         self.process_cancellation_token.cancel();
     }
 
-    /// The returned listener is meant to be registered in
-    /// [`super::messages_handlers::ServerMessagesHandler`] or
-    /// [`super::messages_handlers::ClientMessagesHandler`], and the callback is what
-    /// unregisters it once processing finishes.
-    pub(crate) async fn start_processing<
-        F: Future + Send,
-        Callback: FnOnce() -> F + Send + 'static,
-    >(
-        &self,
-        callback: Callback,
-    ) -> Result<UnboundedSender<(RpcMessageTypes, u32, StreamMessage)>, CommonError> {
-        if self.acknowledge_open().await.is_err() {
-            return Err(CommonError::TransportError);
-        }
-        Ok(self.listen(callback))
-    }
-
-    /// [`start_processing`](Self::start_processing) without the acknowledgement: the
-    /// remote sends its first message on the acknowledgement, so the listener has to
-    /// be registered before [`acknowledge_open`](Self::acknowledge_open).
+    /// Register the returned listener before acknowledging the open. The peer can
+    /// send its first message as soon as it receives that acknowledgement.
     pub(crate) fn listen<F: Future + Send, Callback: FnOnce() -> F + Send + 'static>(
         &self,
         callback: Callback,
