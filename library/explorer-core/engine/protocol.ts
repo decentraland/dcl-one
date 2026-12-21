@@ -222,6 +222,7 @@ export type PageToScene =
   | ResetBindingsRequest
   | CaptureInputRequest
   | UiFocusMessage
+  | HudHiddenMessage
   | GetProfileRequest
   | GetUserProfileRequest
   | SaveProfileRequest
@@ -2963,6 +2964,13 @@ export interface UiFocusMessage {
   scroll: boolean
   covered: boolean
   menu: string | null
+}
+
+/** The HideUi key (U) hid the Explorer HUD (fire-and-forget, latest wins): while `hidden`, the
+ *  bridge offers no Explorer action of its own on avatars ("Show Profile"); scenes' actions stay. */
+export interface HudHiddenMessage {
+  kind: 'hudHidden'
+  hidden: boolean
 }
 
 /** One interaction hint (a single key binding) for a world entity: the button to press + its label.
