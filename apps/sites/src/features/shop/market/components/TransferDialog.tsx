@@ -163,6 +163,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
       const txHash = await transferItem({
         provider: bound,
         review,
+        account: account ?? "",
         contractAddress: token.contractAddress,
         chainId: token.chainId,
         tokenId: token.tokenId,

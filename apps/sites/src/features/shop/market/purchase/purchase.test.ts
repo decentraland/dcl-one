@@ -842,16 +842,16 @@ describe("transfers", () => {
   it("relays a Polygon collection transfer; sends a NAME on Ethereum from the wallet, on its chain only", async () => {
     const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
     restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
-    await transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: BOOK.reseller, wait: noWait });
+    await transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: BOOK.reseller, wait: noWait });
     const inner = decodeFunctionData({ abi: ERC721_ABI, data: decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]!.params[1] }).args![1] as Hex });
     expect([inner.functionName, ...(lower(inner.args) as unknown[])]).toEqual(["safeTransferFrom", wallet.address, BOOK.reseller, 42n]);
     expect(wallet.sent).toHaveLength(0);
 
     await expect(
-      transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.registrar.contract, chainId: CHAIN.ETHEREUM, tokenId: "42", to: BOOK.reseller, collection: false, wait: noWait }),
+      transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.registrar.contract, chainId: CHAIN.ETHEREUM, tokenId: "42", to: BOOK.reseller, collection: false, wait: noWait }),
     ).rejects.toBeInstanceOf(WrongNetworkError);
     wallet.chainId = CHAIN.ETHEREUM;
-    await transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.registrar.contract, chainId: CHAIN.ETHEREUM, tokenId: "42", to: BOOK.reseller, collection: false, wait: noWait });
+    await transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.registrar.contract, chainId: CHAIN.ETHEREUM, tokenId: "42", to: BOOK.reseller, collection: false, wait: noWait });
     expect(decodeFunctionData({ abi: ERC721_ABI, data: wallet.sent[0]!.data }).functionName).toBe("safeTransferFrom");
   });
 });
@@ -904,7 +904,7 @@ describe("what is at the address a token goes to", () => {
   it("asks nobody to sign for a recipient that refuses it, though its code wasn't read", async () => {
     collection({ code: null, safe: reverts });
     const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
-    await expect(transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: TO, wait: noWait })).rejects.toBeInstanceOf(RecipientRefusesError);
+    await expect(transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: TO, wait: noWait })).rejects.toBeInstanceOf(RecipientRefusesError);
     expect([wallet.signed, wallet.sent, relayed]).toEqual([[], [], []]);
   });
 
@@ -919,7 +919,18 @@ describe("what is at the address a token goes to", () => {
     let asked = 0;
     // The first answer is the account the transfer was made for; the wallet answers another one after that.
     wallet.request = async (request: { method: string; params?: unknown }) => (request.method === "eth_accounts" && asked++ > 0 ? [FRIEND_ELSE] : ask(request as never));
-    await expect(transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: chainId as never, tokenId: "42", to: TO, gasless, collection: true, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    await expect(transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: chainId as never, tokenId: "42", to: TO, gasless, collection: true, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect([wallet.signed, wallet.sent, relayed]).toEqual([[], [], []]);
+  });
+
+  it.each<[string, number, boolean]>([
+    ["the relay on Polygon", CHAIN.POLYGON, true],
+    ["the wallet on Polygon", CHAIN.POLYGON, false],
+    ["the wallet on Ethereum", CHAIN.ETHEREUM, false],
+  ])("asks nothing of %s when the wallet answers another account than the reviewed one from its first read", async (_, chainId, gasless) => {
+    collection({ code: "0x" });
+    const wallet = fakeWallet({ chainId });
+    await expect(transferItem({ review: reviewAttempt(), account: FRIEND_ELSE, provider: wallet, contractAddress: BOOK.collection, chainId: chainId as never, tokenId: "42", to: TO, gasless, collection: true, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
     expect([wallet.signed, wallet.sent, relayed]).toEqual([[], [], []]);
   });
 
@@ -927,7 +938,7 @@ describe("what is at the address a token goes to", () => {
     collection({ code: "0x6001", safe: reverts });
     const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
     for (const gasless of [true, false]) {
-      await expect(transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: TO, gasless, wait: noWait })).rejects.toBeInstanceOf(RecipientRefusesError);
+      await expect(transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: TO, gasless, wait: noWait })).rejects.toBeInstanceOf(RecipientRefusesError);
     }
     expect([wallet.signed, wallet.sent, relayed]).toEqual([[], [], []]);
   });
@@ -935,14 +946,14 @@ describe("what is at the address a token goes to", () => {
   it("goes on when nobody says what is there: the collection asks it again", async () => {
     collection({ safe: () => { throw new RpcError("RPC eth_call answered 502", 502); } });
     const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
-    await transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: TO, wait: noWait });
+    await transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: TO, wait: noWait });
     expect(relayed).toHaveLength(1);
   });
 });
 
 describe("a relayed transfer that fails", () => {
   const send = (wallet: ReturnType<typeof fakeWallet>, relayOnly = false) =>
-    transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: BOOK.reseller, relayOnly, wait: noWait });
+    transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: BOOK.reseller, relayOnly, wait: noWait });
   const relay = (answer: () => Response | Promise<Response>) => {
     const before = globalThis.fetch;
     globalThis.fetch = (async () => answer()) as typeof fetch;

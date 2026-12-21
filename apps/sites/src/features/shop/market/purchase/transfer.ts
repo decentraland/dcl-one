@@ -10,7 +10,7 @@ import { parseEvmAddress, sameAddress } from "@shop/model/address";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { collectionV2, ERC721_ABI } from "@shop/market/lib/contracts";
 import { sendMetaTransaction } from "../lib/metaTx";
-import { sendCall, waitForReceipt, walletAccount, type WaitOptions } from "../lib/tx";
+import { sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { OutcomeUnknownError, relayRefused, watchSends } from "./outcome";
 import { readRecipient } from "./recipient";
 
@@ -51,6 +51,8 @@ export async function transferItem(opts: {
   provider: Eip1193Provider;
   /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
+  /** The account the transfer was reviewed for. The wallet has to answer it from its first read, or nobody is asked to sign. */
+  account: string;
   contractAddress: string;
   chainId: ChainId;
   tokenId: string;
@@ -63,6 +65,7 @@ export async function transferItem(opts: {
   wait?: WaitOptions;
 }): Promise<string> {
   const from = await walletAccount(opts.provider);
+  if (from !== opts.account.toLowerCase()) throw new WalletAccountChangedError();
   const problem = transferProblem(opts.to, from);
   if (problem) throw new Error(problem === "sameAddress" ? "You already own this." : "Enter a valid address to send it to.");
   const to = opts.to.trim().toLowerCase() as `0x${string}`;

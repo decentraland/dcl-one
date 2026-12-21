@@ -69,6 +69,7 @@ describe.skipIf(!FORK)("a relayed transfer on the deployed collections, on a for
     transferItem({
       provider: intentProvider(wallet, confirmIntent({ kind: "transfer", account, chainId: 137, contract, tokenId, to, call: "safeTransferFrom" }), () => true),
       review: REVIEW,
+      account,
       contractAddress: contract,
       chainId: 137,
       tokenId: tokenId.toString(),

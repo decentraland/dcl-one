@@ -361,6 +361,17 @@ describe("TransferDialog", () => {
       expect(wallet.sent).toHaveLength(0);
     });
 
+    it("should ask nobody to sign when the wallet answers another account from the transfer's first read", async () => {
+      const { wallet } = await ready({ network: at("0x") });
+      await review();
+      await waitFor(() => expect(transfer()).toBeEnabled());
+      const ask = wallet.request.bind(wallet);
+      wallet.request = async (request: { method: string; params?: unknown }) => (request.method === "eth_accounts" ? [`0x${"6f".repeat(20)}`] : ask(request as never));
+      fireEvent.click(transfer());
+      expect(await screen.findByRole("alert")).toHaveTextContent("Your wallet switched to another account, so nothing was sent. Switch back to the account that owns pepin.dcl.eth and try again.");
+      expect([wallet.sent, wallet.signed]).toEqual([[], []]);
+    });
+
     it("should ask to check an address whose capitals don't add up", async () => {
       await ready();
       fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: "0x5aAeb6053F3E84C9b9A09f33669435E7Ef1BeAed" } });
