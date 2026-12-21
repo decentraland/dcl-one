@@ -1,6 +1,6 @@
 # ADR: Creator tools manage a scene from outside the world
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-21
 
 ## Context
