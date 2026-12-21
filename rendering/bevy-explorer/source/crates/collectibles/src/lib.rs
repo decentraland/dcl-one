@@ -169,7 +169,7 @@ impl<T: CollectibleType> Collectibles<T> {
             .insert(urn, Pointer::pinned(PointerResult::Hash(hash)));
     }
 
-    /// Drops what nothing asked for within [`RETAIN_TICKS`] frames and `keep` does not name: the
+    /// Drops what nothing asked for within `RETAIN_TICKS` frames and `keep` does not name: the
     /// loaded collectibles and their metadata, then the resolutions (pointer, alias) of urns left
     /// with neither. A built-in or inline resolution stays. Dropping a collectible's handle frees
     /// it, and with it the models, textures and sounds only it holds.
@@ -204,12 +204,14 @@ impl<T: CollectibleType> Collectibles<T> {
     }
 
     /// Whether `urn` has a resolution: a pointer, missing or found, or an alias.
-    pub fn is_resolved(&self, urn: &CollectibleUrn<T>) -> bool {
+    #[cfg(test)]
+    fn is_resolved(&self, urn: &CollectibleUrn<T>) -> bool {
         self.pointers.contains_key(urn) || self.aliases.contains_key(urn)
     }
 
     /// Whether the collectible or the metadata of `urn` is held, loaded or loading.
-    pub fn is_held(&self, urn: &CollectibleUrn<T>) -> bool {
+    #[cfg(test)]
+    fn is_held(&self, urn: &CollectibleUrn<T>) -> bool {
         self.cache.contains_key(urn) || self.data_cache.contains_key(urn)
     }
 }
@@ -249,10 +251,10 @@ pub enum CollectibleError {
 
 /// Frames a collectible, its metadata or its resolution stays after the last ask, unless a
 /// retain predicate keeps it (see [`Collectibles::retain`]).
-pub const RETAIN_TICKS: u32 = 3;
+const RETAIN_TICKS: u32 = 3;
 
 impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
-    /// Keeps `urn`'s resolution for [`RETAIN_TICKS`] frames more.
+    /// Keeps `urn`'s resolution for `RETAIN_TICKS` frames more.
     fn touch(&mut self, urn: &CollectibleUrn<T>) {
         let expiry = self.frame.0 + RETAIN_TICKS;
         if let Some(pointer) = self.collectibles.pointers.get_mut(urn) {

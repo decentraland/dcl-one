@@ -53,7 +53,7 @@ impl Plugin for EmotesPlugin {
 pub struct UsedEmotes(pub HashSet<CollectibleUrn<Emote>>);
 
 /// Releases the emotes no entity's [`UsedEmotes`] names and nothing asked for within
-/// [`crate::RETAIN_TICKS`] frames, with their metadata and resolutions, as `retain_wearables`
+/// `RETAIN_TICKS` frames, with their metadata and resolutions, as `retain_wearables`
 /// does for wearables. A built-in emote stays.
 pub(crate) fn retain_emotes(
     used: Query<&UsedEmotes>,
