@@ -12,6 +12,7 @@ use bevy::{asset::io::memory::MemoryAssetReader, prelude::*};
 use bevy_console::PrintConsoleLine;
 use common::{
     base_domain::{set_services, Service},
+    platform_ban::{PlatformBanInfo, PlatformBanSource, PlatformBanStatus, REALM_CHANGE_BANNED},
     rpc::RpcResultSender,
     runtime_analytics::{LoadingEvent, RealmLoadResult},
     structs::{CurrentRealm, PreviewMode, WorldHold, WorldPasswordPrompter},
@@ -32,11 +33,15 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
     set_services([(Service::WorldsServer, base.as_str())]).unwrap();
     let (paused, loading) = mpsc::channel();
     let (resume, gate) = mpsc::channel();
-    let cases = [
-        (true, Some(Wallet::disconnect as fn(&mut Wallet))),
-        (false, Some(Wallet::finalize_as_guest)),
-        (true, None),
-    ];
+    #[derive(Clone, Copy)]
+    enum DuringLoad {
+        SignOut,
+        SwitchAccount,
+        PlatformBan,
+        Unchanged,
+    }
+    use DuringLoad::*;
+    let cases = [SignOut, SwitchAccount, PlatformBan, Unchanged];
     let server = std::thread::spawn(move || {
         for _ in cases {
             for (path, body) in [
@@ -79,7 +84,10 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
         }
     });
 
-    for (held, change) in cases {
+    for change in cases {
+        // Switching without a hold exercises the realm system directly. The login UI
+        // normally locks changes of account once the player has entered.
+        let held = !matches!(change, SwitchAccount);
         let (prompter, mut prompts) = tokio::sync::mpsc::unbounded_channel();
         let mut wallet = Wallet::default();
         wallet.finalize_as_guest();
@@ -136,8 +144,19 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                 let ipfs = app.world().resource::<IpfsResource>();
                 assert_eq!(ipfs.about_url().as_ref(), Some(&previous));
                 assert!(async_std::task::block_on(ipfs.get_realm_info()).1.is_some());
-                if let Some(change) = change {
-                    change(&mut app.world_mut().resource_mut::<Wallet>());
+                match change {
+                    SignOut => app.world_mut().resource_mut::<Wallet>().disconnect(),
+                    SwitchAccount => app.world_mut().resource_mut::<Wallet>().finalize_as_guest(),
+                    PlatformBan => {
+                        let mut ban = PlatformBanStatus::new();
+                        ban.apply_platform_ban(
+                            Some(PlatformBanInfo::from_refusal("fixture ban")),
+                            PlatformBanSource::SceneAdmissionRefusal,
+                            0.0,
+                        );
+                        app.insert_resource(ban);
+                    }
+                    Unchanged => {}
                 }
                 resume.send(()).unwrap();
                 resumed = true;
@@ -160,8 +179,13 @@ fn only_the_login_admitted_to_a_world_can_finish_loading_it() {
                     world.resource::<IpfsResource>().about_url().as_ref(),
                     Some(current)
                 );
-                if change.is_some() {
-                    assert_eq!(result, Err(SUPERSEDED.to_owned()));
+                if !matches!(change, Unchanged) {
+                    let reason = if matches!(change, PlatformBan) {
+                        REALM_CHANGE_BANNED
+                    } else {
+                        SUPERSEDED
+                    };
+                    assert_eq!(result, Err(reason.to_owned()));
                     assert!(matches!(outcome, RealmLoadResult::Refused));
                     assert_eq!(current, &previous);
                     assert!(secret.is_none());

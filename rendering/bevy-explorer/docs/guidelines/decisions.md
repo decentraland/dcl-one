@@ -805,15 +805,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   has its own wording; the mark needs no `alfa-banned-users-from-scene` flag. A platform ban
   shows no mark: it has its blocking notice. The text is not adapted for preview and local
   scenes, which are exempt from unloading.
+- **Pending realm changes.** A newer realm request supersedes an earlier one as soon as
+  the realm system issues it. A change of login also supersedes a pending World request
+  that checked entry for that login. Both rules apply through the frame that publishes the
+  destination, including when the worker has already queued its result. A superseded request
+  keeps the previous realm available, leaves any lobby hold in place and reports a refusal.
+  Boot loads its initial realm separately.
 - **Realm entry refused during a platform ban.** The realm change reads `PlatformBanStatus`
-  (`common::platform_ban`) and, while a platform ban is known, refuses every request ("You are
-  banned from Decentraland"), so the lobby's pick, a link held for the
-  terms and an in-world realm change all stay where they are and nothing loads or connects. A ban
-  learnt while a change waits on world access (a world's password prompt) stops it with the same
-  answer; one learnt after the realm's own fetch has started does not stop that change. The
-  HUD reads the same ban from one stream: before the world it covers the lobby, welcome page,
-  picker or loader with a blocking notice that a sign-out or a "not banned" answer closes, and a
-  ban answered during the first entry keeps it open over the world (B1); a refused in-world
+  (`common::platform_ban`) and refuses every request while a platform ban is known
+  ("You are banned from Decentraland"). Learning of a ban before publication also refuses
+  a pending request, whether it is waiting for a World password, fetching the destination
+  or waiting for the engine to apply its result. This covers lobby picks, links held for
+  the terms and in-world travel.
+  Before first entry the HUD covers the lobby, welcome page, picker or loader with a
+  blocking notice that a sign-out or a "not banned" answer closes. If the ban arrives
+  before the first realm change is applied, the hold stays in place. If the change already
+  landed, the notice can stay over the world during first entry (B1). A refused in-world
   travel shows the same notice, dismissible, and the player stays put (B5). A ban learnt after the
   first world entry opens nothing until a travel is refused or the player clicks the ban's
   notification: the click has the engine check again, and the blocking notice opens only while
