@@ -144,7 +144,6 @@ pub(crate) fn realm_lifecycle_systems() -> ScheduleConfigs<ScheduleSystem> {
         process_realm_change,
         load_active_entities.run_if(not(resource_exists::<WorldHold>)),
         process_scene_lifecycle,
-        crate::scene_lod::trim_handoffs,
     )
         .chain()
         .in_set(RealmLifecycle)
@@ -2200,7 +2199,7 @@ pub struct WaveSlotSince(Duration);
 pub fn process_scene_lifecycle(
     mut commands: Commands,
     portables: Res<PortableScenes>,
-    focus: Query<(&GlobalTransform, Has<OutOfWorld>), With<PrimaryUser>>,
+    focus: Query<(&GlobalTransform, Option<&OutOfWorld>), With<PrimaryUser>>,
     camera: Query<&GlobalTransform, (With<PrimaryCamera>, With<Camera>)>,
     scene_entities: Query<
         (
@@ -2365,7 +2364,10 @@ pub fn process_scene_lifecycle(
             None => {
                 // Read the departing hierarchy before the queued recursive despawn.
                 // During a teleport the partition can still describe the old location.
-                if range.stand_ins && !out_of_world && maybe_ctx.is_some() {
+                if range.stand_ins
+                    && !out_of_world.is_some_and(OutOfWorld::shows_loading_screen)
+                    && maybe_ctx.is_some()
+                {
                     commands.run_system_cached_with(crate::scene_lod::keep_scene_draws, entity);
                 }
                 if let Ok(mut commands) = commands.get_entity(entity) {
@@ -2543,6 +2545,10 @@ pub fn process_scene_lifecycle(
 )]
 pub struct SceneHash(pub String);
 
+pub(crate) fn scene_is_parked(root: &Transform) -> bool {
+    root.translation.y < 0.0
+}
+
 /// Raises a scene from its parking spot below the world once it is ready (its fifth tick, broken
 /// or frozen), and in preview mode lays the grid plane under each of its parcels. Until then a
 /// loading scene shows nothing of its own and its stand-in (the near LOD, else the far LOD, else
@@ -2574,7 +2580,7 @@ fn animate_ready_scene(
         // or paused by the inspector. Without the frozen case, a scene frozen before tick 5 has its
         // (already-spawned) main.crdt content stuck underground and looks empty until unfrozen.
         let frozen = ctx.blocked.contains(FROZEN_BLOCK);
-        if transform.translation.y < 0.0 && (ctx.tick_number >= 5 || ctx.broken() || frozen) {
+        if scene_is_parked(&transform) && (ctx.tick_number >= 5 || ctx.broken() || frozen) {
             transform.translation.y = 0.0;
         }
 

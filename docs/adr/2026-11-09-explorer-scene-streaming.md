@@ -164,8 +164,10 @@ the GPU.
   the covered parcels until the near models, a far mesh covering the whole scene
   or returning live content takes over. A partial far mesh cannot replace the
   retained scene, so it gives up its slot and waits for the missing parcels
-  before starting. A finished instance without a drawable mesh cannot take
-  over. The draws use only the main camera layer. Texture camera layers
+  before starting. This includes scenes extending past the scan window.
+  If their near models fail, imposters can resume and the far mesh can
+  start once the copy is gone. A finished instance without a drawable
+  mesh cannot take over. The draws use only the main camera layer. Texture camera layers
   return to the pool with the live scene. A refusal, a changed deployment,
   a realm change or leaving the near keep ring releases the draws. If
   neither level can supply geometry, imposters may cover the parcels again.
@@ -174,8 +176,9 @@ the GPU.
   rendering, one pass applies the current count to new and retained roots.
   Excess roots retire in the same order as stand-ins, behind the camera
   first and then farthest first within each group. A teleport skips new
-  copies while the player is out of the world, when partitions can still
-  describe the old location. The Scene stand-ins panel reports the number waiting.
+  copies while the loading screen covers the world, when partitions can
+  still describe the old location. An in-place reload keeps the world
+  visible and allows copies. The Scene stand-ins panel reports the number waiting.
 - **Collisions.** The colliders part's collider nodes become colliders on its root's
   `SceneColliderData` through the live collider systems as soon as each model is processed,
   whether or not anything is drawn: player movement, collision resolution and foot IK cast

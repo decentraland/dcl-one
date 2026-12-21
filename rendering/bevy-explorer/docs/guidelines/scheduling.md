@@ -227,8 +227,9 @@ the scene lifecycle. `Broadcast` runs after `TransformPropagate`:
 
 The `RealmLifecycle` chain must finish before `TransformPropagate`.
 `process_scene_lifecycle` can replace a departing live hierarchy with static draws.
-Once all departures have been applied, `trim_handoffs` enforces the budget across
-new and retained copies. The surviving draws need their world transforms for visibility
+In clients with `SceneLodPlugin`, `trim_handoffs` runs in the same set after all
+departures have been applied. It enforces the budget across new and retained
+copies. The surviving draws need their world transforms for visibility
 and rendering on that same frame. This also puts IPFS `change_realm` and `clean_cache`, which
 precede the chain, and the chain's `process_realm_change` and `load_active_entities`
 before propagation. A teleport written by `load_active_entities` therefore reaches

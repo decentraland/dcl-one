@@ -208,7 +208,7 @@ pub(crate) fn keep_scene_draws(
     };
     // animate_ready_scene leaves a scene parked below the world while baking.
     if ctx.is_portable
-        || root.translation.y < 0.0
+        || crate::initialize_scene::scene_is_parked(root)
         || !ctx.content_shown()
         || preview.is_preview
         || !in_draw_band(LodLevel::Near, incoming, false, &config.rings())
@@ -271,7 +271,7 @@ pub(crate) fn keep_scene_draws(
 
 /// Apply one budget after all departures, before this frame is drawn. Copies
 /// cannot take the slots needed to load their own replacements.
-pub(crate) fn trim_handoffs(
+fn trim_handoffs(
     mut commands: Commands,
     config: Res<AppConfig>,
     handoffs: Query<(Entity, &Partition), With<SceneHandoff>>,
@@ -341,8 +341,16 @@ impl Plugin for SceneLodPlugin {
                     kind: DebugInputKind::Toggle,
                 }],
             });
-        app.add_systems(Update, scene_lod_updates());
+        app.add_systems(Update, scene_lod_updates())
+            .add_systems(PostUpdate, handoff_trim());
     }
+}
+
+fn handoff_trim() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
+    trim_handoffs
+        .after(crate::initialize_scene::process_scene_lifecycle)
+        .in_set(common::sets::RealmLifecycle)
+        .before(bevy::transform::TransformSystem::TransformPropagate)
 }
 
 fn scene_lod_updates() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
@@ -2495,7 +2503,8 @@ mod tests {
         )
         .insert_resource(common::structs::WorldHold)
         .insert_resource(ipfs::RealmInitialLocation::None)
-        .add_systems(PostUpdate, realm_lifecycle_systems());
+        .add_systems(PostUpdate, realm_lifecycle_systems())
+        .add_systems(PostUpdate, handoff_trim());
         let world = app.world_mut();
         let scene = setup_live_scene(world);
         world
@@ -2642,6 +2651,21 @@ mod tests {
         finished_lod(app.world_mut(), LodLevel::Near);
         app.update();
         assert_eq!(visible_buildings(&mut app), [Vec3::new(6., 1., -2.)]);
+    }
+
+    #[test]
+    fn handoff_keeps_draws_during_an_in_place_reload() {
+        let (mut app, _) = handoff_app();
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<PrimaryUser>>()
+            .single(world)
+            .unwrap();
+        world.entity_mut(player).insert(crate::OutOfWorld {
+            landing: common::structs::Landing::Stay(Vec3::ZERO),
+        });
+        walk_to(&mut app, -3);
+        assert_eq!(visible_buildings(&mut app), [Vec3::new(5., 1., -2.)]);
     }
 
     #[test]
