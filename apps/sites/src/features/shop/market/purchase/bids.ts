@@ -274,6 +274,8 @@ export async function acceptBid(opts: {
   // Nobody can have confirmed a price that can't be read.
   if (acceptablePrice(bid) === null) throw new Error("This offer's price can't be read, so it can't be accepted. Nothing was sent.");
   if (isBidTrade(bid)) {
+    // The sign-in the owner confirmed under, taken before anything is read: one that replaced it during a read is another.
+    const signedIn = signedInAs(opts.account);
     const trade = await fetchTrade(bid.tradeId!).catch((e: unknown) => {
       throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
     });
@@ -293,7 +295,7 @@ export async function acceptBid(opts: {
     let permissionAnswered = false;
     const expired = () => new OfferClosedError(permissionAnswered);
     // The owner's confirmation, under the sign-in it was given with: another one since signs and relays nothing of it.
-    const { review, closing } = whileOpen(liveWhile(opts.review, signedInAs(opts.account)), closed, expired);
+    const { review, closing } = whileOpen(liveWhile(opts.review, signedIn), closed, expired);
     let askedForPermission = false;
     const ask = () => {
       if (closed()) throw expired();

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { decodeFunctionData, encodeFunctionData, getAddress, type Hex } from "viem";
-import { reviewAttempt } from "@shop/model/review";
+import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CHAIN, type ChainId } from "@shop/model/chain";
@@ -28,6 +28,7 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { confirmIntent, intentProvider, registerBoundSigner, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/market/lib/intentReports";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { OutcomeUnknownError } from "./outcome";
 import { transferItem, transferProblem } from "./transfer";
 
@@ -519,11 +520,12 @@ describe("bids are MANA only", () => {
 
     /**
      * The owner accepts an 8 MANA offer made for `market`, whose trade the node answers as `over` makes it. `approved` are
-     * the marketplaces the owner let move these tokens already. `onRead`: the approval was read.
+     * the marketplaces the owner let move these tokens already. `onRead`: the approval was read. `signIn`: the owner's
+     * sign-in as the attempt starts; `onTradeRead`: the node is answering the trade.
      */
     async function accept(
       over: (trade: Trade) => unknown,
-      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend, bound }: { chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown; bound?: (intent: ConfirmedIntent) => void } = {},
+      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend, bound, signIn, onTradeRead }: { chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown; bound?: (intent: ConfirmedIntent) => void; signIn?: (owner: string) => void; onTradeRead?: (owner: string) => void } = {},
     ) {
       const asked: string[] = [];
       relayed = [];
@@ -553,11 +555,12 @@ describe("bids are MANA only", () => {
       const trade: Trade = { ...signed, id: "t-9", contract: market };
       const { setShopClient } = await import("@play/shop/api");
       const { fakeShop } = await import("../testing");
-      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => (over(trade) === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: over(trade) } }) }]).client);
+      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => (onTradeRead?.(owner.address), over(trade) === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: over(trade) } }) }]).client);
       // Each request the owner's wallet is asked, as it starts.
       const provider: Eip1193Provider = { request: (request) => (onWallet?.(request.method), owner.request(request)) };
       // `bound`: a wallet with a bound entry, as the in-app one has, which only a confirmed operation reaches.
       if (bound) registerBoundSigner(provider, async (from, typed, intent) => (bound(intent), (await owner.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as string));
+      signIn?.(owner.address);
       const hash = await acceptBid({ review: reviewAttempt(), approvalShown: true, provider, account: owner.address, bid: offer, token: { ...TOKEN, chainId }, wait: noWait, onStep: (step) => steps?.push(step) })
         .then((h) => ({ hash: h }), (error: unknown) => ({ error }))
         .finally(() => setShopClient(null));
@@ -772,6 +775,24 @@ describe("bids are MANA only", () => {
         expect(intents).toEqual([{ kind: "operatorGrant", account: expect.stringMatching(/^0x/), chainId: CHAIN.POLYGON, registry: BOOK.collection.toLowerCase(), operator: market }]);
         expect(done.approvals).toEqual([[market, true]]);
       }
+    });
+
+    it("signs and sends nothing of it once its owner signed in again while the offer was read, holding the permission or not", async () => {
+      onTestFinished(() => setThirdwebSession(null));
+      const session = (token: string) => (address: string) => setThirdwebSession({ token, address });
+      for (const approved of [[], [NEWEST]]) {
+        const intents: unknown[] = [];
+        const done = await accept((t) => t, { approved, bound: (intent) => void intents.push(intent), signIn: session("example-session-1"), onTradeRead: session("example-session-2") });
+        expect((done as { error?: unknown }).error, `holding ${approved.length}`).toBeInstanceOf(ReviewEndedError);
+        expect([intents, done.signs, done.sends, done.approvals], `holding ${approved.length}`).toEqual([[], 0, 0, []]);
+      }
+      // The sign-in it began under, still there as the offer is read: the owner accepts it.
+      const kept = await accept((t) => t, { approved: [], bound: () => {}, signIn: session("example-session-1"), onTradeRead: session("example-session-1") });
+      expect(kept).not.toHaveProperty("error");
+      expect([kept.approvals, kept.acceptedOn]).toEqual([[[NEWEST, true]], [NEWEST]]);
+      const held = await accept((t) => t, { approved: [NEWEST], bound: () => {}, signIn: session("example-session-1"), onTradeRead: session("example-session-1") });
+      expect(held).not.toHaveProperty("error");
+      expect([held.approvals, held.acceptedOn]).toEqual([[], [NEWEST]]);
     });
 
     it("asks about, approves and accepts on the marketplace an older offer was signed for", async () => {

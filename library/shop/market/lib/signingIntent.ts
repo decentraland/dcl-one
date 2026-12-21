@@ -8,8 +8,9 @@
 //  - a meta-transaction NFT transfer: exactly the confirmed token of the confirmed collection, from the account to the
 //    confirmed recipient;
 //  - a meta-transaction that lets a marketplace move every token the account holds of a collection
-//    (`setApprovalForAll(operator, true)`): exactly the confirmed collection and the chain's current off-chain marketplace,
-//    signed by the account. Only an exact revocation (`false`) grants nothing, so it is signed without one;
+//    (`setApprovalForAll(operator, true)`): exactly the confirmed collection and the confirmed marketplace, one the chain
+//    has deployed, signed by the account. Only an exact revocation (`false`) grants nothing, so it is signed without one.
+//    The in-app wallet's own rule is narrower: it approves only the chain's current off-chain marketplace;
 //  - a purchase (a mint, a listing bought, paid with Credits, MANA or both) or a NAME bought with Credits: what
 //    `purchaseIntent.ts` reads.
 //
@@ -88,7 +89,10 @@ export type OperatorGrantIntent = {
   chainId: ChainId;
   /** The collection whose tokens the operator may move, lowercase. */
   registry: string;
-  /** The marketplace granted, lowercase: the chain's current off-chain marketplace. */
+  /**
+   * The marketplace granted, lowercase: one of the chain's deployed off-chain marketplaces, the one the confirmed offer or
+   * listing names. The in-app wallet's own rule approves only the current one.
+   */
   operator: string;
 };
 
