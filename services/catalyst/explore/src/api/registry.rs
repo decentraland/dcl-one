@@ -69,7 +69,13 @@ const BACKEND_REQUESTS: CounterFamily<2> = CounterFamily::new(
     None,
     &["backend", "outcome"],
 );
-pub const FAMILIES: &[Descriptor] = &[BACKEND_REQUESTS.descriptor];
+const DENYLIST_JOINS: CounterFamily<0> = CounterFamily::new(
+    "dcl_registry_denylist_joins_total",
+    "Anonymous Registry denylist polls that joined a pending gateway read.",
+    None,
+    &[],
+);
+pub const FAMILIES: &[Descriptor] = &[BACKEND_REQUESTS.descriptor, DENYLIST_JOINS.descriptor];
 
 /// Largest backend response buffered for one request. Registry answers are
 /// far smaller; this bounds the worst case at `IN_FLIGHT * BODY_CAP` (512 MiB).
@@ -563,10 +569,10 @@ fn layout_manifest(layout: &WorldLayout) -> Value {
 /// freshness budget for a console edit to reach `GET /denylist`.
 const LOCAL_DENYLIST_TTL: Duration = Duration::from_secs(5);
 
-/// This node's `content.denylist` rows for `GET /denylist`, read at most once
-/// per [`LOCAL_DENYLIST_TTL`] and by one request at a time, including failures.
-/// The existing shared API state owns this cache; source responses, credentials
-/// and request headers never enter it.
+/// Per-replica state for `GET /denylist`. Only the local `content.denylist`
+/// rows or a database failure are cached for [`LOCAL_DENYLIST_TTL`].
+/// Weak handles let identical anonymous polls share a pending gateway read
+/// without retaining completed responses.
 #[derive(Default)]
 pub struct LocalDenylist {
     cached: tokio::sync::Mutex<Option<(std::time::Instant, LocalRows)>>,
@@ -670,6 +676,8 @@ impl LocalDenylist {
             .and_then(futures::future::WeakShared::upgrade)
             && read.peek().is_none()
         {
+            drop(pending);
+            DENYLIST_JOINS.handle([]).increment(1);
             return read;
         }
         let read = make().shared();
@@ -1068,6 +1076,12 @@ mod tests {
         use axum::routing::get;
         use std::future::IntoFuture;
         use std::sync::atomic::AtomicUsize;
+        let recorder = dcl_metrics::Registry::new(&[super::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
         let origin = axum::Router::new().route(
@@ -1109,7 +1123,14 @@ mod tests {
             // Poll each request once before the single-threaded runtime can
             // drive the origin. Cancel the caller that began the fetch.
             let mut first = Box::pin(poll());
-            let mut second = Box::pin(poll());
+            let mut second = Box::pin(
+                app.clone().oneshot(
+                    Request::get("/denylist")
+                        .header("origin", "https://client.example.org")
+                        .body(Body::empty())
+                        .unwrap(),
+                ),
+            );
             let mut third = Box::pin(poll());
             assert!(futures::poll!(&mut first).is_pending());
             assert!(futures::poll!(&mut second).is_pending());
@@ -1117,6 +1138,7 @@ mod tests {
             drop(first);
             let reply = second.await.unwrap();
             assert_eq!(reply.status(), expected);
+            assert_eq!(reply.headers()["access-control-allow-origin"], "*");
             if i == 1 {
                 assert_eq!(reply.headers()["retry-after"], "7");
             }
@@ -1129,6 +1151,11 @@ mod tests {
             }
             let follower = third.await.unwrap();
             assert_eq!(follower.status(), expected);
+            assert!(
+                !follower
+                    .headers()
+                    .contains_key("access-control-allow-origin")
+            );
             assert_eq!(
                 to_bytes(follower.into_body(), usize::MAX).await.unwrap(),
                 bytes
@@ -1138,6 +1165,15 @@ mod tests {
         let mut cancelled = Box::pin(poll());
         assert!(futures::poll!(&mut cancelled).is_pending());
         drop(cancelled);
+        // Two followers in each of four groups. Neither the leaders nor
+        // the final cancelled standalone poll joined an existing read.
+        let scrape = recorder.handle().render();
+        assert!(
+            scrape
+                .lines()
+                .any(|line| line == "dcl_registry_denylist_joins_total 8"),
+            "{scrape}"
+        );
         assert!(
             state
                 .registry_denylist

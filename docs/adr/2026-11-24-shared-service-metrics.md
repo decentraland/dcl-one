@@ -94,7 +94,11 @@ Review histogram thresholds when migrating latency alerts.
   local native service or public upstream. The outcome distinguishes successful responses,
   upstream client and server errors, other HTTP responses, a full queue and request failures.
   An oversized backend body counts as a request failure. A cancelled forward before the
-  backend body has been read produces no backend outcome. Use shared HTTP metrics for
+  backend body has been read produces no backend outcome.
+  `dcl_registry_denylist_joins_total` counts each anonymous poll that joins an
+  existing gateway read, even if the caller later cancels or the read fails.
+  The first poll in each group starts the read and contributes no join.
+  Use shared HTTP metrics for
   local answers, cancellations and route-level error rates.
   The Registry worker's own processing metrics belong on that worker's scrape.
 

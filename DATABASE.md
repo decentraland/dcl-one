@@ -2837,8 +2837,11 @@ coalesces concurrent refreshes. Database failures are retained for the same
 interval and return 500; a failed refresh never serves an expired successful
 list. Operator edits become visible on the next read after expiry, and process
 restart rebuilds on demand. Overlapping identical anonymous polls on one
-replica can share a pending fetch, validation, merge and serialization. No
-completed gateway answer is reused by a new request. Each caller still
+replica can share a pending fetch, validation, merge and serialization. A
+joining caller gets the first poll's source data. The backend stage allows
+2 seconds for a slot and 30 seconds for the fetch. Reading local rows and
+preparing the response can extend the overlap beyond those 32 seconds.
+No completed gateway answer is reused by a new request. Each caller still
 receives its own HTTP response. No additional database reads are needed.
 No table, index or pool is added. The public feed intentionally publishes every
 local id kind and `added_by` as the operator's `created_by` wallet.

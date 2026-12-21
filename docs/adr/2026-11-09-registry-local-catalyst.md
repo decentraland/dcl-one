@@ -113,9 +113,15 @@ on a failed refresh. Operator changes become visible after expiry on the next
 read, and restart rebuilds the cache. No table, index or pool is added. The cache
 bounds table reads.
 
-A new public poll starts a fresh source request. Overlapping anonymous polls
-on the same replica can share the pending fetch, validation and merge. The
-router distinguishes the two paths, GET and HEAD, and three Accept choices
+With a source configured, each poll starts a fresh GET unless it joins an
+identical anonymous poll still pending on this replica. The joining caller
+receives the first poll's source data, even if the gateway is already
+validating the response, reading local rows or merging the lists. The first
+poll can wait up to 2 seconds for a slot and 30 seconds for the source.
+That 32-second budget covers the backend stage. Local work adds time before
+the gateway finishes its answer.
+
+The router distinguishes the two paths, GET and HEAD, and three Accept choices
 (absent, application/json and */*). These twelve keys bound the number of
 weak references. Requests with a query, body, content type, credentials,
 identity headers, cookies or other Accept choices run independently. The
