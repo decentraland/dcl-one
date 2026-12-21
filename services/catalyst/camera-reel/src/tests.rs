@@ -911,7 +911,8 @@ async fn photo_receipt_failure_rolls_back_publication_and_repair_records_it_once
 
 #[tokio::test]
 async fn photo_ranking_finalization_is_atomic_repairable_and_never_counts_incomplete_blobs() {
-    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+    // Installing and dropping the fault trigger takes table locks even for unrelated rows.
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
     let owner = s.owner(&random_address());
@@ -943,8 +944,7 @@ async fn photo_ranking_finalization_is_atomic_repairable_and_never_counts_incomp
         true,
         &place,
     );
-    // Own the final keyset range: other parallel tests deliberately insert
-    // invalid placeholder hashes and do not share this test's blob store.
+    // Put the photo at the end of the keyset to exercise cursor wraparound.
     photo.id = Uuid::from_u128(u128::MAX - 1);
     s.db()
         .insert_image_within_limit(&photo, 500)
@@ -1061,7 +1061,8 @@ async fn repair_photo(s: &Scratch, owner: &str, id: Uuid, hash: &str, thumb: &st
 
 #[tokio::test]
 async fn ranking_repair_continues_after_first_middle_and_last_row_faults() {
-    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+    // Installing and dropping the fault trigger takes table locks even for unrelated rows.
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
     let owner = s.owner(&random_address());
