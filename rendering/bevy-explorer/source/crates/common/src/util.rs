@@ -8,7 +8,7 @@ use std::{
 use alloy_core::primitives::Address;
 use bevy::{
     app::Update,
-    asset::{AsAssetId, AssetServer, UntypedAssetId},
+    asset::{AsAssetId, AssetServer, Assets, RenderAssetUsages, UntypedAssetId},
     ecs::{
         component::{Component, Mutable},
         schedule::IntoScheduleConfigs,
@@ -20,7 +20,7 @@ use bevy::{
     log::error,
     math::Vec3,
     pbr::{MeshMaterial3d, StandardMaterial},
-    prelude::{Bundle, Command, Entity, GlobalTransform, Plugin, Res, With, World},
+    prelude::{Bundle, Command, Entity, GlobalTransform, Image, Mesh, Plugin, Res, With, World},
     render::{
         mesh::Mesh3d,
         view::{Layer, RenderLayers},
@@ -1461,13 +1461,12 @@ pub fn watch_send_if_modified<T: PartialEq>(
     })
 }
 
-/// Sends a mesh's morph-target image to the GPU, for a mesh that is drawn: a glTF loaded
-/// cpu-side gives it the meshes' cpu-only usage, and a morph mesh without it is not drawn.
-pub fn upload_morph_targets(
-    mesh: &bevy::prelude::Mesh,
-    images: &mut bevy::prelude::Assets<bevy::prelude::Image>,
-) {
-    use bevy::asset::RenderAssetUsages;
+/// Sends a mesh loaded cpu-side to the GPU as well, with its joint weights normalized and its
+/// morph targets. glTF morph-target images take the mesh's load usage; a morph mesh whose
+/// target image is not in the render world is skipped by the renderer.
+pub fn upload_mesh(mesh: &mut Mesh, images: &mut Assets<Image>) {
+    mesh.normalize_joint_weights();
+    mesh.asset_usage |= RenderAssetUsages::RENDER_WORLD;
     let Some(id) = mesh.morph_targets().map(|image| image.id()) else {
         return;
     };

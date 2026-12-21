@@ -1074,10 +1074,10 @@ fn maintain_shared_meshes(
     }
 }
 
-/// Converts a loaded glTF mesh in place: joint weights normalized, joints and weights removed
-/// from an unskinned mesh (bevy crashes if an unskinned mesh has them, or a skinned one lacks
-/// them), and uploaded with its morph targets when drawn. A colliders part's meshes never reach the gpu.
-/// `None` when the mesh is not loaded.
+/// Converts a loaded glTF mesh in place: joints and weights removed from an unskinned mesh (bevy
+/// crashes if an unskinned mesh has them, or a skinned one lacks them), and when drawn, uploaded
+/// with its joint weights normalized and its morph targets. A colliders part's meshes never reach
+/// the gpu. `None` when the mesh is not loaded.
 fn convert_mesh(
     meshes: &mut Assets<Mesh>,
     images: &mut Assets<Image>,
@@ -1086,10 +1086,8 @@ fn convert_mesh(
     is_skinned: bool,
 ) -> Option<ProcessedMesh> {
     let mesh_data = meshes.get_mut(mesh)?;
-    mesh_data.normalize_joint_weights();
     if visuals {
-        mesh_data.asset_usage |= RenderAssetUsages::RENDER_WORLD;
-        common::util::upload_morph_targets(mesh_data, images);
+        common::util::upload_mesh(mesh_data, images);
     }
     if !is_skinned {
         mesh_data.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);

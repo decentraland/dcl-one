@@ -232,6 +232,10 @@ across workers:
   so a target accessor's declared `count` never sizes an allocation: a zero-filled or sparse
   target holds at most one displacement per vertex. Upstream reads the full `count`; keep this
   patch on migration until upstream bounds it too.
+- A primitive's morph-target image takes the glTF's `load_meshes` usage and transfer priority
+  (patch 0048); upstream gives it the default usage. Scenes and wearables load meshes cpu-side
+  only, so a mesh sent to the GPU goes through `common::util::upload_mesh`, which sends its
+  target image too: a morph mesh whose target image is not in the render world is not drawn.
 - Texture decode is skipped when `load_materials` is empty, with a 1x1 placeholder under the
   normal label: headless servers keep geometry without pixels.
 - `Rgba16Unorm` textures are converted to 8-bit, preserving sampler and sRGB (the web can't

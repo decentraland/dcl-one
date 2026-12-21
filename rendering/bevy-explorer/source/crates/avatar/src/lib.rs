@@ -3062,9 +3062,7 @@ pub(crate) fn upload_cpu_mesh(
         .is_some_and(|mesh| mesh.asset_usage == RenderAssetUsages::MAIN_WORLD)
     {
         if let Some(mesh) = meshes.get_mut(id) {
-            mesh.normalize_joint_weights();
-            mesh.asset_usage |= RenderAssetUsages::RENDER_WORLD;
-            common::util::upload_morph_targets(mesh, images);
+            common::util::upload_mesh(mesh, images);
         }
     }
 }
