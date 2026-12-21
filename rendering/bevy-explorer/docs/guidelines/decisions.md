@@ -738,6 +738,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   The default bias is 1 (Unity's high quality preset uses 1.25). At the normal field of view
   this keeps the switch between half a parcel beyond the live ring and the near start ring,
   where both meshes can be resident.
+  Imposter baking keeps the original live scene as its source. The baker moves that
+  scene and its camera 2,000 m below the world. Stand-ins remain at world height on
+  separate roots, so even a fade or a cull cannot choose the bake's detail. They have
+  no SDK pointer events, editor entity IDs or avatar attachments. Revisit the bake
+  source, highlight mask and attachment tags before grouping live SDK entities.
 - **Scene message trust is enforced in the engine.** Room metadata rejects banned senders
   across the string bus, binary bus and topics. New rooms without metadata grant ordinary peer
   permissions. Preview and local scene development trust peers, as Unity Explorer does for
