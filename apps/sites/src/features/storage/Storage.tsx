@@ -5,7 +5,7 @@ import { Button, InputWebCreatorTools } from "@dcl/one-ui";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { directoryQuery, locationFor, parcel, scenesQuery, world, type Scope, type Source } from "@/data/lib/storage/client";
-import { loginPath } from "@/features/auth/login/redirect";
+import { loginPath } from "../auth/login/redirect";
 import { Records } from "./Records";
 import { Pager } from "./Pager";
 import styles from "./Storage.module.css";
