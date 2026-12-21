@@ -2,8 +2,8 @@
   "id": "0c419cb9-bc21-4c51-977f-41a505a097f0",
   "name": "Admin Tools",
   "category": "utils",
-  "tags": ["admin", "tools", "moderation", "streaming", "announcements"],
-  "description": "An invisible cube that adds a scene admin interface in-world, from which you can manage videos and streams, trigger smart item actions, and send out scene-wide text announcements.",
+  "tags": ["admin", "tools", "moderation", "streaming", "announcements", "links"],
+  "description": "An invisible cube that adds a scene admin interface in-world, from which you can manage videos and streams, trigger smart item actions, send out scene-wide text announcements, and show every player buttons that open links.",
   "author": "Decentraland Foundation",
   "minSdkVersion": "7.35.1",
   "version": 3

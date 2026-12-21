@@ -25,6 +25,7 @@ import {
   isValidLinkUrl,
   linkHost,
   linkName,
+  nameText,
   MAX_LINK_NAME_LENGTH,
   MAX_LINKS,
   newLinkId,
@@ -202,8 +203,9 @@ function PillButton({
   );
 }
 
-// A one-line text input. The Bevy explorer draws an input's text at the top left of the input's
-// box, so the box is one line high and this frame centres it.
+// A one-line text input. The input is the whole box, as the announcement input is: an explorer
+// that insets an input's text draws nothing in an input only one line high, and both explorers
+// centre the text of a one-line input whose alignment is middle-left.
 function TextField({
   value,
   placeholder,
@@ -215,9 +217,6 @@ function TextField({
   onChange: (value: string) => void;
   invalid?: boolean;
 }) {
-  // The input is the whole box, as the announcement input is: an explorer that insets an input's
-  // text draws nothing in an input only one line high, and both explorers centre the text of a
-  // one-line input whose alignment is middle-left.
   return (
     <Input
       onChange={onChange}
@@ -234,6 +233,7 @@ function TextField({
         borderRadius: RADIUS.md,
         borderWidth: 1,
         borderColor: invalid ? COLORS.danger : COLORS.inputBorder,
+        padding: { left: SPACING.xl, right: SPACING.xl },
       }}
     />
   );
@@ -309,7 +309,7 @@ export function LinkButtonsTab({ active, onClick }: { active: boolean; onClick: 
 export function LinkButtonsControl({ sync }: { sync: LinkSync }) {
   const links = sync.links();
   const reported = sync.reported();
-  const visible = links.filter(link => !link.hidden).length;
+  const visible = sync.visible().length;
 
   return (
     <UiEntity uiTransform={{ flexDirection: 'column', width: '100%', padding: SPACING.xxl }}>
@@ -349,7 +349,6 @@ export function LinkButtonsControl({ sync }: { sync: LinkSync }) {
               key={`${link.id}-${link.url}-${link.name}-${link.hidden}`}
               sync={sync}
               link={link}
-              versions={reported.filter(other => other.id === link.id).length}
               full={links.length >= MAX_LINKS}
             />
           ))}
@@ -397,7 +396,8 @@ function LinkForm({
   const { draftName, draftUrl, editingId } = form;
   // Another admin can remove the link while this one edits it: the text then makes a new link.
   const editing = links.find(link => link.id === editingId);
-  const nameLength = draftName.trim().length;
+  // Formatting tags are removed from a name, so they do not count.
+  const nameLength = nameText(draftName).length;
   const nameTooLong = nameLength > MAX_LINK_NAME_LENGTH;
   const urlInvalid = draftUrl.trim().length > 0 && !isValidLinkUrl(draftUrl);
   const blocked = full && !editing;
@@ -565,28 +565,49 @@ function NameLine({ value, color }: { value: string; color: Color4 }) {
   );
 }
 
+// A URL's lines, worked out once: the panel draws every row each frame. Few URLs are ever shown,
+// so the cache starts again when it is full.
+const URL_LINES_CACHE_SIZE = 64;
+const urlLinesCache = new Map<string, { lines: string[]; rest: string }>();
+function urlLines(url: string): { lines: string[]; rest: string } {
+  let cached = urlLinesCache.get(url);
+  if (!cached) {
+    const host = linkHost(url);
+    const path = url
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .slice(host.length);
+    cached = {
+      lines: hostLines(host, LINE_LENGTH),
+      rest:
+        path.length <= 1
+          ? ''
+          : path.length > PATH_PREVIEW_LENGTH
+            ? `${path.slice(0, PATH_PREVIEW_LENGTH - 1)}…`
+            : path,
+    };
+    if (urlLinesCache.size >= URL_LINES_CACHE_SIZE) urlLinesCache.clear();
+    urlLinesCache.set(url, cached);
+  }
+  return cached;
+}
+
 // The site a link opens, in full, in as many lines as it needs, then the start of its path. A host is never cut:
 // cutting it can hide the domain that actually opens.
 function UrlLines({ url }: { url: string }) {
-  const host = linkHost(url);
-  const rest = url
-    .trim()
-    .replace(/^https?:\/\//i, '')
-    .slice(host.length);
+  const { lines, rest } = urlLines(url);
   return (
     <UiEntity uiTransform={{ width: '100%', flexDirection: 'column', alignItems: 'flex-start' }}>
-      {hostLines(host, LINE_LENGTH).map((line, index) => (
+      {lines.map((line, index) => (
         <SmallLine
           key={`host-${index}`}
           value={line}
           color={COLORS.textSecondary}
         />
       ))}
-      {rest.length > 1 && (
+      {rest && (
         <SmallLine
-          value={
-            rest.length > PATH_PREVIEW_LENGTH ? `${rest.slice(0, PATH_PREVIEW_LENGTH - 1)}…` : rest
-          }
+          value={rest}
           color={COLORS.textTertiary}
         />
       )}
@@ -599,13 +620,11 @@ function UrlLines({ url }: { url: string }) {
 function ReportedRow({
   sync,
   link,
-  versions,
   full,
 }: {
   key?: string;
   sync: LinkSync;
   link: ReportedLink;
-  versions: number;
   full: boolean;
 }) {
   const players = link.players === 1 ? '1 player' : `${link.players} players`;
@@ -641,15 +660,15 @@ function ReportedRow({
           value={link.hidden ? `Hidden · reported by ${players}` : `Reported by ${players}`}
           color={COLORS.textTertiary}
         />
-        {versions > 1 && (
+        {link.versions > 1 && (
           <SmallLine
-            value={`${versions} different versions`}
+            value={`${link.versions} different versions`}
             color={COLORS.danger}
           />
         )}
       </UiEntity>
       <PillButton
-        id={`link_buttons_control_keep_${link.id}_${link.players}`}
+        id={`link_buttons_control_keep_${JSON.stringify([link.id, link.name, link.url, link.hidden])}`}
         label="Keep"
         disabled={full}
         uiTransform={{ height: 30, margin: { left: SPACING.sm } }}
@@ -735,7 +754,7 @@ function LinkRow({
 // explorer's own controls, and the open admin panel covers the middle, so the links hide behind it.
 export function LinkButtons({ sync, isAdmin }: { sync: LinkSync; isAdmin: boolean }) {
   const mobile = isMobile();
-  const links = sync.links().filter(link => !link.hidden);
+  const links = sync.visible();
   if (links.length === 0 || (mobile && isAdmin && state.panelOpen)) return null;
 
   return (

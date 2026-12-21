@@ -16,14 +16,18 @@ import { send } from '~system/CommunicationsController';
 
 export type LinkButton = { id: string; name: string; url: string; hidden: boolean };
 /** A version of a link that players report, and how many of them report it. */
-export type ReportedLink = LinkButton & { players: number };
+export type ReportedLink = LinkButton & {
+  players: number;
+  /** How many different versions of this link players report. */
+  versions: number;
+};
 
 export const MAX_LINKS = 10;
 export const MAX_LINK_NAME_LENGTH = 24;
 export const MAX_LINK_URL_LENGTH = 512;
 const MAX_LINK_ID_LENGTH = 64;
-// Players whose reports an admin's client keeps at most.
-const MAX_REPORTERS = 100;
+// Players whose reports an admin's client keeps at most: a new one replaces the oldest.
+export const MAX_REPORTERS = 100;
 // Reported versions that the admin's panel lists at most, the ones most players hold first.
 const MAX_REPORTED = 2 * MAX_LINKS;
 // A report cannot date a link further ahead than this: the next change has to be newer.
@@ -31,6 +35,8 @@ const MAX_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 // Removed links that a client remembers, to pass the removal on to one that missed it.
 const MAX_REMOVED_LINKS = 50;
 const REQUEST_INTERVAL_SECONDS = 1;
+// How often an admin answers requests: the ones that arrive in between get one answer.
+const ADMIN_ANSWER_INTERVAL_SECONDS = 1;
 const MAX_REQUESTS = 10;
 // The longest wait for the admin list before the first request: a reply is read against it.
 const MAX_ADMIN_LIST_WAIT_SECONDS = 10;
@@ -44,19 +50,34 @@ const MSG = {
   SYNC: 'admin:links-sync',
 } as const;
 
-// The host has a dot, and no `@` or `\`. A browser opens the host after an `@`, so
-// `https://slido.com` + `@` + `other.com` opens other.com, and it reads
-// `https://other.com\.slido.com` as other.com, followed by a path.
-const LINK_URL = /^https?:\/\/[^\s/?#@\\]+\.[^\s/?#@\\]+(?:[/?#]\S*)?$/i;
+// The host is a domain name in plain ASCII (letters, digits and hyphens, dot-separated), with a
+// top-level domain and an optional port, so what the panel shows is what opens:
+// - A letter from another alphabet that looks like a Latin one, or an invisible character, would
+//   show one site and open another (its punycode `xn--…` form). A punycode name itself is allowed,
+//   since it shows as it opens.
+// - An `@` or `\` would open a different host than the one before it.
+// - An address such as `127.0.0.1`, or `0x7f.1`, has no top-level domain.
+const HOST_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+const LINK_URL = new RegExp(
+  `^https?://(?:${HOST_LABEL}\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})(?::\\d{1,5})?(?:[/?#]\\S*)?$`,
+  'i',
+);
 // The explorer reads tags like `<color=red>` or `<size=80>` in a label's text.
 const TEXT_TAG = /<[^>]*>|[<>]/g;
 
 /** A link with the time of its last change: the newest change of a link wins on every client. */
 type VersionedLink = LinkButton & { at: number };
 type RemovedLink = { id: string; at: number };
+// Two changes of a link can carry the same time, from two admins in the same millisecond. Every
+// client then keeps the same one: a removal, or else the change whose text sorts last.
+const REMOVAL_TIE = '\uffff';
+function tieOf(link: LinkButton): string {
+  return JSON.stringify([link.name, link.url, link.hidden]);
+}
 // `held`: this client had the link. A removal of a link it never had is forgotten first, so made-up
 // links that an admin removes do not push out the removals of real ones.
 type Removal = { at: number; held: boolean };
+type Version = { at: number; tie: string };
 
 export function isValidLinkUrl(value: string): boolean {
   const url = value.trim();
@@ -65,7 +86,12 @@ export function isValidLinkUrl(value: string): boolean {
 
 /** The name as players see it: no formatting tags, trimmed and cut to its limit. */
 export function linkName(value: string): string {
-  return value.replace(TEXT_TAG, '').trim().slice(0, MAX_LINK_NAME_LENGTH).trim();
+  return nameText(value).slice(0, MAX_LINK_NAME_LENGTH).trim();
+}
+
+/** The name without its formatting tags, uncut: what the name counter counts. */
+export function nameText(value: string): string {
+  return value.replace(TEXT_TAG, '').trim();
 }
 
 /** The link as it can be posted, or `null` for one with no name or no usable URL. */
@@ -122,12 +148,21 @@ export function newLinkId(): string {
  * nobody else until an admin keeps one.
  */
 export class ReportedLinks {
+  // In the order the reports came, the oldest first.
   private readonly bySender = new Map<string, Map<string, VersionedLink>>();
 
+  /**
+   * Records a player's report, in place of their last one. When `MAX_REPORTERS` players have
+   * reported, the oldest report makes room, so wallets that report once cannot keep out the
+   * players who report later.
+   */
   record(sender: string, values: unknown): void {
     if (!Array.isArray(values)) return;
     const key = sender.toLowerCase();
-    if (!this.bySender.has(key) && this.bySender.size >= MAX_REPORTERS) return;
+    this.bySender.delete(key);
+    while (this.bySender.size >= MAX_REPORTERS) {
+      this.bySender.delete(this.bySender.keys().next().value!);
+    }
     const links = new Map<string, VersionedLink>();
     for (const value of values.slice(0, MAX_LINKS)) {
       const link = parseLinkButton(value);
@@ -156,30 +191,37 @@ export class ReportedLinks {
   }
 
   /**
-   * At most `limit` versions of links that are not `known`, the ones most players hold first, then
-   * listed in the order the links were added.
+   * At most `limit` versions of links that are not `known`: the ones most players hold, and among
+   * those the ones reported last, so the answers to an admin's request after a reload are listed
+   * before older reports. They are listed in the order the links were added.
    */
   list(known: (id: string) => boolean, limit: number): ReportedLink[] {
     const versions = new Map<string, ReportedLink>();
-    for (const links of this.bySender.values()) {
+    for (const links of [...this.bySender.values()].reverse()) {
       for (const { at: _at, ...link } of links.values()) {
         if (known(link.id)) continue;
         const key = JSON.stringify([link.id, link.name, link.url, link.hidden]);
         const version = versions.get(key);
         if (version) version.players += 1;
-        else versions.set(key, { ...link, players: 1 });
+        else versions.set(key, { ...link, players: 1, versions: 1 });
       }
     }
-    return [...versions.values()]
+    const listed = [...versions.values()]
       .sort((a, b) => b.players - a.players)
       .slice(0, limit)
       .sort((a, b) => byId(a, b) || b.players - a.players);
+    const counts = new Map<string, number>();
+    for (const link of listed) counts.set(link.id, (counts.get(link.id) ?? 0) + 1);
+    for (const link of listed) link.versions = counts.get(link.id)!;
+    return listed;
   }
 }
 
 export type LinkSync = {
   /** The posted links, the oldest first. */
   links(): LinkButton[];
+  /** The posted links that are not hidden: the buttons players see. */
+  visible(): LinkButton[];
   /** Versions of links that players hold and this admin's client does not know. */
   reported(): ReportedLink[];
   /**
@@ -193,7 +235,8 @@ export type LinkSync = {
 };
 
 type Players = {
-  getPlayer(): { userId: string } | null | undefined;
+  /** This client's player, or with a user id the player with that wallet if this client sees them. */
+  getPlayer(user?: { userId: string }): { userId: string } | null | undefined;
   onEnterScene(cb: (player: { userId: string }) => void): void;
   onLeaveScene(cb: (userId: string) => void): void;
 };
@@ -214,6 +257,7 @@ export function startLinkSync(
   const removed = new Map<string, Removal>();
   const reportedLinks = new ReportedLinks();
   let sorted: LinkButton[] = [];
+  let visible: LinkButton[] = [];
   let reported: ReportedLink[] = [];
   let stopped = false;
   // A reply from another admin: the request below stops.
@@ -242,25 +286,44 @@ export function startLinkSync(
     const wallet = localWallet();
     return !!wallet && isAdmin(wallet);
   };
+  // A report counts only from a player whose avatar this client sees: a wallet that only sends
+  // messages cannot report. The players helper names the ones who arrive after this starts, in any
+  // letter case; it finds the ones already here by their exact address.
+  const present = new Set<string>();
+  const hasAvatar = (wallet: string) =>
+    present.has(wallet.toLowerCase()) ||
+    !!(
+      players.getPlayer({ userId: wallet }) ?? players.getPlayer({ userId: wallet.toLowerCase() })
+    );
 
+  // What the panel and the buttons read every frame, worked out once a change arrives.
   function update() {
     sorted = Array.from(links.values(), ({ at: _at, ...link }) => link).sort(byId);
+    visible = sorted.filter(link => !link.hidden);
     reported = reportedLinks.list(id => links.has(id) || removed.has(id), MAX_REPORTED);
   }
 
-  function version(id: string): number {
-    return links.get(id)?.at ?? removed.get(id)?.at ?? 0;
+  function version(id: string): Version {
+    const link = links.get(id);
+    if (link) return { at: link.at, tie: tieOf(link) };
+    const removal = removed.get(id);
+    return removal ? { at: removal.at, tie: REMOVAL_TIE } : { at: 0, tie: '' };
+  }
+
+  function isNewer(at: number, tie: string, id: string): boolean {
+    const known = version(id);
+    return at > known.at || (at === known.at && tie > known.tie);
   }
 
   /** The time of a change this client makes: newer than any it knows, even with a slow clock. */
   function nextVersion(id: string): number {
-    return Math.max(Date.now(), version(id) + 1, reportedLinks.version(id) + 1);
+    return Math.max(Date.now(), version(id).at + 1, reportedLinks.version(id) + 1);
   }
 
   function setLink(value: Partial<VersionedLink>) {
     const link = parseLinkButton(value);
     const at = value?.at;
-    if (!link || typeof at !== 'number' || !(at > version(link.id))) return;
+    if (!link || typeof at !== 'number' || !isNewer(at, tieOf(link), link.id)) return;
     removed.delete(link.id);
     links.set(link.id, { ...link, at });
     // Two admins can add links at once, or one who reloaded can add a link while players still
@@ -273,7 +336,7 @@ export function startLinkSync(
 
   function removeLink(value: Partial<RemovedLink>) {
     const { id, at } = value ?? {};
-    if (typeof id !== 'string' || typeof at !== 'number' || !(at > version(id))) return;
+    if (typeof id !== 'string' || typeof at !== 'number' || !isNewer(at, REMOVAL_TIE, id)) return;
     const held = links.delete(id) || !!removed.get(id)?.held;
     reportedLinks.drop(id);
     removed.delete(id);
@@ -298,7 +361,7 @@ export function startLinkSync(
 
   on(MSG.SYNC, (payload, sender) => {
     if (!fromAdmin(sender)) {
-      if (!isLocalAdmin()) return;
+      if (!isLocalAdmin() || !hasAvatar(sender)) return;
       reportedLinks.record(sender, payload?.links);
       update();
       return;
@@ -309,9 +372,20 @@ export function startLinkSync(
     update();
   });
 
-  // A player's links are only read by an admin's client, so a player answers only an admin, and
-  // the same admin once in a while: every player in the scene answers each request. A client that
-  // does not know its player yet answers anyone.
+  function sendState() {
+    emit(MSG.SYNC, {
+      links: Array.from(links.values()),
+      removed: Array.from(removed, ([id, { at }]) => ({ id, at })),
+    });
+  }
+
+  // An admin, or a client that does not know its player yet, answers anyone, but at most once a
+  // second: the requests that arrive in between get one answer, sent by the system below. A
+  // player's links are only read by an admin's client, so a player answers only an admin, and the
+  // same admin once in a while, since every player in the scene answers each request.
+  let clock = 0;
+  let lastAnswer = -Infinity;
+  let answerQueued = false;
   function answer(requester: string) {
     if ((!links.size && !removed.size) || requester === 'self') return;
     const wallet = localWallet();
@@ -321,21 +395,28 @@ export function startLinkSync(
       const now = Date.now();
       if (now - (answeredAdmins.get(key) ?? -Infinity) < PLAYER_ANSWER_INTERVAL_MS) return;
       answeredAdmins.set(key, now);
+      sendState();
+      return;
     }
-    emit(MSG.SYNC, {
-      links: Array.from(links.values()),
-      removed: Array.from(removed, ([id, { at }]) => ({ id, at })),
-    });
+    if (clock - lastAnswer >= ADMIN_ANSWER_INTERVAL_SECONDS) {
+      lastAnswer = clock;
+      sendState();
+    } else {
+      answerQueued = true;
+    }
   }
 
   on(MSG.REQUEST, (_payload, sender) => answer(sender));
 
   players.onEnterScene(player => {
-    if (!stopped && player?.userId) answer(player.userId);
+    if (stopped || !player?.userId) return;
+    present.add(player.userId.toLowerCase());
+    answer(player.userId);
   });
 
   players.onLeaveScene(userId => {
     if (stopped || !userId) return;
+    present.delete(userId.toLowerCase());
     reportedLinks.forget(userId);
     answeredAdmins.delete(userId.toLowerCase());
     update();
@@ -346,18 +427,24 @@ export function startLinkSync(
   let waited = 0;
   let requests = 0;
   function request(dt: number) {
+    if (answered || requests >= MAX_REQUESTS) return;
     waited += dt;
-    if (answered || requests >= MAX_REQUESTS) {
-      engine.removeSystem(request);
-      return;
-    }
     if (!requests && !adminsLoaded() && waited < MAX_ADMIN_LIST_WAIT_SECONDS) return;
     if (requests && waited < REQUEST_INTERVAL_SECONDS) return;
     waited = 0;
     requests += 1;
     emit(MSG.REQUEST, {});
   }
-  engine.addSystem(request);
+  function tick(dt: number) {
+    clock += dt;
+    if (answerQueued && clock - lastAnswer >= ADMIN_ANSWER_INTERVAL_SECONDS) {
+      answerQueued = false;
+      lastAnswer = clock;
+      sendState();
+    }
+    request(dt);
+  }
+  engine.addSystem(tick);
   if (adminsLoaded()) {
     requests = 1;
     emit(MSG.REQUEST, {});
@@ -365,6 +452,7 @@ export function startLinkSync(
 
   return {
     links: () => sorted,
+    visible: () => visible,
     reported: () => reported,
     post(button) {
       const link = parseLinkButton(button);
@@ -378,7 +466,7 @@ export function startLinkSync(
     },
     stop() {
       stopped = true;
-      engine.removeSystem(request);
+      engine.removeSystem(tick);
     },
   };
 }
