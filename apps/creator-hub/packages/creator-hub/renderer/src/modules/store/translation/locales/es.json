@@ -2054,7 +2054,7 @@
           "processing": "Procesando",
           "not_eligible": "No elegible",
           "not_eligible_tooltip": "No hubo suficiente actividad en el ciclo para ser elegible para recompensas.",
-          "included": "En la recompensa del World",
+          "included": "Incluida en la recompensa",
           "included_tooltip": "Un World recibe una sola recompensa. La actividad de esta escena se sumó a ella.",
           "usdc": "{amount} USDC",
           "view_transaction": "Ver la transacción",

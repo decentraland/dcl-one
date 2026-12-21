@@ -26,9 +26,12 @@ import { CollapseIcon, ExpandIcon, MapPinIcon, TransactionIcon } from '../icons'
 import { formatCount, formatUsdc, placeLocation, placeTitle } from './format';
 import { EARN_TOOLTIP } from './parts';
 import { useWorldSceneCounts } from './useWorldSceneCounts';
+import modal from '../EarnModal.module.css';
 import leaderboard from './LeaderboardTab.module.css';
 import parts from './parts.module.css';
 import styles from './PayoutsTab.module.css';
+
+const cycleRowKey = (cycle: Cycle | undefined) => String(cycle?.id);
 
 const COLUMNS = ['cycle', 'status', 'places', 'amount', 'transaction'] as const;
 
@@ -106,6 +109,7 @@ function TransactionLink({ url }: { url: string | null }) {
   );
 }
 
+/** A place's row; `nested` under its World's row it shows its parcel alone, the World only read out. */
 function PlaceRow({
   id,
   entry: { place, status, amount_usdc },
@@ -117,6 +121,7 @@ function PlaceRow({
   location: string;
   nested?: boolean;
 }) {
+  const title = nested ? (place.title ?? place.base_position) : placeTitle(place);
   return (
     <div
       className={styles.placeRow}
@@ -139,17 +144,18 @@ function PlaceRow({
           <div className={leaderboard.placeText}>
             <span
               className={leaderboard.placeName}
-              title={placeTitle(place)}
+              title={title}
             >
-              {placeTitle(place)}
+              {title}
             </span>
             <span className={leaderboard.placeWhere}>
               <MapPinIcon />
+              {nested && <span className={modal.visuallyHidden}>{`${place.world_name} - `}</span>}
               <span
                 className={leaderboard.placeWhereText}
                 title={location}
               >
-                {location}
+                {nested ? place.base_position : location}
               </span>
             </span>
           </div>
@@ -164,9 +170,18 @@ function PlaceRow({
 }
 
 /** A World of several scenes: its one reward, and its scenes behind a disclosure that starts closed. */
-function WorldRows({ id, group }: { id: string; group: PayoutGroup }) {
+function WorldRows({
+  id,
+  group,
+  open,
+  onToggle,
+}: {
+  id: string;
+  group: PayoutGroup;
+  open: boolean;
+  onToggle: () => void;
+}) {
   const locale = useSelector(state => state.translation.locale);
-  const [open, setOpen] = useState(false);
   const name = group.places[0].place.world_name ?? '';
   const sceneIds = group.places.map((_, index) => `${id}-${index}`);
   return (
@@ -185,7 +200,7 @@ function WorldRows({ id, group }: { id: string; group: PayoutGroup }) {
             type="button"
             aria-expanded={open}
             aria-controls={open ? sceneIds.join(' ') : undefined}
-            onClick={() => setOpen(current => !current)}
+            onClick={onToggle}
           >
             {open ? <CollapseIcon /> : <ExpandIcon />}
             <span
@@ -212,7 +227,7 @@ function WorldRows({ id, group }: { id: string; group: PayoutGroup }) {
             key={entry.place.id}
             id={sceneIds[index]}
             entry={entry}
-            location={entry.place.base_position}
+            location={placeLocation(entry.place, group.places.length)}
             nested
           />
         ))}
@@ -222,17 +237,19 @@ function WorldRows({ id, group }: { id: string; group: PayoutGroup }) {
 
 function PayoutRows({
   payout,
-  open,
+  openRows,
   onToggle,
   sceneCounts,
 }: {
   payout: CyclePayout;
-  open: boolean;
-  onToggle: () => void;
+  openRows: ReadonlySet<string>;
+  onToggle: (rowKey: string) => void;
   sceneCounts: Record<string, number>;
 }) {
   const locale = useSelector(state => state.translation.locale);
   const id = useId();
+  const cycleKey = cycleRowKey(payout.cycle);
+  const open = openRows.has(cycleKey);
   const groups = payoutGroups(payout.places);
   const groupIds = groups.map((_, index) => `${id}-${index}`);
   return (
@@ -250,7 +267,7 @@ function PayoutRows({
             type="button"
             aria-expanded={open}
             aria-controls={open ? groupIds.join(' ') : undefined}
-            onClick={onToggle}
+            onClick={() => onToggle(cycleKey)}
           >
             {open ? <CollapseIcon /> : <ExpandIcon />}
             <span className={styles.disclosureLabel}>{formatCycleLabel(payout.cycle, locale)}</span>
@@ -269,15 +286,18 @@ function PayoutRows({
       {open &&
         groups.map((group, index) => {
           const [entry] = group.places;
+          const worldKey = `${cycleKey}/${group.key}`;
           return group.places.length > 1 ? (
             <WorldRows
-              key={entry.place.id}
+              key={group.key}
               id={groupIds[index]}
               group={group}
+              open={openRows.has(worldKey)}
+              onToggle={() => onToggle(worldKey)}
             />
           ) : (
             <PlaceRow
-              key={entry.place.id}
+              key={group.key}
               id={groupIds[index]}
               entry={entry}
               location={placeLocation(entry.place, sceneCounts[entry.place.world_name ?? ''])}
@@ -328,16 +348,21 @@ function UnloadedCycleRow({ cycle }: { cycle: Cycle }) {
 
 const isLoaded = (row: PayoutRow): row is CyclePayout => !('failed' in row);
 
-/** The payouts, one disclosure row per cycle with its places and Worlds; the newest starts open. */
+/**
+ * The payouts, one disclosure row per cycle with its places and Worlds; the newest starts open. A
+ * World stays open or closed while its cycle is closed and opened again.
+ */
 export function PayoutsTable({ payouts }: { payouts: PayoutRow[] }) {
-  const [open, setOpen] = useState<ReadonlySet<number>>(() => new Set([payouts[0]?.cycle.id]));
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(
+    () => new Set([cycleRowKey(payouts[0]?.cycle)]),
+  );
   const sceneCounts = useWorldSceneCounts(
     payouts.filter(isLoaded).flatMap(payout => payout.places.map(entry => entry.place)),
   );
-  const toggle = (cycleId: number) =>
-    setOpen(current => {
+  const toggle = (rowKey: string) =>
+    setOpenRows(current => {
       const next = new Set(current);
-      if (!next.delete(cycleId)) next.add(cycleId);
+      if (!next.delete(rowKey)) next.add(rowKey);
       return next;
     });
 
@@ -369,8 +394,8 @@ export function PayoutsTable({ payouts }: { payouts: PayoutRow[] }) {
             <PayoutRows
               key={payout.cycle.id}
               payout={payout}
-              open={open.has(payout.cycle.id)}
-              onToggle={() => toggle(payout.cycle.id)}
+              openRows={openRows}
+              onToggle={toggle}
               sceneCounts={sceneCounts}
             />
           ) : (

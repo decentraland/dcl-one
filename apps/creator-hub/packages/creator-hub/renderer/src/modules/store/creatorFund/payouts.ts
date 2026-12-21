@@ -5,15 +5,16 @@ export type PayoutStatus = 'processing' | 'paid' | 'not_eligible';
 /** A place's status; `included` is an unpaid scene of a World whose reward is on another scene. */
 export type PlacePayoutStatus = PayoutStatus | 'included';
 
-/** One in-program place of a closed cycle and what it was paid. */
+/** One place a closed cycle's payout covers and what it was paid. */
 export type PayoutPlace = {
   place: CreatorFundPlace;
   status: PlacePayoutStatus;
   amount_usdc: number | null;
 };
 
-/** A place on its own, or the in-program scenes of one World with their joint reward. */
+/** A place on its own, or the scenes of one World with their joint reward; `key` is unique in its cycle. */
 export type PayoutGroup = {
+  key: string;
   status: PayoutStatus;
   amount_usdc: number | null;
   places: PayoutPlace[];
@@ -47,7 +48,7 @@ const explorerUrl = (url: string | undefined): string | null => {
 const worldKey = (place: CreatorFundPlace) =>
   place.world && place.world_name ? place.world_name.toLowerCase() : null;
 
-const total = (places: PayoutPlace[]): Pick<PayoutGroup, 'status' | 'amount_usdc'> => {
+const total = (places: PayoutPlace[]): Pick<CyclePayout, 'status' | 'amount_usdc'> => {
   const statuses = new Set(places.map(entry => entry.status));
   const cents = places.reduce((sum, entry) => sum + Math.round((entry.amount_usdc ?? 0) * 100), 0);
   let status: PayoutStatus = 'not_eligible';
@@ -60,30 +61,32 @@ const total = (places: PayoutPlace[]): Pick<PayoutGroup, 'status' | 'amount_usdc
 export function payoutGroups(places: PayoutPlace[]): PayoutGroup[] {
   const groups = new Map<string, PayoutPlace[]>();
   for (const entry of places) {
-    const key = worldKey(entry.place) ?? entry.place.id;
+    const world = worldKey(entry.place);
+    const key = world ? `world:${world}` : `place:${entry.place.id}`;
     groups.set(key, [...(groups.get(key) ?? []), entry]);
   }
-  return [...groups.values()].map(group => ({ ...total(group), places: group }));
+  return [...groups].map(([key, group]) => ({ key, ...total(group), places: group }));
 }
 
 /**
  * A closed cycle's payout from its place cards: a place is paid once a payment is recorded, and
  * not eligible when the leaderboard, published after every payment, went out without one. A World
- * earns one reward, recorded on one of its scenes, so its other scenes are included in it. The
- * cycle links the first paid transaction that is an https Etherscan or Polygonscan page.
- * @returns `null` when none of the places was in the program.
+ * earns one reward, recorded on one of its scenes, so its other scenes are included in it. A place
+ * replaced during the cycle counts only when it was paid. The cycle links the first paid
+ * transaction that is an https Etherscan or Polygonscan page.
+ * @returns `null` when none of the places was in the program or paid.
  */
 export function cyclePayout(cycle: Cycle, cards: CreatorFundPlace[]): CyclePayout | null {
-  const inProgram = cards.filter(card => card.status === 'in_program');
-  if (inProgram.length === 0) return null;
-  const paidWorlds = new Set(inProgram.filter(card => card.payout).map(worldKey));
+  const covered = cards.filter(card => card.status === 'in_program' || card.payout);
+  if (covered.length === 0) return null;
+  const paidWorlds = new Set(covered.filter(card => card.payout).map(worldKey));
   const placeStatus = (place: CreatorFundPlace): PlacePayoutStatus => {
     if (place.payout) return 'paid';
     const world = worldKey(place);
     if (world && paidWorlds.has(world)) return 'included';
     return cycle.leaderboard_published_at ? 'not_eligible' : 'processing';
   };
-  const places = inProgram.map(card => ({
+  const places = covered.map(card => ({
     place: card,
     status: placeStatus(card),
     amount_usdc: card.payout?.amount_usdc ?? null,

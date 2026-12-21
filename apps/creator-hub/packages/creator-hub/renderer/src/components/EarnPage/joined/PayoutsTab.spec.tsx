@@ -560,6 +560,67 @@ describe('PayoutsTab', () => {
       expect(within(table).getAllByText('Not Eligible')).toHaveLength(4);
       expect(within(table).queryByText('Included in World Reward')).toBeNull();
     });
+
+    it('should explain an included scene on keyboard focus, as the description of its status', async () => {
+      serveCycle(LATEST_CLOSED, [exampleWorld('w1'), paid(exampleWorld('w2'), 13, LATEST_CLOSED)]);
+      await renderTab();
+      const table = await screen.findByRole('table', { name: 'Payouts' });
+      fireEvent.click(cycleButton(table, 'example-world.dcl.eth'));
+      const pill = within(table).getByText('Included in World Reward');
+
+      act(() => pill.focus());
+
+      const tooltip = await screen.findByRole('tooltip');
+      expect(document.activeElement).toBe(pill);
+      expect(pill.getAttribute('aria-describedby')).toBe(tooltip.id);
+    });
+
+    it('should mark the World and its scenes Processing, with no amount, while the cycle is being paid', async () => {
+      serveCycle({ ...LATEST_CLOSED, leaderboard_published_at: null }, [
+        exampleWorld('w1', { title: 'Example Stage' }),
+        exampleWorld('w2', { title: 'Example Karaoke' }),
+      ]);
+      await renderTab();
+      const table = await screen.findByRole('table', { name: 'Payouts' });
+
+      fireEvent.click(cycleButton(table, 'example-world.dcl.eth'));
+
+      expect(cellsOf(table, 'example-world.dcl.eth').slice(1)).toEqual(['Processing', '2', '', '']);
+      expect(cellsOf(table, 'Example Stage').slice(1)).toEqual(['Processing', '', '', '']);
+      expect(cellsOf(table, 'Example Karaoke').slice(1)).toEqual(['Processing', '', '', '']);
+    });
+
+    it('should stay open when its cycle is closed and opened again', async () => {
+      serveCycle(LATEST_CLOSED, [
+        exampleWorld('w1', { title: 'Example Stage' }),
+        exampleWorld('w2', { title: 'Example Karaoke' }),
+      ]);
+      await renderTab();
+      const table = await screen.findByRole('table', { name: 'Payouts' });
+      fireEvent.click(cycleButton(table, 'example-world.dcl.eth'));
+
+      fireEvent.click(cycleButton(table, 'Oct 16 - Oct 31, 2026'));
+      expect(within(table).queryByText('Example Stage')).toBeNull();
+      fireEvent.click(cycleButton(table, 'Oct 16 - Oct 31, 2026'));
+
+      expect(within(table).getByText('Example Stage')).toBeTruthy();
+    });
+
+    it('should name an untitled scene by its parcel, and its World to screen readers alone', async () => {
+      serveCycle(LATEST_CLOSED, [
+        exampleWorld('w1', { title: null, base_position: '2,1' }),
+        exampleWorld('w2', { title: 'Example Karaoke' }),
+      ]);
+      await renderTab();
+      const table = await screen.findByRole('table', { name: 'Payouts' });
+
+      fireEvent.click(cycleButton(table, 'example-world.dcl.eth'));
+
+      const [title, location] = within(table).getAllByText('2,1');
+      expect(title.title).toBe('2,1');
+      expect(location.title).toBe('example-world.dcl.eth - 2,1');
+      expect(location.parentElement?.textContent).toBe('example-world.dcl.eth - 2,1');
+    });
   });
 
   describe('when no place was in the program in a closed cycle', () => {

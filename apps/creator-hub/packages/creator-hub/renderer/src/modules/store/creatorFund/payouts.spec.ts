@@ -143,6 +143,34 @@ describe('cyclePayout', () => {
     });
   });
 
+  describe('when a place was replaced during the cycle', () => {
+    it('should keep it when it was paid, with its amount and transaction', () => {
+      const payout = cyclePayout(PUBLISHED, [card('a', [5, TX_A], 'replaced'), card('b')]);
+      expect(payout).toMatchObject({ status: 'paid', amount_usdc: 5, tx_url: TX_A });
+      expect(payout?.places.map(entry => entry.status)).toEqual(['paid', 'not_eligible']);
+    });
+
+    it('should include the other scenes of its World in its reward', () => {
+      const payout = cyclePayout(PUBLISHED, [
+        { ...scene('a', [5, TX_A]), status: 'replaced' },
+        scene('b'),
+      ]);
+      expect(payout?.places.map(entry => entry.status)).toEqual(['paid', 'included']);
+    });
+  });
+
+  describe('when a World scene comes without the name of its World', () => {
+    it('should keep it apart from other nameless scenes', () => {
+      const nameless = (id: string, payout: [number, string] | null = null) => ({
+        ...scene(id, payout),
+        world_name: null,
+      });
+      const payout = cyclePayout(PUBLISHED, [nameless('a', [5, TX_A]), nameless('b')]);
+      expect(payout?.places.map(entry => entry.status)).toEqual(['paid', 'not_eligible']);
+      expect(payoutGroups(payout!.places)).toHaveLength(2);
+    });
+  });
+
   describe('when a World has several scenes and its reward is recorded on one', () => {
     it('should include the other scenes in the reward, whatever the case of the World name', () => {
       const payout = cyclePayout(PUBLISHED, [
@@ -201,6 +229,16 @@ describe('payoutGroups', () => {
         ['c', 'not_eligible', null],
         ['e', 'not_eligible', null],
       ]);
+    });
+  });
+
+  describe('when a place id reads as the name of a World', () => {
+    it('should keep the place apart from the World', () => {
+      expect(
+        groups(PUBLISHED, [card('example-world.dcl.eth'), scene('a'), scene('b')]).map(
+          ([ids]) => ids,
+        ),
+      ).toEqual(['example-world.dcl.eth', 'ab']);
     });
   });
 
