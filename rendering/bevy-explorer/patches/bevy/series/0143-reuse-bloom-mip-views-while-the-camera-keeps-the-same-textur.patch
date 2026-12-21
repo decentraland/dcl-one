@@ -1,10 +1,10 @@
 From 0000000000000000000000000000000000000000
 Subject: Reuse bloom mip views while the camera keeps the same texture
-Date: 2026-12-18T11:19:03+00:00
+Date: 2026-12-21T12:39:24+00:00
 
 ---
 diff --git a/crates/bevy_core_pipeline/src/bloom/mod.rs b/crates/bevy_core_pipeline/src/bloom/mod.rs
-index 8717b9096e1887fb2f39c8f755c9a4656e52a868..8f009c3fb61f61536fbd009966b83a77aecf5678 100644
+index 8717b9096e1887fb2f39c8f755c9a4656e52a868..4314bb46bb4c60f31f45817ac9e13f772b7418c5 100644
 --- a/crates/bevy_core_pipeline/src/bloom/mod.rs
 +++ b/crates/bevy_core_pipeline/src/bloom/mod.rs
 @@ -22,7 +22,7 @@ use bevy_render::{
@@ -43,13 +43,7 @@ index 8717b9096e1887fb2f39c8f755c9a4656e52a868..8f009c3fb61f61536fbd009966b83a77
                  let mut upsampling_pass =
                      command_encoder.begin_render_pass(&RenderPassDescriptor {
                          label: Some("bloom_upsampling_pass"),
-@@ -304,41 +304,19 @@ impl ViewNode for BloomNode {
- 
- #[derive(Component)]
- struct BloomTexture {
--    // First mip is half the screen resolution, successive mips are half the previous
-     #[cfg(any(
-         not(feature = "webgl"),
+@@ -310,35 +310,14 @@ struct BloomTexture {
          not(target_arch = "wasm32"),
          feature = "webgpu"
      ))]
@@ -89,7 +83,7 @@ index 8717b9096e1887fb2f39c8f755c9a4656e52a868..8f009c3fb61f61536fbd009966b83a77
      }
  }
  
-@@ -347,6 +325,12 @@ fn prepare_bloom_textures(
+@@ -347,6 +326,12 @@ fn prepare_bloom_textures(
      mut texture_cache: ResMut<TextureCache>,
      render_device: Res<RenderDevice>,
      views: Query<(Entity, &ExtractedCamera, &Bloom)>,
@@ -102,7 +96,7 @@ index 8717b9096e1887fb2f39c8f755c9a4656e52a868..8f009c3fb61f61536fbd009966b83a77
  ) {
      for (entity, camera, bloom) in &views {
          if let Some(UVec2 {
-@@ -382,28 +366,61 @@ fn prepare_bloom_textures(
+@@ -382,28 +367,61 @@ fn prepare_bloom_textures(
                  not(target_arch = "wasm32"),
                  feature = "webgpu"
              ))]
@@ -136,7 +130,7 @@ index 8717b9096e1887fb2f39c8f755c9a4656e52a868..8f009c3fb61f61536fbd009966b83a77
 +                });
 +            }
 +
-+            // WebGL uses a separate single-mip texture for each level.
++            // WebGL does not support binding specific mip levels for sampling, fallback to separate textures instead
              #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
 -            let texture: Vec<CachedTexture> = (0..mip_count)
 -                .map(|mip| {
@@ -185,7 +179,7 @@ index 8717b9096e1887fb2f39c8f755c9a4656e52a868..8f009c3fb61f61536fbd009966b83a77
          }
      }
  }
-@@ -434,7 +451,7 @@ fn prepare_bloom_bind_groups(
+@@ -434,7 +452,7 @@ fn prepare_bloom_bind_groups(
                  "bloom_downsampling_bind_group",
                  &downsampling_pipeline.bind_group_layout,
                  &BindGroupEntries::sequential((
@@ -194,7 +188,7 @@ index 8717b9096e1887fb2f39c8f755c9a4656e52a868..8f009c3fb61f61536fbd009966b83a77
                      sampler,
                      uniforms.binding().unwrap(),
                  )),
-@@ -447,7 +464,7 @@ fn prepare_bloom_bind_groups(
+@@ -447,7 +465,7 @@ fn prepare_bloom_bind_groups(
                  "bloom_upsampling_bind_group",
                  &upsampling_pipeline.bind_group_layout,
                  &BindGroupEntries::sequential((
