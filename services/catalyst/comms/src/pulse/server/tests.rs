@@ -905,6 +905,22 @@ async fn handshake_negotiates_features_masking_unknown_bits() {
     assert_eq!(resp.protocol_features, SERVER_FEATURES);
 }
 
+/// The Explorer keeps far-tier velocity and movement blend only from a server that states this
+/// bit. The accepted handshake's response states it whatever the client offered: the response
+/// takes no offer.
+#[test]
+fn the_handshake_states_far_tier_motion() {
+    use crate::pulse::server::FEATURE_FAR_TIER_MOTION;
+
+    assert_eq!(FEATURE_FAR_TIER_MOTION, 1 << 6);
+    let Some(server_message::Message::Handshake(resp)) = handshake_response(true, None).message
+    else {
+        panic!("handshake_response must wrap a HandshakeResponse");
+    };
+    assert!(resp.success);
+    assert_ne!(resp.protocol_features & FEATURE_FAR_TIER_MOTION, 0);
+}
+
 #[tokio::test]
 async fn sample_ticks_are_granted_only_beside_an_arm_11_codec() {
     async fn negotiate(offered: u32) -> u32 {
