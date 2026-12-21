@@ -194,7 +194,7 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("Reading main.crdt", "crdt"),
                     ("Starting JavaScript", "javascript"),
                     ("Failed", "failed"),
-                    ("Failed, to load again", "retrying"),
+                    ("Failed, may load again", "retrying"),
                     ("Running scenes", "running"),
                     ("Blocked scenes", "blocked"),
                     ("Broken scenes", "broken"),
@@ -658,8 +658,8 @@ fn permissions_in_force_state(
 /// How scene loading stands, as JSON: the parcel scene under the player (`playerParcel`,
 /// `outOfWorld`, `sceneHash`, its `stage`, its lifecycle `state`, what it is `blockedBy` and
 /// whether it `isReady`, the scene readiness `/teleport --wait` and `/reload --wait` wait for),
-/// counts of every scene by stage (`retrying`: the failed ones the lifecycle loads again, their
-/// failure one that may pass), and `firstRing`: the latest arrival (`/world_state`'s
+/// counts of every scene by stage (`retrying`: the failed ones whose failure may pass, which the
+/// lifecycle loads again once required), and `firstRing`: the latest arrival (`/world_state`'s
 /// `arrivals`) whose nine parcels around the player have been ready, and the milliseconds since
 /// they were. An arrival at a scene that is already loaded, or at an empty parcel, is ready on its
 /// first frame in world.

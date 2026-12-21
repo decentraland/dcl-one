@@ -58,8 +58,12 @@ the spawn order was left to this decision.
   the downloader's failure window (10 s, so the new request is sent), then twice as long after
   each failure in a row, at most 60 s. Every other failure (a definitive status, a file that does
   not parse, a scene that started and broke) stays final while the scene is kept. The count
-  starts again when the scene is ready or leaves the keep range. A failed or reloading scene
-  shows no content, so a stand-in it has within its band stays over its parcels meanwhile.
+  starts again when the scene is ready or leaves the keep range. A scene loading again after a
+  failure holds back no other scene: unlike its first load, it is not the player's scene that
+  the others wait for, nor a startup scene that holds the world, since it may keep failing. A
+  failed or reloading scene shows no content, so a stand-in it has within its band stays over
+  its parcels meanwhile. The orchestrated headless server turns this off: its orchestrator
+  removes and re-adds a scene that failed, within its restart budget.
 
 How many scenes are live stays set by the live ring and the two distance settings; this decision
 adds no cap on the total and no memory reaction.

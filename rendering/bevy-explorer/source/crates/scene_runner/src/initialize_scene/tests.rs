@@ -666,7 +666,7 @@ fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
     world.run_system_once(process_scene_lifecycle).unwrap();
     assert_eq!(spawned_hashes(&world), vec!["neighbour".to_owned()]);
     assert_eq!(
-        world.resource::<SceneLoadFailures>().0.get("current"),
+        world.resource::<SceneLoadFailures>().counts.get("current"),
         Some(&1)
     );
     advance(&mut world, Duration::from_secs(9));
@@ -691,7 +691,7 @@ fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
         .insert((SceneLoading::Failed, SceneLoadMayPass));
     world.run_system_once(process_scene_lifecycle).unwrap();
     assert_eq!(
-        world.resource::<SceneLoadFailures>().0.get("current"),
+        world.resource::<SceneLoadFailures>().counts.get("current"),
         Some(&2)
     );
     advance(&mut world, Duration::from_secs(19));
@@ -705,7 +705,7 @@ fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
     // a scene that leaves the keep range forgets its failures
     move_player(&mut world, 1000.0);
     world.run_system_once(process_scene_lifecycle).unwrap();
-    assert!(world.resource::<SceneLoadFailures>().0.is_empty());
+    assert!(world.resource::<SceneLoadFailures>().counts.is_empty());
 }
 
 #[test]
@@ -720,7 +720,127 @@ fn a_definitive_load_failure_is_not_loaded_again_while_in_range() {
 
     assert!(world.get_entity(failed).is_ok());
     assert_eq!(spawned_hashes(&world), vec!["neighbour".to_owned()]);
-    assert!(world.resource::<SceneLoadFailures>().0.is_empty());
+    assert!(world.resource::<SceneLoadFailures>().counts.is_empty());
+}
+
+/// Spawns a failed `scene` that may pass and runs a lifecycle pass, which starts its wait; then,
+/// once the wait is over, a pass that loads it again. Returns the new entity.
+fn fail_and_reload(world: &mut World, failed: Entity, scene: &str) -> Entity {
+    world
+        .entity_mut(failed)
+        .insert((SceneLoading::Failed, SceneLoadMayPass));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    advance(world, scene_load_retry_delay(1));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.get_entity(failed).is_err());
+    let again = world.resource::<LiveScenes>().scenes[scene];
+    assert_ne!(again, failed);
+    again
+}
+
+#[test]
+fn a_current_scene_loading_again_holds_back_no_other_scene() {
+    let mut world = lifecycle_world();
+    let failed = spawn_current_scene(&mut world, SceneLoading::SceneSpawned);
+    let again = fail_and_reload(&mut world, failed, "current");
+    assert!(matches!(
+        world.get::<SceneLoading>(again),
+        Some(SceneLoading::SceneSpawned)
+    ));
+
+    // a scene that comes into range while the current scene loads again spawns at once
+    world.resource_mut::<ScenePointers>().insert(
+        IVec2::NEG_X,
+        PointerResult::Exists {
+            hash: "later".to_owned(),
+            urn: None,
+        },
+    );
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(!world.resource::<CurrentSceneLoading>().0);
+    assert!(spawned_hashes(&world).contains(&"later".to_owned()));
+}
+
+#[test]
+fn a_reload_waits_for_the_scene_to_be_required_and_a_ready_scene_starts_its_count_again() {
+    let mut world = lifecycle_world();
+    // distances wider than the keep ring, so the margin alone decides
+    world.insert_resource(load_distance(40.0, 20.0));
+    // the player's own scene holds nothing back
+    spawn_current_scene(&mut world, SceneLoading::Failed);
+    let neighbour = spawn_live_neighbour(&mut world);
+    world
+        .entity_mut(neighbour)
+        .insert((SceneLoading::Failed, SceneLoadMayPass));
+
+    // parcel (-2,0): the neighbour is in the unload margin, kept but not required
+    move_player(&mut world, -30.0);
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    advance(&mut world, Duration::from_secs(30));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(
+        world.get_entity(neighbour).is_ok(),
+        "not required: no reload"
+    );
+    assert!(!spawned_hashes(&world).contains(&"neighbour".to_owned()));
+
+    // required again, past its wait: loaded again at once
+    move_player(&mut world, 8.0);
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.get_entity(neighbour).is_err());
+    assert!(spawned_hashes(&world).contains(&"neighbour".to_owned()));
+    let again = world.resource::<LiveScenes>().scenes["neighbour"];
+    assert_eq!(
+        world
+            .resource::<SceneLoadFailures>()
+            .counts
+            .get("neighbour"),
+        Some(&1)
+    );
+
+    // ready: the count starts again, so a later failure waits the first wait
+    let mut context = RendererSceneContext::new(
+        dcl_types::SceneId(again),
+        "neighbour".to_owned(),
+        String::new(),
+        false,
+        0,
+        "title".to_owned(),
+        IVec2::X,
+        [IVec2::X].into_iter().collect(),
+        vec![],
+        default(),
+        vec![],
+        again,
+        0.0,
+        false,
+        "sdk7",
+        false,
+        false,
+    );
+    context.tick_number = 7;
+    world
+        .entity_mut(again)
+        .remove::<SceneLoading>()
+        .insert(context);
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.resource::<SceneLoadFailures>().counts.is_empty());
+}
+
+#[test]
+fn without_retry_a_load_that_may_pass_is_not_loaded_again() {
+    let mut world = lifecycle_world();
+    world.insert_resource(SceneLoadFailures::without_retry());
+    let failed = spawn_current_scene(&mut world, SceneLoading::Failed);
+    world.entity_mut(failed).insert(SceneLoadMayPass);
+
+    for _ in 0..10 {
+        world.run_system_once(process_scene_lifecycle).unwrap();
+        advance(&mut world, Duration::from_secs(60));
+    }
+
+    assert!(world.get_entity(failed).is_ok());
+    assert_eq!(spawned_hashes(&world), vec!["neighbour".to_owned()]);
 }
 
 /// The default asset source of a scene load test: the files of a memory directory, with the next
