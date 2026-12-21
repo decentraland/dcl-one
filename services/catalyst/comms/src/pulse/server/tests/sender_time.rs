@@ -162,10 +162,10 @@ fn a_repeat_that_differs_only_in_its_time_publishes_nothing_but_times_the_clock(
     assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1250);
 }
 
-/// The first input after a teleport is placed at its arrival, and no state goes before the
-/// teleport's.
+/// A teleport changes neither the sender's clock nor its route: the offset the inputs before it
+/// fixed still places the inputs after it, and no state goes before the teleport's.
 #[test]
-fn a_teleport_starts_the_senders_clock_afresh() {
+fn a_teleport_keeps_the_senders_clock() {
     let mut srv = observed();
     srv.dispatch(SENDER, 0, &input_at(8.0, Some(100)), 0, 1100);
     srv.dispatch(SENDER, 0, &input_at(9.0, Some(200)), 0, 1300);
@@ -175,10 +175,14 @@ fn a_teleport_starts_the_senders_clock_afresh() {
     assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1300);
     let out = srv.simulate(1450);
     assert_eq!(tick_to(&out, PLAIN), [("teleport", 1300)]);
-    // 300 ms slower than the fastest input before the teleport, but on a new clock: placed at
-    // its arrival.
-    srv.dispatch(SENDER, 0, &input_at(8.0, Some(300)), 0, 1600);
-    assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1600);
+    // 200 ms slower than the fastest input before the teleport: placed 200 ms before its arrival,
+    // after the teleport.
+    srv.dispatch(SENDER, 0, &input_at(8.0, Some(400)), 0, 1600);
+    assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1400);
+    // Sampled 100 ms later and 110 ms slower than that fastest: placed 100 ms after the last, as
+    // the sender sampled it.
+    srv.dispatch(SENDER, 0, &input_at(9.0, Some(500)), 0, 1610);
+    assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1500);
 }
 
 #[test]

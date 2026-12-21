@@ -448,7 +448,8 @@ impl SnapshotBoard {
     /// Returns what was actually written: the caller's snapshot with `emote`, `realm` and
     /// `last_teleport_seq` resolved by carry-forward, so the realm grid is fed the resolved realm
     /// rather than the `None` a movement publish carries, and with its `sample_tick` placed on the
-    /// subject's clock. A teleport starts the clock afresh.
+    /// subject's clock. A teleport keeps the clock: it changes neither the sender's clock nor its
+    /// route, and later states are still placed after the teleport's.
     pub fn publish(&mut self, id: u32, snapshot: PeerSnapshot) -> PeerSnapshot {
         let index = id as usize;
         let sample_tick = self.sample_tick(id, snapshot.server_tick);
@@ -481,9 +482,6 @@ impl SnapshotBoard {
 
         let slot = (to_write.seq as usize) % self.ring_capacity;
         let p = &mut self.peers[index];
-        if to_write.is_teleport {
-            p.clock.reset();
-        }
         p.last_seq = to_write.seq;
         p.ring[slot] = to_write.clone();
         to_write
