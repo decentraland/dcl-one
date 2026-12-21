@@ -81,6 +81,22 @@ pub async fn read_snapshot(pool: &PgPool) -> sqlx::Result<SnapshotIntent> {
     SnapshotIntent::from_row(&row)
 }
 
+/// Between passes the generator also checks the few dozen windows a deleter
+/// may have marked. Older writers set the generation time to the epoch.
+pub(super) async fn read_snapshot_with_marks(
+    pool: &PgPool,
+) -> sqlx::Result<(SnapshotIntent, bool)> {
+    let row = read_bounded(
+        pool,
+        "SELECT requested_generation, completed_generation,
+                EXISTS (SELECT 1 FROM content.snapshots
+                        WHERE outdated OR generation_time = 'epoch'::timestamp) AS marked
+         FROM content.snapshot_control WHERE singleton",
+    )
+    .await?;
+    Ok((SnapshotIntent::from_row(&row)?, row.try_get("marked")?))
+}
+
 pub async fn request_snapshot(conn: &mut PgConnection) -> sqlx::Result<SnapshotIntent> {
     sqlx::query_as(
         "UPDATE content.snapshot_control SET requested_generation = requested_generation + 1,

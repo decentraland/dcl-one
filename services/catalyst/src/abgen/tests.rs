@@ -232,6 +232,7 @@ fn worker_holding(pool: &PgPool, origin: &str, blocked_names: &str, denylist: De
         worlds_url: "https://node.example.org/worlds-content-server".into(),
         names: Arc::new(NameDenyList::new(blocked_names)),
         denylist: Arc::new(denylist),
+        denylist_urls: Vec::new(),
         wake: Arc::new(Notify::new()),
         send_gap: Duration::ZERO,
         verify_gap: Duration::ZERO,
@@ -355,6 +356,174 @@ async fn an_expired_claim_is_claimed_again_and_a_stale_finish_writes_nothing() {
         worker.finish(&second, &Outcome::Sent).await.unwrap(),
         Some("sent")
     );
+}
+
+/// Run exactly one production tick and collect any error recorded by the job.
+async fn tick_error(worker: Worker) -> Option<String> {
+    let jobs = Jobs::new();
+    let (done, tick) = tokio::sync::oneshot::channel();
+    jobs.spawn(JOB, move |ctx| async move {
+        worker.tick(&ctx).await;
+        let _ = done.send(());
+        Ok(())
+    });
+    tick.await.unwrap();
+    let error = jobs.report().pop().unwrap().last_error;
+    stopped(jobs).await;
+    error
+}
+
+#[tokio::test]
+async fn an_empty_tick_skips_the_verification_query() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    // Make only the verification projection fail, even when no rows match.
+    sqlx::query("ALTER TABLE ops.abgen_conversion RENAME COLUMN answered TO hidden_answered")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let worker = worker(&pool, "http://127.0.0.1:1");
+    assert!(worker.verify_due(&CancellationToken::new()).await.is_err());
+    assert_eq!(tick_error(worker).await, None);
+}
+
+#[tokio::test]
+async fn a_failed_send_claim_does_not_skip_a_due_verification() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let cdn = cdn::fake::Fake::start().await;
+    let worker = with_cdn(worker(&pool, "http://127.0.0.1:1"), &cdn.origin);
+    let entity = id("bafyverify");
+    sent(&pool, &entity, 1, 10).await;
+    cdn.publish(&entity, "mac", 0);
+    cdn.publish(&entity, "windows", 0);
+    queue_active(&pool, &id("bafyclaim")).await;
+    sqlx::query(
+        "ALTER TABLE ops.abgen_conversion ADD CONSTRAINT reject_claim CHECK (status <> 'sending')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let error = tick_error(worker).await.unwrap();
+    assert!(
+        error.starts_with("send: ") && error.contains("reject_claim"),
+        "{error}"
+    );
+    assert_eq!(
+        status_of(&pool, &entity).await.as_deref(),
+        Some("converted")
+    );
+}
+
+#[tokio::test]
+async fn an_idle_tick_skips_empty_queues_and_reclaims_an_expired_send_on_the_next_tick() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let worker = worker(&pool, &fake.origin);
+    let cancel = CancellationToken::new();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+
+    let entity = id("bafyrecover");
+    queue_active(&pool, &entity).await;
+    worker.claim().await.unwrap().unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+    assert_eq!(fake.hits(), 0);
+
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) - interval '1 second'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    assert_eq!(row(&pool, &entity).await, ("sent".into(), 2, None));
+    assert_eq!(fake.hits(), 1);
+}
+
+#[tokio::test]
+async fn a_future_retry_does_not_hide_a_due_verification_even_during_a_pause() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let worker = worker(&pool, "http://127.0.0.1:1");
+    let cancel = CancellationToken::new();
+    queue_active(&pool, &id("bafyfuture")).await;
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+
+    sent(&pool, &id("bafylater"), 1, 10).await;
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour' WHERE status = 'sent'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+
+    sent(&pool, &id("bafyverify"), 1, 10).await;
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    worker.pause.lock().until = Some(Instant::now() + PAUSE_BASE);
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+}
+
+#[test]
+fn a_missing_denylist_can_warn_again_after_five_minutes_without_pausing_sends() {
+    let mut pause = Pause::default();
+    let first = Instant::now();
+    assert!(pause.should_warn_missing_denylist(first));
+    assert!(!pause.should_warn_missing_denylist(first + Duration::from_secs(299)));
+    assert!(pause.should_warn_missing_denylist(first + Duration::from_secs(300)));
+    assert!(pause.until.is_none());
+}
+
+#[tokio::test]
+async fn a_missing_remote_list_defers_claims_until_the_first_successful_load() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let mut worker = worker(&pool, &fake.origin);
+    worker.denylist_urls = vec!["first".into(), "second".into()];
+    worker.denylist.set_remote("first", []);
+    let denied = id("bafyblocked");
+    queue_active(&pool, &denied).await;
+    let cancel = CancellationToken::new();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+    assert!(worker.pause.lock().last_denylist_warning.is_some());
+    assert_eq!(row(&pool, &denied).await, ("queued".into(), 0, None));
+    sent(&pool, &id("bafychecking"), 1, 10).await;
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    assert_eq!(fake.hits(), 0);
+
+    worker.denylist.set_remote("second", [denied.clone()]);
+    worker.send_due(&cancel).await.unwrap();
+    assert_eq!(status_of(&pool, &denied).await.as_deref(), Some("skipped"));
+    assert_eq!(fake.hits(), 0);
+
+    let allowed = id("bafyallowed");
+    queue_active(&pool, &allowed).await;
+    worker.send_due(&cancel).await.unwrap();
+    assert_eq!(row(&pool, &allowed).await, ("sent".into(), 1, None));
+    assert_eq!(fake.hits(), 1);
+}
+
+#[tokio::test]
+async fn a_later_enqueue_with_an_earlier_deadline_wakes_the_send_queue() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let worker = worker(&pool, &fake.origin);
+    let delayed = id("bafyfirst");
+    let ready = id("bafysecond");
+    queue_active(&pool, &delayed).await;
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour'")
+        .execute(&pool).await.unwrap();
+    queue_active(&pool, &ready).await;
+    let cancel = CancellationToken::new();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+    assert_eq!(row(&pool, &ready).await, ("sent".into(), 1, None));
+    assert_eq!(row(&pool, &delayed).await, ("queued".into(), 0, None));
+    assert_eq!(fake.hits(), 1);
 }
 
 #[tokio::test]
@@ -1482,7 +1651,11 @@ async fn exactly_the_awaiting_cap_holds_back_sends_and_one_fewer_does_not() {
     }
     let waiting = id("bafywaiting");
     queue_active(&pool, &waiting).await;
-    worker.send_due(&CancellationToken::new()).await.unwrap();
+    let cancel = CancellationToken::new();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour' WHERE status = 'sent'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
     assert_eq!(
         fake.hits(),
         0,

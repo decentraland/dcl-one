@@ -42,7 +42,7 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::{PeriodicCfg, PeriodicGroup};
 use crate::storage::{Storage, gc};
 
 pub const JOB_NAME: &str = "content-history-prune";
@@ -462,12 +462,16 @@ pub async fn run_once(
     run(pool, storage, opts, None).await
 }
 
-/// Spawns the periodic job, or logs once why it does not run (the flag off)
-/// and spawns nothing. Answers whether it runs.
-pub fn spawn(jobs: &Jobs, pool: PgPool, storage: Arc<Storage>, opts: PruneOptions) -> bool {
+/// Register the periodic prune when the operator has enabled it.
+pub(super) fn register(
+    group: &mut PeriodicGroup<'_>,
+    pool: PgPool,
+    storage: Arc<Storage>,
+    opts: PruneOptions,
+) {
     if let Some(reason) = opts.skip_reason() {
         tracing::info!(reason, "content history prune: not running");
-        return false;
+        return;
     }
     for name in SERIES {
         counter!(name).increment(0);
@@ -479,7 +483,7 @@ pub fn spawn(jobs: &Jobs, pool: PgPool, storage: Arc<Storage>, opts: PruneOption
         "content history prune: enabled; superseded deployments and their blobs are dropped after the grace"
     );
     let cfg = PeriodicCfg::every(opts.interval).with_jitter(FIRST_PASS_JITTER);
-    jobs.spawn_periodic_leased(JOB_NAME, cfg, move |ctx| {
+    group.register(JOB_NAME, cfg, move |ctx| {
         let (pool, storage, opts) = (pool.clone(), storage.clone(), opts.clone());
         async move {
             let report = run(&pool, &storage, &opts, Some(&ctx.cancel)).await?;
@@ -494,7 +498,6 @@ pub fn spawn(jobs: &Jobs, pool: PgPool, storage: Arc<Storage>, opts: PruneOption
             Ok(())
         }
     });
-    true
 }
 
 #[cfg(test)]

@@ -239,7 +239,7 @@ async fn rate_limits_pass() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn rate_limits_fail_against_a_server_with_a_loosened_input_limiter() {
     let mut server = PulseServer::new();
-    // a burst of 255 and 1000 inputs a second: the scenario's flood of 52 never reaches it
+    // a burst of 255 and 1000 inputs a second: the flood of 60 a second never overflows it
     server.gameplay_limiter = GameplayRateLimiter::new(1000, 255, 20, 16);
     let failure = failure_of(&run(server, &RATE_LIMITS, 1).await);
     assert!(failure.contains("input-over"), "{failure}");
@@ -249,7 +249,7 @@ async fn rate_limits_fail_against_a_server_with_a_loosened_input_limiter() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn rate_limits_fail_against_a_server_that_limits_too_hard() {
     let mut server = PulseServer::new();
-    // a steady 20 a second is the budget; a server that allows 5 ends the bot sending it
+    // a steady 20 a second is the budget. A server that allows 5 ends the bot sending it after 5 s.
     server.gameplay_limiter = GameplayRateLimiter::new(5, 2, 20, 16);
     let failure = failure_of(&run(server, &RATE_LIMITS, 1).await);
     assert!(failure.contains("InputRateExceeded"), "{failure}");
@@ -424,8 +424,8 @@ async fn a_wallet_the_server_does_not_admit_gets_no_listener() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_scenario_fails_fast_when_the_server_ends_a_bot_unexpectedly() {
     let mut server = PulseServer::new();
-    // one input a second: the walker of the smoke scenario is ended on its second input
-    server.gameplay_limiter = GameplayRateLimiter::new(1, 1, 1, 1);
+    // realms of one character: the observer of the smoke scenario is ended on its teleport
+    server.max_realm_length = 1;
     let started = Instant::now();
     let result = run_on(
         server,
@@ -446,10 +446,7 @@ async fn a_scenario_fails_fast_when_the_server_ends_a_bot_unexpectedly() {
         "the scenario took {:?} to fail: {failure}",
         started.elapsed()
     );
-    assert!(
-        failure.contains("InputRateExceeded") || failure.contains("DiscreteEventRateExceeded"),
-        "{failure}"
-    );
+    assert!(failure.contains("InvalidTeleportField"), "{failure}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

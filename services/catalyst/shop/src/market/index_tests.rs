@@ -972,7 +972,7 @@ fn topic_word(v: U256) -> String {
     format!("0x{v:064x}")
 }
 
-fn log_at(
+pub(super) fn log_at(
     address: &str,
     topics: Vec<String>,
     data: Vec<u8>,
@@ -1121,6 +1121,93 @@ async fn status_of(pool: &PgPool, id: &str) -> Option<String> {
         .fetch_optional(pool)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn conflicting_logs_cannot_be_published() {
+    for (mode, interior) in [
+        ("hash", true),
+        ("timestamp", true),
+        ("consistent", true),
+        ("consistent", false),
+        ("hash", false),
+        ("timestamp", false),
+        ("missing_hash", false),
+    ] {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let index = TradeEventsIndex::mainnet(ChainNet::Matic);
+        let end = index.start_block() + 20;
+        let market = trade_events::marketplaces(ChainNet::Matic)[1].0;
+        let height = if interior { end - 1 } else { end };
+        let mut logs = vec![signer_index(height, market, ALICE, 1)];
+        if interior {
+            let mut second = signer_index(height, market, BOB, 2);
+            second.log_index = "0x1".into();
+            logs.push(second);
+        }
+        let chain = FakeChain::new(end + 64, logs, 1000, 100);
+        chain.strip_block_hash.store(true, Ordering::SeqCst);
+        if interior {
+            chain.logs.lock()[1]["blockHash"] = json!(chain.hash_of(height));
+        }
+        if mode != "missing_hash" {
+            let h = if mode == "hash" {
+                format!("0x{:064x}", 123)
+            } else {
+                chain.hash_of(height)
+            };
+            chain.logs.lock()[0]["blockHash"] = json!(h);
+        }
+        if mode == "timestamp" {
+            chain.logs.lock()[0]["blockTimestamp"] = json!("0x2a");
+        }
+        let url = serve(chain.clone()).await;
+        let state = state_over(db.pool.clone(), &url, index_settings(100, 1000), false);
+        let outcome = try_pass(&state, &url, &index).await;
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM shop.trade_event WHERE block_number=$1")
+                .bind(height as i64)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let cursor: Option<(i64, Option<String>)> = sqlx::query_as(
+            "SELECT last_block, last_block_hash FROM shop.chain_cursor
+             WHERE network = 'matic' AND indexer = $1",
+        )
+        .bind(index.indexer())
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap();
+        let persisted: Option<i64> =
+            sqlx::query_scalar("SELECT block_time FROM shop.trade_event WHERE block_number=$1")
+                .bind(height as i64)
+                .fetch_optional(&db.pool)
+                .await
+                .unwrap();
+        let expected = time_of(height);
+        if mode == "hash" || mode == "timestamp" {
+            let error = outcome
+                .expect_err("contradictory block evidence")
+                .to_string();
+            let reason = match (interior, mode) {
+                (true, "hash") => "conflicting log hashes",
+                (true, _) => "conflicting log timestamps",
+                (false, "hash") => "end log hash mismatch",
+                (false, _) => "end log timestamp mismatch",
+            };
+            assert!(error.contains(reason), "{error}");
+            assert_eq!(rows, 0);
+            assert_eq!(cursor, Some((index.start_block() as i64 - 1, None)));
+        } else {
+            assert!(outcome.unwrap().published);
+            assert_eq!(rows, if interior { 2 } else { 1 });
+            assert_eq!(persisted, Some(expected));
+            assert_eq!(cursor, Some((end as i64, Some(chain.hash_of(end)))));
+        }
+        db.drop().await;
+    }
 }
 
 #[tokio::test]
@@ -10461,7 +10548,8 @@ async fn enabled_roles_register_market_dispatchers() {
     index.root_token().cancel();
     api.root_token().cancel();
     let names: Vec<_> = index.report().into_iter().map(|j| j.name).collect();
-    for expected in ["market-listings", "market-imports", "sales-accounting"] {
+    assert!(!names.iter().any(|n| n == "sales-accounting"));
+    for expected in ["market-listings", "market-imports"] {
         assert!(
             names.iter().any(|n| n == expected),
             "missing {expected} in {names:?}"
@@ -10469,6 +10557,42 @@ async fn enabled_roles_register_market_dispatchers() {
     }
     assert!(api.report().iter().any(|j| j.name == "market-coupons"));
     for jobs in [index, api] {
+        assert!(
+            jobs.shutdown(std::time::Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn each_sales_operation_starts_the_same_dispatcher_as_trade_listings() {
+    use crate::jobs::{Jobs, LeaseSettings};
+
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+    let mut settings = index_settings(100, 1000);
+    settings.sales_enabled = true;
+    let state = state_over(pool.clone(), "https://rpc.example.org/", settings, true);
+    // A group starts only when at least one operation is eligible. Allow one
+    // at a time so a listing operation cannot hide a separate sales dispatcher.
+    for allowed in [
+        None,
+        Some("trade-listing-legs"),
+        Some("sales-accounting-ethereum"),
+        Some("sales-accounting-matic"),
+    ] {
+        let jobs = Jobs::with_leases(pool.clone(), LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_standby_jobs(allowed.as_slice());
+        crate::market::chain_jobs::spawn_jobs(&state, &jobs, None);
+        jobs.root_token().cancel();
+        assert_eq!(
+            jobs.report()
+                .iter()
+                .any(|job| job.name == "market-listings"),
+            allowed.is_some(),
+            "eligible operation {allowed:?}"
+        );
         assert!(
             jobs.shutdown(std::time::Duration::from_secs(5))
                 .await

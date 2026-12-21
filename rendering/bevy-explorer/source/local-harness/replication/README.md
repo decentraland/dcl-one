@@ -193,15 +193,17 @@ playhead, each defined exactly in `--help`:
 - **Turns**: the player's facing turning faster than 90°/s. Yaw overshoot past the final facing,
   yaw lag (when the ghost's facing crosses the turn's middle, less when the player's does, on the
   playhead) and the largest position error during the turn.
-- **Jumps**: each take-off of the player, a jump or an air jump, found as the rig finds it (its
-  climb grows upward by more than 2 m/s from one frame to the next, the next frame off the ground),
-  up to the next take-off or 0.2 s past the landing. Apex error (the ghost's highest point less the
+- **Jumps**: each take-off of the player, a jump or an air jump: its climb grows upward by more
+  than 2 m/s from one frame to the next, as the rig's take-off, and the climb leaves the ground
+  (`grounded` false, the feet more than 0.2 m up), so a step up a stair is none. A jump runs up to
+  the next take-off or 0.2 s past the landing. Apex error (the ghost's highest point less the
   player's, cm, below zero when lower) and apex time error (ms).
 
 It prints a summary row per recording (with `--before`, `before → after`) and one row per event.
 Stops also give the ghost's fastest speed back (`v_back`) and, once it has settled, how often it
 moves and how far it drifts while the player stands; jumps give the take-off's lag, the dip under
-it and the ghost's gravity against the player's.
+it and the ghost's gravity against the player's. The ghost's gravity is fitted on the observer's
+clock, so a ghost that plays the arc slower than the player shows a lower gravity.
 
 `--perception` adds the perception metrics M1–M13 with their bars. Each column is one edges
 mode (`/remote_playback edges`, from the recording's `playback`), so `shared` and `two-piece` stand
@@ -250,7 +252,7 @@ Two players through the deployed Pulse server, one watching the other. This is d
 3. In B, select A with `/movement_profile <A's name or wallet>` (without one it reads the first
    remote player), then read `/foreign_movement` while A moves: `timeline.delay_target_ms` is the
    delay B's receiver holds for A, `timeline.extrapolating` whether it is playing past the newest
-   state, `timeline.far_tier` whether A is in the far band.
+   state, `interval` the measured gap between A's deltas (about 0.2 s in the far band).
 4. Play the scenarios above with A's keys and watch A in B's window: starts, stops and reversals
    without stepping back, popping or running past a stop.
 

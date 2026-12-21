@@ -89,9 +89,13 @@ pub async fn open_storage(
             "STORAGE_REQUIRE_AVAILABLE=false disables blob tree checks in a declared fleet"
         );
     }
-    storage::Storage::open_layout(storage_layout(settings)?, required)
-        .await
-        .with_context(|| format!("opening the blob store ({})", settings.describe()))
+    storage::Storage::open_with_probe_timeout(
+        storage_layout(settings)?,
+        required,
+        std::time::Duration::from_millis(settings.storage_probe_timeout_ms),
+    )
+    .await
+    .with_context(|| format!("opening the blob store ({})", settings.describe()))
 }
 
 /// The blob store as `serve` holds it ([`open_storage`]), its denylist reading `pool` for byte
@@ -130,6 +134,7 @@ pub(crate) fn profile_images_raw(
         godot_extra_args: config.social.profile_images_godot_extra_args.clone(),
         render_timeout_seconds: config.social.profile_images_render_timeout_seconds,
         render_batch: config.social.profile_images_render_batch,
+        render_jobs_per_process: config.social.profile_images_render_jobs_per_process,
         render_workdir: config.social.profile_images_render_workdir.clone(),
         content_public_url,
     }
@@ -137,16 +142,18 @@ pub(crate) fn profile_images_raw(
 
 /// Logs when the node's API processes can ask PostgreSQL for more connections
 /// than it admits. A failed read of the limit says nothing: startup goes on.
-pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool, own: u32) {
+pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool) {
     match crate::db::connection_limit(pool).await {
         Ok(admitted) => {
             tracing::info!(
-                own,
+                own = config.node.serve_pg_connections(),
                 admitted,
                 fleet_api_processes = config.node.fleet.api_processes,
+                peak_api_processes = config.node.peak_api_processes(),
+                peak_serve_connections = config.node.peak_serve_pg_connections(),
                 "PostgreSQL connections this process can open, and what the server admits"
             );
-            if let Some(warning) = config.node.pg_budget_warning(own, admitted) {
+            if let Some(warning) = config.node.pg_budget_warning(admitted) {
                 tracing::warn!("{warning}");
             }
         }
@@ -617,6 +624,9 @@ mod tests {
         ]);
         let single = FleetTopology {
             api_processes: 1,
+            api_surge: 0,
+            jobs_processes: None,
+            sync_processes: None,
             jobs_standby: false,
         };
         let fleet = FleetTopology {

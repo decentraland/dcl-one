@@ -365,7 +365,6 @@ function PlaceDetail({
     const dialog = (
       <JumpInModal
         pageContent={!overlayShareUrl}
-        overList={Boolean(overlayShareUrl)}
         mobileBackLabel={mobileBackLabel}
         labels={detailLabels}
         place={{

@@ -19,37 +19,54 @@ the scratch root: `content-uploads`, `worlds-uploads` and `item-videos`.
 
 ### Runtime availability checks
 
-Storage checks are required by default when `FLEET_API_PROCESSES` exceeds one
-or `FLEET_JOBS_STANDBY=true`. Declare the total API process count on every
+Storage checks are required by default when `FLEET_API_PROCESSES` plus
+`FLEET_API_SURGE` exceeds one or `FLEET_JOBS_STANDBY=true`. Set both counts on every
 replica, profile image worker and maintenance command. A single process
 without a standby role keeps the diagnostic check and automatic directory
 creation. The process count must be configured explicitly.
 
-`STORAGE_REQUIRE_AVAILABLE=true` forces checks for a single process.
-An explicit `false` disables protection even in a fleet. Reserve this
+For a single process without a broker, keep `FLEET_API_SURGE=0`, use
+`STORAGE_REQUIRE_AVAILABLE=true` to enforce storage checks, and avoid overlap.
+A rolling overlap with `FLEET_API_SURGE=1` requires shared `NATS_URL` even
+when `SERVE_STANDALONE=true`. When declaring peak roles, keep
+`FLEET_SYNC_PROCESSES` at or below `FLEET_JOBS_PROCESSES`.
+An explicit `STORAGE_REQUIRE_AVAILABLE=false` disables protection even in a fleet. Reserve this
 override for a managed rollback. Use the same policy everywhere.
 Before upgrading a fleet, provision content and item files directories
 and any configured report evidence directory.
 Opening these trees has a five-second deadline. A missing directory stops
 startup. Writers can create shards but cannot recreate the tree root.
 
-With protection enabled each process shares a one-second check across readiness,
-blob mutations and collection. The check lists each root and creates,
+With protection enabled each process shares one check across readiness,
+blob mutations and collection. Set `STORAGE_PROBE_TIMEOUT_MS` to the total
+deadline across all roots (100–10000 ms, default 1000). The check lists each root and creates,
 writes, syncs and removes a unique one-byte `.storage-probe-*` file there.
-Results are reused for 250 ms from completion. Collection probes before
-taking the exclusive lock for each unlink batch. The 250 ms hold budget
+The server samples immediately and again 2–2.499 seconds after each check.
+Readiness uses the last pass for at most 2.5 seconds plus the deadline.
+An error or timeout invalidates it immediately. The HTTP handlers never
+wait on a guarded filesystem probe.
+
+Mutations reuse results for at most 250 ms from completion. Reusing a blob
+for a new row and publishing a staged upload both require a check.
+On guarded Unix stores, a failed directory sync after publication can
+leave local bytes behind. Verify the outcome before retrying the write.
+Collection probes before taking the exclusive lock for each unlink batch.
+A failure revokes the batch even if storage recovers. A guarded collector
+stops on a file error. The 250 ms hold budget
 is checked between keys, so a stalled filesystem call can keep the
 fleet-wide lock held past that budget.
 History pruning also checks storage before committing each deletion batch.
 Worlds can release expired reservations that need no file removed while
 storage is unavailable. A failed storage check defers the rest of the run.
 `storage_probe_duration_seconds` records one observation per probe
-with outcome `ok`, `error` or `timeout`. Alert on `storage_available == 0`
+with outcome `ok`, `error` or `timeout`. Compare `storage_tree_probe_duration_seconds`
+by `tree` for completed checks, including late completions.
+Alert on `storage_available == 0`
 per replica for ongoing outages. The gauge appears after the first guarded
 probe and stays at zero after an error or timeout until a fresh probe passes.
 A blocked probe keeps its slot until the filesystem call returns, so it
 records only one timeout even during a long outage. A failure or timeout
-makes `/health/ready` return 503 and refuses new mutations and collection.
+makes `/health/storage` and `/health/ready` return 503 and refuses new mutations and collection.
 `/health` includes the required storage check in its one-second snapshot.
 Liveness stays independent. After storage recovers the next successful
 check restores admission automatically.
@@ -59,10 +76,11 @@ readiness. The connector lease holder can still accept sockets during a
 blob outage. That probe skips storage while retaining listener readiness,
 the other required checks and the connector term and broker checks.
 
-The node fails closed on the first failure. To tolerate a single latency
-spike, configure consecutive readiness failures at the load balancer.
-Writes still stop immediately on a failed probe.
-A shared outage can withdraw every guarded replica from the HTTP pool. The probe cannot
+The node fails closed on the first failure. If all full API peers are
+withdrawn, the [active gateway](../../../infra/gateway/README.md#rolling-pods-with-a-headless-service)
+can keep selected routes on peers that explicitly advertise them.
+See the [storage fault isolation decision](../../../docs/adr/2026-12-20-storage-fault-isolation.md).
+The probe cannot
 verify volume identity, prevent a failure after admission or cancel an
 in-flight filesystem call. Scratch spools have separate capacity and
 cleanup policies.
@@ -256,7 +274,8 @@ directory settings, as
 variables or as `--storage-root-folder`, `--storage-content-dir`,
 `--storage-item-files-dir`, `--storage-report-evidence-dir` and
 `--storage-scratch-dir`. The same commands accept `--fleet-api-processes`,
-`--fleet-jobs-standby` and `--storage-require-available`. Run maintenance
+`--fleet-jobs-standby`, `--storage-require-available` and
+`--storage-probe-timeout-ms`. Run maintenance
 with the environment `serve` uses, so it opens the same trees.
 
 ## Moving existing report attachments

@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -27,9 +28,18 @@ START_GATEWAY = """
 import gateway, sys
 from pathlib import Path
 folder, port = Path(sys.argv.pop(1)), sys.argv.pop(1)
+if (folder / "pods").exists():
+    import socket
+    original = socket.getaddrinfo
+    def addresses(host, port, *args, **kwargs):
+        if host == "api-peers":
+            return [item for ip in (folder / "pods").read_text().split()
+                    for item in original(ip, port, *args, **kwargs)]
+        return original(host, port, *args, **kwargs)
+    socket.getaddrinfo = addresses
 render = gateway.render
 def isolated(*args, **kwargs):
-    return (render(*args, **kwargs).replace("/tmp/gateway", str(folder))
+    return (render(*args, **kwargs)
             .replace("listen 8080", "listen 127.0.0.1:" + port)
             .replace("worker_processes auto", "worker_processes 2"))
 gateway.render = isolated
@@ -44,6 +54,10 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, status, body=b""):
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
+        if self.path == "/health":
+            self.send_header("X-Catalyst-Revision", self.server.revision)
+        if self.path == "/health/ready" and getattr(self.server, "core_only", False):
+            self.send_header("X-Catalyst-Core-Ready", "1")
         self.end_headers()
         self.wfile.write(body)
 
@@ -54,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/health/connector":
             self.reply(200 if peer.connector else 503)
         elif self.path == "/health":
-            report = {"details": {"postgres": {"status": peer.postgres, "required": False}}}
+            report = {"apiProcesses": 2, "details": {"postgres": {"status": peer.postgres, "required": False}}}
             self.reply(200 if peer.ready else 503, json.dumps(report).encode())
         elif self.path.startswith("/contents/"):
             self.send_response(200)
@@ -81,25 +95,47 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.paths.append(self.path)
+        self.server.last_headers = self.headers
         self.server.writes.append(body)
+        if self.path == "/world-storage/values/disconnect":
+            self.server.dispatched.set()
+            self.server.release.wait(4)
+            self.close_connection = True
+            return
+        if self.path == "/large-header":
+            self.send_response(200)
+            self.send_header("X-Acknowledgment", "a" * 7900)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path.startswith("/contents/"):
+            # Send the same redirect through the buffered write path.
+            return self.do_GET()
         self.reply(503 if body == b"reject" else 200, self.server.name)
 
     def do_PUT(self):
+        if self.path.startswith("/world-storage/"):
+            return self.do_POST()
         # Apply the write and disconnect before sending a status.
         self.server.writes.append(self.rfile.read(int(self.headers["Content-Length"])))
         self.close_connection = True
 
 
 @unittest.skipUnless(os.getenv("GATEWAY_TEST_NGINX"), "set GATEWAY_TEST_NGINX to run real nginx")
-class ReadyNginxTest(unittest.TestCase):
-    def replica(self, name):
-        peer = ThreadingHTTPServer((LOOPBACK, 0), Handler)
+class GatewayFixture(unittest.TestCase):
+    headless = False
+
+    def replica(self, name, address=(LOOPBACK, 0)):
+        peer = ThreadingHTTPServer(address, Handler)
         self.addCleanup(peer.server_close)
         peer.name = name
+        peer.revision = "a" * 40
         peer.ready = True
         peer.connector = name == b"A"
         peer.postgres = "pass"
         peer.writes = []
+        peer.paths = []
         threading.Thread(target=peer.serve_forever, args=(0.05,), daemon=True).start()
         self.addCleanup(peer.shutdown)
         return peer
@@ -110,7 +146,6 @@ class ReadyNginxTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         folder = Path(temp.name)
-        folder.chmod(0o755)  # nginx may drop privileges before serving content.
         content = folder / "content"
         content.mkdir()
         (content / "available").write_bytes(b"blob")
@@ -118,10 +153,21 @@ class ReadyNginxTest(unittest.TestCase):
         table.write_text(json.dumps(TABLE))
         mime = folder / "mime.types"
         mime.touch()
-        self.a, self.b = self.replica(b"A"), self.replica(b"B")
-        primary = f"{LOOPBACK}:{self.a.server_port}"
-        peers = f"{primary},{LOOPBACK}:{self.b.server_port}"
         env = {k: v for k, v in os.environ.items() if not k.startswith("GATEWAY_")}
+        self.a = self.replica(b"A")
+        primary = f"{LOOPBACK}:{self.a.server_port}"
+        if self.headless:
+            self.b = self.replica(b"B", ("127.0.0.2", self.a.server_port))
+            self.c = self.replica(b"C", ("127.0.0.3", self.a.server_port))
+            self.c.revision = "b" * 40
+            self.pods = folder / "pods"
+            self.pods.write_text("127.0.0.2 127.0.0.1")
+            env["GATEWAY_HEADLESS_APIS"] = "true"
+            peers = f"api-peers:{self.a.server_port}"
+            primary = f"{LOOPBACK}:{self.replica(b'Cast').server_port}"
+        else:
+            self.b = self.replica(b"B")
+            peers = f"{primary},{LOOPBACK}:{self.b.server_port}"
         env.update(GATEWAY_RESOLVERS=LOOPBACK, GATEWAY_ACTIVE_READINESS="true",
                    GATEWAY_APIS_UPSTREAMS=peers, GATEWAY_CONNECTOR_UPSTREAMS=peers,
                    GATEWAY_PRIMARY_UPSTREAMS=primary, GATEWAY_SITES_UPSTREAMS=primary,
@@ -130,12 +176,13 @@ class ReadyNginxTest(unittest.TestCase):
             listener.bind((LOOPBACK, 0))
             self.address = listener.getsockname()
         self.log = folder / "gateway.log"
-        with self.log.open("wb") as log:
+        self.access = folder / "access.log"
+        with self.log.open("wb") as log, self.access.open("wb") as access:
             self.gateway = subprocess.Popen(
                 [sys.executable, "-B", "-c", START_GATEWAY, folder, str(self.address[1]),
                  "--table", table, "--nginx", Path(nginx).resolve(),
                  "--mime", Path(os.getenv("GATEWAY_TEST_MIME", mime)).resolve()],
-                cwd=GATEWAY, env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=log)
+                cwd=GATEWAY, env=env, start_new_session=True, stdout=access, stderr=log)
         self.addCleanup(self.stop_gateway)
 
     def stop_gateway(self):
@@ -190,19 +237,221 @@ class ReadyNginxTest(unittest.TestCase):
             self.assertEqual(response.getheader("X-Replica"), "A")
         return sock
 
+    def begin_upload(self, path, body, host="localhost", method="POST"):
+        conn = HTTPConnection(*self.address, timeout=8)
+        self.addCleanup(conn.close)
+        conn.putrequest(method, path, skip_host=True)
+        conn.putheader("Host", host)
+        conn.putheader("Content-Length", str(len(body)))
+        conn.putheader("Expect", "100-continue")
+        conn.putheader("X-Real-IP", "192.0.2.1")
+        conn.putheader("X-Forwarded-For", "192.0.2.1")
+        conn.putheader("X-Catalyst-Admin-Gate", "admitted")
+        conn.putheader("X-Original-Path", "/spoof")
+        conn.putheader("Authorization", "Bearer sample")
+        conn.endheaders()
+        # Getting 100 proves this request reached a worker in the old pool.
+        with conn.sock.makefile("rb") as stream:
+            self.assertEqual(stream.readline(), b"HTTP/1.1 100 Continue\r\n")
+            self.assertEqual(stream.readline(), b"\r\n")
+        conn.send(body[:-1])
+
+        def finish():
+            conn.send(body[-1:])
+            with conn.getresponse() as response:
+                self.assertNotIn("X-Gateway-Revision", response.headers)
+                self.assertEqual(response.headers.get_all("X-Content-Type-Options"), ["nosniff"])
+                return response.status, response.read()
+        return finish
+
+
+@unittest.skipUnless(sys.platform == "linux", "requires the Linux loopback subnet")
+class RollingDeploymentTest(GatewayFixture):
+    headless = True
+
+    def test_surge_and_replacement_keep_http_available_during_connector_handoff(self):
+        self.expect_pool("/ping", b"A", b"B")
+        self.expect_pool("/ws", b"A")
+        self.expect_pool("/cast-presenter-service", b"Cast")
+        self.assertEqual(json.loads(self.request("/_gateway/rollout")[1]), {"replicas": 2, "commitHash": "a" * 40})
+        finish = self.begin_upload("/worlds-content-server/entities", b"in-flight")
+        pending = self.pods.with_suffix(".next")
+        pending.write_text("127.0.0.3 127.0.0.1 127.0.0.2")
+        pending.replace(self.pods)
+        writes = []
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            self.assertEqual(self.request("/ping")[0], 200)
+            writes.append(str(len(writes)).encode())
+            status, peer = self.request("/write", writes[-1])
+            self.assertEqual(status, 200)
+            if peer == b"C":
+                break
+            time.sleep(0.15)
+        else:
+            self.fail("surge pod never received a write")
+        self.assertEqual(self.request("/_gateway/rollout")[0], 503)
+        self.a.ready = False
+        self.expect_pool("/ping", b"B", b"C")
+        self.expect_pool("/ws", b"A")
+        self.a.connector = False
+        self.c.connector = True
+        pending.write_text("127.0.0.2 127.0.0.3")
+        pending.replace(self.pods)
+        self.expect_pool("/ws", b"C")
+        self.expect_pool("/cast-presenter-service", b"Cast")
+        self.assertEqual(self.request("/_gateway/rollout")[0], 503)
+        self.assertIn(finish(), [(200, b"B"), (200, b"C")])
+        self.assertCountEqual(self.a.writes + self.b.writes + self.c.writes, writes + [b"in-flight"])
+        self.b.revision = self.c.revision
+        self.expect_pool("/_gateway/rollout", json.dumps({"commitHash": "b" * 40, "replicas": 2}).encode())
+
+
+class ReadyNginxTest(GatewayFixture):
+    def test_quit_keeps_memory_and_disk_uploads_dispatchable(self):
+        self.expect_pool("/ping", b"A", b"B")
+        bodies = [b"small", b"d" * 131072]
+        uploads = [self.begin_upload("/worlds-content-server/entities", body) for body in bodies]
+        self.gateway.send_signal(signal.SIGQUIT)
+        deadline = time.monotonic() + 8
+        while self.gateway.poll() is None and time.monotonic() < deadline:
+            try:
+                self.request("/ping")
+            except ConnectionError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f"public listener did not retire\n{self.log.read_text()[-2000:]}")
+        for finish in uploads:
+            self.assertEqual(finish()[0], 200)
+        self.assertCountEqual(self.a.writes + self.b.writes, bodies)
+        self.assertEqual(self.gateway.wait(timeout=8), 0)
+
+    def test_dispatch_accepts_large_response_headers_and_absolute_requests_without_host(self):
+        self.expect_pool("/ping", b"A", b"B")
+        self.assertEqual(self.request("/large-header", b"ok")[0], 200)
+        self.assertEqual(self.headers["X-Acknowledgment"], "a" * 7900)
+        with socket.create_connection(self.address, timeout=4) as conn:
+            conn.sendall(b"POST http://localhost/write HTTP/1.0\r\nContent-Length: 4\r\n\r\nbody")
+            with HTTPResponse(conn) as response:
+                response.begin()
+                self.assertEqual(response.status, 200)
+                peer = self.a if response.read() == b"A" else self.b
+                self.assertEqual(peer.last_headers["Host"], "localhost")
+
+    def test_client_disconnect_after_dispatch_does_not_replay_the_write(self):
+        self.expect_pool("/ping", b"A", b"B")
+        dispatched = self.a.dispatched = self.b.dispatched = threading.Event()
+        release = self.a.release = self.b.release = threading.Event()
+        conn = HTTPConnection(*self.address, timeout=4)
+        try:
+            conn.request("PUT", "/world-storage/values/disconnect", b"once", {"Host": "localhost"})
+            self.assertTrue(dispatched.wait(4))
+        finally:
+            conn.close()
+            release.set()
+        self.expect_pool("/ping", b"A", b"B")
+        self.assertEqual(self.a.writes + self.b.writes, [b"once"])
+
+    def test_dispatch_logs_match_the_public_request_and_strip_the_private_header(self):
+        self.expect_pool("/ping", b"A", b"B")
+        forged = "f" * 32
+        for path in ("/world-storage/values/unique-path?private-query", "/auth-api/socket.io"):
+            conn = HTTPConnection(*self.address, timeout=4)
+            try:
+                conn.request("POST", path, b"write", {"Host": "localhost", "X-Gateway-Dispatch-Id": forged})
+                with conn.getresponse() as response:
+                    self.assertEqual(response.status, 200)
+                    peer = self.a if response.read() == b"A" else self.b
+                    self.assertNotIn("X-Gateway-Dispatch-Id", peer.last_headers)
+            finally:
+                conn.close()
+        lines = self.access.read_text().splitlines()
+        public, = [line for line in lines if "unique-path" in line]
+        dispatch, = [line for line in lines if line.startswith("gateway dispatch ")]
+        self.assertNotIn("private-query", dispatch)
+        self.assertNotIn("unique-path", dispatch)
+        self.assertNotIn(forged, dispatch)
+        request_id = re.search(r"request_id=[0-9a-f]{32}$", public)
+        self.assertIsNotNone(request_id)
+        self.assertTrue(dispatch.endswith(request_id.group()), dispatch)
+
+    def test_buffered_writes_select_the_current_pool_after_a_reload(self):
+        # A alone could have been chosen when each request started.
+        self.b.ready = False
+        self.expect_pool("/ping", b"A")
+        photo = b"p" * 131072  # Larger than the nginx in-memory request buffer.
+        writes = [
+            self.begin_upload("/worlds-content-server/entities", b"world"),
+            self.begin_upload("/camera-reel/api/images?q=raw", photo),
+            self.begin_upload("/content", b"non-apex", "peer.localhost"),
+            self.begin_upload("/values/key%2Fpart?x=a%3Fb", b"storage", "storage.localhost", method="PUT"),
+        ]
+        self.a.ready, self.b.ready = False, True
+        self.expect_pool("/ping", b"B")
+        self.a.shutdown()
+        self.a.server_close()
+        for finish in writes:
+            self.assertEqual(finish(), (200, b"B"))
+        self.assertEqual(self.a.writes, [])
+        self.assertEqual(self.b.writes, [b"world", photo, b"non-apex", b"storage"])
+        self.assertEqual(self.b.paths, ["/worlds-content-server/entities",
+                                        "/camera-reel-service/api/images?q=raw",
+                                        "/content",
+                                        "/world-storage/values/key%2Fpart?x=a%3Fb"])
+        self.assertEqual(self.b.last_headers["Host"], "storage.localhost")
+        self.assertEqual(self.b.last_headers["Authorization"], "Bearer sample")
+        self.assertEqual(self.b.last_headers["X-Original-Path"], "/values/key%2Fpart?x=a%3Fb")
+        self.assertEqual(self.b.last_headers["X-Real-IP"], LOOPBACK)
+        self.assertEqual(self.b.last_headers["X-Forwarded-For"], LOOPBACK)
+        self.assertNotIn("X-Catalyst-Admin-Gate", self.b.last_headers)
+        blocked = b"x" * (1024 * 1024)
+        finish = self.begin_upload("/world/demo/settings", blocked)
+        self.b.ready = False
+        self.expect_pool("/ping")
+        self.assertEqual(finish()[0], 503)
+        self.assertNotIn(blocked, self.b.writes)
+
     def test_missing_handoff_is_retryable(self):
         self.expect_pool("/ping", b"A", b"B")
         policy = "public, max-age=31536000, immutable"
         for name in ("available", "legacy-available"):
-            self.assertEqual(self.request("/contents/" + name), (200, b"blob"))
-            self.assertEqual(self.headers.get_all("Cache-Control"), [policy])
-            self.assertNotIn("X-Storage-Cache-Control", self.headers)
-        self.assertEqual(self.request("/contents/missing")[0], 503)
-        self.assertTrue(self.headers["Retry-After"])
-        self.assertEqual(self.headers.get_all("Cache-Control"), ["no-store"])
+            for body in (None, b"write"):
+                self.assertEqual(self.request("/contents/" + name, body), (200, b"blob"))
+                self.assertEqual(self.headers.get_all("Cache-Control"), [policy])
+                self.assertNotIn("X-Storage-Cache-Control", self.headers)
+                self.assertNotIn("X-Accel-Redirect", self.headers)
+                self.assertNotIn("X-Gateway-Revision", self.headers)
+        for body in (None, b"write"):
+            self.assertEqual(self.request("/contents/missing", body)[0], 503)
+            self.assertTrue(self.headers["Retry-After"])
+            self.assertEqual(self.headers.get_all("Cache-Control"), ["no-store"])
         self.assertEqual(self.request("/contents/legacy-missing")[0], 503)
         self.assertEqual(self.headers.get_all("Cache-Control"), [policy, "no-store"])
         self.assertEqual(self.request("/__protected_storage/missing")[0], 404)
+
+    def test_storage_outage_preserves_only_reviewed_routes_through_both_hops(self):
+        self.expect_pool("/ping", b"A", b"B")
+        self.a.core_only = self.b.core_only = True
+        self.a.ready = self.b.ready = False
+        self.expect_pool("/ping")
+        self.assertEqual(self.request("/_gateway/ready")[0], 503)
+        for path in ["/places/api/places?limit=1", "/content/deployments?limit=1", "/content/status",
+                     "/auth-api/socket.io", "/ws"]:
+            self.assertEqual(self.request(path)[0], 200, path)
+        for path in ["/auth-api/requests", "/auth-api/v2/requests/123-456/resume"]:
+            self.assertEqual(self.request(path, b"auth")[0], 200, path)
+        self.assertEqual((self.a.writes + self.b.writes).count(b"auth"), 2)
+        for path in ["/camera-reel-service/api/images", "/content/entities", "/gc",
+                     "/places/api/places/asset", "/private", "/content/status"]:
+            self.assertEqual(self.request(path, b"blocked")[0], 503, path)
+        self.assertNotIn(b"blocked", self.a.writes + self.b.writes)
+        self.assertEqual(self.request("/contents/file")[0], 503)
+        self.a.core_only = self.b.core_only = False
+        self.expect_pool("/content/status")
+        self.a.ready = True
+        self.expect_pool("/ping", b"A")
+        self.assertEqual(self.request("/write", b"restored"), (200, b"A"))
 
     def test_routing_across_readiness_changes(self):
         a, b = self.a, self.b
@@ -215,8 +464,14 @@ class ReadyNginxTest(unittest.TestCase):
         self.assertEqual(self.request("/report-user/api/reports/id/evidence/shot", b"applied", "PUT")[0], 502)
         self.assertEqual((a.writes + b.writes).count(b"applied"), 1)
 
+        uploads = {body: self.begin_upload("/worlds-content-server/entities", body)
+                   for body in (b"one", b"two", b"three", b"four")}
         a.postgres = "fail"
         self.expect_pool("/ping", b"B")
+        for body, finish in uploads.items():
+            self.assertEqual(finish(), (200, b"B"))
+            self.assertEqual(b.writes.count(body), 1)
+            self.assertNotIn(body, a.writes)
         self.expect_pool("/cast-presenter-service", b"A")
         self.assertEqual(self.request("/write", b"once"), (200, b"B"))
         self.assertEqual((a.writes + b.writes).count(b"once"), 1)

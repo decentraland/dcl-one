@@ -1,8 +1,52 @@
 //! Launch a loopback serve process and verify that its own listener is healthy.
 use std::{path::Path, time::Duration};
 
+use catalyst::db::scratch::{OwnedDatabase, Schema};
 use reqwest::StatusCode;
 use tokio::process::{Child, Command};
+
+#[path = "nats_broker.rs"]
+pub(crate) mod nats_broker;
+
+/// Replicas in a test share one database and one isolated message bus.
+pub struct FleetDb {
+    db: OwnedDatabase,
+    pub broker: Option<nats_broker::Broker>,
+    pub nats_url: String,
+}
+
+impl FleetDb {
+    pub async fn new(tag: &str, max_connections: u32) -> Option<Self> {
+        let (broker, nats_url) = nats_broker::isolated()?;
+        let Some(db) = OwnedDatabase::new(tag, Schema::Full, max_connections).await else {
+            assert_ne!(
+                std::env::var("GITHUB_ACTIONS").as_deref(),
+                Ok("true"),
+                "set CATALYST_TEST_DATABASE_URL"
+            );
+            eprintln!("SKIP: set CATALYST_TEST_DATABASE_URL");
+            return None;
+        };
+        Some(Self {
+            db,
+            broker,
+            nats_url,
+        })
+    }
+
+    pub async fn drop(self) {
+        drop(self.broker);
+        self.db.drop().await;
+    }
+}
+
+impl std::ops::Deref for FleetDb {
+    type Target = OwnedDatabase;
+
+    fn deref(&self) -> &OwnedDatabase {
+        &self.db
+    }
+}
 
 /// A declared fleet expects the store roots to already exist at startup.
 pub fn provision_store(root: &Path) {

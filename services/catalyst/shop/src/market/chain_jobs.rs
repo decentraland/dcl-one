@@ -286,12 +286,11 @@ enum Attempt {
 enum Done {
     /// A lease request.
     Requested(sqlx::Result<Option<LeaseGuard>>),
-    /// A projection's attempt alone or hint after a pause, where
-    /// its cursor stood after it, and whether it still walks alone (a
-    /// backfill owed).
+    /// A solo attempt, its checkpoint and the final solo walk hint.
     Attempted(Attempt, Option<Checkpoint>, bool),
-    /// A group close keeps the normal cadence even when idle.
-    Closed(Attempt, Option<Checkpoint>, bool),
+    /// Both a close and a pause hint finish a shared member at the base
+    /// interval, even if its outcome otherwise qualifies for idle backoff.
+    SharedMember(Attempt, Option<Checkpoint>, bool),
     /// A shared walk, member by member.
     Grouped(Vec<(usize, MemberEnd)>),
     /// A shared walk cut short by a lost lease or the stop.
@@ -737,7 +736,7 @@ fn dispatch_close(
             Attempt::Ran(Ok(_)) => hint(&config, index.as_ref(), &lost, &stop).await,
             _ => false,
         };
-        Done::Closed(attempt, checkpoint, alone)
+        Done::SharedMember(attempt, checkpoint, alone)
     });
     running.insert(handle.id(), Running::one(i));
     slot.phase = Phase::Running;
@@ -786,7 +785,7 @@ fn dispatch_hint(
     );
     let handle = tasks.spawn(async move {
         let alone = hint(&config, index.as_ref(), &lost, &stop).await;
-        Done::Attempted(Attempt::Ran(Ok(out)), checkpoint, alone)
+        Done::SharedMember(Attempt::Ran(Ok(out)), checkpoint, alone)
     });
     running.insert(handle.id(), Running::one(i));
     slot.phase = Phase::Running;
@@ -1058,7 +1057,7 @@ async fn settle_one(
         slot.stood_by = true;
         return;
     }
-    let grouped = matches!(done, Done::Closed(..));
+    let shared = matches!(done, Done::SharedMember(..));
     let (outcome, checkpoint, alone) = match done {
         Done::Requested(Ok(Some(guard))) => {
             if stopping {
@@ -1086,9 +1085,8 @@ async fn settle_one(
             slot.stood_by = true;
             return;
         }
-        Done::Attempted(outcome, checkpoint, alone) | Done::Closed(outcome, checkpoint, alone) => {
-            (outcome, checkpoint, alone)
-        }
+        Done::Attempted(outcome, checkpoint, alone)
+        | Done::SharedMember(outcome, checkpoint, alone) => (outcome, checkpoint, alone),
         Done::Crashed(msg) => (Attempt::Panicked(msg), None, false),
         Done::Grouped(_) | Done::GroupInterrupted => return,
     };
@@ -1109,7 +1107,7 @@ async fn settle_one(
                 .idle_delay_cap()
                 .filter(|_| {
                     network_config.settings.idle_backoff
-                        && !grouped
+                        && !shared
                         && !alone
                         && idle_publication(&o)
                 })
@@ -1746,7 +1744,7 @@ fn visit_projections(
     }
 }
 
-/// Register accounting in the sales group and the corresponding category
+/// Schedule accounting alongside listings. Register the matching category
 /// cleanup in expiry dispatch. Both require the same enabled network and RPC.
 fn register_sales(
     state: &Arc<MarketplaceState>,
@@ -1770,12 +1768,12 @@ fn register_sales(
                     ChainNet::Matic => "sales-accounting-matic",
                 },
                 cfg,
-                move |_| {
+                move |ctx| {
                     let (state, url) = (state.clone(), url.clone());
                     async move {
                         let cost = RpcCost::new(chain_walk::INDEXER_SALES, net.db_name(), "accounting");
                         let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
-                        match super::sale_fold::pass(&state.pool, &rpc, net).await {
+                        match super::sale_fold::scheduled_pass(&state.pool, &rpc, net, &ctx).await {
                             Err(error) if chain_walk::admission_fence_held(&error) => {
                                 tracing::info!(network = net.db_name(), error = %format!("{error:#}"), "sales accounting met a held sales admission fence; the next pass retries");
                                 Ok(())
@@ -1796,9 +1794,8 @@ pub(super) fn register_listings(group: &mut crate::jobs::PeriodicGroup<'_>, pool
     super::item_offer::register(group, pool);
 }
 
-/// Start `market-listings` and `sales-accounting` alongside the independent
-/// `chain-walk-ethereum` and `chain-walk-matic` supervisors. Report enabled
-/// projections that lack an endpoint.
+/// Schedule listings and per-network sales accounting under `market-listings`.
+/// The chain supervisors ingest blocks independently of accounting RPCs.
 pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
     log_switches(state, rentals);
     // The open-trade listing legs the catalogue reads serve from (#2852):
@@ -1808,8 +1805,6 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
     jobs.spawn_leased_group("market-listings", |group| {
         register_listings(group, state.pool.clone());
         super::account_listing::register_build(state, group);
-    });
-    jobs.spawn_leased_group("sales-accounting", |group| {
         register_sales(state, jobs, group);
     });
     for net in ChainNet::ALL {
@@ -2214,7 +2209,7 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel();
         jobs.spawn("idle-cadence", move |ctx| async move {
             let mut delays = Vec::new();
-            for (enabled, grouped, alone, registry) in [
+            for (enabled, shared, alone, registry) in [
                 (true, false, false, false),
                 (false, false, false, false),
                 (true, true, false, false),
@@ -2230,27 +2225,27 @@ mod tests {
                 };
                 let mut config = network_config(vec![job]);
                 config.settings.idle_backoff = enabled;
+                let config = Arc::new(config);
                 let job = &config.projections[0];
                 let mut slot = slot(job, Some(checkpoint(99)), Instant::now());
-                let idle = || {
-                    Attempt::Ran(Ok(PassOutcome {
-                        stable_tip: true,
-                        published: true,
-                        folded: true,
-                        indexed_to: 99,
-                        from_block: 100,
-                        head: 101,
-                        ..Default::default()
-                    }))
+                let idle_outcome = || PassOutcome {
+                    stable_tip: true,
+                    published: true,
+                    folded: true,
+                    indexed_to: 99,
+                    from_block: 100,
+                    head: 101,
+                    ..Default::default()
                 };
-                let mut poll = async |done: Done| {
+                let idle = || Attempt::Ran(Ok(idle_outcome()));
+                let poll = async |slot: &mut Slot, done: Done| {
                     slot.phase = Phase::Running;
                     let now = Instant::now();
                     settle_one(
                         &ctx,
                         &config,
                         std::slice::from_ref(&job.cfg),
-                        &mut slot,
+                        slot,
                         0,
                         done,
                         &None,
@@ -2261,31 +2256,53 @@ mod tests {
                     tokio::time::sleep_until(slot.due).await;
                     delay.as_secs()
                 };
-                let finish = if grouped {
-                    Done::Closed
+                let finish = if shared {
+                    Done::SharedMember
                 } else {
                     Done::Attempted
                 };
                 let mut series = Vec::new();
                 for _ in 0..4 {
-                    series.push(poll(finish(idle(), Some(checkpoint(99)), alone)).await);
+                    series.push(poll(&mut slot, finish(idle(), Some(checkpoint(99)), alone)).await);
                 }
-                if enabled && !grouped && !alone && !registry {
+                if enabled && !shared && !alone && !registry {
                     // Start each interruption at the cap. Check the next idle passes
                     // too: the interruption alone can set due without clearing cadence.
+                    // Real hints are paused today. Dispatch an otherwise idle
+                    // outcome so only shared scheduling prevents backoff.
+                    let out = idle_outcome();
+                    assert!(idle_publication(&out));
+                    let mut tasks = JoinSet::new();
+                    dispatch_hint(
+                        &CancellationToken::new(),
+                        &config,
+                        0,
+                        &mut slot,
+                        out,
+                        Some(checkpoint(99)),
+                        &mut tasks,
+                        &mut HashMap::new(),
+                    );
+                    let hint = tasks.join_next().await.unwrap().unwrap();
+                    assert!(matches!(hint, Done::SharedMember(_, _, false)));
                     for interruption in [
+                        hint,
                         Done::Attempted(
                             Attempt::Ran(Err(anyhow::anyhow!("RPC failed"))),
                             None,
                             false,
                         ),
                         Done::Attempted(Attempt::Waiting("gate".into()), None, false),
-                        Done::Closed(idle(), Some(checkpoint(99)), false),
+                        Done::SharedMember(idle(), Some(checkpoint(99)), false),
                     ] {
-                        assert_eq!(poll(interruption).await, 5);
+                        assert_eq!(poll(&mut slot, interruption).await, 5);
                         for expected in [5, 5, 10, 15] {
                             assert_eq!(
-                                poll(Done::Attempted(idle(), Some(checkpoint(99)), false)).await,
+                                poll(
+                                    &mut slot,
+                                    Done::Attempted(idle(), Some(checkpoint(99)), false)
+                                )
+                                .await,
                                 expected
                             );
                         }
@@ -2522,10 +2539,10 @@ mod tests {
                 &mut running,
             );
             assert!(s.phase == Phase::Running && running.len() == 1);
-            let Done::Attempted(Attempt::Ran(Ok(o)), at, alone) =
+            let Done::SharedMember(Attempt::Ran(Ok(o)), at, alone) =
                 tasks.join_next().await.unwrap().unwrap()
             else {
-                panic!("the hint ends as the paused walk's attempt");
+                panic!("a paused member's hint must retain shared scheduling");
             };
             assert_eq!((o, at, alone), (out, Some(checkpoint(70)), answer));
             s.after_alone(alone);

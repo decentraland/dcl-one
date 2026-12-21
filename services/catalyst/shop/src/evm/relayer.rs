@@ -36,8 +36,9 @@ const BROADCASTER_REFRESH: Duration = Duration::from_secs(5 * 60);
 /// How long a failed read of the broadcaster address is not repeated; requests meanwhile use
 /// the last address read, or are refused when none was ever read.
 const BROADCASTER_RETRY: Duration = Duration::from_secs(5);
-/// How often the background pass ([`Relayer::refresh_accounts`]) runs; a failed read is tried
-/// again on the next pass.
+/// Refresh this long before the cached accounts expire.
+const ACCOUNTS_REFRESH_LEAD: Duration = Duration::from_secs(30);
+/// Delay between attempts after an unsuccessful refresh.
 pub const ACCOUNTS_RETRY: Duration = Duration::from_secs(30);
 
 const BROADCAST_STATUSES: [&str; 3] = ["submitted", "mined", "confirmed"];
@@ -147,12 +148,19 @@ impl OzAccount {
 
 #[derive(Clone)]
 struct StoredAccounts {
-    /// When [`Relayer::refresh_accounts`] reads the list again.
+    /// The expiry of the last successful read. A failed read is due immediately.
     until: Instant,
     /// Whether `accounts` came from a complete list read, not only the configured relayer.
     listed: bool,
     /// `None` while neither the list nor the configured relayer's own account was ever read.
     accounts: Option<Arc<HashSet<Address>>>,
+}
+
+impl StoredAccounts {
+    fn refresh_delay(&self) -> Duration {
+        self.until
+            .saturating_duration_since(Instant::now() + ACCOUNTS_REFRESH_LEAD)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -235,13 +243,16 @@ impl Relayer {
             .and_then(|stored| stored.accounts.clone())
     }
 
-    /// The background pass: reads the list when it is missing, failed last time, or would expire
-    /// before the next pass.
-    pub async fn refresh_accounts(&self) -> Result<(), String> {
-        self.read_accounts_if(|stored| {
-            stored.is_none_or(|s| s.until <= Instant::now() + ACCOUNTS_RETRY)
-        })
-        .await
+    /// Schedule from the cached expiry even when a request won the first read.
+    /// On failure the job retries after [`ACCOUNTS_RETRY`].
+    pub async fn refresh_accounts(&self) -> Result<Duration, String> {
+        self.read_accounts_if(|stored| stored.is_none_or(|s| s.refresh_delay().is_zero()))
+            .await?;
+        Ok(self
+            .accounts
+            .lock()
+            .as_ref()
+            .map_or(ACCOUNTS_RETRY, StoredAccounts::refresh_delay))
     }
 
     /// Reads the list when `due` says so. A failed read keeps the last list, or, when none was
@@ -1088,14 +1099,24 @@ mod tests {
     /// A list read once answers later callers without another read until the background pass
     /// finds it due.
     #[tokio::test]
-    async fn a_read_relayer_list_is_reused() {
+    async fn a_request_and_the_worker_share_the_first_read_and_its_deadline() {
         use std::sync::atomic::Ordering;
         let (url, server, reads) =
             listing(vec![serde_json::json!([evm(account(1))])], Some(1)).await;
         let relayer = relayer(&url);
+        let started = Instant::now();
+        let (accounts, delay) =
+            tokio::join!(biased; relayer.accounts(), relayer.refresh_accounts());
+        assert!(accounts.unwrap().contains(&account(1)));
+        let delay = delay.unwrap();
+        let expected = Duration::from_secs(3570);
+        assert!(delay <= expected && delay + started.elapsed() >= expected);
         assert!(relayer.accounts().await.unwrap().contains(&account(1)));
-        assert!(relayer.accounts().await.unwrap().contains(&account(1)));
-        relayer.refresh_accounts().await.unwrap();
+        let now = Instant::now();
+        relayer.accounts.lock().as_mut().unwrap().until = now + Duration::from_secs(90);
+        let delay = relayer.refresh_accounts().await.unwrap();
+        let expected = Duration::from_secs(60);
+        assert!(delay <= expected && delay + now.elapsed() >= expected);
         assert_eq!(reads.load(Ordering::SeqCst), 1);
         server.abort();
     }
@@ -1138,9 +1159,16 @@ mod tests {
             1,
             "a caller never waits for a read"
         );
+        relayer.accounts.lock().as_mut().unwrap().until = Instant::now() + ACCOUNTS_REFRESH_LEAD;
         assert!(relayer.refresh_accounts().await.is_err());
         assert_eq!(reads.load(Ordering::SeqCst), 2);
         assert!(relayer.accounts().await.unwrap().contains(&account(1)));
+        down.store(false, Ordering::SeqCst);
+        let started = Instant::now();
+        let delay = relayer.refresh_accounts().await.unwrap();
+        let expected = Duration::from_secs(3570);
+        assert!(delay <= expected && delay + started.elapsed() >= expected);
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
         server.abort();
     }
 
