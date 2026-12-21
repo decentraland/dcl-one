@@ -183,8 +183,8 @@ pub struct NodeConfig {
     #[arg(long, env = "STORAGE_X_ACCEL_BASE")]
     pub storage_x_accel_base: Option<String>,
 
-    /// The satellite tiles /about advertises (`<base>/{z}/{x}/{y}.jpg`); empty
-    /// is this node's own `<PUBLIC_URL>/satellite`.
+    /// The satellite view advertised by /about. Empty omits the view.
+    /// The local `/satellite/{z}/{x}/{y}` PNG pyramid uses a different tile scheme.
     #[arg(long, env = "MAP_SATELLITE_BASE_URL", default_value = "")]
     pub map_satellite_base_url: String,
 

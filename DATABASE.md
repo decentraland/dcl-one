@@ -465,10 +465,9 @@ a read. The `catalyst-jobs` crate is its only writer.
   that lock that row before importing a page.
 - `explorer-mirrors` schedules the configured mirrors. Each operation
   retains its own lease, cadence, failure backoff and markers. Check
-  the operation generation before committing any marker, banned names,
-  denylist replacement or satellite region change (including restamps and
-  pruning). Blob storage and HTTP calls run
-  outside the transaction. The denylist keeps the first spelling of
+  the operation generation before committing any marker, banned names
+  or denylist replacement. HTTP calls run outside the transaction.
+  The denylist keeps the first spelling of
   each normalized wallet and skips unchanged rows. Adding or removing a
   wallet or changing its stored spelling wakes readers after commit.
 - `worlds-maintenance` schedules quota checks and, when an owner reader
@@ -2164,8 +2163,10 @@ world's current thumbnail also has its own reference. Once an alias
 expires, the blob is collectable if no other reference keeps it. The
 hash-to-CID mapping remains, and the content denylist can withhold the bytes.
 
-Read-through copies (explore's satellite, manifest and poster mirrors) take
-no lock: a removed blob is fetched again on its next read.
+Explore's manifest and poster copies take no lock. A configured source can
+supply a missing blob on the next manifest pass or poster read. Satellite
+region rows keep their blobs live for the collector. A missing region blob
+requires restoration from local data.
 
 Genesis storage management requires LAND rights at the requested parcel, using
 the published LAND manager index or its configured document source. Without a
@@ -14354,13 +14355,14 @@ builds it from its own indexes.
 
 ## Satellite render caches
 
-`/satellite/{z}/{x}/{y}` (`explore/src/api/satellite.rs`) paints a tile from
-the region renders that the `satellite` mirror pass keeps in
-`explore.satellite_region` and in the blob store. The code of the route reads
-no table: it reads the index that each process loads from that table after a
-pass, the region blobs from storage, and the tile grid in memory. Storage
-asks the moderation tables on each read. The caches of the route are process
-memory. None is stored, and a restart starts them empty.
+`/satellite/{z}/{x}/{y}` and `/api/satellite/{z}/{x}/{y}` paint PNG tiles from
+stored regions and the in-memory parcel grid (`explore/src/api/satellite.rs`).
+`explore.satellite_region` keys a blob ID by region centre and variant.
+Each process loads the index at startup and follows its revision every five
+seconds, even with mirrors disabled. The renderer reads region blobs through
+storage, which checks moderation on each read. A missing or unreadable region
+leaves the grid visible, or a transparent area without a grid. No background
+job or request downloads or prunes regions. The caches start empty on restart.
 
 - **Workload:** a map client asks for the tiles of its viewport, and each
   pan ends requests in flight. The pyramid has 349,525 tiles. A cold tile
@@ -14402,7 +14404,7 @@ scene. The bytes are in the blob store (`blob_cid`, a collector root); the
 row carries their size, the three counts and two timestamps
 ([decision](docs/adr/2026-12-04-world-manifest-computed-natively.md)).
 
-- **One writer**. The leased `explorer-world-manifest` job
+- The leased **`explorer-world-manifest` job**
   (`explore/src/api/world_manifest/native.rs`, `watch`) owns the row
   independently of `EXPLORER_MIRRORS_ENABLED`. Existing rows remain
   readable. The nullable `etag` and `last_modified` columns preserve
@@ -14428,7 +14430,7 @@ row carries their size, the three counts and two timestamps
   `roads` and `occupied`, and an occupied parcel outside the city is listed.
   Each list is ascending by `x`, then `y`, so equal sets give equal bytes
   and one blob id.
-- **Job**. Native publication checks every 15 s, so an unpublish or a
+- **Native publication** checks every 15 s, so an unpublish or a
   pointer repair is seen like a deployment. A failed pass doubles the wait
   up to 5 minutes.
   - Each pass first reads its input digest in the same snapshot: the count
@@ -14477,14 +14479,14 @@ row carries their size, the three counts and two timestamps
     logs an error when the guard first holds and a warning when it accepts.
   - A document with no occupied parcel is never written. A held row is
     deleted after the same hold, guarded on its `blob_cid` and the lease.
-- **Readers**. A committed change sends `explorer-manifest-reload`.
+- A committed change wakes **readers** with `explorer-manifest-reload`.
   Every process also checks the row every 5 s ("Replica display
   projections and blob authority"). It uses the blob id for the HTTP
   `ETag`, `fetched_at` for `Last-Modified` and `Cache-Control: no-cache`.
   A weak `If-None-Match` match, including `W/"<blob id>"`, `*` or a matching
   list entry, returns 304. `GET /mirrors` includes the local document's
   metadata and the publisher's last report from the shared marker.
-- **Deploy**. No schema step. The old download job used a different
+- **Deployment** requires no schema step. The old download job used a different
   lease and could overwrite the native row. Follow the
   [writer handoff and rollback procedure](services/catalyst/docs/places.md#switching-manifest-writers)
   before changing writers.
@@ -17838,8 +17840,7 @@ has at most one sender. Writes before dispatch share a send. Writes during
 a send request one follow-up at the back of the queue. Up to four sends
 run at once per process. Waiting for a send slot has no deadline. After a
 sender gets a slot, its one-second timeout covers pool acquisition and
-`pg_notify`. A satellite pass also signals on failure or cancellation if
-region writes have already committed.
+`pg_notify`. Satellite region edits rely on the durable revision probe.
 A full notification queue cannot abort a source edit. World mirror writes,
 world rows created by access changes, direct SQL and lost hints rely on
 the durable markers. The listener coalesces repeated signals and checks

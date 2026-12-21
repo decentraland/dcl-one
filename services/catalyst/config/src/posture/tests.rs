@@ -1446,6 +1446,22 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
 }
 
 #[test]
+fn the_satellite_downloader_has_no_arguments_or_posture_defaults() {
+    let read = Config::env_names_for_tests();
+    assert!(read.iter().all(|key| !key.starts_with("SATELLITE_MIRROR_")));
+    assert!(keys().all(|key| !key.starts_with("SATELLITE_MIRROR_")));
+    for flag in [
+        "--satellite-mirror-upstream-url=https://renders.example.org",
+        "--satellite-mirror-interval-secs=60",
+        "--satellite-mirror-allow-private-upstream=true",
+    ] {
+        let error = Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst", flag])
+            .expect_err("retired downloader flag");
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+}
+
+#[test]
 fn satellite_maps_use_the_dcl_dev_prefix_in_mirror() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
     let key = "SATELLITE_MAPS_UPSTREAM_URL";
@@ -1694,17 +1710,13 @@ fn mirror_follows_decentraland_and_derives_the_trade_rpcs() {
     );
     assert_eq!(c.map_urls().land_image_base, "http://127.0.0.1:5210/api");
 
-    // The site's own endpoints feed the trade list; a satellite mirror
-    // still advertises genesis.city (its pyramid is another scheme).
+    // The site's own endpoints feed the trade list. The satellite view
+    // advertises the Genesis City map independently of the local PNG pyramid.
     let mut c = parsed(&[
         ("DATABASE_URL", "postgres:///catalyst"),
         (ENV, "mirror"),
         ("ETH_RPC_URL", "https://eth.example.org/key"),
         ("RPC_ENDPOINT_POLYGON", "https://polygon.example.org/key"),
-        (
-            "SATELLITE_MIRROR_UPSTREAM_URL",
-            "https://renders.example.org/sat",
-        ),
         ("CONTENT_WRITES_ENABLED", "true"),
     ]);
     c.derive_trade_rpc_urls();

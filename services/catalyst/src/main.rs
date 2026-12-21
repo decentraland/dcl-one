@@ -760,11 +760,12 @@ fn check_posture(config: &Config) -> anyhow::Result<()> {
     posture::check(config, &|key: &str| std::env::var(key).ok())
 }
 
-/// Checks Serve's configuration before initializing V8 or starting the runtime:
-/// the shared posture checks, the DCL NAME reader that world writes need, the
-/// score API a mirror's user writes need (`index` takes neither write), then
-/// the messaging configuration.
+/// Check retired download settings, the shared posture rules and messaging
+/// before initializing V8 or starting the runtime. World writes require a DCL
+/// NAME reader and a mirror's user writes require a score API. Only `serve`
+/// takes these writes.
 fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()> {
+    posture::refuse_satellite_mirror(env)?;
     posture::refuse_manifest_copy(env)?;
     posture::check(config, env)?;
     posture::worlds_names_reader(config)?;

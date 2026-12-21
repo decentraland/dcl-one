@@ -157,10 +157,9 @@ pub struct ExploreConfig {
 
     // explore/api: the explorer boot surface (realm provider,
     // local Registry gateway, dcl-lists, denylist, feature flags, atlas map).
-    /// Run the four explorer mirrors (lists, denylist, feature flags, tile
-    /// grid) against the `EXPLORER_*_SOURCE_URL` sources; off, the routes
-    /// serve what the database holds. The local Registry gateway remains available
-    /// independently when its backend is configured.
+    /// Refresh banned names, the denylist and Explorer feature flags from
+    /// configured sources. When off, routes serve the last stored values.
+    /// The local map grid and Genesis City manifest publish independently.
     #[arg(long, env = "EXPLORER_MIRRORS_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub explorer_mirrors_enabled: bool,
 
@@ -238,21 +237,6 @@ pub struct ExploreConfig {
     /// always served from this node's own entities.
     #[arg(long, env = "EXPLORER_REGISTRY_SOURCE_URL", default_value = "")]
     pub explorer_registry_source_url: String,
-
-    /// The render directory `/satellite/{z}/{x}/{y}` is painted from
-    /// (`manifest.json`, `<cx>/<cy>.png`, `<cx>/<cy>.t.png`), mirrored into
-    /// the blob store with the explorer mirrors (the old satelliteMirror);
-    /// unset or blank, the satellite mirror does not run.
-    #[arg(long, env = "SATELLITE_MIRROR_UPSTREAM_URL")]
-    pub satellite_mirror_upstream_url: Option<String>,
-
-    #[arg(long, env = "SATELLITE_MIRROR_INTERVAL_SECS", default_value_t = 21_600)]
-    pub satellite_mirror_interval_secs: u64,
-
-    /// The render rig may be a private (tailnet) address: the satellite pass reads that one configured upstream past the SSRF
-    /// guard (the relay's CATALYRST_RPC_ALLOW_PRIVATE_UPSTREAM rule).
-    #[arg(long, env = "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
-    pub satellite_mirror_allow_private_upstream: bool,
 
     /// Decoded region renders held in memory, in MiB (the old map service's budget).
     #[arg(long, env = "SATELLITE_SOURCE_BUDGET_MB", default_value_t = 256)]

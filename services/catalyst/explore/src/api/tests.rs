@@ -369,7 +369,7 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
     addr
 }
 
-fn sources_at(addr: SocketAddr) -> Sources {
+pub(super) fn sources_at(addr: SocketAddr) -> Sources {
     let base = format!("http://{addr}");
     Sources {
         lists: base.clone(),
@@ -6417,10 +6417,7 @@ async fn registers_a_file_sweep_instead_of_a_standalone_job() {
 
 #[tokio::test]
 async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
-    // The satellite mirror is optional (no upstream, no job); this node configures it so the
-    // registry lists every job the explorer API can run.
     let mut settings = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));
-    settings.satellite_upstream = Some("http://127.0.0.1:1".to_string());
     settings.events_flags_url = "http://127.0.0.1:1".to_string();
     let node = node_without_db(settings).await;
     let jobs = Jobs::new();
@@ -6457,11 +6454,7 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             .iter()
             .map(|r| r.name.as_str())
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from([
-            "explorer-denylist-mirror",
-            "explorer-lists-mirror",
-            "explorer-satellite-mirror",
-        ])
+        BTreeSet::from(["explorer-denylist-mirror", "explorer-lists-mirror",])
     );
     assert!(
         jobs.shutdown(Duration::from_secs(5)).await.is_empty(),

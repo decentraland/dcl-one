@@ -1258,21 +1258,14 @@ INSERT INTO explore.road_positions (position) VALUES
 
 -- ── explorer statics: satellite renders, the world manifest, event posters ─
 
--- Each row below is a keyed index into the ONE blob store
--- (<STORAGE_ROOT_FOLDER>/contents/<shard>/<blob_cid>, hash-addressed and
--- immutable once landed): it names the upstream object the bytes came from,
--- when they landed (fetched_at) and when the upstream last confirmed them
--- (checked_at). No blob is ever unlinked by these writers (the store is
--- shared); a store-wide sweep must count blob_cid here as a reference.
+-- Each row names immutable bytes in the shared blob store with blob_cid.
+-- The store-wide collector treats these references as roots. Writers
+-- replace or remove index rows and leave blob reclamation to the collector.
 
--- The satellite region renders (src/explore/api/satellite.rs): one row per
--- region centre (the 17x17-parcel top-down PNG at <cx>/<cy>.png) and variant
--- ('full', or 'thumb': <cy>.t.png, sampled at zoom <= 4). Mirrored from
--- SATELLITE_MIRROR_UPSTREAM_URL/manifest.json by the `satellite` pass
--- (explore_api.mirror_passes): a row whose checked_at is at or after the
--- in-flight pass's started_at was done by that pass (the resume cursor); a
--- complete pass deletes the regions its manifest no longer lists. The PK
--- serves the per-region upsert/restamp and the whole-table index load.
+-- The satellite renderer loads the index of local PNGs at startup and when
+-- the projection revision changes. Each 17x17-parcel region is keyed by its
+-- centre and variant ('full' or 'thumb', preferred at zoom <= 4). The source
+-- validators and timestamps describe the stored copy. No job refreshes it.
 CREATE TABLE explore.satellite_region (
     cx             integer NOT NULL,
     cy             integer NOT NULL,
