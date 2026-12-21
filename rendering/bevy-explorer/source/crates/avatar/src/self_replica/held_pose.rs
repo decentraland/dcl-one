@@ -5,16 +5,22 @@
 //! An avatar marked [`HeldPose`] keeps its animation player, its transitions and the emote logic
 //! running, so what it plays, sends and records stays as it was; only its bones leave that player.
 //! Each bone's `AnimationTarget` names a holder of the avatar's own instead, a player holding the
-//! avatar's idle at time 0, until the mark goes and the holder hands the bones back. Nothing moves
+//! avatar's idle at time 0, until the mark goes and the holder hands the bones back. The holder is
+//! [`DespawnWith`] its avatar, so an avatar that goes takes it along with its bones. Nothing moves
 //! the avatar's root: its transform moves as before.
 //!
 //! The idle stands upright facing forward with the arms down, so the root and the facing read at
 //! a glance; the bind pose's spread arms would hide both. The IK passes adjust the held pose as
 //! they adjust an animated one, since none of them is a clip: the feet meet the ground, the head
 //! turns to the gaze, an arm points.
+//!
+//! Hiding an avatar (the Max Avatars cap, a modifier area) pauses only the bones its own player
+//! animates, so a held avatar that is hidden keeps its bones on the holder and is not paused, and
+//! once let go it stays unpaused until its visibility next changes. Only the debug avatars are
+//! held, and the cost is their animation while hidden.
 
 use bevy::{animation::AnimationTarget, prelude::*};
-use common::structs::Clips;
+use common::{structs::Clips, util::DespawnWith};
 
 use crate::animate::{BUILT_IDLE, URN_IDLE};
 
@@ -42,7 +48,8 @@ pub(super) fn holding(
 }
 
 /// Give each held avatar a holder once its idle is known, and its bones to it, a new build's
-/// included; hand the bones of an avatar no longer held back to it and despawn its holder.
+/// included; hand the bones of an avatar no longer held back to it and despawn its holder. The
+/// holder of an avatar that went goes with it ([`DespawnWith`]).
 pub(super) fn hold_poses(
     mut commands: Commands,
     mut held: Query<(
@@ -52,6 +59,7 @@ pub(super) fn hold_poses(
         Option<&AnimationGraphHandle>,
     )>,
     holders: Query<(Entity, &PoseHolder)>,
+    avatars: Query<()>,
     children: Query<&Children>,
     mut targets: Query<&mut AnimationTarget>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
@@ -60,6 +68,7 @@ pub(super) fn hold_poses(
         if held
             .get(avatar)
             .is_ok_and(|(_, pose, ..)| pose.holder == Some(holder))
+            || !avatars.contains(avatar)
         {
             continue;
         }
@@ -88,6 +97,7 @@ pub(super) fn hold_poses(
                 .spawn((
                     Name::new("held pose"),
                     PoseHolder { avatar },
+                    DespawnWith(avatar),
                     player,
                     AnimationGraphHandle(graphs.add(graph)),
                 ))
@@ -132,6 +142,7 @@ mod tests {
         animation::{animated_field, AnimationPlugin, AnimationTargetId},
         time::TimeUpdateStrategy,
     };
+    use common::util::UtilsPlugin;
 
     use super::*;
 
@@ -148,14 +159,19 @@ mod tests {
     /// seconds.
     fn app_with_walking_avatar() -> (App, Avatar) {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default(), AnimationPlugin))
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-                100,
-            )))
-            .add_systems(
-                PostUpdate,
-                hold_poses.before(bevy::app::Animation).run_if(holding),
-            );
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            AnimationPlugin,
+            UtilsPlugin,
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )))
+        .add_systems(
+            PostUpdate,
+            hold_poses.before(bevy::app::Animation).run_if(holding),
+        );
         let id = AnimationTargetId::from_name(&Name::new("Avatar_Hips"));
         let clip = |from: Vec3, to: Vec3| {
             let mut clip = AnimationClip::default();
