@@ -45,9 +45,9 @@
   padding-bottom: var(--dcl-space-16);
 }
 
-/* The web-modal (`web`): its body is already 24px from the card's bottom, buttons or not. */
-.shell[data-layout="titled"],
-.shell[data-layout="titled"]:has(.ctas, .content[data-method]) {
+/* The web-modal (`titled`): its body is already 24px from the card's bottom, buttons or not. */
+.shell.titled,
+.shell.titled:has(.ctas, .content[data-method]) {
   padding-bottom: 0;
 }
 

@@ -168,9 +168,9 @@ pub async fn update_world_settings(
         catalyst_storage::gc::store_for_row(&mut tx, storage, &hash, bytes)
             .await
             .map_err(|e| match e {
-                catalyst_storage::gc::GcError::LockTimeout => ApiError::service_unavailable(
-                    "The content store is being collected; retry shortly",
-                ),
+                error if error.retryable_write() => {
+                    ApiError::StorageBusy("The content store is busy, retry shortly".into())
+                }
                 e => ApiError::internal(format!("failed to store thumbnail: {e}")),
             })?;
     }

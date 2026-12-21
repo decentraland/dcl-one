@@ -93,6 +93,18 @@ describe("/places/:id", () => {
     const event = { placeId: PLACE_ID, name: "Encore" };
     expect(renderRoute(undefined, undefined, [], event).place?.live).toBe(false);
   });
+
+  it("shows the place's own thumbnail and leaves out the map tile and the catalogue's default pictures", () => {
+    const own = { ...GENESIS_PLACE, image: "https://example.com/own.png" };
+    expect(renderRoute(undefined, own).place?.image).toBe("https://example.com/own.png");
+    for (const image of [
+      "https://example.com/v2/map.png",
+      "https://cdn.example/bafkreidj26s7aenyxfthfdibnqonzqm5ptc4iamml744gmcyuokewkr76y",
+    ]) {
+      const placeholder = { ...GENESIS_PLACE, image };
+      expect(renderRoute(undefined, placeholder).place?.image, image).toBeUndefined();
+    }
+  });
 });
 
 describe("/places/:id likes and favorites", () => {

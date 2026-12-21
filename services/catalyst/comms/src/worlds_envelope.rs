@@ -30,6 +30,9 @@ pub enum ApiError {
     #[error("{0}")]
     UploadShed(String),
 
+    #[error("{0}")]
+    StorageBusy(String),
+
     /// 408: multipart receive or processing deadline exceeded.
     #[error("{0}")]
     RequestTimeout(String),
@@ -108,7 +111,9 @@ impl ApiError {
             ApiError::Http { status, .. } | ApiError::SignedFetch { status, .. } => *status,
             ApiError::Internal(_) => 500,
             ApiError::TooManyRequests { .. } => 429,
-            ApiError::UploadShed(_) | ApiError::SourceUnavailable { .. } => 503,
+            ApiError::UploadShed(_)
+            | ApiError::StorageBusy(_)
+            | ApiError::SourceUnavailable { .. } => 503,
             ApiError::RequestTimeout(_) => 408,
         }
     }
@@ -119,7 +124,9 @@ impl ApiError {
             ApiError::SignedFetch { error, .. } => error.clone(),
             ApiError::Internal(_) => "internal error".to_string(),
             ApiError::TooManyRequests { message, .. } => message.clone(),
-            ApiError::UploadShed(m) | ApiError::RequestTimeout(m) => m.clone(),
+            ApiError::UploadShed(m) | ApiError::StorageBusy(m) | ApiError::RequestTimeout(m) => {
+                m.clone()
+            }
             ApiError::SourceUnavailable { message, .. } => message.clone(),
         }
     }
@@ -219,6 +226,9 @@ impl IntoResponse for ApiError {
             )
                 .into_response(),
             ApiError::UploadShed(m) => shed_response(&m),
+            ApiError::StorageBusy(m) => {
+                catalyst_storage::retry_later(envelope(StatusCode::SERVICE_UNAVAILABLE, &m))
+            }
             ApiError::RequestTimeout(m) => timeout_response(&m),
             ApiError::SourceUnavailable { index, message } => {
                 crate::chain_index::source::unavailable(index, &message)
@@ -273,6 +283,9 @@ mod tests {
                 .headers()
                 .contains_key(RETRY_AFTER)
         );
+        let storage = ApiError::StorageBusy("busy".into()).into_response();
+        assert_eq!(storage.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(storage.headers()[RETRY_AFTER], "5");
         assert_eq!(
             ApiError::UploadShed("busy".into())
                 .into_response()
