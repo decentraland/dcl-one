@@ -193,7 +193,7 @@ export const Minimap = memo(function Minimap({
     })
     const tick = (): void => {
       raf = requestAnimationFrame(tick)
-      // not laid out yet (under a hidden ancestor): measured again next frame, scale 1 meanwhile
+      // not laid out yet (under a hidden ancestor): measured again next frame, and no detail asked meanwhile
       if (layout === 0 && surface.offsetWidth > 0) layout = layoutScale(surface)
       const p = pose.current
       const meters = zoomRef.current
@@ -251,9 +251,9 @@ export const Minimap = memo(function Minimap({
         }
         // The detail tiles, at the device px a parcel covers on screen, once a zoom has settled:
         // the rotated extent while the map turns, the square's own when it stays north-up.
-        if (meters === settledZoomRef.current) {
+        if (layout > 0 && meters === settledZoomRef.current) {
           const reach = rotation === 'north' ? MAP_SIZE / 2 / scale : r
-          const view = nextDetailView(reported, layerRect(here.x, here.y, reach, LAYER_PX_PER_PARCEL), pxPerParcel * (layout || 1) * (window.devicePixelRatio || 1))
+          const view = nextDetailView(reported, layerRect(here.x, here.y, reach, LAYER_PX_PER_PARCEL), pxPerParcel * layout * (window.devicePixelRatio || 1))
           if (view != null) {
             reported = view
             setDetail(view)

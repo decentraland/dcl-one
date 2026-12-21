@@ -57,6 +57,14 @@ const width = (view: DetailView | null): number => (view == null ? NaN : view.re
 const centre = (view: DetailView): { x: number; y: number } => ({ x: (view.rect.xMin + view.rect.xMax) / 2, y: (view.rect.yMin + view.rect.yMax) / 2 })
 /** The parcels across the square of `meters` (its diagonal when the map turns), a quarter of that again on each side. */
 const reach = (meters: number, turns = false): number => (meters / 16) * (turns ? Math.SQRT2 : 1) * 1.5
+/** Lays the minimap out, which jsdom never does: `width()` layout px across, drawn `onScreen()` px wide. */
+function layOut(width: () => number, onScreen: () => number): void {
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(width)
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => {
+    const w = onScreen()
+    return { x: 0, y: 0, top: 0, left: 0, width: w, height: w, right: w, bottom: w, toJSON: () => ({}) } as DOMRect
+  })
+}
 const setPixelRatio = (value: number): void => {
   Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value })
 }
@@ -72,6 +80,11 @@ beforeEach(() => {
   saveZoom(DEFAULT_VISIBLE_METERS)
   detail.state.views = []
   detail.state.tiles = []
+  // its 240 px at --ui-scale 1
+  layOut(
+    () => 240,
+    () => 240
+  )
   pixelRatio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')
 })
 afterEach(() => {
@@ -150,9 +163,9 @@ describe('the minimap satellite detail', () => {
   it("counts the screen's pixels, and keeps up with the HUD's scale and the pixel ratio", async () => {
     // the minimap's 240 layout px drawn at half size (--ui-scale 0.5) on a 2× screen
     let onScreen = 120
-    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(240)
-    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
-      () => ({ x: 0, y: 0, top: 0, left: 0, width: onScreen, height: onScreen, right: onScreen, bottom: onScreen, toJSON: () => ({}) }) as DOMRect
+    layOut(
+      () => 240,
+      () => onScreen
     )
     setPixelRatio(2)
     saveZoom(MIN_VISIBLE_METERS)
@@ -176,21 +189,43 @@ describe('the minimap satellite detail', () => {
     await waitFor(() => expect(lastView()?.pxPerParcel).toBe(60))
   })
 
-  it('mounted before it is laid out, measures the HUD scale once it is', async () => {
+  it('mounted before it is laid out, asks for nothing until it is, then at the HUD scale', async () => {
+    vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
     // a hidden ancestor: no width yet
     let laidOut = 0
-    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => laidOut)
-    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
-      () => ({ x: 0, y: 0, top: 0, left: 0, width: laidOut / 2, height: laidOut / 2, right: laidOut / 2, bottom: laidOut / 2, toJSON: () => ({}) }) as DOMRect
+    layOut(
+      () => laidOut,
+      () => laidOut / 2
     )
     setPixelRatio(1)
     saveZoom(MIN_VISIBLE_METERS)
     await renderMinimap()
-    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(60))
+    act(() => vi.advanceTimersByTime(200))
+    expect(detail.state.views.filter((view) => view != null)).toEqual([])
 
     // shown at --ui-scale 0.5, with no HUD scale signal
     laidOut = 240
-    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(30))
+    act(() => vi.advanceTimersByTime(50))
+    expect(lastView()?.pxPerParcel).toBe(30)
+  })
+
+  it('switched to another style and back after a teleport, asks for no tiles around where it was', async () => {
+    saveZoom(MIN_VISIBLE_METERS)
+    const session = fakeSession()
+    await renderMinimap(session)
+    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(60))
+    expect(centre(lastView()!).x).toBeCloseTo(-1, 9)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Minimap settings' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Minimap settings' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Parcel atlas' }))
+    session.minimap.pose.current = { ...session.minimap.pose.current, x: 800, z: 800 }
+    const back = detail.state.views.length
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Satellite' }))
+    await waitFor(() => expect(detail.state.views.slice(back).some((view) => view != null)).toBe(true))
+    for (const view of detail.state.views.slice(back)) {
+      if (view != null) expect(centre(view)).toEqual({ x: expect.closeTo(49, 9), y: expect.closeTo(49, 9) })
+    }
   })
 
   it('reopened after a teleport, asks for no tiles around where it was', async () => {
