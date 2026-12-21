@@ -152,13 +152,33 @@ fn scatter_counts_per_setting() {
         }
     });
     let set = scatter(parcel, FULL_DENSITY, Some(&shore));
-    let refresh = scatter::scatter_flowers(parcel, FULL_DENSITY, Some(&shore));
-    assert!(refresh.blades.is_empty());
-    assert_eq!(refresh.flowers, set.flowers);
-    assert_eq!(refresh.reeds, set.reeds);
     assert_eq!(set.flowers.each_ref().map(Vec::len), [8; 2]);
     assert_eq!(set.reeds.len(), 16);
     assert!(set.reeds.iter().all(|reed| reed.offset.x < 8.0));
+}
+
+/// Ground refreshes place only flowers and reeds, even above the density limit.
+#[test]
+fn ground_refresh_follows_density_without_placing_blades() {
+    let parcel = IVec2::new(-3, 7);
+    for (density, slots) in [(0, 0), (64, 4), (128, 8), (256, 16), (u32::MAX, 16)] {
+        let grass = scatter::scatter_sparse(parcel, density, Some(&grassland()));
+        let sand = scatter::scatter_sparse(parcel, density, Some(&beach()));
+        assert!(grass.blades.is_empty() && sand.blades.is_empty());
+        assert_eq!(grass.flowers.each_ref().map(Vec::len), [slots; 2]);
+        assert!(grass.reeds.is_empty());
+        assert!(sand.flowers.iter().all(Vec::is_empty));
+        assert_eq!(sand.reeds.len(), slots);
+    }
+
+    // Three slots distinguish the two axes. The third quadrant to fill is east of the first.
+    let sand = scatter::scatter_sparse(parcel, 48, Some(&beach()));
+    let cells: Vec<_> = sand
+        .reeds
+        .iter()
+        .map(|reed| (reed.offset / 4.0).as_ivec2())
+        .collect();
+    assert_eq!(cells, [IVec2::ZERO, IVec2::new(2, 0), IVec2::splat(2)]);
 }
 
 /// Reach is the Landscape Distance up to the distance grass is drawn at.

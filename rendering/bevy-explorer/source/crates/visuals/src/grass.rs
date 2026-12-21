@@ -471,7 +471,7 @@ fn build_parcels(
         let set = if blades {
             scatter(grass.parcel, config.per_parcel, ground.0.as_deref())
         } else {
-            scatter::scatter_flowers(grass.parcel, config.per_parcel, ground.0.as_deref())
+            scatter::scatter_sparse(grass.parcel, config.per_parcel, ground.0.as_deref())
         };
         let mut rebuild = Vec::new();
         if blades {

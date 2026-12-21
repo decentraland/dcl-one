@@ -106,8 +106,8 @@ pub(crate) fn uv(strip: usize, along: f32, height: f32) -> [f32; 2] {
     ]
 }
 
-/// Each blade has one centre and width per row. Draw only the span it covers,
-/// including the soft edge on either side. Overlapping blades keep the higher cover.
+/// Each blade curves toward its lean as it rises, widens from a narrow root and
+/// tapers to a point. Where blades overlap, the higher coverage wins.
 fn mask_bytes() -> Vec<u8> {
     let mut bytes = vec![0; SIZE * SIZE];
     for (y, row) in bytes.as_chunks_mut::<SIZE>().0.iter_mut().enumerate() {
@@ -123,8 +123,8 @@ fn mask_bytes() -> Vec<u8> {
             // Leave gaps where the card meets the ground so its straight edge stays hidden.
             let half = width_scale * (1.0 - rise).powf(0.85) * (0.36 + 1.16 * rise) * SIZE as f32;
             let radius = half + EDGE * 0.5;
-            let start = (centre - radius).floor() as usize;
             let end = ((centre + radius).ceil() as usize).min(SIZE);
+            let start = ((centre - radius).floor() as usize).min(end);
             for (i, texel) in row[start..end].iter_mut().enumerate() {
                 let distance = ((start + i) as f32 + 0.5 - centre).abs();
                 let cover = ((half - distance) / EDGE + 0.5).clamp(0.0, 1.0);

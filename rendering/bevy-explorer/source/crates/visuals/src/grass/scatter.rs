@@ -72,9 +72,9 @@ const fn dither_rank(x: usize, y: usize, size: usize) -> u32 {
     4 * dither_rank(x % half, y % half, half) + quadrant
 }
 
-/// Every parcel uses the same two grids. Compute their ranks at compile time.
-const fn dither_ranks<const N: usize>() -> [u32; N] {
-    let side = N.isqrt();
+/// Ranks follow the same row order as the parcel cells at every density.
+const fn dither_ranks<const N: usize>(side: usize) -> [u32; N] {
+    assert!(side.is_power_of_two() && side * side == N);
     let mut ranks = [0; N];
     let mut i = 0;
     while i < N {
@@ -100,10 +100,10 @@ fn grass_growth(xz: Vec2) -> f32 {
 pub(crate) fn scatter(parcel: IVec2, per_parcel: u32, ground: Option<&GroundGreen>) -> ScatterSet {
     let per_parcel = per_parcel.min(FULL_DENSITY);
     let corner = parcel * PARCEL_METRES;
-    let mut set = scatter_flowers(parcel, per_parcel, ground);
+    let mut set = scatter_sparse(parcel, per_parcel, ground);
     set.blades.reserve_exact(per_parcel as usize);
 
-    const RANKS: [u32; FULL_DENSITY as usize] = dither_ranks();
+    const RANKS: [u32; FULL_DENSITY as usize] = dither_ranks(PARCEL_METRES as usize);
     for (index, &rank) in RANKS.iter().enumerate() {
         if rank >= per_parcel {
             continue;
@@ -128,7 +128,7 @@ pub(crate) fn scatter(parcel: IVec2, per_parcel: u32, ground: Option<&GroundGree
 
 /// A ground texture change only moves flowers and reeds. Their density still follows
 /// the blade setting, but they need none of the blade placements.
-pub(super) fn scatter_flowers(
+pub(super) fn scatter_sparse(
     parcel: IVec2,
     per_parcel: u32,
     ground: Option<&GroundGreen>,
@@ -139,7 +139,7 @@ pub(super) fn scatter_flowers(
     };
     let corner = parcel * PARCEL_METRES;
     let sparse = SPARSE_SLOTS * per_parcel.min(FULL_DENSITY) / FULL_DENSITY;
-    const RANKS: [u32; SPARSE_SLOTS as usize] = dither_ranks();
+    const RANKS: [u32; SPARSE_SLOTS as usize] = dither_ranks(SPARSE_AXIS as usize);
     let slots = || {
         (0..SPARSE_SLOTS as i32)
             .map(|slot| (slot, IVec2::new(slot % SPARSE_AXIS, slot / SPARSE_AXIS)))
