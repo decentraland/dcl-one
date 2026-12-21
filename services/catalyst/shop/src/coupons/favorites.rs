@@ -177,11 +177,11 @@ pub async fn run_once(
     now: NaiveDateTime,
     listings: Listings<'_>,
 ) -> anyhow::Result<(usize, u64)> {
-    // Keep activation in its own statement. A concurrent first pass waits
-    // here and sees the winner's cutoff in its next snapshot.
+    // ON CONFLICT waits for a concurrent first pass. A separate statement
+    // then reads the winning activation time in a fresh snapshot.
     sqlx::query(
         "INSERT INTO shop.favorite_discount_cursor (id, started_at) \
-         SELECT 1, $1 WHERE NOT EXISTS (SELECT 1 FROM shop.favorite_discount_cursor) \
+         VALUES (1, $1) \
          ON CONFLICT (id) DO NOTHING",
     )
     .bind(now)
@@ -652,9 +652,12 @@ mod tests {
         };
         let pool = &db.pool;
         let now = crate::shared::now_utc().trunc_subsecs(3);
-        let missing = |_: PendingCoupon| -> BoxFuture<'static, anyhow::Result<Vec<Discounted>>> {
-            Box::pin(async { Ok(Vec::new()) })
-        };
+        let seen = std::sync::Mutex::new(Vec::new());
+        let missing =
+            |coupon: PendingCoupon| -> BoxFuture<'static, anyhow::Result<Vec<Discounted>>> {
+                seen.lock().unwrap().push(coupon.id);
+                Box::pin(async { Ok(Vec::new()) })
+            };
         let base = "https://example.org";
         assert_eq!(run_once(pool, base, now, &missing).await.unwrap(), (0, 0));
         sqlx::query(
@@ -672,6 +675,21 @@ mod tests {
              SELECT id, 6 FROM shop.coupons WHERE signature='exhausted'",
         ).execute(pool).await.unwrap();
         assert_eq!(run_once(pool, base, now, &missing).await.unwrap(), (1, 0));
+        let retry: Uuid = sqlx::query_scalar("SELECT id FROM shop.coupons WHERE signature='retry'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let future: Uuid =
+            sqlx::query_scalar("SELECT id FROM shop.coupons WHERE signature='future'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        let state = || {
+            sqlx::query_as::<_, (i32, NaiveDateTime)>(
+            "SELECT attempts, next_attempt_at FROM shop.coupon_favorites_announcement WHERE coupon_id=$1",
+        ).bind(retry).fetch_one(pool)
+        };
+        assert_eq!(state().await.unwrap(), (1, now + D::minutes(5)));
         let closed: Vec<String> = sqlx::query_scalar(
             "SELECT signature FROM shop.coupons c JOIN shop.coupon_favorites_announcement a ON c.id=a.coupon_id \
              WHERE a.notified_at IS NOT NULL ORDER BY signature",
@@ -698,6 +716,74 @@ mod tests {
                 .unwrap(),
             (1, 0)
         );
+        assert_eq!(*seen.lock().unwrap(), [retry, retry, future]);
+        assert_eq!(state().await.unwrap(), (2, now + D::minutes(15)));
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn ties_use_coupon_id_and_a_concurrent_announcement_keeps_its_timestamp() {
+        let Some(db) = crate::market::tests::support::OwnDb::create("favorder").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let now = crate::shared::now_utc().trunc_subsecs(3);
+        let mut ids: Vec<Uuid> = sqlx::query_scalar(
+            "INSERT INTO shop.coupons (network, chain_id, signer, signature, hashed_signature, state_key, coupon_manager, coupon_address, checks, \
+                discount_type, discount_ppm, root, collections, effective_since, expires_at, created_at) \
+             SELECT 'MATIC', 137, '0x00', k, k, k, '0x00', '0x00', '{}', 1, 100000, '0x00', '{}', \
+                $1::timestamp, $1 + CASE WHEN k='short' THEN interval '1 hour' ELSE interval '2 days' END, $1 \
+             FROM unnest(ARRAY['short','a','b','c']) k RETURNING id"
+        ).bind(now).fetch_all(pool).await.unwrap();
+        let mut other = pool.begin().await.unwrap();
+        let winner = now - D::milliseconds(1);
+        let short: Uuid = sqlx::query_scalar(
+            "INSERT INTO shop.coupon_favorites_announcement (coupon_id, notified_at) \
+             SELECT id, $1 FROM shop.coupons WHERE signature='short' RETURNING coupon_id",
+        )
+        .bind(winner)
+        .fetch_one(&mut *other)
+        .await
+        .unwrap();
+        ids.retain(|id| *id != short);
+        ids.sort();
+        let pending = {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                let seen = std::sync::Mutex::new(Vec::new());
+                run_once(&pool, "https://example.org", now, &|coupon| {
+                    seen.lock().unwrap().push(coupon.id);
+                    Box::pin(async { Ok(Vec::new()) })
+                })
+                .await
+                .unwrap();
+                seen.into_inner().unwrap()
+            })
+        };
+        // Wait for the terminal insert to hit the uncommitted winner so
+        // this exercises the conflict guard, not the initial snapshot filter.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted \
+                     AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+                ).fetch_one(&mut *other).await.unwrap() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("the closing insert must wait for the concurrent announcement");
+        other.commit().await.unwrap();
+        assert_eq!(pending.await.unwrap(), ids);
+        let stamp: NaiveDateTime = sqlx::query_scalar(
+            "SELECT notified_at FROM shop.coupon_favorites_announcement WHERE coupon_id=$1",
+        )
+        .bind(short)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stamp, winner);
+        db.drop().await;
     }
 
     /// The caps are read under the announcements' lock: a pass that waits for

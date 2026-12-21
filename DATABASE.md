@@ -5472,7 +5472,7 @@ object pass creates the failure table, which older workers ignore.
 On each wake or five-minute fallback, `shop::coupons::favorites` classifies
 unannounced coupons in one PostgreSQL snapshot. The statement closes terminal
 coupons and selects up to 20 eligible ones, in order of fewest attempts,
-largest discount, earliest effective time and coupon ID. Future starts and
+largest discount, earliest `effective_since` and coupon ID. Future starts and
 deferred retries stay eligible for later passes. Only the selected page
 needs catalogue lookups.
 
