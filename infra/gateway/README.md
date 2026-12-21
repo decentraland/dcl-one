@@ -153,8 +153,9 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   failing diagnostics, all HTTP-ready processes remain eligible. Cast stays
   on its single primary. These probes never trigger process restarts.
 - Sampling rounds start at most once per second. Each round waits up to
-  one second for DNS and 2.5 seconds for HTTP checks. During handoff, if the
-  old owner is gone and exactly one candidate passes for the first time,
+  one second for DNS and 2.5 seconds for HTTP checks. The first connector
+  must pass in two regular rounds. During handoff, if the old owner is
+  gone and exactly one candidate passes for the first time,
   the gateway checks that candidate's `/health/connector` again. It waits
   up to 250 ms within the same HTTP budget. Two fresh passes can switch
   owners in one reload, even when the API pool is still changing. If that

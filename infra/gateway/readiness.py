@@ -160,6 +160,7 @@ class Membership:
         self.admitted = set()
         self.previous = {}
         self.degraded = set()
+        self.had_connector = False
         self.failed_confirmations = set()
 
     def sample(self, samples):
@@ -193,7 +194,8 @@ class Membership:
         connectors = {(peer, CONNECTOR) for peer in peers(self.connectors, addresses)}
         deadline = time.monotonic() + SAMPLE_TIMEOUT
         results = samples.collect(probes | connectors, probe, SAMPLE_TIMEOUT)
-        self.confirm_handoff(samples, connectors, results, deadline)
+        if self.had_connector:
+            self.confirm_handoff(samples, connectors, results, deadline)
         # An unrelated process can take over a stale IP and pass /health/ready.
         # Only DNS confirms Cast ownership. The connector has its own lease check.
         if not fresh and self.primary_expires is not None and time.monotonic() >= self.primary_expires:
@@ -206,8 +208,8 @@ class Membership:
         # After a miss let it qualify on regular probes until admitted or gone.
         self.failed_confirmations.intersection_update(connectors - self.admitted)
         # Avoid publishing an empty pool and starting the reload cooldown
-        # when a single successor already answers. Keep normal startup and
-        # the admitted owner's timeout grace on the regular sampling cadence.
+        # when a single successor already answers. Keep regular sampling
+        # after DNS loss and during the admitted owner's timeout grace.
         passing = [key for key in connectors if results.get(key) is True]
         if len(passing) != 1 or not any(path == CONNECTOR for _, path in self.previous):
             return
@@ -264,6 +266,8 @@ class Membership:
         apis = eligible(self.apis, READY)
         primary = eligible(self.primary, READY) if primary_fresh else []
         connectors = eligible(self.connectors, CONNECTOR)
+        if connectors:
+            self.had_connector = True
         self.admitted = admitted
         self.degraded.intersection_update(apis + primary)
         for peer in set(apis + primary):

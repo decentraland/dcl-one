@@ -325,6 +325,17 @@ class ReadinessTest(unittest.TestCase):
         self.assertEqual(samples.collect([role], health.probe, 1), {role: False})
         executor.submit.assert_called_once()
 
+    def test_cold_start_needs_two_regular_connector_passes_after_initial_failure(self):
+        membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="a:1"))
+        with ThreadPoolExecutor(max_workers=4) as executor, patch.object(health, "resolve", return_value=A), \
+                patch.object(health, "probe", return_value=False) as probe:
+            samples = health.Samples(executor)
+            self.assertEqual(membership.sample(samples)["connector"], [])
+            probe.return_value = True
+            self.assertEqual(membership.sample(samples)["connector"], [])
+            self.assertEqual(membership.sample(samples)["connector"], [A])
+            self.assertEqual(probe.call_args_list.count(call(A, health.CONNECTOR)), 3)
+
     def test_handoff_confirms_only_the_successor_in_one_round_even_after_a_gap(self):
         cfg = config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1")
         for gap in (0, 3):
