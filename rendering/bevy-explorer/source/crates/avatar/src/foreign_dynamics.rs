@@ -83,10 +83,17 @@ const PRUNE_MARGIN_SECS: f64 = 0.6;
 /// them at once.
 const CADENCE_GAPS: usize = 6;
 /// The far tier sends a delta every 200 ms, the nearer ones every 100 ms or at a sender's slower
-/// pace (125 ms at 24 fps). A delta is stamped when its input reached the server, up to a sender's
-/// interval before the tick that sends it, so one far gap can be as short as 100 ms, but six of
-/// them still average about 200 ms; a nearer tier's average over this bound only while it loses
-/// more than two in five of its deltas. So the far tier is the last [`CADENCE_GAPS`] gaps averaging over it.
+/// pace (125 ms at 24 fps). A far delta carries the newest input that reached the server before
+/// its tick and is stamped at that input, not at the tick: at its arrival, or at the time the
+/// sender sampled it, which the server places no later than its arrival. Either way a stamp falls
+/// before its tick by less than a sender's interval plus its uplink jitter, more after a lost
+/// input. So one far gap can be as short as 100 ms, but six in a row span 1.2 s less the
+/// difference of two such leads, and average over this bound while that difference stays under
+/// 180 ms. A nearer tier's six gaps average over it only while it loses about half its deltas at
+/// a 100 ms pace, a quarter at 133 ms. A gap over the far tier's cap is skipped and the gaps before
+/// it kept, so a window across it joins two runs and can fall short by two leads: for up to six
+/// gaps after it, the far tier may read as the middle one. So the far tier is the last
+/// [`CADENCE_GAPS`] gaps averaging over it.
 const FAR_CADENCE_ABOVE_SECS: f64 = 0.17;
 
 /// Half a step of the `movement_blend` Pulse sends, 5 bits over 0 to 3: a blend at a gait's
@@ -2317,8 +2324,8 @@ mod tests {
         // A lost far delta leaves a longer gap, not a shorter one.
         cadence.observe(&received(1.6, Vec3::X).sample);
         assert_eq!(cadence.tier(), Tier::Far);
-        // An input that reached the server late in one tick and early in the next leaves one
-        // short pair: still the far tier.
+        // A delta stamped at an input 100 ms before its tick leaves one short gap: still the far
+        // tier.
         cadence.observe(&received(1.7, Vec3::X).sample);
         assert_eq!(cadence.tier(), Tier::Far);
         cadence.observe(&received(1.9, Vec3::X).sample);
@@ -2335,7 +2342,8 @@ mod tests {
 
     /// A sender paces its movement at least 100 ms apart, on the first frame past that: 125 ms
     /// at 24 fps, about 111 ms at 45 or 72 fps, 133 ms at 15 fps. A far delta carries the newest
-    /// input that reached the server before its 200 ms tick, so a gap under 140 ms comes every two
+    /// input that reached the server before its 200 ms tick, stamped at that input on a steady
+    /// link (at its arrival or at its sampling time), so a gap under 140 ms comes every two
     /// to five gaps: the far tier shows once six gaps are in, and stays. The same sender at a
     /// nearer tier, one delta per input, never shows it.
     #[test]
@@ -2455,9 +2463,9 @@ mod tests {
 
     /// A player who joined standing runs on at the far tier: steadily, then speeding up and
     /// slowing down between a jog and a run, then steadily again. Each far delta brings the
-    /// velocity and gait blend when they changed since the one before, and is stamped when its
-    /// input reached the server: up to 90 ms before the 200 ms tick that sends it, so a pair every
-    /// 0.8 s is under 140 ms apart. Once the cadence shows the far tier, it stays through the
+    /// velocity and gait blend when they changed since the one before, and is stamped at its
+    /// input, not at its tick (the input's arrival, or the time the sender sampled it): up to
+    /// 90 ms before the 200 ms tick that sends it, so a pair every 0.8 s is under 140 ms apart. Once the cadence shows the far tier, it stays through the
     /// changes of pace; every state is drawn with a velocity and a blend, the sender's; the delay
     /// is measured from them, the far tier's wait for its tick included, so the avatar is seldom
     /// drawn past the newest state; and it is never drawn stepping back while the player runs
@@ -2504,8 +2512,8 @@ mod tests {
         };
         let tick = |s: f64| (s * 1000.0).round() as u32;
         let start = SERVER_AHEAD + 0.5;
-        // How long before its tick each delta's input reached the server, from the join: a
-        // short pair every fourth delta.
+        // How long before its tick each delta is stamped, from the join: a short pair every
+        // fourth delta.
         let lead = |k: usize| [0.03, 0.0, 0.09, 0.03][k % 4];
 
         let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
