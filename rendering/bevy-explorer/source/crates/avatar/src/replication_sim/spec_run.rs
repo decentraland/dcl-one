@@ -627,13 +627,18 @@ mod tests {
         }
     }
 
-    /// The velocity jumps of a run as the analyzers count them from a recording of the rig
-    /// (`replication_metrics.py`, `jumps04_pm`): over a window from 1 s after both sides start to
-    /// 1 s before either ends, at the one lag that lines the observer up with the moving source
-    /// best, each run of points of the source's steady motion where the observer's change of
-    /// velocity is off the source's own by more than 0.4 m/s. The rig's observer renders every
-    /// frame on time, so the analyzers' hitches leave nothing out.
-    fn analyzer_jumps(recording: &Recording) -> Jumps {
+    /// A run's window as the analyzers read it (`replication_metrics.py`): from 1 s after both
+    /// sides start to 1 s before either ends, `n` points of the grid, the source's and the
+    /// observer's velocities on it, and the lag `k`, in grid points, the one shift of the source's
+    /// path that lies closest on average to the observer's drawing while the source moves.
+    struct Window {
+        k: usize,
+        n: usize,
+        va: Vec<Option<[f64; 2]>>,
+        vb: Vec<Option<[f64; 2]>>,
+    }
+
+    fn analyzer_window(recording: &Recording) -> Window {
         let (a, b) = (&recording.source, &recording.observer);
         let t0 = a[0].t.max(b[0].t) + 1.0;
         let t1 = a[a.len() - 1].t.min(b[b.len() - 1].t) - 1.0;
@@ -656,6 +661,17 @@ mod tests {
             }
         }
         let k = best.expect("the source moves").0;
+        Window { k, n, va, vb }
+    }
+
+    /// The velocity jumps of a run as the analyzers count them from a recording of the rig
+    /// (`replication_metrics.py`, `jumps04_pm`): over a window from 1 s after both sides start to
+    /// 1 s before either ends, at the one lag that lines the observer up with the moving source
+    /// best, each run of points of the source's steady motion where the observer's change of
+    /// velocity is off the source's own by more than 0.4 m/s. The rig's observer renders every
+    /// frame on time, so the analyzers' hitches leave nothing out.
+    fn analyzer_jumps(recording: &Recording) -> Jumps {
+        let Window { k, n, va, vb } = analyzer_window(recording);
         let steady = steady(&va);
         let own_change = |m| change(&va, m).map_or(0.0, |[x, z]: [f64; 2]| x.hypot(z));
         let (mut jumps, mut inside) = (Jumps::default(), false);
@@ -730,11 +746,11 @@ mod tests {
     const PRODUCTION_CLEAN_JUMPS: [f64; 3] = [15.3, 124.0, 58.6];
 
     /// The rig's observer on `s62-genesis` without impairment jumps where the source's speed
-    /// changes, as the live observers on the parcel do: over ten seeds 6 jumps a minute where it
-    /// holds and 81 where it changes, half the steady motion each, 42 in all. On the flat `s62`
-    /// all its 42 jumps a minute come where the source's speed holds, eight times the live
+    /// changes, as the live observers on the parcel do: over ten seeds 5.5 jumps a minute where it
+    /// holds and 80 where it changes, half the steady motion each, 41 in all. On the flat `s62`
+    /// all its 42.5 jumps a minute come where the source's speed holds, eight times the live
     /// observers' rate there. The whole stays below production's 58.6, the gap on the changing
-    /// part (81 against 107 to 124): the source now changes its speed as the live one did, and
+    /// part (80 against 107 to 124): the source now changes its speed as the live one did, and
     /// the rest of the gap lies in how the observer follows it, so the whole is held only to
     /// within 0.6 to 1.2 of production's.
     #[test]
@@ -766,6 +782,47 @@ mod tests {
         assert!(Jumps::rate(genesis.changing) >= 60.0, "{report}");
         let whole = Jumps::rate(genesis.total()) / all;
         assert!((0.6..=1.2).contains(&whole), "{report}");
+    }
+
+    /// The production sessions' lag without impairment, the median of their runs', milliseconds.
+    const PRODUCTION_CLEAN_LAG_MS: f64 = 333.0;
+
+    /// The rig on `clean` plays the production path (`path_ms`) as on the other cases the live
+    /// sessions ran, so its lag compares with production's as it is, within the agreement's 17 ms
+    /// and with no shift of its own: over ten seeds on `s62-genesis` its median is 317 ms. Without
+    /// the path it is 183 ms, 150 ms short, where the rig on the other cases stands 0 to 17 ms
+    /// short of production; the agreement's one shift for a layer, the median over its cases,
+    /// left `clean`'s lag unchecked.
+    #[test]
+    fn the_rig_on_clean_lags_as_the_production_sessions_do() {
+        let clean = link_cases::find("clean").unwrap();
+        let (scenario, net) = scenario(clean, Some(GENESIS)).unwrap();
+        let lag = |net: &Net| {
+            let mut lags: Vec<f64> = (1..=10)
+                .map(|seed| {
+                    let recording = run(
+                        &scenario,
+                        net,
+                        Frames::at(60.0),
+                        seed,
+                        &mut CurrentReceiver::new(SOURCE_WALLET),
+                    );
+                    analyzer_window(&recording).k as f64 * GRID * 1000.0
+                })
+                .collect();
+            lags.sort_by(f64::total_cmp);
+            (lags[4] + lags[5]) / 2.0
+        };
+        let on_path = lag(&net);
+        assert!(
+            (on_path - PRODUCTION_CLEAN_LAG_MS).abs() <= 17.0,
+            "{on_path:.0} ms, production {PRODUCTION_CLEAN_LAG_MS} ms"
+        );
+        let without = lag(&Net::CLEAN.with_hosts(true));
+        assert!(
+            on_path - without > 100.0,
+            "{without:.0} ms without the path"
+        );
     }
 
     fn env_list(name: &str) -> Option<Vec<String>> {

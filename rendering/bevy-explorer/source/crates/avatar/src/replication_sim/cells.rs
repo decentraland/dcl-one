@@ -1622,7 +1622,8 @@ fn a_clip_offset_one_frame_off_holds() {
 /// Every network a cell runs under is the case of the shared spec
 /// (`local-harness/replication/cases.json`) that names it, so the rig, the self replica and the
 /// live tools run one set of conditions, and a cell's conditions cannot move away from the spec
-/// without this failing.
+/// without this failing. A cell runs a case without the production path the live tools play
+/// `clean` over.
 #[test]
 fn every_network_of_the_cells_is_its_case_in_the_spec() {
     for (case, net) in [
@@ -1646,7 +1647,7 @@ fn every_network_of_the_cells_is_its_case_in_the_spec() {
     ] {
         let spec = crate::link_cases::find(case)
             .unwrap_or_else(|| panic!("no case `{case}` in the spec"))
-            .net()
+            .net_cell()
             .unwrap_or_else(|error| panic!("{error}"));
         // the cells run no host path under their network, and send the observer's resync
         // requests up a hop of its downlink's conditions: the same clean way up as a live case's

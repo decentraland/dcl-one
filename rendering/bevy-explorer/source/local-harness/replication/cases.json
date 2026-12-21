@@ -78,6 +78,7 @@
       "up": {},
       "down": {},
       "livekit": {},
+      "path_ms": 64,
       "tier": "near",
       "distance_m": 17,
       "script": "s62"

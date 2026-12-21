@@ -302,6 +302,13 @@ impl Case {
         self.played(true)
     }
 
+    /// The case's conditions as the rig's cells run them, a case the live tools play included:
+    /// without the production path, the case's own [`Self::net`] for a case of the models' own.
+    #[cfg(test)]
+    pub(crate) fn net_cell(&'static self) -> Result<Net, String> {
+        self.played(false)
+    }
+
     /// The case's conditions, played as the live tools play it (`live`) or as the rig's cells run
     /// it.
     fn played(&'static self, live: bool) -> Result<Net, String> {
@@ -492,13 +499,20 @@ mod tests {
         assert!(timer.pulse.webtransport);
         assert_eq!(timer.sender_hop(), net.sender_hop());
         assert_eq!(timer.with_server_timer(false), net);
-        // LiveKit is left as the live tools leave it
-        assert_eq!(net.livekit, LinkSpec::delay(0.0));
+        // LiveKit is left as the live tools leave it, over the production path alone
+        let ahead = LinkSpec {
+            path_ms: 64.0,
+            ..LinkSpec::delay(0.0)
+        };
+        assert_eq!(net.livekit, ahead);
         assert_eq!(
             net.with_hosts(false),
             Net {
                 name: "clean",
-                observer_up: Some(LinkSpec::delay(0.0)),
+                pulse: ahead,
+                livekit: ahead,
+                sender_pulse: Some(LinkSpec::delay(64.0)),
+                observer_up: Some(LinkSpec::delay(64.0)),
                 ..Net::CLEAN
             }
         );
@@ -641,9 +655,10 @@ mod tests {
                 case.name
             );
         }
-        // without losses or outages the path gives the lag alone; a stall's hole it leaves as it
-        // is, ahead of the observer's network
-        assert_eq!(find("clean").unwrap().path_ms, None);
+        // without losses or outages the path gives the lag alone, which `clean` takes so that its
+        // lag compares with a deployed server's as it is; a stall's hole it leaves as it is, ahead
+        // of the observer's network
+        assert_eq!(find("clean").unwrap().path_ms, Some(64.0));
         let wifi = find("wifi-spike").unwrap().net().unwrap();
         assert_eq!((wifi.pulse.path_ms, wifi.pulse.one_way_ms), (64.0, 20.0));
         assert!(wifi.observer_stall.is_some());

@@ -667,12 +667,25 @@ mod tests {
         };
         let net = impairment("clean", &on).unwrap().net;
         assert_eq!(net.name, "custom");
+        // the case `clean` with the hosts on plays as the live tools play it, over the production
+        // path
+        let ahead = LinkSpec {
+            path_ms: 64.0,
+            ..LinkSpec::delay(0.0)
+        };
+        let path = Net {
+            pulse: ahead,
+            livekit: ahead,
+            sender_pulse: Some(LinkSpec::delay(64.0)),
+            observer_up: Some(LinkSpec::delay(64.0)),
+            ..Net::CLEAN
+        };
         assert_eq!(
             Net {
                 name: Net::CLEAN.name,
                 ..net
             },
-            Net::CLEAN.with_hosts(true).with_server_timer(true)
+            path.with_hosts(true).with_server_timer(true)
         );
         let browser = Changes {
             hosts: Some(true),

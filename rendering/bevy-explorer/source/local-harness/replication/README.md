@@ -43,12 +43,15 @@ requests take, and both LiveKit hops; the rig's cells never take it. On the way 
 comes before the observer's own network: a send reaches the hop's stall only after crossing it,
 and the stall releases it after the hop's own delay, so the path delays the stream but
 lengthens no hole (`LinkSpec::path_ms` in the link model). On the way up it comes after the
-client's network and adds to the hop's delay. The cases with losses or outages, and
-`wifi-spike`, take 64 ms, half the round trip of about 130 ms to a deployed Pulse server. The
-cases without losses or stalls take none: there the path gives only lag, and a comparison with a
-deployed server shifts the lag instead. Live sessions on a local server play it on their relays,
-each client's way down ahead of its relay's stall and its way up after it; on a deployed server
-the path is real and they add nothing.
+client's network and adds to the hop's delay. The cases with losses or outages, `wifi-spike` and
+`clean` take 64 ms, half the round trip of about 130 ms to a deployed Pulse server. On `clean` the
+path gives only lag, and it takes the path so that its lag compares with a deployed server's as it
+is: without it the rig and the self replica lag 133 to 150 ms less than production there, where
+on the other cases they lag 0 to 17 ms less, and a layer's one lag shift, the median over its
+cases, leaves that unchecked. The other cases without losses or stalls take none, and a
+comparison with a deployed server shifts their lag instead. Live sessions on a local server play
+it on their relays, each client's way down ahead of its relay's stall and its way up after it; on
+a deployed server the path is real and they add nothing.
 
 `hosts` runs the live rig's sending browser and its connection under a case's network in the
 models, as the live tools meet them under every case: a browser client hands each Pulse input to
