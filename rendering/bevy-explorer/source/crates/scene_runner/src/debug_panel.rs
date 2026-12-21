@@ -15,7 +15,7 @@ use web_time::Instant;
 use crate::{
     asset_preload::plugin::{LoadingPreloadedAsset, PreloadedAsset},
     initialize_scene::{
-        CurrentSceneLoading, NoParcelScene, SceneList, SceneLoadMayPass, SceneLoading,
+        CurrentSceneLoading, NoParcelScene, SceneList, SceneLoadRetryAt, SceneLoading,
         SuperUserScene, PARCEL_SIZE,
     },
     load_timing::{first_ring_json, FirstRingTiming},
@@ -194,7 +194,7 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("Reading main.crdt", "crdt"),
                     ("Starting JavaScript", "javascript"),
                     ("Failed", "failed"),
-                    ("Failed, may load again", "retrying"),
+                    ("Failed, to load again", "retrying"),
                     ("Running scenes", "running"),
                     ("Blocked scenes", "blocked"),
                     ("Broken scenes", "broken"),
@@ -658,8 +658,8 @@ fn permissions_in_force_state(
 /// How scene loading stands, as JSON: the parcel scene under the player (`playerParcel`,
 /// `outOfWorld`, `sceneHash`, its `stage`, its lifecycle `state`, what it is `blockedBy` and
 /// whether it `isReady`, the scene readiness `/teleport --wait` and `/reload --wait` wait for),
-/// counts of every scene by stage (`retrying`: the failed ones whose failure may pass, which the
-/// lifecycle loads again once required), and `firstRing`: the latest arrival (`/world_state`'s
+/// counts of every scene by stage (`retrying`: the failed ones the lifecycle will load again, once
+/// their wait is over and they are required), and `firstRing`: the latest arrival (`/world_state`'s
 /// `arrivals`) whose nine parcels around the player have been ready, and the milliseconds since
 /// they were. An arrival at a scene that is already loaded, or at an empty parcel, is ready on its
 /// first frame in world.
@@ -674,7 +674,7 @@ fn loading_state(
     containing: ContainingScene,
     bans: comms::SceneBanGate,
     player: Query<Entity, With<PrimaryUser>>,
-    stages: Query<(&SceneLoading, Has<SceneLoadMayPass>)>,
+    stages: Query<(&SceneLoading, Has<SceneLoadRetryAt>)>,
     scenes: Query<(&RendererSceneContext, Option<&GltfLoadingCount>)>,
     preloads: Query<&PreloadedAsset, With<LoadingPreloadedAsset>>,
     waits: Res<SceneWaits>,
@@ -684,8 +684,8 @@ fn loading_state(
     }
     let mut stages_by_kind = [0; 5];
     let mut retrying = 0;
-    for (stage, may_pass) in &stages {
-        retrying += usize::from(matches!(stage, SceneLoading::Failed) && may_pass);
+    for (stage, retry_at) in &stages {
+        retrying += usize::from(matches!(stage, SceneLoading::Failed) && retry_at);
         stages_by_kind[match stage {
             SceneLoading::SceneSpawned => 0,
             SceneLoading::SceneEntity => 1,
@@ -1067,11 +1067,19 @@ mod tests {
     #[test]
     fn loading_state_counts_the_failed_scenes_that_load_again() {
         let mut app = loading_state_app();
-        app.world_mut()
-            .spawn((SceneLoading::Failed, SceneLoadMayPass));
+        // the lifecycle marks the failed scenes it will load again; one failed for a reason that
+        // may pass but not marked (the retry is off, or it is leaving range) is not counted
+        app.world_mut().spawn((
+            SceneLoading::Failed,
+            SceneLoadRetryAt(std::time::Duration::ZERO),
+        ));
+        app.world_mut().spawn((
+            SceneLoading::Failed,
+            crate::initialize_scene::SceneLoadMayPass,
+        ));
         app.world_mut().spawn(SceneLoading::Failed);
         let report = read(&mut app, "/scene_loading_state");
-        assert_eq!(report["failed"], 2);
+        assert_eq!(report["failed"], 3);
         assert_eq!(report["retrying"], 1);
     }
 

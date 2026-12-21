@@ -660,14 +660,22 @@ fn advance(world: &mut World, by: Duration) {
 fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
     let mut world = lifecycle_world();
     let failed = spawn_current_scene(&mut world, SceneLoading::Failed);
-    world.entity_mut(failed).insert(SceneLoadMayPass);
+    let first_spawned = web_time::Instant::now();
+    world.entity_mut(failed).insert((
+        SceneLoadMayPass,
+        crate::load_timing::SpawnedAt(first_spawned),
+    ));
 
     // the failure is counted and its wait starts: nothing is spawned again yet
     world.run_system_once(process_scene_lifecycle).unwrap();
     assert_eq!(spawned_hashes(&world), vec!["neighbour".to_owned()]);
     assert_eq!(
-        world.resource::<SceneLoadFailures>().counts.get("current"),
-        Some(&1)
+        world
+            .resource::<SceneLoadFailures>()
+            .counts
+            .get("current")
+            .map(|failures| failures.count),
+        Some(1)
     );
     advance(&mut world, Duration::from_secs(9));
     world.run_system_once(process_scene_lifecycle).unwrap();
@@ -684,6 +692,13 @@ fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
     );
     let again = world.resource::<LiveScenes>().scenes["current"];
     assert_ne!(again, failed);
+    // its load time counts from the first attempt
+    assert_eq!(
+        world
+            .get::<crate::load_timing::SpawnedAt>(again)
+            .map(|spawned| spawned.0),
+        Some(first_spawned)
+    );
 
     // it fails again in a way that may pass: the next wait is twice as long
     world
@@ -691,8 +706,12 @@ fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
         .insert((SceneLoading::Failed, SceneLoadMayPass));
     world.run_system_once(process_scene_lifecycle).unwrap();
     assert_eq!(
-        world.resource::<SceneLoadFailures>().counts.get("current"),
-        Some(&2)
+        world
+            .resource::<SceneLoadFailures>()
+            .counts
+            .get("current")
+            .map(|failures| failures.count),
+        Some(2)
     );
     advance(&mut world, Duration::from_secs(19));
     world.run_system_once(process_scene_lifecycle).unwrap();
@@ -794,8 +813,9 @@ fn a_reload_waits_for_the_scene_to_be_required_and_a_ready_scene_starts_its_coun
         world
             .resource::<SceneLoadFailures>()
             .counts
-            .get("neighbour"),
-        Some(&1)
+            .get("neighbour")
+            .map(|failures| failures.count),
+        Some(1)
     );
 
     // ready: the count starts again, so a later failure waits the first wait
@@ -942,16 +962,14 @@ fn flaky_load_app(failures: &[bool]) -> (App, std::sync::Arc<std::sync::atomic::
                 tokio::sync::mpsc::unbounded_channel().0,
             )),
         })
+        // a quarter of a second of the app's clock a frame: the first wait is 40 frames
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-            500,
+            250,
         )))
         .add_systems(
             Update,
             (load_scene_entity, load_scene_json, process_scene_lifecycle).chain(),
         );
-    app.world_mut()
-        .resource_mut::<Time<Virtual>>()
-        .set_max_delta(Duration::from_secs(1));
     setup_lifecycle(app.world_mut());
     (app, definition_reads)
 }
@@ -960,30 +978,6 @@ fn flaky_load_app(failures: &[bool]) -> (App, std::sync::Arc<std::sync::atomic::
 fn current_load_state(app: &App) -> Option<&SceneLoading> {
     let entity = app.world().resource::<LiveScenes>().scenes.get("current")?;
     app.world().get::<SceneLoading>(*entity)
-}
-
-/// Runs frames until `done` (at most a minute of the app's clock and a few seconds of wall time
-/// for the loads), and says whether it came.
-fn update_until(app: &mut App, done: impl Fn(&App) -> bool) -> bool {
-    for _ in 0..120 {
-        for _ in 0..50 {
-            if done(app) {
-                return true;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            app.world_mut()
-                .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-                    Duration::ZERO,
-                ));
-            app.update();
-        }
-        app.world_mut()
-            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-                Duration::from_millis(500),
-            ));
-        app.update();
-    }
-    done(app)
 }
 
 #[test]
@@ -997,20 +991,13 @@ fn a_scene_whose_definition_download_failed_in_a_way_that_may_pass_loads_on_a_re
     };
     let start = player_at(&mut app);
 
-    assert!(
-        update_until(&mut app, |app| matches!(
-            current_load_state(app),
-            Some(SceneLoading::Failed)
-        )),
-        "the first download fails"
-    );
-    assert!(
-        update_until(&mut app, |app| matches!(
-            current_load_state(app),
-            Some(SceneLoading::MainCrdt { .. })
-        )),
-        "the scene is loaded again and its definition read"
-    );
+    // the first download fails, then the scene is loaded again and its definition read
+    run_until(&mut app, |app| {
+        matches!(current_load_state(app), Some(SceneLoading::Failed))
+    });
+    run_until(&mut app, |app| {
+        matches!(current_load_state(app), Some(SceneLoading::MainCrdt { .. }))
+    });
     assert_eq!(
         definition_reads.load(std::sync::atomic::Ordering::SeqCst),
         2
@@ -1023,18 +1010,19 @@ fn a_scene_whose_definition_download_failed_in_a_way_that_may_pass_loads_on_a_re
 fn a_scene_whose_definition_download_failed_definitively_is_not_loaded_again() {
     let (mut app, definition_reads) = flaky_load_app(&[false]);
 
-    assert!(update_until(&mut app, |app| matches!(
-        current_load_state(app),
-        Some(SceneLoading::Failed)
-    )));
+    run_until(&mut app, |app| {
+        matches!(current_load_state(app), Some(SceneLoading::Failed))
+    });
     let failed = app.world().resource::<LiveScenes>().scenes["current"];
-    // a minute of the app's clock: past several waits
-    assert!(!update_until(&mut app, |app| app
-        .world()
-        .resource::<LiveScenes>()
-        .scenes
-        .get("current")
-        != Some(&failed)));
+    // two and a half minutes of the app's clock: past several waits. A reload would spawn a new
+    // entity in its frame, before any read
+    for _ in 0..600 {
+        app.update();
+        assert_eq!(
+            app.world().resource::<LiveScenes>().scenes.get("current"),
+            Some(&failed)
+        );
+    }
     assert!(matches!(
         current_load_state(&app),
         Some(SceneLoading::Failed)

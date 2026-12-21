@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     initialize_scene::{
         LiveScenes, PointerResult, PortableScenes, PortableSource, RequiredScenes, SceneHash,
-        SceneLoading, ScenePointers,
+        SceneLoadFailures, SceneLoadMayPass, SceneLoading, ScenePointers,
     },
     renderer_context::RendererSceneContext,
 };
@@ -33,6 +33,7 @@ fn world() -> World {
     world.init_resource::<Arrivals>();
     world.init_resource::<RequiredScenes>();
     world.init_resource::<Events<RuntimeAnalytics>>();
+    world.init_resource::<SceneLoadFailures>();
     // the lifecycle's last pass was around the player's parcel
     world.resource_mut::<RequiredScenes>().around = Some(IVec2::ZERO);
     let mut pointers = ScenePointers::default();
@@ -154,6 +155,45 @@ fn scene_load_analytics_reports_terminal_content_scenes_once() {
             RuntimeAnalytics::SceneLoadFinished { scene_hash: failed, success: false, .. },
             RuntimeAnalytics::SceneLoadFinished { scene_hash: ready, success: true, .. }
         ] if preview == "https://example.net/private" && failed == failed_hash && ready == ready_hash
+    ));
+}
+
+#[test]
+fn a_failure_the_lifecycle_loads_again_reports_nothing_and_a_final_one_reports_once() {
+    let hash = "bafkreidddddddddddddddddddddddddddddddddddddddddddddddddddd";
+    let failed_scene = |world: &mut World| {
+        world
+            .spawn((
+                SpawnedAt(Instant::now()),
+                SceneHash(hash.to_owned()),
+                SceneLoading::Failed,
+                SceneLoadMayPass,
+            ))
+            .id()
+    };
+    let events = |world: &mut World| {
+        world
+            .resource_mut::<Events<RuntimeAnalytics>>()
+            .drain()
+            .collect::<Vec<_>>()
+    };
+
+    // the lifecycle loads it again: not the scene's outcome
+    let mut app_world = world();
+    let retried = failed_scene(&mut app_world);
+    app_world.run_system_once(report_scene_load_times).unwrap();
+    assert!(events(&mut app_world).is_empty());
+    assert!(!app_world.entity(retried).contains::<ReadyLogged>());
+
+    // where the retry is off, the same failure is the outcome
+    let mut app_world = world();
+    app_world.insert_resource(SceneLoadFailures::without_retry());
+    failed_scene(&mut app_world);
+    app_world.run_system_once(report_scene_load_times).unwrap();
+    app_world.run_system_once(report_scene_load_times).unwrap();
+    assert!(matches!(
+        &events(&mut app_world)[..],
+        [RuntimeAnalytics::SceneLoadFinished { success: false, .. }]
     ));
 }
 
