@@ -1654,6 +1654,14 @@ impl PulseServer {
             .await
     }
 
+    /// Missed ticks are not replayed: a pass only sends the latest states,
+    /// so a burst adds load and nothing else.
+    fn simulation_ticker(tick_ms: u64) -> tokio::time::Interval {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(tick_ms));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker
+    }
+
     async fn run_inspected(
         mut self,
         mut transports: Transports,
@@ -1662,7 +1670,7 @@ impl PulseServer {
         shutdown: impl std::future::Future<Output = ()>,
     ) -> anyhow::Result<()> {
         tokio::pin!(shutdown);
-        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(tick_ms));
+        let mut ticker = Self::simulation_ticker(tick_ms);
         let mut cluster_ticker = tokio::time::interval(std::time::Duration::from_millis(
             self.clusters
                 .as_ref()

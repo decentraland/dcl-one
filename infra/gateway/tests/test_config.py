@@ -142,6 +142,9 @@ class ConfigurationTest(unittest.TestCase):
             with self.subTest(location=location):
                 self.assertTrue(f"location {location} {{\nproxy_pass http://sites;" in text)
         self.assertNotIn("location /press {", text)
+        for name in ("assetlinks.json", "apple-app-site-association"):
+            self.assertIn("location = /.well-known/" + name + " {\nproxy_pass http://sites;", text)
+        self.assertNotIn("location /.well-known/ {", text)
 
     def test_sites_cannot_claim_internal_api_paths(self):
         cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})

@@ -145,7 +145,8 @@ def site_prefixes(files):
         parts = stem.split(".")
         if parts[0].startswith(("$", "_")):
             continue
-        parts = parts[:2] if parts[0] == "api" else parts[:1]
+        # Route association files individually so other .well-known services keep their upstream.
+        parts = parts[:2] if parts[0].translate(RESTORE_LITERAL) in ("api", ".well-known") else parts[:1]
         # A "$" starts a parameter; a "_" at the end of a segment is a layout marker, inside it is part of the path.
         parts = [part.split("$")[0].removesuffix("_").translate(RESTORE_LITERAL) for part in parts]
         if all(parts):
@@ -692,7 +693,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     for prefix in prefixes:
         if prefix in ("/admin", "/server"):
             continue
-        if prefix in SITES_EXACT_PAGES:
+        if prefix in SITES_EXACT_PAGES or prefix.startswith("/.well-known/"):
             locations += location("= " + prefix, proxy("sites"))
         else:
             locations += pair(prefix, "sites")
