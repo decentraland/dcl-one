@@ -578,8 +578,8 @@ impl RemoteTimeline {
             && sample.clock_epoch != SENDER_CLOCK_EPOCH
         {
             // A server that does not state it sends them may leave the velocity and gait blend
-            // out of a far delta: what the decoder holds may be from the last nearer state. A
-            // state on its sender's clock does not come from that server: it carries its own.
+            // out of a far delta: what the decoder holds may be from the last nearer state. The
+            // self replica's ghost, on its sender's clock, is served by a model that sends them.
             sample.pose.velocity = None;
             sample.pose.movement_blend = None;
         }
@@ -2504,9 +2504,9 @@ mod tests {
         }
     }
 
-    /// A state on its sender's clock (a LiveKit movement, which has no Pulse receipt) carries its
-    /// sender's own velocity and gait blend at any cadence, so the far tier keeps them whatever
-    /// the Pulse server states, or with no Pulse connection at all.
+    /// A state on its sender's clock (the self replica's ghost, whose modelled server sends every
+    /// changed field) carries its sender's own velocity and gait blend at any cadence, so the far
+    /// tier keeps them whatever the Pulse server states.
     #[test]
     fn the_far_tier_keeps_the_velocity_of_a_state_on_its_senders_clock() {
         let mut timeline = RemoteTimeline::new();
