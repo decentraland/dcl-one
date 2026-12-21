@@ -109,6 +109,7 @@ jobs:
           "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/cursor_bridge.py
           "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/cursor_transactions.py
           python3 tooling/index-proof/verify.py --tlc "$RUNNER_TEMP/tla2tools.jar" --large
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/pages.py
           python3 tooling/index-proof/mutations.py
       - name: Exercise production readers, writers and PostgreSQL triggers
         working-directory: services/catalyst
@@ -118,7 +119,9 @@ jobs:
           cargo test --locked -p catalyst-land-authz --lib -- --test-threads 3
           cargo test --locked -p catalyst-jobs --features catalyst-db/test-support --lib -- dispatch::tests::leased_group_ cancelling_an_acquisition cancelling_release_before | tee "$RUNNER_TEMP/lease-tests.log"
           grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$RUNNER_TEMP/lease-tests.log" || { echo "::error::No leased group tests ran"; exit 1; }
-          for suite in chain_jobs chain_walk::tests index_tests nft_index::tests committee_index::tests sale_fold::settlements::tests; do
+          cargo test --locked -p catalyst-config --lib -- data_plane_defaults_are_the_old_binaries_values_and_writes_are_off | tee "$RUNNER_TEMP/config-tests.log"
+          grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$RUNNER_TEMP/config-tests.log" || { echo "::error::No config tests ran"; exit 1; }
+          for suite in chain_jobs chain_walk::tests index_tests collections_index::tests nft_index::tests committee_index::tests sale_fold::settlements::tests; do
             log="$RUNNER_TEMP/shop-tests.log"
             cargo test --locked -p catalyst-shop --lib -- --test-threads 3 "market::${suite}::" | tee "$log"
             grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$log" || { echo "::error::No passing tests in $suite"; exit 1; }

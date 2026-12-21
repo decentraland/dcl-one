@@ -13,6 +13,19 @@ import staged
 
 
 class Review(unittest.TestCase):
+    def test_rejects_uncapped_renewal_and_unconfirmed_reduction(self):
+        for name, before, after, check in [
+            ("admission.rs", "(now + previous.idle).min(previous.stop)", "now + previous.idle", staged.scheduling),
+            ("range.rs", "if self.previous_short {", "if true {", staged.adaptive),
+        ]:
+            check()
+            original = Path.read_text
+            def mutated(path):
+                source = original(path)
+                return source.replace(before, after) if path == staged.RUNTIME / name else source
+            with patch.object(Path, "read_text", mutated), self.assertRaises(ValueError):
+                check()
+
     def test_generation_guard_rejects_unmodeled_inputs(self):
         source = (staged.FOLD / "mod.rs").read_text()
         staged.generation(source)
@@ -55,7 +68,8 @@ if [[ "$*" == *"$EMPTY_SUITE"* ]]; then count=0; fi
 echo "test result: ok. $count passed; 0 failed"
 """)
             cargo.chmod(0o755)
-            for suite in ["absent", "dispatch::tests::leased_group_", "chain_walk::tests", "index_tests", "nft_index::tests",
+            for suite in ["absent", "collections_index::tests", "catalyst-config", "chain_jobs",
+                          "dispatch::tests::leased_group_", "chain_walk::tests", "index_tests", "nft_index::tests",
                           "committee_index::tests", "sale_fold::settlements::tests"]:
                 with self.subTest(suite=suite):
                     env = dict(os.environ, RUNNER_TEMP=temp, EMPTY_SUITE=suite, PATH=temp + ":" + os.environ["PATH"])
@@ -102,6 +116,22 @@ class Routing(unittest.TestCase):
         self.assertTrue(inputs.changed(first, empty))
         with self.assertRaisesRegex(SystemExit, "new.sql"):
             verify.drift(False)
+
+    def test_index_switches_are_scoped_and_reviewed(self):
+        for path in inputs.SWITCHES:
+            for flag in ("adaptive_windows", "share_timestamps"):
+                setting = (f"#[arg(long, default_value_t = false)]\npub marketplace_index_{flag}: bool,"
+                           if "config/" in path else f"{flag}: false,")
+                first = self.tree(path, setting)
+                verify.drift(True)
+                other = self.tree(path, setting + "\nother: true,")
+                self.assertFalse(inputs.changed(first, other))
+                verify.drift(False)
+                edited = self.tree(path, setting.replace("false", "true"))
+                self.assertTrue(inputs.changed(other, edited))
+                self.assertTrue(inputs.changed(edited, self.tree(path, "other: false,")))
+                with self.assertRaisesRegex(SystemExit, path):
+                    verify.drift(False)
 
     def test_migration_checked_on_both_sides(self):
         path = inputs.MIGRATIONS + "0055_cursor.sql"

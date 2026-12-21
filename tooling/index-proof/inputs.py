@@ -14,7 +14,9 @@ SHOP_SCHEMA = "schemas/30_shop.sql"
 LAND_SCHEMA = "schemas/33_land_authz.sql"
 PROOF = "tooling/index-proof/"
 WORKFLOW = ".github/workflows/index-verification.yml"
+SWITCHES = {CATALYST + "config/src/shop.rs", CATALYST + "src/settings.rs"}
 FILES = {
+    *SWITCHES,
     SHOP_SCHEMA, LAND_SCHEMA, WORKFLOW,
     "tooling/migration/rebind-legacy-catalogue-to-testnet.sql",
     "tooling/migration/rebuild-quarantined-legacy-sepolia-trades.sql",
@@ -80,6 +82,15 @@ def review_bytes(path, data):
     return b"".join(prefix) + data[offset:]
 
 
+def switches(data):
+    # Include the full clap attribute and each runtime assignment, even
+    # when formatted across lines. Match removals by comparing both trees.
+    fields = rb"(?:adaptive_windows|share_timestamps)"
+    config = rb"#\[arg\([^]]*\)\]\s*pub marketplace_index_" + fields + rb"\s*:[^,]+,"
+    wiring = rb"\b" + fields + rb"\s*:[^,]+,"
+    return b"\n".join(re.findall(config + b"|" + wiring, data))
+
+
 def reviewed():
     names = paths("ls-files", "-z", "--cached", "--", *TREES, LAND, *FILES)
     entries = {}
@@ -87,6 +98,8 @@ def reviewed():
         if not selected(p) or p == PROOF + "sources.sha256" or not (ROOT / p).is_file():
             continue
         data = (ROOT / p).read_bytes()
+        if p in SWITCHES:
+            data = switches(data)
         if not p.startswith(MIGRATIONS) or INDEX_SQL.search(data):
             entries[p] = hashlib.sha256(review_bytes(p, data)).hexdigest()
     return entries
@@ -96,7 +109,14 @@ def changed(base, head):
     # Treat renames as deletion plus addition so moving code out is visible.
     names = paths("diff", "--no-renames", "--name-only", "-z", base, head, "--")
     migrations = {p for p in names if p.startswith(MIGRATIONS) and selected(p)}
-    if any(map(selected, names - migrations)):
+    for path in names & SWITCHES:
+        def snapshot(tree):
+            if not paths("ls-tree", "-r", "--name-only", "-z", tree, "--", path):
+                return None
+            return switches(git("show", f"{tree}:{path}"))
+        if snapshot(base) != snapshot(head):
+            return True
+    if any(map(selected, names - migrations - SWITCHES)):
         return True
     if not migrations:
         return False

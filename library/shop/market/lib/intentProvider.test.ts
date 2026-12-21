@@ -117,8 +117,10 @@ describe("an in-app wallet bound to a confirmed operation", () => {
   it("signs exactly what was confirmed, through its bound entry, never its plain request", async () => {
     const { inner, signBound } = inAppWallet();
     const confirmed = confirmIntent(bid);
-    await expect(sign(intentProvider(inner, confirmed, () => true), bidTyped())).resolves.toBe("0xbound");
-    expect(signBound).toHaveBeenCalledWith(ACCOUNT, JSON.parse(bidTyped()), confirmed);
+    const live = () => true;
+    await expect(sign(intentProvider(inner, confirmed, live), bidTyped())).resolves.toBe("0xbound");
+    // With the confirmation itself, for a signer that waits before asking its wallet to read it again right before.
+    expect(signBound).toHaveBeenCalledWith(ACCOUNT, JSON.parse(bidTyped()), confirmed, live);
     expect(inner.request).not.toHaveBeenCalled();
   });
 

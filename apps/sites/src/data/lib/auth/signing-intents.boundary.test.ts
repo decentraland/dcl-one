@@ -164,6 +164,11 @@ describe("signing intents", () => {
     expect(users("defaultEthereumOffer", `${SHOP}/market/ethereum/defaultSender.ts`)).toEqual([`${SITES}/routes/shop/host.tsx`]);
     expect(users("signWithInAppSession", `${SITES}/data/lib/auth/typed-data.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
     expect(users("thirdwebSigner", `${SHOP}/market/ethereum/thirdweb.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
+    // Magic signs a step or an offer only there too, through the one wallet picked for it, never as a general provider.
+    expect(users("magicSigner", `${SHOP}/market/ethereum/magic.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
+    expect(users("magicSignTypedData", `${SHOP}/market/ethereum/magic.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
+    expect(users("createWalletSigner", `${SHOP}/market/ethereum/wallets.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
+    expect(users("createOfferSign", `${SHOP}/market/ethereum/wallets.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
   });
 
   it("set where a browser wallet's mismatches are counted in one place", () => {

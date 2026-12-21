@@ -561,7 +561,9 @@ release complete. They give no time bound on a blocked worker.
 The fallback model carries the charged budget into the solo remainder and then
 requires another solo attempt before rejoining. The strict bound assumes charges
 match the admitted estimates. A fresh first paid window may exceed its budget.
-The gate checks a moving idle deadline against a fixed five-interval limit. An
+Each completed step renews the idle deadline only before expiry. The new
+deadline is capped at the original five-interval limit even for retry helpers
+that inspect the stored deadline directly. An
 already-ready verdict wins the tie. The bound concerns the next poll, assuming
 representable durations and cooperative scheduling.
 
@@ -569,3 +571,41 @@ representable durations and cooperative scheduling.
 ordered scheduler fragments. The proof assumes distinct fresh UUIDs on conflict
 updates. The source checks and chain job tests complement the abstraction. They
 do not provide a semantics for Rust futures or the PostgreSQL executor.
+
+### Adaptive scan widths
+
+`Adaptive.lean` models the per-pass estimate in `runtime/range.rs`. The first
+short window cannot narrow it. A matching explicit limit can shrink it
+after confirmation. Other confirmed reductions retain at least half the
+requested width, rounded up. A fourth full window probes a wider range.
+The model proves positivity and the maximum bound for the update, first
+short retention, the probe rule and adjacency to a representable durable
+cursor. Width estimates carry no evidence of coverage. Ordered source checks
+cover committed receipts, portal bypass and resetting on group membership
+changes. Production mutation tests exercise the reduction and rounding rules.
+
+### Collections pages and concurrent verified reads
+
+`VerifiedReads.lean` treats the eligible heights as distinct and sorted,
+split after the last checked height. The two bounded seeks return the same
+prefix as a full rotation. With a representable page size plus one, the
+lookahead tells whether any work remains after the contiguous checked prefix.
+For a stable set of N heights, N successful turns with a nonempty checked
+prefix suffice to visit all heights. This assumes the fenced writes succeed
+in order. No bound applies to retries, changing membership or an unavailable
+first header. Run `python3 tooling/index-proof/pages.py` in the replay
+environment after building the models. It executes the production query and
+height function against a disposable fixture with duplicate, legacy, foreign
+network, verified and unfinalized rows, comparing 100 cases to Lean.
+
+A timestamp flight is keyed by endpoint and the ordered list of normalized
+height/hash pins. Sharing assumes exact key lookup and validation by the
+leader before broadcast. Missing pins bypass sharing. Either interior lane
+may finish first, and the closing header must follow both. Sequence checks in
+`staged.py` and the chain-index tests cover the Rust implementation of these
+assumptions. The model does not establish that an RPC server tells the truth.
+
+The selector compares the clap declarations and runtime assignments for
+adaptive windows and shared timestamps, so unrelated settings edits alone
+do not trigger a proof run. CI exercises the default-off test and the
+Collections test suite in addition to the chain-index tests.
