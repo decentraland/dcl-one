@@ -4,6 +4,7 @@ use alloy_core::primitives::Address;
 use dcl_component::proto_components::pulse;
 
 use super::*;
+use crate::diagnostics::EventKind;
 
 const SUBJECT: u32 = 42;
 const WALLET: &str = "0x0000000000000000000000000000000000000001";
@@ -3361,4 +3362,292 @@ fn tick_age_survives_the_tick_rollover() {
     // (2^32 + 70) - (2^32 - 11)
     assert_eq!(decoder.peer(wallet(), now).unwrap().tick_age_ms, Some(81));
     assert_eq!(decoder.peer(other(), now).unwrap().tick_age_ms, Some(0));
+}
+
+/// The announcement of `version` for [`SUBJECT`].
+fn profile_announced(version: i32) -> pulse::ServerMessage {
+    server_msg(
+        pulse::server_message::Message::PlayerProfileVersionAnnounced(
+            pulse::PlayerProfileVersionsAnnounced {
+                subject_id: SUBJECT,
+                version,
+            },
+        ),
+    )
+}
+
+#[test]
+fn no_observation_is_buffered_while_not_observing() {
+    let mut decoder = decoder_with_retry_gap(Instant::now());
+
+    assert!(decoder.ledger.observations.is_none());
+    assert!(decoder.take_observations().is_empty());
+}
+
+/// The pump asks to observe every frame while diagnostics is on, which keeps what is buffered;
+/// turning observation off drops it, so none of it reaches the stream once observation is back.
+#[test]
+fn turning_observation_off_drops_the_buffer() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.observe(true);
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+    decoder.observe(true);
+    assert_eq!(decoder.ledger.observations.as_ref().map(Vec::len), Some(1));
+
+    decoder.observe(false);
+    assert!(decoder.ledger.observations.is_none());
+    decoder.observe(true);
+    assert!(decoder.take_observations().is_empty());
+}
+
+#[test]
+fn a_gap_and_its_full_answer_are_observed_with_the_wait() {
+    let t0 = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.observe(true);
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), t0);
+    decoder.handle_at(delta(SUBJECT, 7, 8, 1500, 5.0), t0);
+    assert_eq!(
+        decoder.take_observations(),
+        [
+            (
+                wallet(),
+                EventKind::PeerJoined {
+                    subject_id: SUBJECT,
+                    realm: String::new(),
+                    parcel: [10, 20],
+                    profile_version: 7,
+                }
+            ),
+            (
+                wallet(),
+                EventKind::SequenceGap {
+                    subject_id: SUBJECT,
+                    held_seq: 5,
+                    baseline_seq: 7,
+                    new_seq: 8,
+                }
+            ),
+            (
+                wallet(),
+                EventKind::ResyncRequested {
+                    subject_id: SUBJECT,
+                    known_seq: 5,
+                    attempt: 1,
+                }
+            ),
+        ]
+    );
+
+    let events = decoder.handle_at(
+        player_state_full(8, 1600, 5.0),
+        t0 + Duration::from_millis(300),
+    );
+    assert_eq!(only_receipt(&events).kind, PulseSampleKind::Full);
+    assert_eq!(
+        decoder.take_observations(),
+        [(
+            wallet(),
+            EventKind::ResyncAnswered {
+                subject_id: SUBJECT,
+                seq: 8,
+                waited_ms: 300,
+                full: true,
+            }
+        )]
+    );
+}
+
+/// A reply that lets the held delta land comes out as a replay, and it answers the resync all the
+/// same: the wait runs to when it was read.
+#[test]
+fn a_reply_that_lands_the_held_delta_answers_the_resync() {
+    let t0 = Instant::now();
+    let mut decoder = decoder_with_retry_gap(t0);
+    decoder.observe(true);
+
+    let events = decoder.handle_received(
+        delta(SUBJECT, 5, 7, 1400, 4.0),
+        t0 + Duration::from_millis(180),
+        t0 + Duration::from_millis(150),
+        true,
+    );
+    assert_eq!(only_receipt(&events).kind, PulseSampleKind::Replay);
+    assert_eq!(
+        decoder.take_observations(),
+        [(
+            wallet(),
+            EventKind::ResyncAnswered {
+                subject_id: SUBJECT,
+                seq: 8,
+                waited_ms: 150,
+                full: false,
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_retried_resync_is_observed_with_its_attempt() {
+    let t0 = Instant::now();
+    let mut decoder = decoder_with_retry_gap(t0);
+    decoder.observe(true);
+
+    let events = decoder.retry_resyncs(t0 + Duration::from_secs(1));
+    assert!(is_one_resync(&events, SUBJECT, 5), "{events:?}");
+    assert_eq!(
+        decoder.take_observations(),
+        [(
+            wallet(),
+            EventKind::ResyncRequested {
+                subject_id: SUBJECT,
+                known_seq: 5,
+                attempt: 2,
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_probe_and_its_reliable_reply_are_observed() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+    decoder.observe(true);
+
+    let probed = now + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 5, probed).is_some());
+    let events = reliably(
+        &mut decoder,
+        delta(SUBJECT, 5, 6, 1200, 4.0),
+        probed + Duration::from_millis(200),
+    );
+    assert_eq!(only_receipt(&events).kind, PulseSampleKind::ResyncReply);
+    assert_eq!(
+        decoder.take_observations(),
+        [
+            (
+                wallet(),
+                EventKind::ProbeSent {
+                    subject_id: SUBJECT,
+                    known_seq: 5,
+                }
+            ),
+            (
+                wallet(),
+                EventKind::ProbeAnswered {
+                    subject_id: SUBJECT,
+                    seq: 6,
+                    waited_ms: 200,
+                }
+            ),
+        ]
+    );
+}
+
+/// A teleport into another realm is announced downstream like a join, and observed as the
+/// teleport it is.
+#[test]
+fn a_leave_and_a_teleport_are_observed() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(joined_home(SUBJECT, WALLET), now);
+    decoder.observe(true);
+
+    decoder.handle_at(teleported(2, 1500, "home"), now);
+    decoder.handle_at(teleported(3, 1600, "away"), now);
+    decoder.handle_at(left(SUBJECT), now);
+    assert_eq!(
+        decoder.take_observations(),
+        [
+            (
+                wallet(),
+                EventKind::PeerTeleported {
+                    subject_id: SUBJECT,
+                    realm: "home".to_owned(),
+                }
+            ),
+            (
+                wallet(),
+                EventKind::PeerTeleported {
+                    subject_id: SUBJECT,
+                    realm: "away".to_owned(),
+                }
+            ),
+            (
+                wallet(),
+                EventKind::PeerLeft {
+                    subject_id: SUBJECT
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn emotes_and_a_profile_announcement_are_observed() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(joined_home(SUBJECT, WALLET), now);
+    decoder.observe(true);
+
+    decoder.handle_at(emote_started(2, 1100, "wave", 1.0), now);
+    decoder.handle_at(emote_stopped(3, 1200, 1.0), now);
+    decoder.handle_at(profile_announced(9), now);
+    assert_eq!(
+        decoder.take_observations(),
+        [
+            (
+                wallet(),
+                EventKind::EmoteStarted {
+                    subject_id: SUBJECT,
+                    urn: "wave".to_owned(),
+                }
+            ),
+            (
+                wallet(),
+                EventKind::EmoteStopped {
+                    subject_id: SUBJECT,
+                    completed: true,
+                }
+            ),
+            (
+                wallet(),
+                EventKind::ProfileVersionAnnounced {
+                    subject_id: SUBJECT,
+                    version: 9,
+                }
+            ),
+        ]
+    );
+}
+
+/// A newer session joining in another realm takes the wallet out of the realm it left, which is no
+/// leave: it is observed as its join alone. A replay announces held subjects again, which is no
+/// join.
+#[test]
+fn a_replacement_and_a_replay_are_observed_as_what_they_count_as() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(joined_home(1, WALLET), now);
+    decoder.observe(true);
+
+    decoder.handle_at(
+        server_msg(joined_in_realm(2, WALLET, "away", (1.0, 2.0, 3.0))),
+        now,
+    );
+    assert!(!decoder.replay("away").is_empty());
+    assert_eq!(
+        decoder.take_observations(),
+        [(
+            wallet(),
+            EventKind::PeerJoined {
+                subject_id: 2,
+                realm: "away".to_owned(),
+                parcel: [10, 20],
+                profile_version: 3,
+            }
+        )]
+    );
 }

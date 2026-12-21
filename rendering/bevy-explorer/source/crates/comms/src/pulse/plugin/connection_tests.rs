@@ -2851,3 +2851,71 @@ fn pausing_and_resuming_is_recorded() {
         ],
     );
 }
+
+/// The recorded events of `kind`.
+fn events_of(harness: &Harness, kind: &str) -> Vec<serde_json::Value> {
+    harness
+        .events()
+        .into_iter()
+        .filter(|event| event["kind"] == kind)
+        .collect()
+}
+
+#[test]
+fn a_join_reaches_the_sink_only_while_detail_is_on() {
+    let mut harness = Harness::established(1.0);
+    harness.receive(joined(1, W1));
+    harness.pump_at(2.0);
+    assert_eq!(
+        events_of(&harness, "peerJoined"),
+        Vec::<serde_json::Value>::new()
+    );
+
+    harness.session().diagnostics.set_detail(true);
+    harness.receive(joined(2, W2));
+    harness.pump_at(3.0);
+
+    let joins = events_of(&harness, "peerJoined");
+    let [join] = joins.as_slice() else {
+        panic!("{joins:#?}")
+    };
+    assert_eq!(join["wallet"], W2);
+    assert_eq!(join["subjectId"], 2);
+    assert_eq!(join["realm"], HOME);
+}
+
+/// A frame that does not decode is counted always, and recorded, with the decode error alone,
+/// only while detail is on.
+#[test]
+fn an_undecodable_frame_is_recorded_only_while_detail_is_on() {
+    let mut harness = Harness::established(1.0);
+    let garbage = || PulseInbound {
+        // field 1 with wire type 7, which protobuf does not define
+        bytes: vec![0x0f],
+        received_at: Instant::now(),
+        reliable: true,
+    };
+    harness.driver.inbound.try_send(garbage()).unwrap();
+    harness.pump_at(2.0);
+    assert_eq!(
+        events_of(&harness, "undecodableMessage"),
+        Vec::<serde_json::Value>::new()
+    );
+
+    harness.session().diagnostics.set_detail(true);
+    harness.driver.inbound.try_send(garbage()).unwrap();
+    harness.pump_at(3.0);
+
+    let undecodable = events_of(&harness, "undecodableMessage");
+    let [event] = undecodable.as_slice() else {
+        panic!("{undecodable:#?}")
+    };
+    assert!(event["error"]
+        .as_str()
+        .is_some_and(|error| !error.is_empty()));
+    assert!(event.get("wallet").is_none());
+    assert_eq!(
+        harness.session().decoder.connection_counters().undecodable,
+        2
+    );
+}

@@ -1175,6 +1175,10 @@ fn pump_pulse(
         return;
     };
     let session = session.into_inner();
+    // Per-peer observations are made only while detail is on; turning it off drops any buffered.
+    session
+        .decoder
+        .observe(session.diagnostics.detail_enabled());
     let now = time.elapsed_secs_f64();
     let in_world = in_world(&player);
 
@@ -1226,6 +1230,11 @@ fn pump_pulse(
     );
     settle_held_peers(session, &sinks, now);
     retry_resyncs(session, Instant::now(), now);
+    // Every pass above that observes peers has run; a probe `send_probes` sent since the last
+    // pump is recorded here too.
+    for (wallet, kind) in session.decoder.take_observations() {
+        session.diagnostics.record(Some(wallet), kind);
+    }
     flush_listener_aoi(session, now);
     if let (Connection::Established, Some((scene, _))) = (&session.state, &session.grant_carried) {
         tracked.on_accepted(scene);
@@ -1793,6 +1802,14 @@ fn drain_inbound(
             Err(err) => {
                 warn!("pulse: failed to decode ServerMessage: {err}");
                 session.decoder.count_undecodable();
+                if session.diagnostics.detail_enabled() {
+                    session.diagnostics.record(
+                        None,
+                        EventKind::UndecodableMessage {
+                            error: err.to_string(),
+                        },
+                    );
+                }
                 continue;
             }
         };

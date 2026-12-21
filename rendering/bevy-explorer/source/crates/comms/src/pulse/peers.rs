@@ -6,15 +6,24 @@
 //! and a newer session of a wallet comes under another id. A departed wallet keeps its counters for
 //! [`DEPARTED_KEEP`], so one that rejoins resumes them, and at most [`MAX_DEPARTED`] departed
 //! wallets are kept. Counter names follow comms-e2e's `PulseView` where they mean the same thing.
+//!
+//! While diagnostics detail is on, the decoder also observes what each peer went through (joins,
+//! leaves, teleports, gaps, resyncs and probes and how long their answers took, emotes, profile
+//! announcements) from the same decisions that count them, and buffers each observation until the
+//! connection pump records it ([`PulseDecoder::take_observations`]). While off, nothing is built or
+//! buffered.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use alloy_core::primitives::Address;
+use bevy::math::Vec3;
 use bevy::platform::time::Instant;
+use dcl_component::proto_components::pulse;
 use serde::{Serialize, Serializer};
 
 use super::{PulseDecoder, PulseEvent, PulseSampleKind, Subject};
+use crate::diagnostics::EventKind;
 
 /// How long a departed wallet keeps its counters.
 const DEPARTED_KEEP: Duration = Duration::from_secs(600);
@@ -114,6 +123,9 @@ pub(super) struct PeerLedger {
     /// `departed_at`.
     departed: VecDeque<Address>,
     pub(super) connection: ConnectionCounters,
+    /// What was observed for each wallet since the pump last took it, oldest first: `None` while
+    /// not observing.
+    pub(super) observations: Option<Vec<(Address, EventKind)>>,
 }
 
 #[derive(Default)]
@@ -178,18 +190,46 @@ impl PeerLedger {
             .map(|record| &mut record.counters)
     }
 
-    /// A delta for `wallet`'s subject came ahead of the sequence held.
-    pub(super) fn count_gap(&mut self, wallet: Address) {
+    /// `wallet`'s subject `subject_id` left, or its id went to another wallet, at `now`.
+    pub(super) fn leave(&mut self, wallet: Address, subject_id: u32, now: Instant) {
+        self.depart(wallet, now);
+        self.note(wallet, || EventKind::PeerLeft { subject_id });
+    }
+
+    /// `delta`, for `wallet`'s subject, came ahead of `held_seq`, the sequence held.
+    pub(super) fn count_gap(
+        &mut self,
+        wallet: Address,
+        held_seq: u32,
+        delta: &pulse::PlayerStateDeltaTier0,
+    ) {
         self.connection.sequence_gaps += 1;
         if let Some(counters) = self.counters_mut(wallet) {
             bump(&mut counters.sequence_gaps);
         }
+        self.note(wallet, || EventKind::SequenceGap {
+            subject_id: delta.subject_id,
+            held_seq,
+            baseline_seq: delta.baseline_seq,
+            new_seq: delta.new_seq,
+        });
     }
 
-    /// A probe went for `wallet`'s subject.
-    pub(super) fn count_probe(&mut self, wallet: Address) {
+    /// A probe went for `wallet`'s subject `subject_id`, asking from `known_seq`.
+    pub(super) fn count_probe(&mut self, wallet: Address, subject_id: u32, known_seq: u32) {
         if let Some(counters) = self.counters_mut(wallet) {
             bump(&mut counters.probes_sent);
+        }
+        self.note(wallet, || EventKind::ProbeSent {
+            subject_id,
+            known_seq,
+        });
+    }
+
+    /// While observing, buffer the observation `kind` builds for `wallet`: it is built only then.
+    fn note(&mut self, wallet: Address, kind: impl FnOnce() -> EventKind) {
+        if let Some(observations) = &mut self.observations {
+            observations.push((wallet, kind()));
         }
     }
 
@@ -303,8 +343,65 @@ impl PulseDecoder {
         self.ledger.connection.undecodable += 1;
     }
 
+    /// Start or stop observing what each peer goes through, for the diagnostics stream. Stopping
+    /// drops whatever was buffered and frees the buffer; starting again keeps what is buffered.
+    pub fn observe(&mut self, on: bool) {
+        if on != self.ledger.observations.is_some() {
+            self.ledger.observations = on.then(Vec::new);
+        }
+    }
+
+    /// What was observed since the last call, oldest first, each with the wallet it is about.
+    /// Empty while not observing.
+    pub fn take_observations(&mut self) -> Vec<(Address, EventKind)> {
+        self.ledger
+            .observations
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// A state that came in took `subject_id` to `seq`, which released the resync requested at
+    /// `requested_at`: it is observed as answered, `full` for a full state. The wait runs to when
+    /// the transport read the state.
+    pub(super) fn resync_answered(
+        &mut self,
+        subject_id: u32,
+        seq: u32,
+        requested_at: Instant,
+        full: bool,
+    ) {
+        let Some(subject) = self.subjects.get(&subject_id) else {
+            return;
+        };
+        let waited = self.received_at.saturating_duration_since(requested_at);
+        self.ledger
+            .note(subject.wallet, || EventKind::ResyncAnswered {
+                subject_id,
+                seq,
+                waited_ms: millis(waited),
+                full,
+            });
+    }
+
+    /// A delta that came in took `subject_id` to `seq`, answering the probe sent at `sent_at`
+    /// while no resync waited. The wait runs to when the transport read the delta.
+    pub(super) fn probe_answered(&mut self, subject_id: u32, seq: u32, sent_at: Instant) {
+        let Some(subject) = self.subjects.get(&subject_id) else {
+            return;
+        };
+        let waited = self.received_at.saturating_duration_since(sent_at);
+        self.ledger
+            .note(subject.wallet, || EventKind::ProbeAnswered {
+                subject_id,
+                seq,
+                waited_ms: millis(waited),
+            });
+    }
+
     /// Count what the decoder emitted against the wallets it is about: every movement state by
-    /// its kind, and every emote, profile, leave and resync request.
+    /// its kind, and every emote, profile, leave and resync request. While observing, what is
+    /// counted is observed too ([`Self::observation`]).
     pub(super) fn tally(&mut self, events: &[PulseEvent]) {
         for event in events {
             let wallet = match event {
@@ -348,6 +445,73 @@ impl PulseDecoder {
                 PulseEvent::Joined { .. } | PulseEvent::Connected { .. } => continue,
             };
             bump(counter);
+            if let Some(kind) = self.observation(event) {
+                self.ledger.note(wallet, || kind);
+            }
         }
+    }
+
+    /// What a counted `event` shows the diagnostics stream, while observing: a join, a teleport,
+    /// a resync request (with the attempt it is), an emote's start or stop, a profile
+    /// announcement. A leave is observed where its subject is removed, as its id is gone here.
+    fn observation(&self, event: &PulseEvent) -> Option<EventKind> {
+        self.ledger.observations.as_ref()?;
+        let subject_of = |address: &Address| self.wallets.get(address).copied();
+        Some(match event {
+            PulseEvent::Movement {
+                address,
+                movement,
+                realm,
+                receipt,
+                ..
+            } => match receipt.kind {
+                PulseSampleKind::Join => {
+                    let subject_id = subject_of(address)?;
+                    let parcel = self.grid.parcel_coords(Vec3::new(
+                        movement.position_x,
+                        movement.position_y,
+                        movement.position_z,
+                    ));
+                    EventKind::PeerJoined {
+                        subject_id,
+                        realm: realm.to_string(),
+                        parcel: [parcel.x, parcel.y],
+                        profile_version: self.subjects.get(&subject_id)?.profile_version,
+                    }
+                }
+                PulseSampleKind::Teleport => EventKind::PeerTeleported {
+                    subject_id: subject_of(address)?,
+                    realm: realm.to_string(),
+                },
+                _ => return None,
+            },
+            PulseEvent::Resync(request) => EventKind::ResyncRequested {
+                subject_id: request.subject_id,
+                known_seq: request.known_seq,
+                attempt: self
+                    .pending_resync
+                    .get(&request.subject_id)
+                    .map_or(1, |retry| retry.attempts),
+            },
+            PulseEvent::EmoteStart { address, urn, .. } => EventKind::EmoteStarted {
+                subject_id: subject_of(address)?,
+                urn: urn.clone(),
+            },
+            PulseEvent::EmoteStop {
+                address, completed, ..
+            } => EventKind::EmoteStopped {
+                subject_id: subject_of(address)?,
+                completed: *completed,
+            },
+            PulseEvent::ProfileVersion {
+                address, version, ..
+            } => EventKind::ProfileVersionAnnounced {
+                subject_id: subject_of(address)?,
+                version: *version,
+            },
+            PulseEvent::Left { .. } | PulseEvent::Joined { .. } | PulseEvent::Connected { .. } => {
+                return None
+            }
+        })
     }
 }

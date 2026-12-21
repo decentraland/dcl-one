@@ -1179,7 +1179,8 @@ impl PulseDecoder {
             return Vec::new();
         };
         self.wallets.remove(&leaver.wallet);
-        self.ledger.depart(leaver.wallet, self.resync_now);
+        self.ledger
+            .leave(leaver.wallet, subject_id, self.resync_now);
         vec![PulseEvent::Left {
             address: leaver.wallet,
         }]
@@ -1244,8 +1245,10 @@ impl PulseDecoder {
         let replayed = subject.replay_pending_delta();
         let tick = subject.last_tick;
         let seq = subject.last_seq;
-        if subject.last_seq > previous_seq {
-            self.pending_resync.remove(&subject_id);
+        if seq > previous_seq {
+            if let Some(retry) = self.pending_resync.remove(&subject_id) {
+                self.resync_answered(subject_id, seq, retry.requested_at, true);
+            }
         }
         let movement = self.movement_for(subject_id);
         // A teleport stays one when a held delta lands on it: the discontinuity matters more
@@ -1344,7 +1347,8 @@ impl PulseDecoder {
         // arrives; request a resync too, since the gap may be genuine packet loss.
         if delta.baseline_seq > subject.last_seq {
             let subject_id = delta.subject_id;
-            self.ledger.count_gap(subject.wallet);
+            self.ledger
+                .count_gap(subject.wallet, subject.last_seq, &delta);
             subject.latest_pending_seq = subject.latest_pending_seq.max(delta.new_seq);
             if subject.pending_delta.as_ref().is_none_or(|held| {
                 delta.baseline_seq < held.baseline_seq
@@ -1369,12 +1373,13 @@ impl PulseDecoder {
         // datagrams, so one late for this subject alone, arriving after the probe went, stays
         // regular.
         let now = self.resync_now;
-        let probed = subject
+        let reliable = self.received_reliable;
+        let probe = subject
             .probed_at
             .take()
-            .is_some_and(|at| now.saturating_duration_since(at) <= PROBE_REPLY_WINDOW)
-            && self.received_reliable;
-        let answers_resync = self.pending_resync.remove(&delta.subject_id).is_some() || probed;
+            .filter(|at| reliable && now.saturating_duration_since(*at) <= PROBE_REPLY_WINDOW);
+        let resync = self.pending_resync.remove(&delta.subject_id);
+        let answers_resync = resync.is_some() || probe.is_some();
         subject.apply_delta(&delta);
         subject.heard_at = self.received_at;
         let sample_kind = if subject.replay_pending_delta() {
@@ -1388,6 +1393,11 @@ impl PulseDecoder {
         let seq = subject.last_seq;
         let address = subject.wallet;
         let realm = subject.realm.clone();
+        if let Some(retry) = resync {
+            self.resync_answered(delta.subject_id, seq, retry.requested_at, false);
+        } else if let Some(sent_at) = probe {
+            self.probe_answered(delta.subject_id, seq, sent_at);
+        }
         let (mut events, rider) = self.take_animation_news(delta.subject_id, true);
         let mut movement = self.movement_for(delta.subject_id);
         movement.scene_driven_animation = rider;
@@ -1536,7 +1546,8 @@ impl PulseDecoder {
         if let Some(subject) = self.subjects.get_mut(&subject_id) {
             subject.probed_at = Some(now);
             subject.last_probe = Some((now, subject.last_seq));
-            self.ledger.count_probe(subject.wallet);
+            self.ledger
+                .count_probe(subject.wallet, subject_id, subject.last_seq);
         }
     }
 
