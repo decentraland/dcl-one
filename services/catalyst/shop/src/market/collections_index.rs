@@ -4772,7 +4772,8 @@ mod tests {
              SELECT 'matic','f',n,n::text,n <> 208,n = 209,
                     CASE WHEN n <> 207 THEN n / 2 END,
                     CASE WHEN n NOT IN (206,207) THEN 'h' END
-             FROM generate_series(0,209) n",
+             FROM generate_series(0,209) n
+             UNION ALL SELECT 'ethereum','f',0,'other',true,false,103,'h'",
         )
         .execute(&pool)
         .await
@@ -4801,8 +4802,10 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "manual timings with an isolated PostgreSQL database"]
-    async fn benchmark_collection_checkpoints() {
-        let pool = crate::db::scratch::isolated_pool(2).await.unwrap();
+    async fn benchmark_collection_pending_pages() {
+        let pool = crate::db::scratch::isolated_pool(2)
+            .await
+            .expect("set CATALYST_TEST_DATABASE_URL");
         let http = crate::http::Outbound::for_tests();
         let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
         let rpc = Rpc::at(&http, &url);
