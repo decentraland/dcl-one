@@ -776,6 +776,12 @@ class ConfigurationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Two locations have the name = /ui-gallery"):
             gateway.render(table, gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"}), "/mime.types")
 
+    def test_whitepapers_route_to_sites(self):
+        table = {"sites": [], "internal": [], "aliases": [], "node": [], "deploy": []}
+        config = gateway.render(table, gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"}), "/mime.types")
+        for path in ("/whitepaper.pdf", "/whitepaper2.pdf"):
+            self.assertIn("location = " + path + " {\nproxy_pass http://sites;", config)
+
     def test_robots_txt_routes_to_sites(self):
         root = Path(__file__).parents[3]
         sites = sorted(path.name for path in (root / "apps/sites/src/routes/routes").iterdir())
