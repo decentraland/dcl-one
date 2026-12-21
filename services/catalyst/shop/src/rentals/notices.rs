@@ -212,22 +212,30 @@ pub async fn run_started(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
     loop {
         let mut txn = pool.begin().await?;
         let (_, since_block, since_log) = lock(&mut txn, KIND_STARTED).await?;
-        // Reconstruct full periods only for tokens in this page. An
-        // extension may depend on a rent before the cursor.
+        // A new period starts at this log. Only extensions need history,
+        // including a head before the cursor. Keep nullable legacy flags on
+        // the window path, where only an explicit false starts a new period.
         let rents = rents(
             "(e.rentals_address, e.contract_address, e.token_id) IN (
-                SELECT x.rentals_address, x.contract_address, x.token_id FROM shop.rental_event x
-                WHERE x.network = 'ethereum' AND x.kind = 'rented' AND x.block_number <= $1
-                  AND (x.block_number, x.log_index) > ($4, $5)
-                ORDER BY x.block_number, x.log_index LIMIT $6)",
+                SELECT rentals_address, contract_address, token_id FROM page
+                WHERE is_extension IS NOT FALSE)",
         );
         let rows: Vec<RentRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{rents} SELECT {key} AS id_key, p.block_number, p.log_index, p.block_time AS started_at, \
-                    p.head_time + p.days_so_far * {DAY} AS ends_at, p.contract_address, p.token_id::text AS token_id, \
-                    lower(p.signer) AS lessor, lower(p.tenant) AS tenant, lower(p.operator) AS operator, {PLACE} \
-             FROM p {PLACE_JOIN} \
-             WHERE (p.block_number, p.log_index) > ($4, $5) \
-             ORDER BY p.block_number, p.log_index LIMIT $6", key=rent_key()
+            "WITH page AS MATERIALIZED (
+                SELECT * FROM shop.rental_event
+                WHERE network = 'ethereum' AND kind = 'rented' AND block_number <= $1
+                  AND (block_number, log_index) > ($4, $5)
+                ORDER BY block_number, log_index LIMIT $6
+             ), periods AS (
+                {rents} SELECT block_number, log_index, head_time, days_so_far FROM p
+             )
+             SELECT {key} AS id_key, p.block_number, p.log_index, p.block_time AS started_at,
+                    CASE WHEN p.is_extension IS FALSE THEN p.block_time + p.rental_days::bigint * {DAY}
+                         ELSE f.head_time + f.days_so_far * {DAY} END AS ends_at,
+                    p.contract_address, p.token_id::text AS token_id,
+                    lower(p.signer) AS lessor, lower(p.tenant) AS tenant, lower(p.operator) AS operator, {PLACE}
+             FROM page p LEFT JOIN periods f USING (block_number, log_index) {PLACE_JOIN}
+             ORDER BY p.block_number, p.log_index", key=rent_key()
         )))
         .bind(upto)
         .bind(&land)
@@ -564,7 +572,7 @@ mod tests {
             "INSERT INTO shop.rental_event (network, block_number, log_index, block_time, rentals_address, kind, \
              contract_address, token_id, signer, tenant, rental_days, price_per_day, is_extension, signature, tx_hash) \
              SELECT 'ethereum', g, 0, $1::bigint + g, '0xa', 'rented', $2, 1, \
-                    '0x00000000000000000000000000000000000000a1', '0xb', 1, 1, g > 2, md5(g::text), '0xtx' \
+                    '0x00000000000000000000000000000000000000a1', '0xb', 1, 1, CASE WHEN g <> 202 THEN g > 2 END, md5(g::text), '0xtx' \
              FROM generate_series(2, 202) g"
         ).bind(t).bind(LAND_REGISTRY_MAINNET.to_ascii_lowercase()).execute(pool).await.unwrap();
         seed(pool, KIND_STARTED, None, 1, i32::MAX).await.unwrap();
@@ -579,6 +587,15 @@ mod tests {
         );
         assert_eq!(hint.unwrap().next, Some(end));
         assert_eq!(run_started(pool, base).await.unwrap(), Pass::Emitted(201));
+        // The last log is on its own page, with a nullable extension flag.
+        let ends: Vec<i64> = sqlx::query_scalar(
+            "SELECT (metadata->>'endedAt')::bigint FROM social.notifications
+             WHERE type = 'rental_started' ORDER BY occurred_at",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(ends, (1..=201).map(|n| t + 2 + n * DAY).collect::<Vec<_>>());
         head(203, end).await;
         let mut lock = pool.begin().await.unwrap();
         sqlx::query("SELECT producer FROM shop.notification_cursor FOR UPDATE")

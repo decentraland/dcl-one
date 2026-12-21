@@ -5428,7 +5428,10 @@ the stored cursor trails the publication.
 A signed `shop.tip_claim` is required for a tip. A MANA publication with
 no claims needs no settlement or expiry transaction.
 
-Rental starts reconstruct periods for the tokens in the next 200 logs.
+Rental starts select up to 200 published rent logs in order. A new rental
+has its start and duration in the log. Only extensions and logs with an
+unknown extension flag need the history of the same contract and token,
+including period heads before the page.
 The end handler remembers the earliest future end for its current lease.
 It skips reconstruction only while the published block time has not passed
 that end, the cursor and history match, the height has not retreated and
