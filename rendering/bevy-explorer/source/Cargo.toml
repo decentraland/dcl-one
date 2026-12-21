@@ -43,6 +43,8 @@ required-features = ["satellite_capture"]
 # - wasm-pack build --target web --out-dir ./deploy/web/engine/pkg --no-default-features --features="livekit,social" (then serve via react-web; see react-web/README.md)
 
 [features]
+# Opt-in WebGPU preview command for a fixed demo crowd.
+avatar-merge-experiment = ["avatar/avatar-merge-experiment"]
 default = ["livekit", "ffmpeg", "social", "react-hud-cef", "remote"]
 # default = ["wasm"]
 console = []

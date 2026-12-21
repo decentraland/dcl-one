@@ -1132,11 +1132,15 @@ fn add_missing_tangents(
         let mapped = materials
             .get(material)
             .is_some_and(|material| material.base.normal_map_texture.is_some());
+        // Unmapped render-only meshes can already have transferred their attributes.
+        if !mapped {
+            continue;
+        }
         // read first: `get_mut` marks the mesh changed, which uploads it again
         let bare = meshes
             .get(mesh)
             .is_some_and(|mesh| !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
-        if mapped && bare {
+        if bare {
             if let Some(mesh) = meshes.get_mut(mesh) {
                 let _ = mesh.generate_tangents();
             }
