@@ -106,7 +106,8 @@ async fn start(pool: &PgPool, chain_id: i64) -> anyhow::Result<Option<&'static s
     let now = Utc::now();
     // Gifts are told from sales by matching the two indexes at the same
     // heights: both must read the same chain, and the nft walk reads
-    // Polygon mainnet only.
+    // Polygon mainnet only. Recheck the registration guard here so a direct
+    // invocation cannot match gifts against sales on another chain.
     if chain_id != ChainNet::Matic.chain_id() {
         return Ok(Some(
             "transfer notices need both indexes on Polygon mainnet; the nft index reads no other chain",
@@ -237,7 +238,7 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
         .indexes
         .serves_mainnet(ChainNet::Matic)
     {
-        tracing::info!("transfer_received notifications require Polygon mainnet");
+        tracing::warn!("Skipping transfer-received-notifications, which requires Polygon mainnet");
         return;
     }
     let pool = state.pool.clone();

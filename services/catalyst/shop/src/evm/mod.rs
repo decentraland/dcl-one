@@ -309,7 +309,6 @@ impl Settings {
     }
 
     /// Shared by relay admission and the local account-list refresh.
-    /// The emergency controls stay reachable even on a read-only node.
     fn relay_writes_enabled(&self) -> bool {
         if self.trial_mode {
             self.ops_writes_enabled
@@ -492,8 +491,8 @@ pub struct State {
 
 pub type SharedState = Arc<State>;
 
-/// Starts this process's `relayer-accounts` job, which keeps the OZ relayer's account list (the
-/// accounts a relay refuses as the user) current, so a relay request never waits for that read.
+/// Register settlement recovery even on readers. Only configured relay
+/// writers refresh the list of relayer accounts forbidden as senders.
 pub fn spawn_jobs(state: &SharedState, jobs: &crate::jobs::Jobs) {
     // Recovery can finish a provider-confirmed result even after the relay
     // is disabled. It never submits a transaction or reads a signing key.
@@ -718,6 +717,7 @@ pub fn router(state: SharedState) -> Router {
     let settings = &state.settings;
     let gate = crate::shared::writes::Gate {
         enabled: settings.relay_writes_enabled(),
+        // Emergency controls stay reachable even on a read-only node.
         open_while_disabled: RELAYER_CONTROLS,
         refuse: if settings.trial_mode {
             || writes_disabled(crate::shared::writes::WRITES_DISABLED_MESSAGE)
