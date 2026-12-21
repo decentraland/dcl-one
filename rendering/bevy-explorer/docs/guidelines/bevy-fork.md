@@ -405,6 +405,11 @@ across workers:
 - `check_dir_light_mesh_visibility` marks the shadow casters it deferred by entity. Stock bevy
   makes a new `ViewVisibility` query in that command every frame, which matches the archetypes
   that hold `ViewVisibility` again each time.
+- Clustered lighting keeps the index and offset buffers on each render view. Each
+  frame, `prepare_clusters` resets both counts and refreshes the contents. This
+  adapts [Bevy #25869](https://github.com/bevyengine/bevy/pull/25869) to 0.16's
+  CPU clustering path. When upgrading, check `prepare_clusters_for_cpu_clustering`
+  separately. Drop this patch once every clustering path we use reuses its bindings.
 - **Throwaway**: remove point lights and spotlights that leave the extracted set
   ([#22857](https://github.com/bevyengine/bevy/pull/22857),
   [#26480](https://github.com/bevyengine/bevy/pull/26480)). In 0.16 a light can leave

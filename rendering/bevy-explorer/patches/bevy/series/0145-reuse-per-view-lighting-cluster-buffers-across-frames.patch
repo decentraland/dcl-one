@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000
+Subject: Reuse per-view lighting cluster buffers across frames
+Date: 2026-12-21T20:32:11+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/cluster/mod.rs b/crates/bevy_pbr/src/cluster/mod.rs
+index 7a6eea7ee9b269020c07b172aa4f7efb4da89f6d..007755d9c5d6b84e1d2695224b36fb8aae1e529e 100644
+--- a/crates/bevy_pbr/src/cluster/mod.rs
++++ b/crates/bevy_pbr/src/cluster/mod.rs
+@@ -571,16 +571,26 @@ pub fn prepare_clusters(
+     render_queue: Res<RenderQueue>,
+     mesh_pipeline: Res<MeshPipeline>,
+     global_clusterable_object_meta: Res<GlobalClusterableObjectMeta>,
+-    views: Query<(Entity, &ExtractedClusterableObjects)>,
++    mut views: Query<(
++        Entity,
++        &ExtractedClusterableObjects,
++        Option<&mut ViewClusterBindings>,
++    )>,
+ ) {
+     let render_device = render_device.into_inner();
+     let supports_storage_buffers = matches!(
+         mesh_pipeline.clustered_forward_buffer_binding_type,
+         BufferBindingType::Storage { .. }
+     );
+-    for (entity, extracted_clusters) in &views {
+-        let mut view_clusters_bindings =
+-            ViewClusterBindings::new(mesh_pipeline.clustered_forward_buffer_binding_type);
++    for (entity, extracted_clusters, existing) in &mut views {
++        // Keep the per-view GPU allocations and refresh the cluster data each frame.
++        let mut fresh = None;
++        let view_clusters_bindings = match existing {
++            Some(bindings) => bindings.into_inner(),
++            None => fresh.insert(ViewClusterBindings::new(
++                mesh_pipeline.clustered_forward_buffer_binding_type,
++            )),
++        };
+         view_clusters_bindings.clear();
+ 
+         for record in &extracted_clusters.data {
+@@ -610,7 +620,9 @@ pub fn prepare_clusters(
+ 
+         view_clusters_bindings.write_buffers(render_device, &render_queue);
+ 
+-        commands.entity(entity).insert(view_clusters_bindings);
++        if let Some(bindings) = fresh {
++            commands.entity(entity).insert(bindings);
++        }
+     }
+ }
+ 
+@@ -628,6 +640,8 @@ impl ViewClusterBindings {
+     }
+ 
+     pub fn clear(&mut self) {
++        self.n_indices = 0;
++        self.n_offsets = 0;
+         match &mut self.buffers {
+             ViewClusterBuffers::Uniform {
+                 clusterable_object_index_lists,
+diff --git a/crates/bevy_pbr/src/cluster/test.rs b/crates/bevy_pbr/src/cluster/test.rs
+index 23809da7f6b49fd7f31038a118513ae2eabdc1af..9c9b9ccb23786a150a865001b82cfae2d9eba733 100644
+--- a/crates/bevy_pbr/src/cluster/test.rs
++++ b/crates/bevy_pbr/src/cluster/test.rs
+@@ -52,3 +52,40 @@ fn test_default_cluster_setup_small_x() {
+         }
+     }
+ }
++
++#[test]
++fn cluster_bindings_restart_at_zero_when_reused() {
++    use super::{
++        BufferBindingType, ClusterableObjectCounts, ViewClusterBindings, ViewClusterBuffers,
++    };
++    for ty in [
++        BufferBindingType::Uniform,
++        BufferBindingType::Storage { read_only: true },
++    ] {
++        let mut bindings = ViewClusterBindings::new(ty);
++        let counts = ClusterableObjectCounts {
++            point_lights: 1,
++            ..Default::default()
++        };
++        for i in [255, 1, 0] {
++            bindings.clear();
++            assert_eq!((bindings.n_indices(), bindings.n_offsets), (0, 0));
++            bindings.push_offset_and_counts(0, &counts);
++            bindings.push_index(i);
++            assert_eq!((bindings.n_indices(), bindings.n_offsets), (1, 1));
++            match &bindings.buffers {
++                ViewClusterBuffers::Storage {
++                    clusterable_object_index_lists,
++                    cluster_offsets_and_counts,
++                } => {
++                    assert_eq!(clusterable_object_index_lists.get().data, [i as u32]);
++                    assert_eq!(cluster_offsets_and_counts.get().data.len(), 1);
++                }
++                ViewClusterBuffers::Uniform {
++                    clusterable_object_index_lists,
++                    ..
++                } => assert_eq!(clusterable_object_index_lists.get().data[0].x, i as u32),
++            }
++        }
++    }
++}
