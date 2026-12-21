@@ -784,11 +784,14 @@ fn set_view(
             }
         }
         "trails" => {
-            view.trails = switch(action, value)?;
-            // nor are trails from before
-            if let Some(run) = run {
-                run.trails.clear();
+            let on = switch(action, value)?;
+            // nor are trails from before; the same switch again keeps them
+            if on != view.trails {
+                if let Some(run) = run {
+                    run.trails.clear();
+                }
             }
+            view.trails = on;
         }
         "trail-width" => view.trail.width_px = trails::width_px(value)?,
         "trail-secs" => view.trail.secs = trails::secs(value)?,
@@ -3225,6 +3228,32 @@ mod tests {
         assert_eq!(view(&mut app, "trails", "off").unwrap()["trails"], false);
         walk_from(&mut app, player, 0.5, 0.0);
         assert_eq!(sampled(&app), (vec![], vec![]));
+    }
+
+    /// sent again while they are on, `trails on` keeps the trails drawn so far: a whole run's
+    /// stays whole
+    #[test]
+    fn trails_on_again_keeps_the_trails() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N1, 1.0);
+        view(&mut app, "trails", "on").unwrap();
+        view(&mut app, "trail-secs", "all").unwrap();
+        walk(&mut app, player, 1.0);
+        let lengths = |app: &App| {
+            let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
+            (
+                run.trails.player.points().count(),
+                run.trails.ghost.points().count(),
+            )
+        };
+        let before = lengths(&app);
+        assert!(before.0 > 0 && before.1 > 0, "{before:?}");
+        view(&mut app, "trails", "on").unwrap();
+        assert_eq!(lengths(&app), before);
+        // off and on again starts afresh
+        view(&mut app, "trails", "off").unwrap();
+        view(&mut app, "trails", "on").unwrap();
+        assert_eq!(lengths(&app), (0, 0));
     }
 
     /// a trail is one unbroken line: a teleport draws the player's step across it, and the
