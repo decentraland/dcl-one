@@ -11,7 +11,7 @@ import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { LOCOMOTION } from './character-animator'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from './constants'
 import {
-  type AvatarSounds, type Foot, type Footstep, MARK_FEET, STEP_MARKS, STEP_MOVE_BLEND, STEPS, type SoundTick,
+  type AvatarSounds, type Foot, type Footstep, MARK_FEET, marksCrossed, STEP_MARKS, stepAllowed, STEPS, type SoundTick,
 } from './sounds'
 
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
@@ -403,14 +403,14 @@ export class LocomotionVfx {
 // long way behind a running avatar. A tick here takes every step whose mark the clip reaches by the frame its burst
 // shows on, at the pace it played since the last report, so a burst shows about as the foot lands. The frames to come
 // count as long as the last one, up to LEAD_FRAME: a longer tick is a hitch or a frame rate too low to lead by, and a
-// lead it stretched would take a step long before its foot lands. It holds the steps apart as the sounds do: each
-// gait's least time between the marks, none in the air or in a creep. A step comes here before its sound by up to
-// STEP_LEAD × LEAD_FRAME s and the frame over which the sounds may hear it late, or with it. A step the sounds hear is
-// the one taken for its foot to land within half the gait's least time of it, on whichever clip took it: a clip that
-// changes before the foot lands moves the landing, and that step may have come up to that much sooner still. A step the
-// sounds hear that none was taken for (a clip that changes under the step takes the step of the clip it leaves, and
-// holds the next one back) is taken on the tick its sound plays, unless a step was taken less than half the gait's
-// least time before.
+// lead it stretched would take a step long before its foot lands. It holds the steps apart by the sounds' step rule
+// (stepAllowed): each gait's least time between the marks, none in the air or in a creep. A step comes here before its
+// sound by up to STEP_LEAD × LEAD_FRAME s and the frame over which the sounds may hear it late, or with it. A step the
+// sounds hear is the one taken for its foot to land within half the gait's least time of it, on whichever clip took it:
+// a clip that changes before the foot lands moves the landing, and that step may have come up to that much sooner
+// still. A step the sounds hear that none was taken for (a clip that changes under the step takes the step of the clip
+// it leaves, and holds the next one back) is taken on the tick its sound plays, unless a step was taken less than half
+// the gait's least time before.
 export const STEP_LEAD = 2;
 // s: the longest frame the lead counts on
 export const LEAD_FRAME = 0.1;
@@ -489,31 +489,17 @@ export class StepsAhead {
       return [];
     }
     this.taken = lead;
-    if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND) return [];
     const steps: Taken[] = [];
-    for (const { mark, at } of marksBetween(last + from, last + to, duration, marks)) {
+    for (const { mark, at } of marksCrossed(last + from, last + to, duration, marks)) {
       // the time the foot lands, from the report's: the playback to the mark at the clip's speed
       const time = speed > 0 ? t.time + (at - last - advance) / speed : t.time;
-      if (time - this.stepTime < STEPS[t.gait].interval) continue;
+      // the sounds' step rule
+      if (!stepAllowed(t, time, this.stepTime)) continue;
       this.stepTime = time;
       steps.push({ src, foot: MARK_FEET[mark], time });
     }
     return steps;
   }
-}
-
-// The marks (s into a looping clip of `duration` s) the clip crosses playing forward from `from` to `to`, both counted
-// from its start through as many loops as they span: each mark's index in `marks` and its time so counted, in order.
-function marksBetween(from: number, to: number, duration: number, marks: number[]): { mark: number; at: number }[] {
-  const crossed: { mark: number; at: number }[] = [];
-  if (!(duration > 0)) return crossed;
-  for (let loop = Math.floor(from / duration); loop * duration < to; loop++) {
-    marks.forEach((m, mark) => {
-      const at = loop * duration + m;
-      if (at > from && at <= to) crossed.push({ mark, at });
-    });
-  }
-  return crossed;
 }
 
 // A tick's sounds, then its effects, both at the sounds' clock: the dust and the ring take the jump, the air jump and

@@ -5,14 +5,14 @@ import {
   PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform,
 } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
-import { ModelState } from '../src/animation-parameters'
+import { Gait, ModelState } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SIDES, DUST_TICK, dustSheet,
   Emitter, FOOT_DUST, FootDust, JOG_DUST, LEAD_FRAME, LocomotionVfx, MovementEvents, RING, RING_SIDES, ringSheet, RUN_DUST,
   slotsFor, STEP_LEAD, StepGait, StepsAhead,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { AIR_JUMP_SOUND, Foot, Footstep, SoundTick, STEP_MARKS, STEPS } from '../src/sounds'
+import { AIR_JUMP_SOUND, AvatarSounds, Foot, Footstep, SoundTick, STEP_MARKS, stepAllowed, STEPS } from '../src/sounds'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { noSlope, Slope } from '../src/slope'
@@ -961,6 +961,54 @@ test('a tick whose report reaches past two marks takes both, and takes neither a
   tick(DT, step(run, 'left'), at + DT - left)
   while (at + (STEP_LEAD + 1) * DT < length + right) tick(DT)
   assert.deepEqual(puffs.flat(), [], 'the left foot heard, and the clip short of the next right foot')
+})
+
+// The sounds and the footstep dust take a foot's step by one rule, the sounds' stepAllowed. A walk reported from its
+// start crosses its right foot's mark, which both take, then its left foot's on a tick that draws every field the
+// sounds read at random: whether that step sounds and whether the dust takes it ahead both follow stepAllowed. A rule
+// added to one and not to the other fails here.
+test('the sounds and the footstep dust take a step by one rule, whatever else a tick carries', () => {
+  const { walk } = LOCOMOTION
+  const length = CHARACTER_ANIMATOR.clips[walk].length
+  const [right, left] = STEP_MARKS[walk]
+  const random = seeded(4)
+  const gaits: Gait[] = ['idle', 'walk', 'jog', 'run']
+  const outcomes = new Set<boolean>()
+  for (let i = 0; i < 2000; i++) {
+    const sounds = new AvatarSounds(() => 0)
+    const steps = new StepsAhead()
+    const both = (t: SoundTick) => {
+      sounds.update(t)
+      return { heard: sounds.heardStep, taken: steps.update(t, undefined) }
+    }
+    both(soundTick(0, walk, walk, 0))
+    const atRight = right + 0.01
+    const first = both(soundTick(DT, walk, walk, atRight))
+    assert.ok(first.heard !== undefined && first.taken.length === 1, 'the right foot steps')
+    const lastStep = DT - (atRight - right)
+    // the left foot lands `apart` s after the right, the report `past` s after its mark
+    const apart = 0.15 + 0.4 * random()
+    const past = 0.02 * random()
+    const atLeft = left + past
+    assert.ok(atLeft + STEP_LEAD * LEAD_FRAME < length + right, 'the report and its lead reach no further mark')
+    const t: SoundTick = {
+      ...soundTick(lastStep + apart + past, walk, walk, atLeft),
+      gait: gaits[Math.floor(random() * gaits.length)],
+      moveBlend: 0.3 * random(),
+      jumpingOrFalling: random() < 0.3,
+      newJump: random() < 0.3,
+      height: 3 * random(),
+      glideProp: [GlideProp.CLOSED, GlideProp.OPENING, GlideProp.GLIDING, GlideProp.CLOSING][Math.floor(random() * 4)],
+    }
+    if (Math.abs(apart - STEPS[t.gait].interval) < 1e-6) continue
+    const allowed = stepAllowed(t, t.time - past, lastStep)
+    outcomes.add(allowed)
+    const second = both(t)
+    const tick = JSON.stringify({ ...t, pose: undefined, locomotion: undefined, played: undefined, apart })
+    assert.equal(second.heard !== undefined, allowed, `the sounds: ${tick}`)
+    assert.equal(second.taken.length > 0, allowed, `the dust: ${tick}`)
+  }
+  assert.deepEqual([...outcomes].sort(), [false, true], 'steps taken and steps held back')
 })
 
 // The effects of each tick as the scene's tick hands them: its time, events and steps.

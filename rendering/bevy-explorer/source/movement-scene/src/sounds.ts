@@ -56,7 +56,7 @@ export const SOUND_FILES: string[] = [
   ]),
 ];
 // A step sounds only above this movement blend: a creep plays the walk without its steps.
-export const STEP_MOVE_BLEND = 0.1;
+const STEP_MOVE_BLEND = 0.1;
 
 // A landing from a drop of at least this height (m) sounds, so stepping off a small curb stays silent.
 const LAND_DROP = 0.5;
@@ -201,19 +201,42 @@ export class AvatarSounds {
     return latestMarkCrossed(prev, cur, played.duration, marks);
   }
 
-  // The step of the `foot` that landed at `time`: heard on the ground, above the least movement blend and no sooner
-  // than the gait's interval after the last one.
+  // The step of the `foot` that landed at `time`, when the step rule (stepAllowed) lets it sound.
   private step(t: SoundTick, time: number, foot: Foot): string[] {
-    const steps = STEPS[t.gait];
-    if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND || time - this.stepTime < steps.interval) return [];
+    if (!stepAllowed(t, time, this.stepTime)) return [];
     this.stepTime = time;
     this.heardStep = { src: t.locomotion.src, foot };
-    return [this.pick(steps.sounds)];
+    return [this.pick(STEPS[t.gait].sounds)];
   }
 
   private pick(sounds: string[]): string {
     return sounds[Math.floor(this.random() * sounds.length)];
   }
+}
+
+// The step rule, which the footstep dust (locomotion-vfx.ts) shares: a foot that lands at `time` on a tick steps on
+// the ground, above the least movement blend and no sooner than the gait's interval after the last step, at
+// `lastStepTime`.
+export function stepAllowed(t: SoundTick, time: number, lastStepTime: number): boolean {
+  return !(t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND || time - lastStepTime < STEPS[t.gait].interval);
+}
+
+// A mark a clip crosses: its index in the clip's marks, the loop it is crossed in, counted from the clip's start, and
+// its time (s) so counted.
+export type MarkCrossing = { mark: number; loop: number; at: number };
+
+// The marks (s into a looping clip of `duration` s) the clip crosses playing forward from `from` to `to`, both counted
+// from its start through as many loops as they span, in order. A clip of no length crosses each mark once. The one
+// walk over the marks: the sounds (latestMarkCrossed) and the footstep dust (locomotion-vfx.ts) both take it.
+export function marksCrossed(from: number, to: number, duration: number, marks: number[]): MarkCrossing[] {
+  const crossed: MarkCrossing[] = [];
+  const pass = (loop: number, offset: number) => marks.forEach((m, mark) => {
+    const at = offset + m;
+    if (at > from && at <= to) crossed.push({ mark, loop, at });
+  });
+  if (!(duration > 0)) pass(0, 0);
+  else for (let loop = Math.floor(from / duration); loop * duration <= to; loop++) pass(loop, loop * duration);
+  return crossed;
 }
 
 // The latest of the marks (s) the clip crossed while playing forward from `prev` to `cur`: its index in `marks` and the
@@ -226,12 +249,16 @@ export function latestMarkCrossed(
   if (cur === prev) return undefined;
   const isLoopWrap = cur < prev && duration > 0 && prev - cur > duration * 0.5;
   if (cur < prev && !isLoopWrap) return undefined;
+  // The marks of the clip's first loop crossed from `from` to `to`, each with the playback time since it when the
+  // playback stands `end` s into that loop. A wrap crosses the marks from `prev` to the clip's end, then those from its
+  // start to `cur`; a playback time that reaches the clip's length without a wrap has not reached its next loop's first
+  // mark.
+  const pass = (from: number, to: number, end: number) => marksCrossed(from, to, duration, marks)
+    .filter(({ loop }) => loop === 0).map(({ mark }) => ({ mark, since: end - marks[mark] }));
+  const crossed = isLoopWrap
+    ? [...pass(prev, duration, duration + cur), ...pass(-duration, cur, cur)]
+    : pass(prev, cur, cur);
   let latest: { mark: number; since: number } | undefined = undefined;
-  for (let mark = 0; mark < marks.length; mark++) {
-    const m = marks[mark];
-    const since = isLoopWrap ? (m > prev ? cur + duration - m : m <= cur ? cur - m : undefined)
-      : m > prev && m <= cur ? cur - m : undefined;
-    if (since !== undefined && (latest === undefined || since < latest.since)) latest = { mark, since };
-  }
+  for (const c of crossed) if (latest === undefined || c.since < latest.since) latest = c;
   return latest;
 }
