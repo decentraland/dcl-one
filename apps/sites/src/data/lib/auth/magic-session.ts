@@ -44,15 +44,26 @@ export function magicSigningKeyFor(account: string): string {
   return signInKindFor(account) === "managed" && hasMagicSession() ? magicApiKey() : "";
 }
 
-export async function requireMagicAccount(
-  magic: { rpcProvider: Eip1193; user: { isLoggedIn(): Promise<boolean> } },
-  account: string,
-): Promise<void> {
-  if (await magic.user.isLoggedIn()) {
-    const accounts = await magic.rpcProvider.request({ method: "eth_accounts" });
-    if (Array.isArray(accounts) && typeof accounts[0] === "string" && accounts[0].toLowerCase() === account.toLowerCase()) return;
-  }
-  throw new WalletError("Your sign-in has ended. Sign in again on this site.", 4100);
+type MagicLogin = { rpcProvider: Eip1193; user: { isLoggedIn(): Promise<boolean> } };
+
+/**
+ * What Magic says of `account`'s login: `current`, or `ended` only when it plainly answered that the account isn't the
+ * one logged in (logged out, no account, or another address). Any other answer is `unknown`; a read that fails throws.
+ */
+export async function magicAccountState(magic: MagicLogin, account: string): Promise<"current" | "ended" | "unknown"> {
+  const loggedIn: unknown = await magic.user.isLoggedIn();
+  if (loggedIn === false) return "ended";
+  if (!loggedIn) return "unknown";
+  const accounts = await magic.rpcProvider.request({ method: "eth_accounts" });
+  if (!Array.isArray(accounts)) return "unknown";
+  const [first] = accounts as unknown[];
+  if (typeof first === "string" && first.toLowerCase() === account.toLowerCase()) return "current";
+  if (loggedIn !== true) return "unknown";
+  return accounts.length === 0 || (typeof first === "string" && /^0x[0-9a-fA-F]{40}$/.test(first)) ? "ended" : "unknown";
+}
+
+export async function requireMagicAccount(magic: MagicLogin, account: string): Promise<void> {
+  if ((await magicAccountState(magic, account)) !== "current") throw new WalletError("Your sign-in has ended. Sign in again on this site.", 4100);
 }
 
 /** A Magic client; with `network`, one whose provider is on that chain through that RPC (Magic's frame reaches only the RPCs it allows). */

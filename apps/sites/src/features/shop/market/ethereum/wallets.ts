@@ -8,7 +8,7 @@ import type { Hex } from "viem";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { sameEthereumWallet, type EthereumWallet } from "./capability";
 import { forgetMagicExcept } from "./magic";
-import { forgetWalletsExcept as forgetThirdwebExcept, InAppSignerUnavailableError, type SignerFactory } from "./thirdweb";
+import { forgetWalletsExcept as forgetThirdwebExcept, SignInEndedError, type SignerFactory } from "./thirdweb";
 
 export type WalletSignerDeps = {
   /** The wallet for `account` now (`ethereumWalletNow`). */
@@ -18,13 +18,14 @@ export type WalletSignerDeps = {
   magic: (account: string, chainId: EthereumChainId, key: string) => ReturnType<SignerFactory>;
 };
 
-const ended = () => new InAppSignerUnavailableError("The account's sign-in changed.");
+const ended = () => new SignInEndedError("The account's sign-in changed.");
 
 /** A signer factory that picks the account's wallet once per signer and holds to it. */
 export function createWalletSigner(deps: WalletSignerDeps): SignerFactory {
   return async (account, chainId) => {
     const chosen = deps.wallet(account);
-    if (!chosen) throw new InAppSignerUnavailableError("No wallet of this account can sign here.");
+    // The sender read the capability before it asked for a signer: no wallet now means the sign-in changed since.
+    if (!chosen) throw new SignInEndedError("No wallet of this account can sign here.");
     const still = () => {
       if (!sameEthereumWallet(deps.wallet(account), chosen)) throw ended();
     };

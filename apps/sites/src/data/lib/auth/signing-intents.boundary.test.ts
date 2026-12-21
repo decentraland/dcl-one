@@ -38,6 +38,22 @@ function users(name: string, definedIn: string | readonly string[]): string[] {
   return [...FILES].filter(([path, code]) => !own.includes(path) && word.test(code)).map(([path]) => path).sort();
 }
 
+/** Whether `code` calls `name` with a second argument of its own: a comma inside a nested call, array or object is not one. */
+function callsWithTwoArguments(code: string, name: string): boolean {
+  for (const match of code.matchAll(new RegExp(`\\b${name}\\s*\\(`, "g"))) {
+    let depth = 0;
+    for (let i = match.index + match[0].length; i < code.length; i++) {
+      const c = code[i];
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") {
+        if (depth === 0) break;
+        depth--;
+      } else if (c === "," && depth === 0) return true;
+    }
+  }
+  return false;
+}
+
 const SITES = "apps/sites/src";
 const SHOP = `${SITES}/features/shop`;
 const PLAY_SHOP = "apps/bevy-explorer/src/play/shell/shop";
@@ -172,6 +188,32 @@ describe("signing intents", () => {
     expect(users("magicSignTypedData", `${SHOP}/market/ethereum/magic.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
     expect(users("createWalletSigner", `${SHOP}/market/ethereum/wallets.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
     expect(users("createOfferSign", `${SHOP}/market/ethereum/wallets.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
+  });
+
+  it("build a Magic client that can sign on Ethereum only in the Magic signer", () => {
+    // What lets Magic sign on Ethereum is a client made on a network: only the Magic signer makes one, on Decentraland's
+    // RPC for Magic, and that RPC is read nowhere else.
+    const magicSession = `${SITES}/data/lib/auth/magic-session.ts`;
+    expect(users("MAGIC_RPC", `${SHOP}/market/ethereum/magic.ts`)).toEqual([]);
+    const networked = [...FILES].filter(([path, code]) => path !== magicSession && callsWithTwoArguments(code, "magicClient")).map(([path]) => path);
+    expect(networked).toEqual([`${SHOP}/market/ethereum/magic.ts`]);
+    // Every other client is made with the key alone. A new module that makes one is added here on purpose.
+    expect(users("magicClient", magicSession)).toEqual([
+      `${SITES}/data/lib/auth/typed-data.ts`,
+      `${SITES}/features/account/DeleteMagicAccount.tsx`,
+      `${SITES}/features/auth/login/magic.ts`,
+      `${SHOP}/market/ethereum/magic.ts`,
+      `${SITES}/routes/routes/auth.requests.$id.tsx`,
+    ]);
+  });
+
+  it("tell a client made on a network from one made with the key alone", () => {
+    expect(callsWithTwoArguments("magicClient(key, { rpcUrl, chainId })", "magicClient")).toBe(true);
+    expect(callsWithTwoArguments("magicClient(\n  key,\n  network,\n)", "magicClient")).toBe(true);
+    expect(callsWithTwoArguments("magicClient(k(a, b)); magicClient(x, y)", "magicClient")).toBe(true);
+    expect(callsWithTwoArguments("magicClient(magicApiKey())", "magicClient")).toBe(false);
+    expect(callsWithTwoArguments("magicClient(pick([a, b], { c, d }))", "magicClient")).toBe(false);
+    expect(callsWithTwoArguments("my_magicClient(a, b)", "magicClient")).toBe(false);
   });
 
   it("set where a browser wallet's mismatches are counted in one place", () => {
