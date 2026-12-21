@@ -31,7 +31,7 @@ def records(lines):
                 and {"kind", "scope", "replica", "filter", "seq"} <= event.keys()):
             continue
         try:
-            if not marked and end != len(payload):
+            if end != len(payload):
                 raise ValueError
             if not isinstance(event, dict) or event["kind"] not in ("attempt", "accepted"):
                 raise ValueError
@@ -100,6 +100,20 @@ def previous_matches(rows, ttl_ms):
             while left < i and row["at_ms"] - rows[left]["at_ms"] > ttl_ms:
                 left += 1
             yield i - left, i - left
+        return
+    # For sparse captures, skip coordinate compression and tree updates.
+    # Sorted times make the bound inclusive even when timestamps tie.
+    gap = 25
+    if all(rows[i]["at_ms"] - rows[i - gap]["at_ms"] > ttl_ms for i in range(gap, len(rows))):
+        for i, row in enumerate(rows):
+            same = overlap = 0
+            for j in range(i - 1, -1, -1):
+                other = rows[j]
+                if row["at_ms"] - other["at_ms"] > ttl_ms:
+                    break
+                same += row["first"] == other["first"] and row["last"] == other["last"]
+                overlap += row["first"] <= other["last"] and other["first"] <= row["last"]
+            yield same, overlap
         return
     exact = Counter()
     starts = ends = None

@@ -27,6 +27,19 @@ class TestDuplicateReads(unittest.TestCase):
         self.assertEqual(report["same_replica_exact"], 0)
         self.assertEqual(report["replicas"], 2)
 
+    def test_sparse_and_dense_boundaries_preserve_inclusive_matching(self):
+        for ttl in (0, 1, 23, 24, 25, 26):
+            rows = [event(i, at_ms=i, first=i % 2) for i in range(40)]
+            expected = [(min(i, ttl) // 2, min(i, ttl)) for i in range(len(rows))]
+            self.assertEqual(list(tool["previous_matches"](rows, ttl)), expected)
+
+    def test_marked_records_require_one_complete_payload_per_line(self):
+        line = "INFO index_rpc_observation " + json.dumps(event(1))
+        self.assertEqual(list(tool["records"]([line + "  \n"])), [event(1)])
+        for suffix in (" trailing data", " " + line, json.dumps(event(2))):
+            with self.assertRaisesRegex(ValueError, "line 2"):
+                list(tool["records"]([line, line + suffix]))
+
     def test_sweep_matches_pairwise_classification(self):
         rng = random.Random(42)
         for ttl in (0, 1, 10, 1000):
