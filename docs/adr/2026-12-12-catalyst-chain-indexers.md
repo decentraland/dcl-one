@@ -262,8 +262,9 @@ publication. Neither slows its polling.
 channels during rollout. The follower wait is 250 ms per batch.
 
 Idle scheduling is disabled by default. With `MARKETPLACE_INDEX_IDLE_BACKOFF=true`,
-Committee can slow its polling after independent passes. A shared close
-keeps the base interval. On a moving Polygon chain the head usually changes
+Committee can slow polling after a solo pass only if its final hint says
+no further solo walk is needed. A shared close or pause hint keeps the
+base interval. On a moving Polygon chain the head usually changes
 between polls, so expect savings mainly during chain or provider stalls.
 With the default five-second interval this can add ten seconds to detection
 of a membership change after a stall.
@@ -272,9 +273,9 @@ same head, both opening and closing heads must still match and the cursor must
 be at the safe tip. When these conditions hold, the interval
 doubles. After four it quadruples, capped at 15 seconds without shortening
 a longer configured interval. A changed head, progress, failed attempt,
-lease loss or missing publication resets the delay. A compatible group
-can still invite it early. Leave the cap unset for projections with a
-deadline or independent work on idle passes.
+lease loss, missing publication or a shared close or pause hint resets
+the delay. A compatible group can still invite it early. Leave the cap
+unset for projections with a deadline or independent work on idle passes.
 
 ### A complete event example
 

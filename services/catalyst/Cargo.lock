@@ -2187,6 +2187,7 @@ dependencies = [
  "dcl-metrics",
  "getrandom 0.4.4",
  "livekit",
+ "livekit-signaling",
  "prost",
  "prost-build",
  "protox",

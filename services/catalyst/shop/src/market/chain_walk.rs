@@ -231,8 +231,6 @@ pub struct IndexSettings {
     pub sales_enabled: bool,
     /// `MARKETPLACE_COMMITTEE_INDEX_ENABLED`: the Polygon curation committee.
     pub committee_enabled: bool,
-    /// Enable bounded backoff for projections with an idle delay cap.
-    pub idle_backoff: bool,
     /// Learn a narrower scan width from committed RPC prefixes within one pass.
     pub adaptive_windows: bool,
     /// Share concurrent hash-pinned timestamp batches within a network supervisor.
@@ -247,6 +245,8 @@ pub struct IndexSettings {
     pub collections_owned: Vec<ChainNet>,
     /// `MARKETPLACE_INDEX_INTERVAL_SECS` (5; 30 under the mirror posture): pause between passes.
     pub interval: Duration,
+    /// `MARKETPLACE_INDEX_IDLE_BACKOFF` enables bounded backoff for eligible idle projections.
+    pub idle_backoff: bool,
     /// `MARKETPLACE_INDEX_REQUESTS_PER_PASS` (100): `eth_getLogs` calls one
     /// network's pass may make before it yields with its cursor durable.
     pub requests_per_pass: usize,
@@ -286,13 +286,13 @@ impl Default for IndexSettings {
             trade_events_enabled: false,
             sales_enabled: false,
             committee_enabled: false,
-            idle_backoff: false,
             adaptive_windows: false,
             share_timestamps: false,
             third_party_registry_enabled: false,
             collections_enabled: false,
             collections_owned: Vec::new(),
             interval: Duration::from_secs(5),
+            idle_backoff: false,
             requests_per_pass: 100,
             window_blocks: 10_000,
             address_chunk: 1_000,
@@ -3006,6 +3006,7 @@ async fn walk(
             header,
             requests,
             diverged: mismatch,
+            ..
         } = read_window(
             source,
             next,

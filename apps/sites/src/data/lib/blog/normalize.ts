@@ -16,9 +16,9 @@ import {
 } from "@dcl/one-ui";
 
 /** A raw CMS entry or asset: `sys.id` plus untyped, already localized `fields`. */
-export type CmsEntry = { sys: { id: string }; fields?: Record<string, unknown> };
+export type CmsEntry = { sys: { id: string; updatedAt?: string }; fields?: Record<string, unknown> };
 
-export type CmsList = { items: CmsEntry[]; total: number };
+export type CmsList = { items: CmsEntry[]; total: number; received: number };
 
 /** A category as the loaders use it: the view's slug and title, plus what the pages show. */
 export type BlogCmsCategory = BlogCategory & { id: string; description: string; imageId?: string; isShownInMenu: boolean };
@@ -243,5 +243,5 @@ export function asCmsList(value: unknown): CmsList | null {
     (item): item is CmsEntry =>
       !!item && typeof item === "object" && typeof (item as CmsEntry).sys?.id === "string",
   );
-  return { items, total: typeof v.total === "number" && v.total >= 0 ? v.total : items.length };
+  return { items, received: v.items.length, total: typeof v.total === "number" && v.total >= 0 ? v.total : v.items.length };
 }
