@@ -89,8 +89,9 @@ pub trait CollectibleType: std::fmt::Debug + TypePath + Send + Sync + 'static {
 #[derive(Component, Debug, PartialEq)]
 pub struct UsedCollectibles<T: CollectibleType>(pub HashSet<CollectibleUrn<T>>);
 
-/// Releases the collectibles no [`UsedCollectibles`] names once nothing has asked for them for a
-/// few frames (see [`Collectibles::retain`]). Runs only when an entity's set changed or when an
+/// Releases the loaded collectibles no [`UsedCollectibles`] names a few frames after their last
+/// ask, and their metadata and resolutions `POINTER_RETAIN_TICKS` frames after theirs (see
+/// [`Collectibles::retain`]). Runs only when an entity's set changed or when an
 /// entry may have expired. [`CollectiblesTypePlugin`] schedules it; public for a harness that sets
 /// up [`Collectibles`] without that plugin, which also starts the content-server requests.
 pub fn retain_collectibles<T: CollectibleType>(

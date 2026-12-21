@@ -85,7 +85,9 @@ fn emote_downloads_app(app: App) -> App {
     let mut app = render_avatar_app(app);
     app.init_asset::<Collectible<Emote>>()
         .init_asset::<CollectibleData<Emote>>()
-        .init_resource::<Collectibles<Emote>>();
+        .init_resource::<Collectibles<Emote>>()
+        // `file_emote_downloads` reads the graphs' asset events
+        .init_asset::<AnimationGraph>();
     app
 }
 
