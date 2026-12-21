@@ -750,6 +750,35 @@ describe("the Ethereum purchase sender", () => {
       expect(records.read(signer.address)).toEqual([]);
     };
 
+    it("should say the sign-in ended when thirdweb fails after the account's wallet changed, and the wallet failed otherwise", async () => {
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      for (const [changes, reason] of [[true, "capability"], [false, "signer"]] as const) {
+        let wallet: { kind: "magic"; key: string } | { kind: "thirdweb"; session: string } = { kind: "thirdweb", session: "one sign-in" };
+        const magic = vi.fn();
+        const failing = {
+          address: signer.address,
+          signTransaction: async () => {
+            if (changes) wallet = { kind: "thirdweb", session: "another sign-in" };
+            throw new Error("thirdweb is down");
+          },
+        };
+        const send = createEthereumSender({
+          buildChainId: () => TEST_CHAIN,
+          now: () => clock,
+          sleep: async () => {},
+          lock: queueLock(),
+          records,
+          signer: createWalletSigner({ wallet: () => wallet, thirdweb: async () => failing, magic }),
+          capable: () => capable,
+        });
+        await expect(send(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason });
+        // Nothing falls back to Magic, and nothing is kept or sent.
+        expect(magic).not.toHaveBeenCalled();
+        expect(chain.sent).toEqual([]);
+        expect(records.read(signer.address)).toEqual([]);
+      }
+    });
+
     it("should ask the wallet nothing when the review ended or the switch went before it was asked", async () => {
       const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
       let live = true;

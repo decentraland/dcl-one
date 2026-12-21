@@ -5,20 +5,25 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { parseAst } from "vite";
 import { describe, expect, it } from "vitest";
 
 const REPO = join(__dirname, "../../../../../..");
 const ROOTS = ["apps/sites/src", "apps/bevy-explorer/src/play", "library"];
 
-function sources(): Map<string, string> {
+/** Each module's code (`code`, see below), and its source as written (`raw`). */
+function sources(): { code: Map<string, string>; raw: Map<string, string> } {
   const found = new Map<string, string>();
+  const raw = new Map<string, string>();
   for (const root of ROOTS) {
     for (const entry of readdirSync(join(REPO, root), { recursive: true, withFileTypes: true })) {
       if (!entry.isFile() || !/\.tsx?$/.test(entry.name) || /\.(test|spec)\.tsx?$/.test(entry.name)) continue;
       const path = relative(REPO, join(entry.parentPath, entry.name));
       if (/(^|\/)(node_modules|test|tests|dist|build)\//.test(path) || /(^|\/)testing\.tsx?$/.test(path)) continue;
+      const text = readFileSync(join(REPO, path), "utf8");
+      raw.set(path, text);
       // Code only: imports, strings and comments don't sign anything.
-      const code = readFileSync(join(REPO, path), "utf8")
+      const code = text
         .replace(/^\s*(import|export)\s[^;]*?\sfrom\s+["'][^"']+["'];?/gm, "")
         .replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""')
         .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -26,10 +31,10 @@ function sources(): Map<string, string> {
       found.set(path, code);
     }
   }
-  return found;
+  return { code: found, raw };
 }
 
-const FILES = sources();
+const { code: FILES, raw: RAW } = sources();
 
 /** The modules that use `name`, its own modules (where it is defined: two may share a name) left out. */
 function users(name: string, definedIn: string | readonly string[]): string[] {
@@ -38,20 +43,136 @@ function users(name: string, definedIn: string | readonly string[]): string[] {
   return [...FILES].filter(([path, code]) => !own.includes(path) && word.test(code)).map(([path]) => path).sort();
 }
 
-/** Whether `code` calls `name` with a second argument of its own: a comma inside a nested call, array or object is not one. */
-function callsWithTwoArguments(code: string, name: string): boolean {
-  for (const match of code.matchAll(new RegExp(`\\b${name}\\s*\\(`, "g"))) {
-    let depth = 0;
-    for (let i = match.index + match[0].length; i < code.length; i++) {
-      const c = code[i];
-      if (c === "(" || c === "[" || c === "{") depth++;
-      else if (c === ")" || c === "]" || c === "}") {
-        if (depth === 0) break;
-        depth--;
-      } else if (c === "," && depth === 0) return true;
+// A Magic client made on a network can sign on Ethereum (`magicClient(key, network)`): who makes one is read from each
+// module's source as written, through its syntax, since the code `users` reads has lost its imports and strings.
+const MAGIC_SESSION = /(^|\/)magic-session(\.[cm]?[jt]sx?)?$/;
+const MAKER = "magicClient";
+
+type Node = { type: string; [field: string]: unknown };
+const isNode = (value: unknown): value is Node => typeof value === "object" && value !== null && typeof (value as Node).type === "string";
+const nameOf = (node: unknown): string | undefined =>
+  !isNode(node) ? undefined : node.type === "Identifier" ? (node.name as string) : node.type === "Literal" ? String(node.value) : undefined;
+const fromSession = (node: Node) => isNode(node.source) && node.source.type === "Literal" && MAGIC_SESSION.test(String(node.source.value));
+/** The text a node is written with, for a report. */
+const textOf = (code: string, node: Node) => code.slice(node.start as number, node.end as number).replace(/\s+/g, " ").slice(0, 80);
+// TypeScript's own expressions; every other TS node is a type, which makes no client.
+const TS_EXPRESSIONS = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSNonNullExpression", "TSTypeAssertion", "TSInstantiationExpression"]);
+
+/**
+ * How a module makes Magic clients, or `null` when it reaches no `magicClient`: `networked`, whether it calls it with a
+ * second argument (on a network) or spreads its arguments; `indirect`, every other way it names it, as written: a renamed
+ * import, a re-export, the module object handed on or read by a computed key, the function held, handed on or called
+ * through `.call`, its name as a string, a dynamic import that keeps the module. Only a call by its own name (or through
+ * the module's namespace, by name), with its arguments written out, is a call this check can count.
+ */
+function magicClientUse(path: string, code: string): { networked: boolean; indirect: string[] } | null {
+  if (!code.includes(MAKER) && !code.includes("magic-session")) return null;
+  const program = parseAst(code, { lang: path.endsWith(".tsx") ? "tsx" : "ts" }) as unknown as Node;
+  const locals = new Set<string>();
+  const modules = new Set<string>();
+  let reaches = false;
+  let networked = false;
+  const indirect: string[] = [];
+  const flag = (node: Node, why: string) => {
+    reaches = true;
+    indirect.push(`${why}: ${textOf(code, node)}`);
+  };
+  const call = (callee: Node, parent: Node | undefined, field: string | undefined) => {
+    reaches = true;
+    if (parent?.type !== "CallExpression" || field !== "callee") return flag(callee, "held or handed on");
+    const args = parent.arguments as Node[];
+    if (args.some((arg) => arg.type === "SpreadElement")) return flag(parent, "arguments spread");
+    if (args.length >= 2) networked = true;
+  };
+  // The imports first: what the module calls the function, and its namespace.
+  for (const node of program.body as Node[]) {
+    if (node.type !== "ImportDeclaration" || !fromSession(node) || node.importKind === "type") continue;
+    for (const spec of node.specifiers as Node[]) {
+      if (spec.type === "ImportNamespaceSpecifier" || spec.type === "ImportDefaultSpecifier") modules.add(nameOf(spec.local)!);
+      else if (nameOf(spec.imported) === MAKER && spec.importKind !== "type") {
+        locals.add(nameOf(spec.local)!);
+        if (nameOf(spec.local) !== MAKER) flag(spec, "renamed import");
+      }
     }
   }
-  return false;
+  const visit = (node: Node, ancestors: Node[], field?: string) => {
+    const parent = ancestors.at(-1);
+    switch (node.type) {
+      case "ImportDeclaration":
+        return;
+      case "ExportNamedDeclaration":
+        if (fromSession(node) && (node.specifiers as Node[]).some((spec) => nameOf(spec.local) === MAKER)) flag(node, "re-export");
+        break;
+      case "ExportAllDeclaration":
+        if (fromSession(node)) flag(node, "re-export");
+        return;
+      case "ImportExpression": {
+        if (!isNode(node.source) || node.source.type !== "Literal" || !MAGIC_SESSION.test(String(node.source.value))) break;
+        // Only a module taken apart as it arrives, into names that aren't `magicClient`, is one the check can follow.
+        const pattern = destructured(node, ancestors);
+        if (!pattern || pattern.some((key) => key === undefined || key === MAKER)) flag(node, "dynamic import");
+        break;
+      }
+      case "Literal":
+      case "TemplateLiteral": {
+        const text = node.type === "Literal" ? node.value : (node.quasis as Node[]).length === 1 ? ((node.quasis as Node[])[0]!.value as { cooked?: string }).cooked : undefined;
+        if (text === MAKER) flag(node, "named by a string");
+        break;
+      }
+      case "Identifier": {
+        const name = node.name as string;
+        if (ancestors.some((a) => a.type.startsWith("TS") && !TS_EXPRESSIONS.has(a.type))) return;
+        if (parent?.type === "MemberExpression" && field === "property" && !parent.computed) return;
+        if (parent?.type === "Property" && field === "key" && !parent.computed) return;
+        if (locals.has(name)) call(node, parent, field);
+        else if (modules.has(name)) {
+          // The module object: only a read of one of its functions by name.
+          if (parent?.type !== "MemberExpression" || field !== "object") return flag(parent ?? node, "the module handed on");
+          if (parent.computed) return flag(parent, "the module read by a computed key");
+          if (nameOf(parent.property) === MAKER) call(parent, ancestors.at(-2), fieldOf(ancestors.at(-2), parent));
+        }
+        return;
+      }
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "type" || key === "start" || key === "end") continue;
+      for (const child of Array.isArray(value) ? value : [value]) if (isNode(child)) visit(child, [...ancestors, node], key);
+    }
+  };
+  visit(program, []);
+  return reaches ? { networked, indirect } : null;
+}
+
+/** The field of `parent` that holds `child`. */
+function fieldOf(parent: Node | undefined, child: Node): string | undefined {
+  if (!parent) return undefined;
+  return Object.entries(parent).find(([, value]) => value === child || (Array.isArray(value) && value.includes(child)))?.[0];
+}
+
+/**
+ * The names a dynamic import is taken apart into as it arrives (`import(...).then(({ a }) => ...)`, `const { a } = await
+ * import(...)`), `undefined` for a computed or rest one; `null` when the module is kept whole.
+ */
+function destructured(node: Node, ancestors: Node[]): (string | undefined)[] | null {
+  const [parent, grand] = [ancestors.at(-1), ancestors.at(-2)];
+  let pattern: unknown;
+  if (parent?.type === "MemberExpression" && parent.object === node && nameOf(parent.property) === "then" && grand?.type === "CallExpression" && grand.callee === parent) {
+    const handler = (grand.arguments as Node[])[0];
+    pattern = handler && /FunctionExpression$/.test(handler.type) ? (handler.params as Node[])[0] : undefined;
+  } else if (parent?.type === "AwaitExpression" && grand?.type === "VariableDeclarator" && grand.init === parent) pattern = grand.id;
+  if (!isNode(pattern) || pattern.type !== "ObjectPattern") return null;
+  return (pattern.properties as Node[]).map((prop) => (prop.type === "Property" && !prop.computed ? nameOf(prop.key) : undefined));
+}
+
+/** Each module that reaches `magicClient`, with how (`magicClientUse`), from sources as written. */
+function magicClientMakers(raw: Map<string, string>, definedIn: string): Map<string, { networked: boolean; indirect: string[] }> {
+  const makers = new Map<string, { networked: boolean; indirect: string[] }>();
+  for (const [path, code] of raw) {
+    if (path === definedIn) continue;
+    const use = magicClientUse(path, code);
+    if (use) makers.set(path, use);
+  }
+  return makers;
 }
 
 const SITES = "apps/sites/src";
@@ -190,30 +311,103 @@ describe("signing intents", () => {
     expect(users("createOfferSign", `${SHOP}/market/ethereum/wallets.ts`)).toEqual([`${SHOP}/market/ethereum/defaultSender.ts`]);
   });
 
+  const MAGIC_SESSION_MODULE = `${SITES}/data/lib/auth/magic-session.ts`;
+  const MAGIC_MAKERS = [
+    `${SITES}/data/lib/auth/typed-data.ts`,
+    `${SITES}/features/account/DeleteMagicAccount.tsx`,
+    `${SITES}/features/auth/login/magic.ts`,
+    `${SHOP}/market/ethereum/magic.ts`,
+    `${SITES}/routes/routes/auth.requests.$id.tsx`,
+  ];
+
   it("build a Magic client that can sign on Ethereum only in the Magic signer", () => {
     // What lets Magic sign on Ethereum is a client made on a network: only the Magic signer makes one, on Decentraland's
     // RPC for Magic, and that RPC is read nowhere else.
-    const magicSession = `${SITES}/data/lib/auth/magic-session.ts`;
     expect(users("MAGIC_RPC", `${SHOP}/market/ethereum/magic.ts`)).toEqual([]);
-    const networked = [...FILES].filter(([path, code]) => path !== magicSession && callsWithTwoArguments(code, "magicClient")).map(([path]) => path);
-    expect(networked).toEqual([`${SHOP}/market/ethereum/magic.ts`]);
+    const makers = magicClientMakers(RAW, MAGIC_SESSION_MODULE);
+    expect([...makers].filter(([, use]) => use.networked).map(([path]) => path)).toEqual([`${SHOP}/market/ethereum/magic.ts`]);
     // Every other client is made with the key alone. A new module that makes one is added here on purpose.
-    expect(users("magicClient", magicSession)).toEqual([
-      `${SITES}/data/lib/auth/typed-data.ts`,
-      `${SITES}/features/account/DeleteMagicAccount.tsx`,
-      `${SITES}/features/auth/login/magic.ts`,
-      `${SHOP}/market/ethereum/magic.ts`,
-      `${SITES}/routes/routes/auth.requests.$id.tsx`,
-    ]);
+    expect([...makers.keys()].sort()).toEqual([...MAGIC_MAKERS].sort());
+    // Each of them imports it by its name and calls it by that name, so that the check above sees every client it makes.
+    expect(Object.fromEntries([...makers].map(([path, use]) => [path, use.indirect]))).toEqual(Object.fromEntries(MAGIC_MAKERS.map((path) => [path, []])));
   });
 
-  it("tell a client made on a network from one made with the key alone", () => {
-    expect(callsWithTwoArguments("magicClient(key, { rpcUrl, chainId })", "magicClient")).toBe(true);
-    expect(callsWithTwoArguments("magicClient(\n  key,\n  network,\n)", "magicClient")).toBe(true);
-    expect(callsWithTwoArguments("magicClient(k(a, b)); magicClient(x, y)", "magicClient")).toBe(true);
-    expect(callsWithTwoArguments("magicClient(magicApiKey())", "magicClient")).toBe(false);
-    expect(callsWithTwoArguments("magicClient(pick([a, b], { c, d }))", "magicClient")).toBe(false);
-    expect(callsWithTwoArguments("my_magicClient(a, b)", "magicClient")).toBe(false);
+  describe("reading who makes a Magic client", () => {
+    const TYPED_DATA = `${SITES}/data/lib/auth/typed-data.ts`;
+    /** The decision on the real sources, with `added` written into typed-data.ts, an allowed maker, past its own code. */
+    const withTypedData = (added: string) => magicClientMakers(new Map([...RAW, [TYPED_DATA, `${RAW.get(TYPED_DATA)}\n${added}\n`]]), MAGIC_SESSION_MODULE);
+    const IMPORT = (what: string) => `import { ${what} } from "./magic-session";\n`;
+    const NAMESPACE = 'import * as session from "./magic-session";\n';
+
+    it("reads typed-data.ts's own client as a direct call with the key alone", () => {
+      expect(RAW.get(TYPED_DATA)).toMatch(/\bmagicClient\(/);
+      expect(withTypedData("")).toEqual(magicClientMakers(RAW, MAGIC_SESSION_MODULE));
+      expect(withTypedData("").get(TYPED_DATA)).toEqual({ networked: false, indirect: [] });
+    });
+
+    it.each([
+      ["a comment", "// magicClient(key, network)\n/* magicClient */"],
+      ["another call by the key", "const again = await magicClient(key);"],
+      ["a spread inside an argument of its own", "const again = await magicClient(pick(...keys));"],
+      ["a type", "type Client = Awaited<ReturnType<typeof magicClient>>;"],
+      ["a property of another object by that name", "const again = other.magicClient;"],
+      ["a dynamic import taken apart into other names", 'void import("./magic-session").then(({ endMagicSession }) => endMagicSession());'],
+      ["a namespace's other function", `${NAMESPACE}session.magicSessionMark();`],
+      ["a namespace's call by the key", `${NAMESPACE}const again = await session.magicClient(key);`],
+      ["a renamed type-only import", 'import type { magicClient as Make } from "./magic-session";\ntype Again = typeof Make;'],
+    ])("sees nothing new in %s", (_, added) => {
+      expect(withTypedData(added).get(TYPED_DATA)).toEqual({ networked: false, indirect: [] });
+    });
+
+    it.each([
+      ["a call on a network", "const c = await magicClient(key, network);"],
+      ["a namespace's call on a network", `${NAMESPACE}const c = await session.magicClient(key, network);`],
+    ])("sees %s as a networked client", (_, added) => {
+      expect(withTypedData(added).get(TYPED_DATA)).toEqual({ networked: true, indirect: [] });
+    });
+
+    it.each([
+      ["a renamed import", `${IMPORT("magicClient as make")}const c = make(key, network);`],
+      ["a renamed import, called by the key alone", `${IMPORT("magicClient as make")}const c = make(key);`],
+      ["a named re-export", 'export { magicClient } from "./magic-session";'],
+      ["a renamed re-export", 'export { magicClient as connect } from "@/data/lib/auth/magic-session";'],
+      ["a re-export of the whole module", 'export * from "./magic-session";'],
+      ["a local export", "export { magicClient as connect };"],
+      ["an alias", "const make = magicClient;\nconst c = make(key, network);"],
+      ["a spread", "const c = magicClient(...args);"],
+      ["a spread after the key", "const c = magicClient(\n  key,\n  ...rest,\n);"],
+      [".call", "const c = magicClient.call(null, key, network);"],
+      ["a reference handed on", "connectWith(magicClient);"],
+      ["an object holding it", "const kit = { magicClient };"],
+      ["a cast", "const c = (magicClient as unknown as Make)(key, network);"],
+      ["the function as a computed key", "const c = registry[magicClient];"],
+      ["a literal key on the namespace", `${NAMESPACE}const c = session["magicClient"](key, network);`],
+      ["a template key on the namespace", `${NAMESPACE}const c = session[\`magicClient\`](key, network);`],
+      ["a computed key on the namespace", `${NAMESPACE}const c = session[pick](key, network);`],
+      ["the namespace handed on", `${NAMESPACE}connectWith(session);`],
+      ["a namespace's spread", `${NAMESPACE}const c = session.magicClient(...args);`],
+      ["its name as a string", 'const c = Reflect.get(kit, "magicClient")(key, network);'],
+      ["a dynamic import kept whole", 'const kept = await import("./magic-session");\nconst c = kept.magicClient(key, network);'],
+      ["a dynamic import taken apart into it", 'const { magicClient: make } = await import("./magic-session");'],
+      ["a dynamic import's handler taken apart into it", 'void import("./magic-session").then(({ magicClient }) => magicClient(key, network));'],
+    ])("flags %s, past the module's own direct call", (_, added) => {
+      expect(withTypedData(added).get(TYPED_DATA)?.indirect.length).toBeGreaterThan(0);
+    });
+
+    // A module that doesn't import the function can still hand it on.
+    it.each([
+      ["a named re-export", 'export { magicClient } from "./magic-session";'],
+      ["a renamed re-export", 'export { magicClient as connect } from "@/data/lib/auth/magic-session";'],
+      ["a re-export of the whole module", 'export * from "../../data/lib/auth/magic-session";'],
+    ])("flags %s from a module that doesn't import it", (_, code) => {
+      const raw = new Map([...RAW, [`${SITES}/features/example/connect.ts`, `${code}\n`]]);
+      expect(magicClientMakers(raw, MAGIC_SESSION_MODULE).get(`${SITES}/features/example/connect.ts`)?.indirect.length).toBeGreaterThan(0);
+    });
+
+    it("lists a new module that makes a client, even by the key alone and by its name", () => {
+      const raw = new Map([...RAW, [`${SITES}/features/example/connect.ts`, `${IMPORT("magicClient")}export const connect = () => magicClient(key);\n`]]);
+      expect([...magicClientMakers(raw, MAGIC_SESSION_MODULE).keys()]).toContain(`${SITES}/features/example/connect.ts`);
+    });
   });
 
   it("set where a browser wallet's mismatches are counted in one place", () => {
