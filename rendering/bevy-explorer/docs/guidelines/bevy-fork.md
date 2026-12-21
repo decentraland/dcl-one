@@ -95,6 +95,11 @@ across workers:
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
   aren't ready; `ForwardDecalMaterial<B>` is generic over the base; a material extension's
   `alpha_mode` receives the base as input.
+- **Throwaway** (Bevy 0.17, upstream #19667). Per-material specialization and queue
+  systems read `VisibleMaterialGroups` in visibility order. Main and prepass consumers
+  run after `group_visible_materials` in `PrepareMeshes`. Shadow consumers run after
+  `group_shadow_materials`, which follows `prepare_lights` in `ManageViews` and uses
+  each light view's own caster list. Drop both passes together with type-erased materials.
 - **Throwaway** (Bevy 0.17, upstream #19667). The render world prepares the two prepass
   view bind groups once per frame. Their layouts
   depend only on the render device. Each material still specializes its own prepass pipelines.
@@ -376,12 +381,6 @@ across workers:
   of its children's outer widths. Drop the series when bevy moves to taffy >= 0.14.
 
 ## Visibility and small changes
-
-- **Throwaway** (Bevy 0.17, upstream #19667). During `PrepareMeshes`, each view with a main,
-  prepass or deferred phase groups visible `Mesh3d` entries by material type. Main and prepass
-  specialization and queueing share those groups in visibility order. The grouping pass
-  records main and prepass membership once per view. Empty groups keep their
-  storage for reuse. Type-erased materials in Bevy 0.17 remove the per-type scans.
 
 - **Throwaway** (upstream [#21599](https://github.com/bevyengine/bevy/pull/21599), `8e05017d59`).
   Drop this backport when upgrading to Bevy 0.17.3 or later.
