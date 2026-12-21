@@ -3051,3 +3051,28 @@ fn uplink_changes_while_detail_is_off_record_only_overruns() {
         assert!(events_of(&harness, kind).is_empty(), "{kind}");
     }
 }
+
+#[test]
+fn a_stall_that_began_before_detail_reports_its_true_length() {
+    let mut harness = Harness::established(1.0);
+
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            stalled: true,
+            ..default()
+        },
+    );
+    harness.pump_at(10.0);
+    harness.session().diagnostics.set_detail(true);
+    harness.pump_at(11.0);
+    report_uplink(&mut harness, UplinkSnapshot::default());
+    harness.pump_at(12.5);
+
+    assert!(events_of(&harness, "uplinkStalled").is_empty());
+    let resumed = events_of(&harness, "uplinkResumed");
+    let [resumed] = resumed.as_slice() else {
+        panic!("{resumed:#?}")
+    };
+    assert_eq!(resumed["stalledMs"], 2500);
+}

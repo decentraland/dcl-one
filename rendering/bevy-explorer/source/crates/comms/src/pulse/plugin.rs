@@ -1965,9 +1965,6 @@ fn bridge_profile_version(
     );
 }
 
-/// Drop the link (the driver closes with GRACEFUL), report every held peer as left, reset the
-/// decoder, and go where the policy says. Idempotent: with no live link it's a no-op, so a
-/// `Disconnected` status followed by the pipe close only acts once.
 /// Records what changed in the driver's uplink report since the last pass: a rise in the servers'
 /// budget overruns always, and with detail on the stalls, holds and input holds.
 fn observe_uplink(session: &mut PulseSession, now: f64) {
@@ -1999,10 +1996,13 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
             );
         }
     }
+    // The stall's start is noted whether or not detail is on, so its end is timed from it.
+    if !previous.stalled && latest.stalled {
+        stalled_since = now;
+    }
     if sink.detail_enabled() {
         match (previous.stalled, latest.stalled) {
             (false, true) => {
-                stalled_since = now;
                 sink.record(
                     None,
                     EventKind::UplinkStalled {
@@ -2053,6 +2053,9 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
     session.last_uplink = Some((latest, stalled_since));
 }
 
+/// Drop the link (the driver closes with GRACEFUL), report every held peer as left, reset the
+/// decoder, and go where the policy says. Idempotent: with no live link it's a no-op, so a
+/// `Disconnected` status followed by the pipe close only acts once.
 fn lost_connection(
     session: &mut PulseSession,
     sinks: &Query<&PulseSink>,
