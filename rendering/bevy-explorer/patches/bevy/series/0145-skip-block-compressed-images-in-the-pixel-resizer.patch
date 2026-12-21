@@ -1,12 +1,21 @@
 From 0000000000000000000000000000000000000000
 Subject: Skip block-compressed images in the pixel resizer
-Date: 2026-12-21T17:16:50+00:00
+Date: 2026-12-21T17:42:41+00:00
 
 ---
 diff --git a/crates/bevy_gltf/Cargo.toml b/crates/bevy_gltf/Cargo.toml
-index ff987385673a505b123a487493bfcf42fde18282..259463b54501cf76820281a32c2261de4e14035f 100644
+index ff987385673a505b123a487493bfcf42fde18282..af1e765f35ebf9b85755ba124b9a34e6b87e32b2 100644
 --- a/crates/bevy_gltf/Cargo.toml
 +++ b/crates/bevy_gltf/Cargo.toml
+@@ -17,7 +17,7 @@ pbr_multi_layer_material_textures = [
+ pbr_anisotropy_texture = ["bevy_pbr/pbr_anisotropy_texture"]
+ pbr_specular_textures = ["bevy_pbr/pbr_specular_textures"]
+ 
+-reduce_image_sizes = []
++reduce_image_sizes = ["bevy_image/reduce_image_sizes"]
+ 
+ [dependencies]
+ # bevy
 @@ -72,9 +72,9 @@ serde = { version = "1.0", features = ["derive"] }
  serde_json = "1.0.140"
  smallvec = "1.11"
@@ -19,7 +28,7 @@ index ff987385673a505b123a487493bfcf42fde18282..259463b54501cf76820281a32c2261de
  
  [lints]
 diff --git a/crates/bevy_gltf/src/loader/mod.rs b/crates/bevy_gltf/src/loader/mod.rs
-index ba1d64963f1280adb208b929e057e822cdaa915d..33934989885047587a1e550f702a191dbe0bee9b 100644
+index ba1d64963f1280adb208b929e057e822cdaa915d..7e91666e738ff26fbfe756c45ae47534794d005c 100644
 --- a/crates/bevy_gltf/src/loader/mod.rs
 +++ b/crates/bevy_gltf/src/loader/mod.rs
 @@ -1340,6 +1340,19 @@ fn prefer_extension_sources(gltf: gltf::Gltf) -> gltf::Gltf {
@@ -145,15 +154,15 @@ index ba1d64963f1280adb208b929e057e822cdaa915d..33934989885047587a1e550f702a191d
  
                  let image = Image {
                      transfer_priority,
-@@ -3360,6 +3288,114 @@ mod test {
+@@ -3360,6 +3288,134 @@ mod test {
          }
      }
  
 +    #[cfg(all(feature = "dds", feature = "reduce_image_sizes"))]
 +    mod compressed_images {
 +        use super::*;
-+        use crate::loader::{GltfUris, ImageOrPath, load_image};
-+        use bevy_asset::{AssetPath, RenderAssetUsages};
++        use crate::loader::{GltfError, GltfUris, ImageOrPath, load_image};
++        use bevy_asset::{AssetLoadError, AssetPath, RenderAssetUsages};
 +        use bevy_image::{CompressedImageFormats, Image, ImageLoader};
 +        use bevy_render::render_resource::TextureFormat;
 +        use ddsfile::{D3DFormat, Dds, NewD3dParams};
@@ -186,24 +195,35 @@ index ba1d64963f1280adb208b929e057e822cdaa915d..33934989885047587a1e550f702a191d
 +        }
 +
 +        #[test]
-+        fn standalone_dds_above_the_dimension_limit_keeps_its_blocks() {
++        fn standalone_dds_checks_the_dimension_limit_before_upload() {
 +            let dir = Dir::default();
-+            // One block row wider than the native dimension threshold.
-+            dir.insert_asset(Path::new("wide.dds"), bc1(8196, 4));
++            dir.insert_asset(Path::new("limit.dds"), bc1(8192, 4));
++            dir.insert_asset(Path::new("over.dds"), bc1(8196, 4));
 +            let mut app = test_app(dir);
 +            app.init_asset::<Image>()
 +                .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC));
-+            let handle: Handle<Image> = app.world().resource::<AssetServer>().load("wide.dds");
++            let server = app.world().resource::<AssetServer>().clone();
++            let valid: Handle<Image> = server.load("limit.dds");
++            let over: Handle<Image> = server.load("over.dds");
 +            run_app_until(&mut app, |world| {
-+                let image = world.resource::<Assets<Image>>().get(&handle)?;
-+                check_image(image, 8196, 4);
-+                Some(())
++                let image = world.resource::<Assets<Image>>().get(&valid)?;
++                check_image(image, 8192, 4);
++                match server.get_load_state(over.id())? {
++                    LoadState::Failed(err) => {
++                        assert!(
++                            matches!(&*err, AssetLoadError::AssetLoaderError(_)),
++                            "{err}"
++                        );
++                        Some(())
++                    }
++                    LoadState::Loaded => panic!("accepted an oversized compressed image"),
++                    _ => None,
++                }
 +            });
 +        }
 +
-+        fn check_embedded(data_uri: bool) {
-+            // One block row over the embedded image threshold of 4 MiB.
-+            let bytes = bc1(4096, 2052);
++        fn embedded(data_uri: bool, width: u32, height: u32) -> Result<Image, GltfError> {
++            let bytes = bc1(width, height);
 +            let len = bytes.len();
 +            let source = if data_uri {
 +                let encoded =
@@ -238,34 +258,103 @@ index ba1d64963f1280adb208b929e057e822cdaa915d..33934989885047587a1e550f702a191d
 +                CompressedImageFormats::BC,
 +                uris.asset_usage,
 +                Default::default(),
-+            )
-+            .unwrap();
++            )?;
 +            let ImageOrPath::Image { image, .. } = result else {
 +                panic!("expected an embedded image");
 +            };
-+            check_image(&image, 4096, 2052);
++            Ok(image)
 +        }
 +
 +        #[test]
-+        fn buffer_view_above_the_byte_limit_keeps_its_blocks() {
-+            check_embedded(false);
++        fn embedded_dds_above_the_byte_limit_keeps_its_blocks() {
++            // One block row over the embedded image threshold of 4 MiB.
++            for data_uri in [false, true] {
++                check_image(&embedded(data_uri, 4096, 2052).unwrap(), 4096, 2052);
++            }
 +        }
 +
 +        #[test]
-+        fn data_uri_above_the_byte_limit_keeps_its_blocks() {
-+            check_embedded(true);
++        fn embedded_dds_checks_dimensions_even_below_the_byte_limit() {
++            for data_uri in [false, true] {
++                assert!(matches!(
++                    embedded(data_uri, 4, 8196),
++                    Err(GltfError::ImageError(
++                        bevy_image::TextureError::InvalidData(_)
++                    ))
++                ));
++            }
 +        }
 +    }
 +
      #[test]
      fn an_image_by_uri_is_named_from_its_textures_settings() {
          use super::{GltfImagePath, GltfImageSettings, GltfUris};
+diff --git a/crates/bevy_image/src/image.rs b/crates/bevy_image/src/image.rs
+index fd17064a7073c336290d61e317e3ff7003725cf0..b7fc6d68e14947e34b01cb197e5a3534c88b99cc 100644
+--- a/crates/bevy_image/src/image.rs
++++ b/crates/bevy_image/src/image.rs
+@@ -707,6 +707,9 @@ impl Default for Image {
+ }
+ 
+ impl Image {
++    #[cfg(feature = "reduce_image_sizes")]
++    pub(crate) const MAX_LOAD_DIMENSION: u32 = 8192;
++
+     /// Creates a new image from raw binary data and the corresponding metadata.
+     ///
+     /// # Panics
+@@ -987,7 +990,7 @@ impl Image {
+             Some(format) => format,
+             None => image_type.to_image_format()?,
+         };
+-        Self::decode_buffer(
++        let image = Self::decode_buffer(
+             #[cfg(all(debug_assertions, feature = "dds"))]
+             name,
+             buffer,
+@@ -998,7 +1001,23 @@ impl Image {
+             asset_usage,
+             asset_path,
+             true,
+-        )
++        )?;
++
++        // A narrow compressed texture can exceed the GPU dimension limit even
++        // when its byte count is below the embedded image resize threshold.
++        #[cfg(feature = "reduce_image_sizes")]
++        if asset_path.is_some()
++            && image.texture_descriptor.format.is_compressed()
++            && image.width().max(image.height()) > Self::MAX_LOAD_DIMENSION
++        {
++            return Err(TextureError::InvalidData(format!(
++                "compressed texture {}x{} exceeds the {} pixel dimension limit",
++                image.width(),
++                image.height(),
++                Self::MAX_LOAD_DIMENSION,
++            )));
++        }
++        Ok(image)
+     }
+ 
+     /// Decodes `buffer` as `format`. A KTX2 goes to the host's transcoder first when
 diff --git a/crates/bevy_image/src/image_loader.rs b/crates/bevy_image/src/image_loader.rs
-index d32f9dc2075341fccb09b230fac7a6aefb6d5fe0..0ce226e8f93ef6d97471a92ae10091332f0c2c7a 100644
+index d32f9dc2075341fccb09b230fac7a6aefb6d5fe0..90eb2a721237866153087101ba8ff3ef100f5e75 100644
 --- a/crates/bevy_image/src/image_loader.rs
 +++ b/crates/bevy_image/src/image_loader.rs
-@@ -230,45 +230,7 @@ impl AssetLoader for ImageLoader {
-             const MAX_BASE_SIZE: u32 = 8192;
+@@ -221,54 +221,15 @@ impl AssetLoader for ImageLoader {
+ 
+         #[cfg(feature = "reduce_image_sizes")]
+         let image = {
+-            // wasm shrinks aggressively for memory; native shrinks only to
+-            // dodge wgpu's per-device texture-dim cap (downstream BC7
+-            // reprocess replaces with <=1024 anyway).
++            // Web resizes ordinary pixels more aggressively for memory.
++            // from_buffer_at rejects compressed assets beyond the upload limit.
+             #[cfg(target_arch = "wasm32")]
+             const MAX_BASE_SIZE: u32 = 1024;
+             #[cfg(not(target_arch = "wasm32"))]
+-            const MAX_BASE_SIZE: u32 = 8192;
++            const MAX_BASE_SIZE: u32 = Image::MAX_LOAD_DIMENSION;
              let size = image.texture_descriptor.size;
              if size.width > MAX_BASE_SIZE || size.height > MAX_BASE_SIZE {
 -                use crate::image::TextureFormatPixelInfo;
