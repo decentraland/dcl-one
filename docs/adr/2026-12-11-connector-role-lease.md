@@ -4,7 +4,7 @@ Status: Accepted
 
 Date: 2026-12-11
 
-Updated: 2026-12-20
+Updated: 2026-12-21
 
 ## Context
 
@@ -27,6 +27,16 @@ Every connector candidate takes the `comms-connector-primary` job lease, includi
 `CONNECTOR_ENABLED` defaults to `FLEET_JOBS_ENABLED`. Every candidate requires `JOB_LEASES_ENABLED=true`. API candidates also require `CONNECTOR_ROLE_LEASED=true` and `NATS_URL`. Leaving `CONNECTOR_ROLE_LEASED` unset on the primary still requires it to acquire the lease.
 
 Probes and upgrades share a short-lived generation check. Registration and token signing verify ownership in their transactions. The subscriber checks ownership before committing a new removal dispatch. A committed dispatch can finish and record its outcome across a handoff.
+
+### Planned rollout
+
+If the next holder belongs to the departing ReplicaSet, players can reconnect to it only to lose their sockets again as the rollout continues. Set `CONNECTOR_ROLLOUT_COHORT` to the pod template hash on each candidate to give a ready peer from a different ReplicaSet first chance. Candidates compare cohorts only for equality. This works in either rollout direction. A new candidate cannot displace a healthy holder.
+
+On planned shutdown the holder closes admission, drains the open term and stops the subscriber before marking its cohort and releasing the lease. A peer from that cohort that wins the advisory lock while the marker is present gives the lock back without claiming a generation. Other candidates contend normally. A configured candidate waits for its HTTP listener to bind before competing. The existing broker readiness checks still apply before contention and before admission.
+
+The [PostgreSQL marker](../../DATABASE.md#fleet-job-leases) normally lasts five seconds, covering a 3 s poll with 25% jitter. A longer poll may miss it. The marker never extends the HTTP drain. With a short or zero `SERVE_DRAIN_DELAY_MS`, the process may exit and release its marker before even the first 3 s poll. Without a ready successor, the same cohort can take over on its next poll after expiry. A new generation invalidates the marker immediately.
+
+A crash, lease loss or broker yield publishes no marker. Missing or blank metadata disables the preference on that process. A busy pool or an unavailable marker leaves normal contention in place. These cases, mixed versions and an interrupted rollout can still cost a second reconnect.
 
 ## Consequences
 

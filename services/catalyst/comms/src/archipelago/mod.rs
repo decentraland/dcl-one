@@ -595,6 +595,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rollout_candidate_waits_for_the_listener_before_claiming_a_generation() {
+        use crate::jobs::{Jobs, LeaseSettings};
+        use std::time::Duration;
+
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let settings =
+            LeaseSettings::from_millis(uuid::Uuid::new_v4().to_string(), 3000, 3000).unwrap();
+        let jobs = Jobs::with_leases(pool.clone(), settings);
+        let gatekeeper = Arc::new(
+            super::test_support::comms_state(pool).with_bus(Arc::new(InProcessBus::new())),
+        );
+        let state = super::build_state_for_role(
+            Settings::for_tests(),
+            gatekeeper.clone(),
+            None,
+            true,
+            &jobs,
+        )
+        .await
+        .unwrap();
+        state.restart.close_term();
+        let job = gatekeeper.start_island_feed_leased(
+            &jobs,
+            state.clone(),
+            super::CONNECTOR_ROLE_JOB,
+            Some("new".into()),
+            state.clone(),
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !jobs.report().iter().any(|job| {
+                job.name == super::CONNECTOR_ROLE_JOB
+                    && job.progress.as_deref() == Some("standby: waiting for local readiness")
+            }) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            !jobs
+                .leases()
+                .unwrap()
+                .held()
+                .iter()
+                .any(|name| name == super::CONNECTOR_ROLE_JOB)
+        );
+        state
+            .started
+            .store(true, std::sync::atomic::Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !state.connector_ready().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        job.cancel();
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn cancellation_while_waiting_for_sockets_keeps_the_lease_fence_unpublished() {
         use crate::gatekeeper::admission::cluster::ConnectorTerm;
         use crate::jobs::{Jobs, LeaseSettings, Leases};
@@ -1310,6 +1373,10 @@ pub async fn end_term(state: &AppState) {
 
 #[async_trait::async_trait]
 impl crate::gatekeeper::admission::cluster::ConnectorTerm for AppStateInner {
+    fn listener_ready(&self) -> bool {
+        AppStateInner::listener_ready(self)
+    }
+
     async fn open(
         self: Arc<Self>,
         fence: crate::jobs::Fence,
