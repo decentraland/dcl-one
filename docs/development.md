@@ -114,6 +114,24 @@ the retired source unreachable, verify a held World and the expected missing
 or denied responses on a cold node and after restart. Import wanted data
 manually using the [Worlds migration mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md).
 
+## Satellite regions
+
+`/satellite/{z}/{x}/{y}` and `/api/satellite/{z}/{x}/{y}` render PNGs from
+[stored region images](../DATABASE.md#satellite-render-caches) over the
+parcel grid. A missing region shows the grid, or transparency without a
+grid. A node never downloads region images. For a restore, keep each
+`explore.satellite_region` row together with its `blob_cid` object in the
+blob store. Check `satelliteRegions` on `/mirrors` and decode a tile over
+the restored region. A `satellite` pass in that report is historical.
+
+Remove `SATELLITE_MIRROR_UPSTREAM_URL`, `SATELLITE_MIRROR_INTERVAL_SECS`
+and `SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM` from the deployment.
+`catalyst serve` rejects nonblank values for those keys and their `_FILE`
+forms. Remove the corresponding `--satellite-mirror-*` arguments.
+`SATELLITE_SOURCE_BUDGET_MB` and `SATELLITE_OUTPUT_ENTRIES` still size the
+renderer caches. The HUD and Shop use the separate
+[`/satellite-maps` JPEG service](../infra/containers/README.md#genesis-city-satellite-images).
+
 ## Production APIs in use
 
 dcl-one still reads these Decentraland-operated services. Each row is temporary until its exit criteria are met. Hosts are `*.decentraland.org` unless a row says otherwise, and the repo records no upstream owner for any of them.

@@ -217,7 +217,7 @@ pub async fn serve(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Ser
             return Ok(hit);
         }
         let url = format!("{}/{}/{file}", upstream.trim_end_matches('/'), kind.as_str());
-        match mirror::fetch_conditional(&state.http, &state.settings, &url, None, None, BODY_CAP, FETCH_TIMEOUT, mirror::Reach::Public).await? {
+        match mirror::fetch_conditional(&state.http, &state.settings, &url, None, None, BODY_CAP, FETCH_TIMEOUT).await? {
             Conditional::Fetched { body, .. } => {
                 let content_type = sniff(&body)
                     .or_else(|| avif_file_type(&body).then_some("image/avif"))

@@ -88,3 +88,30 @@ fn serve_refuses_a_mirror_taking_user_writes_without_a_score_api() {
     let warning = catalyst_config::posture::unscored_votes(&parsed(&off_mirror).0);
     assert!(matches!(warning, Ok(Some(_))), "{warning:?}");
 }
+
+#[test]
+fn serve_refuses_populated_satellite_download_settings_without_printing_values() {
+    let (config, map) = parsed(&[DB, STANDALONE]);
+    for name in [
+        "SATELLITE_MIRROR_UPSTREAM_URL",
+        "SATELLITE_MIRROR_INTERVAL_SECS",
+        "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM",
+    ] {
+        for retired in [name.to_owned(), format!("{name}_FILE")] {
+            let check = |value: &str| {
+                crate::serve_preflight(&config, &|key| {
+                    if key == retired {
+                        Some(value.to_owned())
+                    } else {
+                        map.get(key).cloned()
+                    }
+                })
+            };
+            check("").unwrap();
+            check("  ").unwrap();
+            let error = check("private-fixture").unwrap_err().to_string();
+            assert!(error.contains(&retired), "{error}");
+            assert!(!error.contains("private-fixture"), "{error}");
+        }
+    }
+}

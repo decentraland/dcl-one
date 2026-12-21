@@ -980,6 +980,25 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
     })
 }
 
+/// A configured downloader would leave existing PNGs looking current after
+/// automatic region updates stop. Refuse its settings before serving any tiles.
+pub fn refuse_satellite_mirror(env: &Lookup) -> anyhow::Result<()> {
+    for name in [
+        "SATELLITE_MIRROR_UPSTREAM_URL",
+        "SATELLITE_MIRROR_INTERVAL_SECS",
+        "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM",
+    ] {
+        for key in [name.to_owned(), format!("{name}_FILE")] {
+            anyhow::ensure!(
+                set(env, &key).is_none(),
+                "remove {key} before starting serve. Satellite region downloads are retired. \
+                 /satellite renders only stored regions and the local parcel grid"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The combinations serve and the indexer refuse to start with. `env` is the
 /// process environment.
 pub fn check(config: &Config, env: &Lookup) -> anyhow::Result<()> {
