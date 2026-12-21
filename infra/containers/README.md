@@ -1035,6 +1035,8 @@ On an unattended host, run `loginctl enable-linger "$SERVICE_ACCOUNT"` as an adm
 
 The map draws the 8 by 8 grid of 512 px base chunks under the satellite tiles. A tile source publishes them at `base/<version>/<col>,<row>.jpg` beside `sections/` and names the set in its `manifest.json` as `"base": "<version>"`. Catalyst reads them through at `/satellite-maps/base/<version>/<col>,<row>.jpg`, with no conversion, only at the version its manifest names. Without `"base"` the HUD and the Shop keep drawing the chunks from the community repository, so a tile source can add the set whenever it is ready.
 
+The node also holds a set of its own until the tile source names one. `SATELLITE_MAPS_BASE_SOURCE_URL` is a URL with `{version}`, `{col}` and `{row}` in it, and `SATELLITE_MAPS_BASE_SOURCE_VERSION` is the set's version. While the tile source's manifest has no `"base"`, the node's `manifest.json` advertises that version and the same route reads each chunk at that URL into the file cache. The mirror posture sets both to the community repository's chunks at one commit, and island and journey set neither. The version is a commit, never a branch: change it to move to a newer set, and blank `SATELLITE_MAPS_BASE_SOURCE_URL` to read none. A tile source that publishes a set and names it in its manifest takes over from the pin; nothing else changes on the node or the clients.
+
 To move the chunks onto a tile source, stage them, upload the folder and name the set:
 
 ```sh

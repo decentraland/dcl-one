@@ -22,6 +22,10 @@
 //!   `base/{version}/{col},{row}.jpg` and names the set's version in its manifest (`"base"`). They are read through
 //!   like a tile, with no conversion, and a version the manifest does not name is never read. A manifest without
 //!   `"base"` has no set, and clients keep their own source for the layer.
+//! - **Pinned base set.** `SATELLITE_MAPS_BASE_SOURCE_URL` and `_VERSION` give the node a set of its own, read at a URL
+//!   template and named by a version (a commit of the repository it reads). While the upstream manifest names no set,
+//!   `manifest.json` advertises that version as `"base"` and the chunks are read through the same route and file
+//!   cache. A set the upstream names takes over from then on. Nothing the repository gets after the pin is read.
 //!
 //! The mirror posture sets `SATELLITE_MAPS_UPSTREAM_URL` to the CDN's `dcl-dev/SatelliteMaps` prefix. When it is
 //! blank, or the asset-bundle CDN is off (`AB_CDN_ENABLED`), only locally published sections are available.
@@ -440,6 +444,117 @@ impl BaseChunk {
     }
 }
 
+/// A source of the base chunks that is this node's own: a URL template for the chunk at a cell and a version, and the
+/// version it names (`SATELLITE_MAPS_BASE_SOURCE_URL` and `_VERSION`). While the tile source's manifest names no set,
+/// the manifest advertises this version as `"base"` and the chunks are read at the template's URL. A set the tile
+/// source names takes over, and this one is not read again.
+///
+/// The version is the pin: a commit of the repository the template reads, so what the repository changes later reaches
+/// no client until the version does. It is also the chunk's path in the file cache, so a new pin is a new set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BaseSource {
+    template: String,
+    version: String,
+}
+
+impl BaseSource {
+    pub const URL_KEY: &'static str = "SATELLITE_MAPS_BASE_SOURCE_URL";
+    pub const VERSION_KEY: &'static str = "SATELLITE_MAPS_BASE_SOURCE_VERSION";
+
+    pub fn new(template: &str, version: &str) -> Self {
+        Self {
+            template: template.trim().to_owned(),
+            version: version.trim().to_owned(),
+        }
+    }
+
+    /// The version this node's own set is at; `None` when there is no template, which is how the source is turned off.
+    fn pin(&self) -> Option<&str> {
+        (!self.template.is_empty() && !self.version.is_empty()).then_some(self.version.as_str())
+    }
+
+    /// Refuses a source the node could not read: a template without the three places a chunk's address goes, or
+    /// without the version that says which set it is.
+    pub fn check(&self) -> anyhow::Result<()> {
+        if self.template.is_empty() {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            !self.version.is_empty(),
+            "{} needs {} (a commit of the repository): the version names the set the URL reads, and the \
+             manifest advertises it; blank {} to read no base chunks",
+            Self::URL_KEY,
+            Self::VERSION_KEY,
+            Self::URL_KEY,
+        );
+        anyhow::ensure!(
+            dcl_satellite_tiles::is_version(&self.version),
+            "{} is not a version: 1 to 64 letters, digits, '.', '_' or '-'",
+            Self::VERSION_KEY,
+        );
+        for place in ["{version}", "{col}", "{row}"] {
+            anyhow::ensure!(
+                self.template.contains(place),
+                "{} has no {place}: it must name the chunk's version, column and row",
+                Self::URL_KEY,
+            );
+        }
+        Ok(())
+    }
+
+    /// The URL of one chunk's JPEG.
+    fn url(&self, chunk: &BaseChunk) -> String {
+        self.template
+            .replace("{version}", &chunk.version)
+            .replace("{col}", &chunk.col.to_string())
+            .replace("{row}", &chunk.row.to_string())
+    }
+
+    /// The URL of the first chunk, which `Settings::validate` holds to the rules of every upstream; `None` without a source.
+    pub fn sample_url(&self) -> Option<String> {
+        let version = self.pin()?;
+        let chunk = BaseChunk {
+            version: version.to_owned(),
+            col: 0,
+            row: 0,
+        };
+        Some(self.url(&chunk))
+    }
+}
+
+/// Where a base set is read: the tile source's, or this node's own [`BaseSource`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BaseOrigin {
+    Upstream,
+    Pinned,
+}
+
+/// Which source holds the set at `version`, if either does.
+///
+/// The tile source's manifest rules while it names a set: only that version is read, from it. While it names none,
+/// the node's own pin is the set. A tile source that does not answer and has never answered names none that this node
+/// knows of, so the pinned set stays readable then, as the manifest advertises it.
+async fn base_origin(state: &Shared, version: &str) -> anyhow::Result<Option<BaseOrigin>> {
+    let versions = &state.satellite_maps.versions;
+    if state.settings.satellite_maps_base.pin() == Some(version) {
+        let named = match versions.current(None, || read_manifest(state)).await {
+            Ok(manifest) => manifest.base.clone(),
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "satellite map manifest failed, reading the pinned base set");
+                None
+            }
+        };
+        return Ok(match named.as_deref() {
+            None => Some(BaseOrigin::Pinned),
+            Some(upstream) => (upstream == version).then_some(BaseOrigin::Upstream),
+        });
+    }
+    let manifest = versions
+        .current_base(version, || read_manifest(state))
+        .await?;
+    Ok(manifest.names_base(version).then_some(BaseOrigin::Upstream))
+}
+
 /// What a miss reads upstream.
 #[derive(Debug, Clone)]
 enum Job {
@@ -455,18 +570,20 @@ async fn fetch(state: &Shared, job: &Job) -> anyhow::Result<Option<Vec<u8>>> {
 }
 
 /// The base chunk's JPEG as the upstream has it. `None` when the upstream has no such chunk; [`NotCurrent`] when the
-/// chunk's version is not the one the manifest names. Bytes that are no JPEG are refused, so none lands in the cache.
+/// chunk's version is not the one the manifest names, or this node's pinned one while the manifest names none
+/// ([`base_origin`]). Bytes that are no JPEG are refused, so none lands in the cache.
 async fn fetch_base(state: &Shared, chunk: &BaseChunk) -> anyhow::Result<Option<Vec<u8>>> {
     let tiles = &state.satellite_maps;
-    let manifest = tiles
-        .versions
-        .current_base(&chunk.version, || read_manifest(state))
-        .await?;
-    if !manifest.names_base(&chunk.version) {
+    let Some(origin) = base_origin(state, &chunk.version).await? else {
         return Err(NotCurrent.into());
-    }
-    let upstream = &state.settings.sources.satellite_maps;
-    let url = format!("{}/{}", upstream.trim_end_matches('/'), chunk.source_path());
+    };
+    let url = match origin {
+        BaseOrigin::Upstream => {
+            let upstream = &state.settings.sources.satellite_maps;
+            format!("{}/{}", upstream.trim_end_matches('/'), chunk.source_path())
+        }
+        BaseOrigin::Pinned => state.settings.satellite_maps_base.url(chunk),
+    };
     let target = state.settings.guarded_url(&url)?;
     let shown = super::mirror::shown(&url);
     // the context keeps the error's type, so a `Busy` is still one
@@ -841,6 +958,11 @@ async fn manifest(State(state): State<Shared>) -> Response {
             Err(_) => {}
         }
     }
+    // The set this node reads itself stands in until the tile source names one, so a tile source that is down, or has
+    // no set yet, still leaves the clients one to read through this node.
+    if base.is_none() && serves_tiles(&state) {
+        base = state.settings.satellite_maps_base.pin().map(str::to_owned);
+    }
     let mut document = serde_json::json!({ "sections": local });
     if let Some(base) = base {
         document["base"] = base.into();
@@ -943,6 +1065,62 @@ mod tests {
         // no tile key is a base chunk's: tiles start with their section
         let tile = Tile::parse("sections/3%2C3/base-1/5/12%2C12.jpg", "jpg").unwrap();
         assert_ne!(cache_key(&tile), chunk.cache_key());
+    }
+
+    const REPOSITORY: &str =
+        "https://media.example.org/media/parcels/{version}/maps/lod-0/3/{col}%2C{row}.jpg";
+
+    #[test]
+    fn a_base_source_names_a_chunk_by_its_version_and_cell() {
+        let source = BaseSource::new(&format!("  {REPOSITORY}\n"), " 62a5638 ");
+        source.check().unwrap();
+        assert_eq!(source.pin(), Some("62a5638"));
+        let chunk = BaseChunk::parse("62a5638", "3%2C4.jpg").unwrap();
+        assert_eq!(
+            source.url(&chunk),
+            "https://media.example.org/media/parcels/62a5638/maps/lod-0/3/3%2C4.jpg"
+        );
+        assert_eq!(
+            source.sample_url().as_deref(),
+            Some("https://media.example.org/media/parcels/62a5638/maps/lod-0/3/0%2C0.jpg")
+        );
+        // the pinned key is a base chunk's, apart from every tile's
+        assert!(crate::filecache::valid_rel(&chunk.cache_key()));
+    }
+
+    #[test]
+    fn a_base_source_without_a_template_reads_nothing_whatever_version_is_left() {
+        for source in [BaseSource::default(), BaseSource::new("", "62a5638")] {
+            source.check().unwrap();
+            assert_eq!(source.pin(), None);
+            assert_eq!(source.sample_url(), None);
+        }
+    }
+
+    #[test]
+    fn a_base_source_needs_a_usable_version_and_the_places_of_a_chunk() {
+        let refused = |template: &str, version: &str, expected: &str| {
+            let error = format!(
+                "{:#}",
+                BaseSource::new(template, version).check().unwrap_err()
+            );
+            assert!(error.contains(expected), "{expected}: {error}");
+        };
+        refused(REPOSITORY, "", BaseSource::VERSION_KEY);
+        refused(REPOSITORY, "a/b", BaseSource::VERSION_KEY);
+        refused(REPOSITORY, "..", BaseSource::VERSION_KEY);
+        refused(REPOSITORY, &"a".repeat(65), BaseSource::VERSION_KEY);
+        refused(
+            &REPOSITORY.replace("{version}", "62a5638"),
+            "62a5638",
+            "{version}",
+        );
+        refused(&REPOSITORY.replace("{col}", "3"), "62a5638", "{col}");
+        refused(&REPOSITORY.replace("{row}", "4"), "62a5638", "{row}");
+        // a commit is 40 hex digits: well inside the limit
+        BaseSource::new(REPOSITORY, &"a".repeat(40))
+            .check()
+            .unwrap();
     }
 
     fn sections(version: &str) -> Document {

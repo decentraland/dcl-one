@@ -323,6 +323,17 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
         axum::extract::Path(path): axum::extract::Path<String>,
     ) -> Response {
         m.hit(&format!("satellite:base/{path}"));
+        base_chunk_bytes(&path)
+    }
+    /// The same chunks at the node's own pinned source, counted apart from the tile source's.
+    async fn satellite_pinned_object(
+        AxState(m): AxState<Arc<Mock>>,
+        axum::extract::Path(path): axum::extract::Path<String>,
+    ) -> Response {
+        m.hit(&format!("satellite:pinned/{path}"));
+        base_chunk_bytes(&path)
+    }
+    fn base_chunk_bytes(path: &str) -> Response {
         if path.ends_with("/7,7.jpg") {
             return StatusCode::NOT_FOUND.into_response();
         }
@@ -337,6 +348,7 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
     let app = Router::new()
         .route("/sections/{*path}", get(satellite_object))
         .route("/base/{*path}", get(satellite_base_object))
+        .route("/pinned/{*path}", get(satellite_pinned_object))
         .route("/manifest.json", get(satellite_manifest))
         .route("/v49/{*path}", get(ab_object))
         .route("/LOD/{*path}", get(ab_object))
@@ -1307,6 +1319,209 @@ async fn satellite_map_without_a_base_set_in_its_manifest_serves_no_base_chunk()
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+}
+
+/// The node's own pinned source of the base chunks, read at the mock's `/pinned` route.
+fn pinned_at(addr: SocketAddr, version: &str) -> satellite_maps::BaseSource {
+    satellite_maps::BaseSource::new(
+        &format!("http://{addr}/pinned/{{version}}/{{col}},{{row}}.jpg"),
+        version,
+    )
+}
+
+#[tokio::test]
+async fn satellite_map_base_chunks_are_read_at_the_pinned_source_while_the_manifest_names_no_set() {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    settings.validate().unwrap();
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+    let tiles = &node.state.satellite_maps.supply;
+    let store = tiles.store().unwrap();
+
+    // the manifest advertises the pin beside the tile source's sections
+    let (status, _, body) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest = serde_json::from_slice::<Value>(&body).unwrap();
+    assert_eq!(manifest["base"], "pin-1");
+    assert_eq!(manifest["sections"]["3,3"], "2026-11-09-143044");
+
+    // a chunk is read once at the pinned source, never at the tile source, then kept
+    let path = "/satellite-maps/base/pin-1/3%2C4.jpg";
+    let (status, headers, body) = call(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(
+        headers[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert!(body.starts_with(&[0xFF, 0xD8, 0xFF]));
+    tiles.landed().await;
+    let (status, headers, again) = call(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-satellite-source"], "store");
+    assert_eq!(again, body);
+    assert_eq!(mock.hits("satellite:pinned/pin-1/3,4.jpg"), 1);
+    assert_eq!(mock.hits("satellite:base/pin-1/3,4.jpg"), 0);
+    assert!(store.path("base/pin-1/3_4.jpg").unwrap().exists());
+
+    // any other set is not this node's to read
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/pin-0/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(mock.hits("satellite:pinned/pin-0/3,4.jpg"), 0);
+    assert_eq!(mock.hits("satellite:base/pin-0/3,4.jpg"), 0);
+
+    // a chunk the source lacks is remembered as missing, bytes that are no JPEG answer 502 and are not kept
+    let missing = "/satellite-maps/base/pin-1/7%2C7.jpg";
+    for _ in 0..2 {
+        assert_eq!(
+            call(&app, "GET", missing, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(mock.hits("satellite:pinned/pin-1/7,7.jpg"), 1);
+    let broken = "/satellite-maps/base/pin-1/6%2C6.jpg";
+    for _ in 0..2 {
+        let (status, headers, _) = call(&app, "GET", broken, None).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    }
+    assert!(!store.path("base/pin-1/6_6.jpg").unwrap().exists());
+}
+
+#[tokio::test]
+async fn satellite_map_base_set_the_tile_source_names_takes_over_from_the_pin() {
+    let mock = mock();
+    *mock.satellite_base.lock() = Some("base-2");
+    let addr = serve_mock(mock.clone()).await;
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+
+    let (_, _, body) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    let manifest = serde_json::from_slice::<Value>(&body).unwrap();
+    assert_eq!(manifest["base"], "base-2", "{manifest}");
+
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/base-2/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-satellite-source"], "upstream");
+    assert_eq!(mock.hits("satellite:base/base-2/3,4.jpg"), 1);
+
+    // the pin is not read any more, and a chunk of it that was kept would not be served as the node's set
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/pin-1/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(mock.hits("satellite:pinned/pin-1/3,4.jpg"), 0);
+    assert_eq!(mock.hits("satellite:base/pin-1/3,4.jpg"), 0);
+
+    // a tile source that names its set by the pin's own version is still read at the tile source
+    *mock.satellite_base.lock() = Some("pin-1");
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+    let (status, _, _) = call(&app, "GET", "/satellite-maps/base/pin-1/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mock.hits("satellite:base/pin-1/3,4.jpg"), 1);
+    assert_eq!(mock.hits("satellite:pinned/pin-1/3,4.jpg"), 0);
+}
+
+#[tokio::test]
+async fn satellite_map_pinned_base_chunks_are_read_while_the_tile_source_does_not_answer() {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    // an address nothing listens on
+    let down = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    };
+    let mut settings = Settings::for_tests(Sources {
+        satellite_maps: format!("http://{down}"),
+        ..sources_at(addr)
+    });
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+
+    let (status, _, _) = call(&app, "GET", "/satellite-maps/base/pin-1/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mock.hits("satellite:pinned/pin-1/3,4.jpg"), 1);
+}
+
+#[tokio::test]
+async fn satellite_map_pinned_base_set_is_not_served_where_tiles_are_off() {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    settings.ab_cdn_enabled = false;
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+    let (status, _, _) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/pin-1/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(mock.hits("satellite:pinned/pin-1/3,4.jpg"), 0);
+}
+
+#[test]
+fn a_pinned_base_source_is_held_to_the_rules_of_every_upstream() {
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.allow_private_sources = false;
+    settings.public_url = "https://gateway.example.org".into();
+    let template = |host: &str| format!("https://{host}/media/{{version}}/{{col}},{{row}}.jpg");
+    let with = |template: &str, version: &str| {
+        let mut s = settings.clone();
+        s.satellite_maps_base = satellite_maps::BaseSource::new(template, version);
+        s
+    };
+    with(&template("media.example.org"), "62a5638")
+        .validate()
+        .unwrap();
+    // blank, it reads nothing, whatever version is left set
+    with("", "62a5638").validate().unwrap();
+    with("", "").validate().unwrap();
+    for (s, expected) in [
+        (
+            with(&template("10.0.0.5"), "62a5638"),
+            "SATELLITE_MAPS_BASE_SOURCE_URL",
+        ),
+        (
+            with(&template("gateway.example.org"), "62a5638"),
+            "SATELLITE_MAPS_BASE_SOURCE_URL",
+        ),
+        (
+            with(&template("media.example.org"), ""),
+            "SATELLITE_MAPS_BASE_SOURCE_VERSION",
+        ),
+        (
+            with(&template("media.example.org"), "../x"),
+            "SATELLITE_MAPS_BASE_SOURCE_VERSION",
+        ),
+        (
+            with(
+                "https://media.example.org/media/{version}/{col}.jpg",
+                "62a5638",
+            ),
+            "{row}",
+        ),
+        (
+            with("https://media.example.org/media/{col},{row}.jpg", "62a5638"),
+            "{version}",
+        ),
+    ] {
+        let err = format!("{:#}", s.validate().unwrap_err());
+        assert!(err.contains(expected), "{expected}: {err}");
+    }
 }
 
 #[tokio::test]

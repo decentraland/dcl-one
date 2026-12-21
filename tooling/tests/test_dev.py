@@ -1061,6 +1061,14 @@ class DevTest(unittest.TestCase):
         self.assertNotIn('PROFILE_IMAGES_ORIGIN_URL', offline)
         self.assertEqual(env['SATELLITE_MAPS_UPSTREAM_URL'], 'https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps')
         self.assertNotIn('SATELLITE_MAPS_UPSTREAM_URL', offline)
+        # The base chunks come from the community repository at a commit, until the tile source names a set.
+        self.assertEqual(
+            env['SATELLITE_MAPS_BASE_SOURCE_URL'],
+            'https://media.githubusercontent.com/media/genesis-city/parcels/{version}/maps/lod-0/3/{col}%2C{row}.jpg',
+        )
+        self.assertRegex(env['SATELLITE_MAPS_BASE_SOURCE_VERSION'], r'^[0-9a-f]{40}$')
+        self.assertNotIn('SATELLITE_MAPS_BASE_SOURCE_URL', offline)
+        self.assertNotIn('SATELLITE_MAPS_BASE_SOURCE_VERSION', offline)
         # The map grid is built from the node's own indexes, not copied from api.decentraland.org.
         self.assertNotIn('EXPLORER_MAP_SOURCE_URL', env)
         self.assertEqual(env['PRICE_POLL_ENABLED'], 'true')
