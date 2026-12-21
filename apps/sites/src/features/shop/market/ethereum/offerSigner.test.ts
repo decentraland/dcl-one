@@ -14,6 +14,7 @@ import { magicSignTypedData, resetMagicForTests, setMagicConnectForTests } from 
 import { createOfferSigner } from "./offerSigner";
 import { SIGNER_DEADLINE_MS } from "./sender";
 import { fakeMagic } from "./testing";
+import { InAppSignerUnavailableError, SignInEndedError } from "./thirdweb";
 import { createOfferSign } from "./wallets";
 
 const { land, estate } = landNetwork(CHAIN.ETHEREUM);
@@ -102,10 +103,16 @@ describe("an email account's offer on Ethereum", () => {
     ["another key signed it", async () => privateKeyToAccount(generatePrivateKey()).signTypedData({ domain: {}, types: { A: [{ name: "a", type: "uint256" }] }, primaryType: "A", message: { a: 1n } })],
     ["there is no session to sign with", async () => null],
     ["the wallet fails", async () => Promise.reject(new Error("down"))],
+    ["the wallet can't sign here", async () => Promise.reject(new InAppSignerUnavailableError("down"))],
     ["what it answers is no signature", async () => "0x1234"],
   ])("should not be handed back when %s", async (_, answer) => {
     sign.mockImplementation(answer);
     await expect(make(bid())).rejects.toMatchObject({ reason: "signer" });
+  });
+
+  it("should say the sign-in ended, not that the wallet failed, when it ended while the wallet signed", async () => {
+    sign.mockImplementation(async () => Promise.reject(new SignInEndedError("The account's sign-in changed.")));
+    await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
   });
 
   it("should be refused where no host handed the wallet a signer of offers", async () => {
@@ -210,9 +217,9 @@ describe("an offer on Ethereum signed through Magic", () => {
     },
   );
 
-  it("should not be handed back when Magic is logged in as another account", async () => {
+  it("should not be handed back, and say the sign-in ended, when Magic is logged in as another account", async () => {
     const other = privateKeyToAccount(generatePrivateKey()).address.toLowerCase();
-    await expect(make(other)).rejects.toMatchObject({ reason: "signer" });
+    await expect(make(other)).rejects.toMatchObject({ reason: "capability" });
     expect(magic.state.asked).not.toContain("eth_signTypedData_v4");
   });
 });

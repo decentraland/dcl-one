@@ -7,7 +7,7 @@
 // internal name pinned by a test.
 import type { Hex } from "viem";
 
-import { getThirdwebSession } from "@/data/lib/auth/thirdweb/session";
+import { getThirdwebSession, thirdwebSessionFingerprint } from "@/data/lib/auth/thirdweb/session";
 import { thirdwebClientId } from "@/data/lib/auth/thirdweb/config";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { withDeadline } from "./deadline";
@@ -59,6 +59,15 @@ export class InAppSignerUnavailableError extends Error {
   override name = "InAppSignerUnavailableError";
 }
 
+/**
+ * The account's sign-in here ended or changed while it signed: shown by the page's own reads (the wallet picked for it is
+ * no longer the one it would pick, or the page let its client go) or by Magic proving no login for it. Only those: a wallet
+ * that fails, times out or answers badly is an `InAppSignerUnavailableError` of its own.
+ */
+export class SignInEndedError extends InAppSignerUnavailableError {
+  override name = "SignInEndedError";
+}
+
 /** How long connecting may take. Within the sender's own deadline, so a connection that hangs is forgotten here first. */
 const CONNECT_DEADLINE_MS = 30_000;
 
@@ -72,7 +81,7 @@ export const thirdwebSigner: SignerFactory = (account, chainId) => {
   if (!session || session.address.toLowerCase() !== account.toLowerCase() || !clientId) {
     return Promise.reject(new InAppSignerUnavailableError("This account's in-app wallet isn't signed in here."));
   }
-  const cacheKey = `${account.toLowerCase()}:${chainId}:${session.token.length}:${session.token.slice(-8)}`;
+  const cacheKey = `${account.toLowerCase()}:${chainId}:${thirdwebSessionFingerprint(session)}`;
   const found = connected.get(cacheKey);
   if (found) return found;
   const made = withDeadline(CONNECT_DEADLINE_MS, () => connectInApp(account, chainId, clientId, session.token));

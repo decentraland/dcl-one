@@ -1,8 +1,9 @@
-// An account's Magic sign-in (Google, Apple, Discord, X) as its signer on Ethereum, loaded only when a step or an offer
-// signs. As decentraland.org does, it is a Magic client of its own on the step's chain, reached through Decentraland's RPC
-// for Magic: Magic's frame refuses the RPCs it doesn't allow. That client is not the one Sites signs in with or signs
-// Polygon's typed data with, and it never logs out: a sign-out through either of those ends Magic's session, which this
-// one then finds before it signs.
+// An account's Magic sign-in (Google, Apple, Discord, X) as its signer on Ethereum. This module ships with the purchase
+// screen (`wallets.ts` imports it for `forgetMagicExcept`); the Magic SDK itself loads only when a step or an offer signs
+// (`magicClient`). As decentraland.org does, it is a Magic client of its own on the step's chain, reached through
+// Decentraland's RPC for Magic: Magic's frame refuses the RPCs it doesn't allow. That client is not the one Sites signs in
+// with or signs Polygon's typed data with, and it never logs out: a sign-out through either of those ends Magic's session,
+// which this one then finds before it signs.
 // Only `eth_signTransaction` is asked, with every field of the transaction the Shop built, so Magic chooses no nonce, fee
 // or RPC and sends nothing: the Shop checks the signed bytes and broadcasts them itself (`sender.ts`). Before each
 // signature the client must still be logged in as the account, on the chain it was made for. A client that this page
@@ -11,11 +12,11 @@ import type { Hex } from "viem";
 
 import { magicClient, requireMagicAccount, type MagicClient } from "@/data/lib/auth/magic-session";
 import { getIdentity, subscribe as subscribeIdentity } from "@/data/lib/auth/session";
-import { signTypedData } from "@/data/lib/auth/wallet";
+import { signTypedData, WalletError } from "@/data/lib/auth/wallet";
 import { CHAIN } from "@shop/model/chain";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { withDeadline } from "./deadline";
-import { InAppSignerUnavailableError, type SignableTransaction, type TransactionSigner } from "./thirdweb";
+import { InAppSignerUnavailableError, SignInEndedError, type SignableTransaction, type TransactionSigner } from "./thirdweb";
 
 /** The RPC Magic's client is made with on each chain: decentraland.org's own for Magic. */
 export const MAGIC_RPC: Record<EthereumChainId, string> = {
@@ -41,6 +42,8 @@ const held = new Map<string, Held>();
 let watching: (() => void) | null = null;
 
 const unavailable = (why: string) => new InAppSignerUnavailableError(why);
+/** The page let this client go: another account signed in, or nobody is. */
+const letGo = () => new SignInEndedError("This sign-in ended.");
 
 /** Forgets the clients of every account but `account` (all of them for null). Their late answers are dropped. */
 export function forgetMagicExcept(account: string | null): void {
@@ -65,7 +68,13 @@ function chainIdOf(answer: unknown): number {
 
 /** The client must still be logged in as `account`, on `chainId`. */
 async function prove(client: MagicClient, account: string, chainId: EthereumChainId): Promise<void> {
-  await requireMagicAccount(client, account);
+  try {
+    await requireMagicAccount(client, account);
+  } catch (e) {
+    // Magic answered that it holds no login for this account. A request that failed is not that, and stays as it came.
+    if (e instanceof WalletError && e.code === 4100) throw new SignInEndedError("Magic's sign-in for this account ended.");
+    throw e;
+  }
   if (chainIdOf(await client.rpcProvider.request({ method: "eth_chainId" })) !== chainId) throw unavailable("Magic answered for another chain.");
 }
 
@@ -95,9 +104,9 @@ function hold(account: string, chainId: EthereumChainId, key: string): Held {
 /** The client of `entry`, proven again for this signature; refused once the page forgot it. */
 async function ready(entry: Held, account: string, chainId: EthereumChainId): Promise<MagicClient> {
   const client = await entry.client;
-  if (entry.forgotten) throw unavailable("This sign-in ended.");
+  if (entry.forgotten) throw letGo();
   await prove(client, account, chainId);
-  if (entry.forgotten) throw unavailable("This sign-in ended.");
+  if (entry.forgotten) throw letGo();
   return client;
 }
 
@@ -142,7 +151,7 @@ export function magicSigner(account: string, chainId: EthereumChainId, key: stri
   if (!key) return Promise.reject(unavailable("No Magic key here."));
   const entry = hold(self, chainId, key);
   return entry.client.then(() => {
-    if (entry.forgotten) throw unavailable("This sign-in ended.");
+    if (entry.forgotten) throw letGo();
     return {
       address: self,
       async signTransaction(tx: SignableTransaction, guard: () => void): Promise<Hex> {
@@ -150,7 +159,7 @@ export function magicSigner(account: string, chainId: EthereumChainId, key: stri
         const client = await ready(entry, self, chainId);
         guard();
         const answer = await client.rpcProvider.request({ method: "eth_signTransaction", params: [magicTransaction(self, tx)] });
-        if (entry.forgotten) throw unavailable("This sign-in ended.");
+        if (entry.forgotten) throw letGo();
         return signedBytes(answer);
       },
     };
@@ -168,6 +177,6 @@ export async function magicSignTypedData(typedData: unknown, account: string, ch
   const client = await ready(entry, self, chainId);
   guard();
   const signature = await signTypedData(typedData, self, client.rpcProvider);
-  if (entry.forgotten) throw unavailable("This sign-in ended.");
+  if (entry.forgotten) throw letGo();
   return signature;
 }

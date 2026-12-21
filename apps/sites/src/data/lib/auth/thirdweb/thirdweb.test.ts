@@ -15,6 +15,7 @@ import {
   signMessageEnclave,
   signTypedDataEnclave,
 } from "./api";
+import { thirdwebSessionFingerprint } from "./session";
 import { makeInAppSigner } from "./signer";
 import { createIdentityWith } from "../identity";
 
@@ -182,5 +183,22 @@ describe("ADR-44 bridge: enclave login produces a catalyrst-valid chain", () => 
     expect(recovered.toLowerCase()).toBe(walletAddress.toLowerCase());
     expect(identity.signer).toBe(walletAddress.toLowerCase());
     expect(identity.ephemeral.address).not.toBe(walletAddress.toLowerCase());
+  });
+});
+
+describe("a thirdweb session's fingerprint", () => {
+  const token = "header-example.payload-example-0123456789abcdefghij.signature-example-ZYXWVUTSRQ";
+
+  it("should name the same session the same way, and another session another way", () => {
+    expect(thirdwebSessionFingerprint({ token })).toBe(thirdwebSessionFingerprint({ token }));
+    expect(thirdwebSessionFingerprint({ token: `${token.slice(0, -1)}P` })).not.toBe(thirdwebSessionFingerprint({ token }));
+    expect(thirdwebSessionFingerprint({ token: `${token}Q` })).not.toBe(thirdwebSessionFingerprint({ token }));
+  });
+
+  it("should hold none of the token's characters past its length", () => {
+    const fingerprint = thirdwebSessionFingerprint({ token });
+    const [length, hash] = fingerprint.split(":");
+    expect(length).toBe(String(token.length));
+    for (let i = 0; i + 4 <= token.length; i++) expect(hash).not.toContain(token.slice(i, i + 4));
   });
 });
