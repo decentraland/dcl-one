@@ -869,7 +869,8 @@ impl State {
         );
         use crate::shared::notifications::wake;
         let inputs = |topics: &[&'static str]| jobs.fleet_jobs().then(|| jobs.lazy_signals(topics));
-        let map_inputs = inputs(&[wake::LAND, wake::TRADES, wake::RENTALS, wake::MAP_INPUTS]);
+        // Trade and rental publication signals include empty head advances.
+        let map_inputs = inputs(&[wake::LAND, wake::MAP_INPUTS]);
         let s = self.clone();
         jobs.spawn_leased(map::JOB, move |ctx| {
             let s = s.clone();
