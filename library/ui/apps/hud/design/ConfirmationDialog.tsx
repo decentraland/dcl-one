@@ -1,10 +1,12 @@
-// ConfirmationDialog — a question with two answers, on the shared ModalCard's `confirmation` look. It is
+// ConfirmationDialog — a question with two answers, drawn as the design system's Explorer modal (the shared
+// ModalCard's `explorer` look): what it is about, the question, a line under it and the two buttons. It is
 // presentational: showConfirmation (popups) opens it on the popup layer.
 
 import type { ReactNode } from 'react'
 import { Button, ModalCard } from '@dcl/one-ui'
 import { Avatar } from './Avatar'
 import leaveBadge from '../assets/confirmation/leave-badge.png'
+import dialog from './ExplorerDialog.module.css'
 import styles from './ConfirmationDialog.module.css'
 
 export interface ConfirmationUser {
@@ -16,12 +18,13 @@ export interface ConfirmationUser {
 export interface ConfirmationDialogProps {
   text: string
   subText?: ReactNode
-  /** `subText` holds elements: they flow as a block from the top, instead of one text centred in its 48px. */
-  subTextBlock?: boolean
+  /** The left button: it leaves things as they are. */
   cancelLabel: string
+  /** The right button: the action asked about. */
   confirmLabel: string
-  /** The picture above the question; with `user`, the mark on their picture. */
+  /** The illustration above the question; with `user`, the mark on their picture. */
   image?: string
+  /** `image` is a community's picture: smaller, with round corners and a white rim. */
   imageRim?: boolean
   quitBadge?: boolean
   imageFit?: 'cover' | 'contain'
@@ -45,7 +48,6 @@ function Face({ user }: { user: ConfirmationUser }): React.JSX.Element {
 export function ConfirmationDialog({
   text,
   subText,
-  subTextBlock = false,
   cancelLabel,
   confirmLabel,
   image,
@@ -61,17 +63,12 @@ export function ConfirmationDialog({
   const hasImage = image != null && image !== ''
   const hasSubText = subText != null && subText !== false && !(typeof subText === 'string' && subText.trim() === '')
   return (
-    <ModalCard look="confirmation" ariaLabel={text} className={styles.card}>
-      {hasImage && <span className={styles.light} data-faces={user != null || undefined} data-sub={hasSubText || undefined} aria-hidden="true" />}
-      <div className={styles.column}>
+    <ModalCard look="explorer" ariaLabel={text} className={styles.card}>
+      <div className={styles.header}>
         {hasImage && user == null && (
-          <div className={styles.picture} data-rim={imageRim || undefined}>
-            <img className={styles.pictureImage} data-fit={imageFit} src={image} alt="" />
-            {quitBadge && (
-              <span className={styles.badge}>
-                <img src={leaveBadge} alt="" />
-              </span>
-            )}
+          <div className={styles.illustration}>
+            <img className={styles.picture} data-rim={imageRim || undefined} data-fit={imageFit} src={image} alt="" />
+            {quitBadge && <img className={styles.badge} src={leaveBadge} alt="" />}
           </div>
         )}
         {user != null && (
@@ -83,20 +80,16 @@ export function ConfirmationDialog({
             </span>
           </div>
         )}
-        <h2 className={styles.text}>{text}</h2>
-        {hasSubText && (
-          <div className={styles.subText} data-block={subTextBlock || undefined}>
-            {subText}
-          </div>
-        )}
-        <div className={styles.buttons}>
-          <Button appearance="hud" variant="dialogCancel" size="modal" className={styles.button} onClick={onCancel}>
-            {cancelLabel}
-          </Button>
-          <Button appearance="hud" variant="dialogConfirm" size="modal" className={styles.button} onClick={onConfirm}>
-            {confirmLabel}
-          </Button>
-        </div>
+        <h2 className={`${dialog.heading} ${dialog.wide} ${styles.text}`}>{text}</h2>
+      </div>
+      {hasSubText && <div className={`${dialog.body} ${styles.text}`}>{subText}</div>}
+      <div className={styles.buttons}>
+        <Button variant="secondaryDark" size="lg" contentLayout="center" className={styles.button} onClick={onCancel}>
+          {cancelLabel}
+        </Button>
+        <Button variant="primary" size="lg" contentLayout="center" className={styles.button} onClick={onConfirm}>
+          {confirmLabel}
+        </Button>
       </div>
       {link != null && (
         <button type="button" className={styles.link} onClick={link.onClick}>

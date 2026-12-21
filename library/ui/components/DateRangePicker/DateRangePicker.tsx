@@ -355,6 +355,9 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
   const customButton = useRef<HTMLButtonElement>(null)
   const isFirst = (visible: string) => Boolean(min && visible <= moveMonth(min, 0))
   const isLast = (visible: string) => Boolean(max && visible >= moveMonth(max, 0))
+  const arrowAtLimit = (focused: Element | null, first: string) =>
+    (focused === previousButton.current && isFirst(first)) ||
+    (focused === nextButton.current && isLast(compact ? first : moveMonth(first, 1)))
   // A resize across the two layouts keeps the day or the control that has the focus, and the month it is in. The days
   // of the second column change place, so a focused day becomes the active one and takes the focus again.
   const [laidOutCompact, setLaidOutCompact] = useState(compact)
@@ -383,13 +386,14 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
     if (!compact && max && month > firstMonth(max, false, min, max)) shown = firstMonth(max, false, min, max)
     if (shown !== month) setMonth(shown)
     // An arrow with nowhere left to go is disabled, which would drop its focus out of the dropdown: the active day takes it.
-    const stuck =
-      (focused === previousButton.current && isFirst(shown)) ||
-      (focused === nextButton.current && isLast(compact ? shown : moveMonth(shown, 1)))
-    if (inCalendar && stuck) focusActive.current = true
+    if (inCalendar && arrowAtLimit(focused, shown)) focusActive.current = true
   }
   const next = moveMonth(month, 1)
   const lastVisible = compact ? month : next
+  const pageMonth = (button: HTMLButtonElement, target: string) => {
+    if (button === document.activeElement && arrowAtLimit(button, target)) focusActive.current = true
+    setMonth(target)
+  }
   const selects = props.monthSelect && (
     <MonthSelects
       month={month}
@@ -482,10 +486,10 @@ function CalendarPicker(props: SingleDayProps | RangeProps) {
         <>
           <div ref={calendar} className={styles.calendar} onKeyDown={moveFocus}>
             <span id={hint} hidden>{labels.keyboardHint ?? defaults.keyboardHint}</span>
-            <button ref={previousButton} type="button" className={styles.previous} aria-label={labels.previousMonth} disabled={isFirst(month)} onClick={() => setMonth(moveMonth(month, -1))}>‹</button>
+            <button ref={previousButton} type="button" className={styles.previous} aria-label={labels.previousMonth} disabled={isFirst(month)} onClick={(event) => pageMonth(event.currentTarget, moveMonth(month, -1))}>‹</button>
             <Month first={month} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} selects={selects} onPick={pick} />
             {!compact && <Month first={next} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} onPick={pick} />}
-            <button ref={nextButton} type="button" className={styles.next} aria-label={labels.nextMonth} disabled={isLast(lastVisible)} onClick={() => setMonth(next)}>›</button>
+            <button ref={nextButton} type="button" className={styles.next} aria-label={labels.nextMonth} disabled={isLast(lastVisible)} onClick={(event) => pageMonth(event.currentTarget, next)}>›</button>
           </div>
           <div ref={footer} className={styles.footer}>
             {single ? (

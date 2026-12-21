@@ -647,6 +647,73 @@ async fn concurrent_upload_and_verdict(reject: bool) {
 }
 
 #[tokio::test]
+async fn upload_checks_the_thumbnail_before_the_store_lock_and_retries_both_files() {
+    let mut settings = Settings::new(API_URL);
+    settings.writes_enabled = true;
+    settings.max_images_per_user = 1;
+    let Some(mut s) = isolated_scratch(settings.clone()).await else {
+        return;
+    };
+    let signer = wallet();
+    let owner = s.owner(&signer.address);
+    let bytes = png(650, 30, 1);
+    let thumbnail = super::handlers::images::thumbnail_of(&bytes, image::ImageFormat::Png).unwrap();
+    let view = s.dir.join("peer");
+    let peer =
+        |data: &[u8]| crate::storage::resolve_file_path(&view, &hash_bytes_v1(data)).unwrap();
+    for data in [bytes.as_slice(), thumbnail.as_ref()] {
+        std::fs::create_dir_all(peer(data).parent().unwrap()).unwrap();
+        std::fs::write(peer(data), data).unwrap();
+    }
+    std::fs::write(peer(&thumbnail), vec![0; thumbnail.len()]).unwrap();
+    let layout = s
+        .state
+        .storage
+        .layout()
+        .clone()
+        .with_read_views(vec![view.clone()], vec![], vec![])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    s.state = Arc::new(State::new(
+        s.db().pool().clone(),
+        Arc::new(storage),
+        settings,
+        None,
+    ));
+
+    let path = format!("{PREFIX}/api/images");
+    let (body, ct) = multipart(
+        &bytes,
+        "image/png",
+        &metadata_json(&owner, &Uuid::new_v4().to_string()),
+        Some(true),
+    );
+    let collector = crate::storage::gc::lock_store_exclusive(s.db().pool())
+        .await
+        .unwrap();
+    let headers = signed_headers(&signer, "post", &path, true).await;
+    let (status, response, _) = tokio::time::timeout(
+        Duration::from_secs(3),
+        send(s.app(), "POST", &path, headers, Some((body.clone(), &ct))),
+    )
+    .await
+    .expect("the stale thumbnail waited for the collector");
+    collector.rollback().await.unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.contains_key(header::RETRY_AFTER));
+    assert_eq!(s.count(&owner).await, 0);
+    assert!(events_of(&s, &owner).await.is_empty());
+
+    std::fs::write(peer(&thumbnail), &thumbnail).unwrap();
+    let headers = signed_headers(&signer, "post", &path, true).await;
+    let (status, _, _) = send(s.app(), "POST", &path, headers, Some((body, &ct))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(s.count(&owner).await, 1);
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    s.done().await;
+}
+
+#[tokio::test]
 async fn hash_lock_timeout_rolls_back_the_upload_and_returns_retry_after() {
     let mut settings = Settings::new(API_URL);
     settings.writes_enabled = true;

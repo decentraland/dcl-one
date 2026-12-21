@@ -1656,6 +1656,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_world_without_land_or_rentals_is_listed_until_the_owner_opts_out() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let name = format!("{token}.dcl.eth");
+        let owner = format!("0x{token}00000000");
+        sqlx::query(
+            "INSERT INTO explore.place (id, base_position, title, disabled, raw)
+                     VALUES ($1, '0,0', $1, false, $2)",
+        )
+        .bind(&name)
+        .bind(json!({"world": true, "world_name": name, "owner": owner, "show_in_places": true}))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            None,
+        ));
+        let urls = [
+            format!("/api/worlds?names={name}"),
+            format!("/api/destinations?only_worlds=true&world_names={name}"),
+        ];
+        for url in &urls {
+            let visible = response(state.clone(), url).await;
+            assert_eq!(visible["total"], 1, "{visible}");
+            assert_eq!(visible["data"][0]["id"], name);
+        }
+        assert!(state.places.world_names().await.unwrap().contains(&name));
+        sqlx::query("UPDATE explore.place SET raw = raw || jsonb_build_object('show_in_places', false) WHERE id = $1")
+            .bind(&name).execute(&pool).await.unwrap();
+        for url in &urls {
+            let hidden = response(state.clone(), url).await;
+            assert_eq!(hidden["total"], 0, "{hidden}");
+        }
+        assert!(!state.places.world_names().await.unwrap().contains(&name));
+    }
+
+    #[tokio::test]
     async fn owner_pointer_opt_out_and_world_names_keep_their_independent_meanings() {
         let Some(pool) = crate::db::scratch::pool(4).await else {
             return;
@@ -1855,7 +1896,12 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::CREATED);
+        let expected = if uri.starts_with("/v1/") {
+            axum::http::StatusCode::OK
+        } else {
+            axum::http::StatusCode::CREATED
+        };
+        assert_eq!(response.status(), expected, "{uri}");
         serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
     }
 
@@ -2335,6 +2381,98 @@ mod tests {
             err.to_string(),
             "Invalid request body. Expected an array of place IDs."
         );
+    }
+
+    /// Exercise the same catalog through both APIs, with and without filters.
+    #[tokio::test]
+    async fn newest_destinations_use_creation_time_before_curation_and_pagination() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let newer = uuid::Uuid::new_v4().to_string();
+        let featured = uuid::Uuid::new_v4().to_string();
+        let ranked = uuid::Uuid::new_v4().to_string();
+        let oldest = uuid::Uuid::new_v4().to_string();
+        for (id, base, title, highlighted, year, ranking) in [
+            (&newer, "-140,142", "Amber Hollow", false, 2025, 0),
+            (&featured, "-141,142", "Cobalt Spire", true, 2023, 2000),
+            (&ranked, "-143,142", "Silver Terrace", false, 2024, 5000),
+            (&oldest, "-142,142", "Quiet Orchard", false, 2022, 0),
+        ] {
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, title, description, categories, highlighted, deployed_at, raw) \
+                 VALUES ($1, $2, $3, $3 || ' description', '{art,music}', $4, timezone('UTC', now()), $5)",
+            )
+            .bind(id)
+            .bind(base)
+            .bind(title)
+            .bind(highlighted)
+            .bind(json!({
+                "owner": "0x00000000000000000000000000000000000000aa",
+                "positions": [base],
+                "image": "https://cdn.example/thumbnail.png",
+                "created_at": format!("{year}-06-01T00:00:00.000Z"),
+                "ranking": ranking,
+            }))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let world = "orchard.dcl.eth";
+        sqlx::query(
+            "INSERT INTO explore.place_world_local (id, world_name, world, base_position, title, raw, deployed_at)
+             VALUES ($1, $1, true, '0,0', 'Orchard World', $2, timezone('UTC', now()))",
+        )
+        .bind(world)
+        .bind(json!({
+            "owner": "0x00000000000000000000000000000000000000aa",
+            "image": "https://cdn.example/thumbnail.png",
+            "created_at": "2025-01-01T00:00:00.000Z",
+            "ranking": 9000,
+        }))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = Arc::new(crate::ExploreState::new(
+            pool,
+            crate::Settings::for_tests(),
+            None,
+        ));
+        for api in ["api", "v1"] {
+            let path = format!("/{api}/destinations?order_by=created_at");
+            for order in ["", "&order=desc"] {
+                let uri = format!("{path}{order}&limit=2&offset=1");
+                let body = response(state.clone(), &uri).await;
+                assert_eq!(body["total"], 5, "{uri}: {body}");
+                assert_eq!(ids(&body), [world, ranked.as_str()], "{uri}: {body}");
+            }
+            let places = response(state.clone(), &format!("{path}&only_places=true")).await;
+            assert_eq!(
+                ids(&places),
+                [&newer, &ranked, &featured, &oldest].map(String::as_str)
+            );
+            let worlds = response(state.clone(), &format!("{path}&only_worlds=true")).await;
+            assert_eq!(ids(&worlds), [world]);
+            let ascending = response(state.clone(), &format!("{path}&order=asc&limit=1")).await;
+            assert_eq!(ids(&ascending), [featured.as_str()]);
+            // Multiple matching categories still occupy a single page slot.
+            let filtered = response(
+                state.clone(),
+                &format!("{path}&categories=art&categories=music&limit=2&offset=1"),
+            )
+            .await;
+            assert_eq!(filtered["total"], 4);
+            assert_eq!(ids(&filtered), [ranked.as_str(), featured.as_str()]);
+            let subset = json!([ranked, newer, featured]);
+            let selection = if api == "api" {
+                subset
+            } else {
+                json!({"ids": subset})
+            };
+            let selected = post(state.clone(), &format!("{path}&limit=1"), selection).await;
+            assert_eq!(ids(&selected), [newer.as_str()]);
+            assert_eq!(selected["total"], 3);
+        }
     }
 
     /// Case-insensitive world ids: upstream reads `WHERE w.id = $1` verbatim

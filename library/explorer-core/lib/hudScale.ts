@@ -61,6 +61,11 @@ export function getHudScale(): number {
   return scale
 }
 
+/** On-screen px per layout px of an element: `--ui-scale` and any other transform above it. */
+export function layoutScale(el: HTMLElement): number {
+  return el.offsetWidth > 0 ? el.getBoundingClientRect().width / el.offsetWidth : 1
+}
+
 /**
  * Wake the subscribers as a change of the scale does, for a change of the scaled layout the scale didn't make: a lobby
  * modal's frame taking its own scale, or moving while the scale holds at its floor. Call it once that change is in the DOM.

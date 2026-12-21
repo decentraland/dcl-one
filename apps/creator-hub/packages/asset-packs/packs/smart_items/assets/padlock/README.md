@@ -41,9 +41,13 @@ magic_script/
 
 ## Configuration
 
-The padlock script accepts one parameter:
+The padlock script accepts these parameters:
 
 - **combination** (number, default: 1234) - The 4-digit code needed to unlock the padlock
+- **unlockedEntity** (entity) - The smart item to activate when the padlock is solved
+- **unlockedAction** (string, default: Open) - The action to call on that smart item
+- **scrambleAgain** (boolean, default: true) - Whether the padlock scrambles after it is solved, so it can be solved again
+- **scrambleDelay** (number, default: 3) - Seconds that the solved padlock waits before it scrambles
 
 ## How It Works
 
@@ -51,7 +55,8 @@ The padlock script accepts one parameter:
 2. **Interaction**: Players click on each wheel to cycle through digits 0-9
 3. **Visual Feedback**: Wheels rotate 36° per digit (360° total for full rotation)
 4. **Audio Feedback**: Each click plays the button press sound
-5. **Success**: When the combination matches, the resolve sound plays
+5. **Success**: When the combination matches, the resolve sound plays and the unlocked smart item runs its action
+6. **Scramble**: After `scrambleDelay` seconds the wheels scramble and the padlock can be solved again
 
 ## Features
 
@@ -59,7 +64,7 @@ The padlock script accepts one parameter:
 - ✅ Visual rotation feedback on wheels
 - ✅ Audio feedback for interactions
 - ✅ Customizable combination code
-- ✅ Auto-scramble on initialization
+- ✅ Auto-scramble on initialization and after each success
 - ✅ Success detection and celebration
 
 ## Script API
@@ -68,7 +73,7 @@ The `PadlockScript` class exposes:
 
 - **scramble()** - Randomize all wheels to new positions (public method)
 - **start()** - Initialize the padlock (called automatically)
-- **update(dt)** - Frame update callback (currently unused)
+- **update(dt)** - Frame update callback (scrambles a solved padlock when its delay ends)
 
 ## Migration Notes
 

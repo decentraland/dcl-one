@@ -466,9 +466,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The setting is the scene's request for the `DisableVoice` permission, asked once per visit.
     The permission allows by default; a player who refuses it for the scene, the realm or
     everywhere keeps nearby voice there, and the use shows in the HUD's permissions popover
-    like any other. Nothing is turned off while the player has not answered. A question the
-    player leaves the scene without answering is withdrawn, and records no use. A teleport
-    that lands in the same scene is the same visit.
+    like any other (while the popover is shown; see "The Scene permissions list is hidden").
+    Nothing is turned off while the player has not answered. A question the player leaves the
+    scene without answering is withdrawn, and records no use. A teleport that lands in the same
+    scene is the same visit.
   - Don't leave the mic open: entering closes it, the `Microphone` key and the HUD cannot open it,
     and leaving does not reopen it. Each refused open counts in `MicState.refusals`, and the HUD
     toasts "Nearby voice chat unavailable in this scene." when the count goes up.
@@ -644,13 +645,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   pending comes from the user's own join requests, read when the grid's first page loads and when a
   closed community's card opens, and kept from the request's answer, as unity-explorer's. The
   card always shows its member count; unity-explorer shows it only behind its members-counter
-  flag. Live streams show as a card's LIVE chip and the grid's Streaming filter, not as
+  flag. Live streams show as a card's stream tag and the title bar's Voice Streaming switch, not as
   unity-explorer's separate Voice Streaming section (for an invited card, see Community invites
   below). A failed read shows unity-explorer's error toast
   and leaves the grid empty, with no count, where unity-explorer leaves its spinner running. A
   card shows no spinner while its join or request runs. My Communities is every membership, read
   apart from the grid; when that read fails the list stays as it was and the page asks again the
-  next time it opens, without unity-explorer's "error loading My Communities" toast.
+  next time it opens, without unity-explorer's "error loading My Communities" toast. While it is
+  read the column shows placeholder rows, with no VIEW ALL and no Invites & Requests; a first read
+  that fails ends them, leaving the title over an empty list with Invites & Requests. VIEW ALL and
+  the My Communities title both show every membership in the main area and keep their labels; the
+  main area's Back returns to every community.
 - **Community invites and join requests.** As unity-explorer: the browser's Invites & Requests
   opens Invites, Requests Received (only for a user who owns or moderates a community; one group
   per community, each request with ACCEPT, REJECT and the member menu without owner actions) and
@@ -881,7 +886,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   The count is ENet's, so resyncs, a fragmented handshake and announcements count too: a burst of
   them holds a teleport or emote for a round trip, which ENet's acknowledgements, not tracked per
   message, cannot tell apart. A realm change withdraws a held teleport, as it does the pacer's.
-  WebTransport exposes no acknowledgements, so the web build has no such gate (`native.rs`).
+  WebTransport exposes no acknowledgements, so the web build has no such gate (`native.rs`). Its
+  outbound task never waits on a write: it keeps only the newest input, written once the datagram
+  writer has room, and a teleport drops one still waiting (`wasm.rs`). It closes the session, so
+  the client reconnects, past 1024 reliable writes queued in the stream writer, which only a server
+  that stops reading the stream reaches: Chrome first buffers about 1.3 MB of them, and a working
+  session queues tens. Pausing the outbound drain at the cap instead would hold inputs back too.
 - **The native uplink is probed every 250 ms, and inputs are spaced on a long round trip.**
   ENet's own ping waits 500 ms after the last acknowledgement and only while nothing reliable is
   in flight; probing only then as well keeps one probe out and an acknowledgement once per round
@@ -1166,7 +1176,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   hidden avatar or passport and changed movement all happen under a permission that allows by
   default, so nothing asks. The permissions popover lists them under "In force now" for the
   scene the player stands in, and each row opens that scene's rule, so the player can refuse
-  it there. There is no separate restrictions list.
+  it there. There is no separate restrictions list. While the popover is hidden (see "The
+  Scene permissions list is hidden"), these effects cannot be refused.
   - The engine reports a start and an end on the permission-used stream (`inForce`), read
     from the effect itself, not from the grant: a granted camera permission with no camera
     held lists nothing. A stream that attaches is sent everything in force.
@@ -1524,9 +1535,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     mips is the intended format; its encoder was not available when they were added. Until then
     they sit uncompressed on the GPU (RGBA8 with mips, about 28 MB for the five), where Unity's
     import compresses them.
-  - Until a texture has loaded, and for good if it fails to decode, its one-texel stand-in is
-    drawn: the ground flat green, the rock grey. Unity has no such state; its textures ship in
-    the build.
+  - They are bound as the layers of two array textures, the splat and the ground and sand
+    colours in one and the cliff's colour and normal in the other, where Unity binds each on its
+    own: some devices let a pipeline's fragment stage bind 16 sampled textures, and the mesh view
+    and `StandardMaterial` take 15 of them. An array has one format, sRGB for the colours, so the
+    splat and the normal are stored through the inverse of the sRGB curve and a sample returns
+    the file's value to within 1.03 of its 255 steps.
+  - Until every file of an array has loaded or failed, the array's one-texel stand-ins are
+    drawn: the ground flat green, the rock grey. A file that fails to decode, or is not 1024
+    texels of 8-bit RGBA, stays a flat layer of its stand-in for good, and the other layers of
+    its array keep their files. Unity has no such state; its textures ship in the build.
 - **Grass, flowers and reeds** are placed by unity-explorer's scatter rules (its hash, its 16 by
   16 jittered grid of 256 grass instances a parcel, 16 flowers of each of two kinds where the
   ground is not sandy, 16 reeds shared out over the sandy 4 m cells), its 256-parcel limit and
@@ -2277,7 +2295,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   would off the ground, and while an air jump holds the height a push keeps its speed, as in the
   air. A fall of more than 8 m stuns where it reaches the face; the slide adds nothing to the
   drop. Sliding, the avatar is in the air for the jump (the coyote time, then the air jump) and
-  the glider stays closed. On the face the ground for the air jump is the walkable floor under
+  the glider does not open; one already open glides on along the face (next entry). On the face
+  the ground for the air jump is the walkable floor under
   the centre, and a press on the tick that reaches it is spent as a landing, as over the ground.
   Faces that hold it still, such as a groove, leave it stuck, which counts as ground for the
   jump, the fall and the pose, not for the horizontal move, which keeps the air's acceleration:
@@ -2322,6 +2341,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     the part up to g that pushes up. unity-explorer adds that force to gravity, so it speeds the
     slide up. A legacy force is outside this rule: while one acts, `legacy-push.ts` carries the
     vertical speed (above).
+- **The local player's glider stays open when it meets a wall or a face too steep to stand on.**
+  The glider's height above the ground counts from the ray straight down from the centre: it
+  closes within 0.12 m of what that ray finds, or on walkable ground (`vstep` in
+  `movement-scene/src/vertical.ts`). The capsule cast that finds the ground for the rest of the
+  model also hits a wall or a tree beside the body, the corner of a ledge under its rim and a
+  steep face the capsule rests on. Counted from that hit the height was about 0, so meeting any
+  of them closed the glider: the 72° cone of the Genesis Plaza Christmas tree, and the brick
+  facade on the plaza's west side, whose hit has a horizontal normal. On a steep face the avatar
+  is not stuck on, an open glider takes the face as air (`underGlider`): the move into the face
+  is cut, as for a slide, and the avatar sinks along it at the glide's sink speed, with no slide,
+  no landing stun and nothing sent along the face. Releasing the key closes the glider, and the
+  slide starts from the speed it sank at. Stuck on faces is ground, which closes it, and the
+  glider still does not open on a steep face. unity-explorer counts the height from a 0.1 m
+  sphere cast down from the feet (`GroundDistanceSystem`), so a face beside the body is not
+  under it there either. Its glider also closes whenever the character controller reports a
+  collision below (`ApplyGliding`, through `IsGrounded`), and PhysX's controller sets that flag
+  for any face its downward pass touches, steep or not (`eCOLLISION_DOWN` has no slope test); a
+  side contact with a vertical wall sets only `eCOLLISION_SIDES`. So by its code, read with the
+  PhysX 4.1 source and not seen in a build, Unity's glider also closes on the tree's cone. Don't
+  copy that close: a glide that grazes a slope drops into a slide, which players reported as the
+  glider disappearing.
 - **The engine moves the local player at most 50 m/s horizontally and 50 m/s vertically,
   whatever a scene asks.** Any scene the player is in can write `AvatarMovement`, so
   `avatar_movement.rs` caps the horizontal part of the velocity it applies at 50 m/s in the same
@@ -2725,12 +2765,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   inputs cost every frame even while nothing records (process CPU per frame +2.1% with recording
   off, +9.8% with it on, native release on an Apple M4 Max), and a macOS build with the feature
   renders incorrectly, recording or not ([profiling](profiling.md)). Tracy covers native
-  profiling. A build with the feature, native or web, profiles Bevy's systems. On the web,
-  Bevy's `tracing-wasm` layer marks and measures every span on the page's performance timeline,
-  entries nothing clears, so a web build with the feature grows the page's memory and main-thread
-  time over the session; Bevy keeps that layer, since only profiling builds pay for
-  it. Recording stays a runtime switch within a `performance-profiler` build. See
+  profiling. A build with the feature, native or web, profiles Bevy's systems.
+  Recording stays a runtime switch within a `performance-profiler` build. See
   [profiling](profiling.md#profiler-profile_top-count---sort-metric-profile_enable-onoffreset).
+- **The web console layer writes no User Timing entries.** The browser retains these entries
+  for the lifetime of the page and each worker. In every web build, the layer disables event
+  timings and forwards only log events to `tracing-wasm`, which always marks and measures
+  spans it receives. The DevTools Performance panel shows none of these entries.
+  To inspect spans, use the [in-app profiler](profiling.md) in a `performance-profiler` build
+  or Tracy on native.
 - **The analytics performance event reads the sampler's snapshot.** `PerformanceMetrics` counts
   hiccups against the sampler's threshold (the larger of 50 ms and two target frames, so 66.7 ms
   at a 30 FPS cap), takes real frame times with no 250 ms cap, and is sent once per 15 s sample,
@@ -2755,14 +2798,23 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   when there is no other conversation, so the chat's controls stay reachable without first
   waking the panel. Only the title bar and its navigation wait for hover or focus.
 - **The sidebar keeps two controls unity-explorer lacks, and differs from it in three details.**
-  The rail's Scene permissions button and the "..." menu's Debug row stay: they reach what
-  unity-explorer has no rail entry for. System's Mouse / Key Controls row draws no key, since the
-  engine binds no action to it, and opens Settings on its Controls tab, where the key bindings
+  The "..." menu's Debug row stays, and so does the rail's Scene permissions button, though it
+  is hidden for now (see "The Scene permissions list is hidden"): they reach what unity-explorer
+  has no rail entry for. System's Mouse / Key Controls row draws no key, since the engine binds
+  no action to it, and opens Settings on its Controls tab, where the key bindings
   are, in place of a controls panel. The AUDIO panel's In-World Music & SFX slider sets the
   engine's Scene and Streaming volumes together, UI SFX its System volume and Avatar & Emotes
   SFX its Avatar volume, which are the engine's names for unity-explorer's mixer groups. The
   minimap's online count is the engine's list of players nearby, without the player, where
   unity-explorer counts the remote participants of its island and scene rooms.
+- **The Scene permissions list is hidden.** The list has no design yet, so the rail does not
+  show its button (`PERMISSIONS_LIST_SHOWN` in
+  `library/ui/apps/hud/features/permissions/config.ts`, #5071). The prompt a scene raises when it
+  asks for a permission still shows, with all its choices. Accepted trade-off until the list
+  returns: a lasting answer (Always for Scene, Realm or Global) cannot be seen, changed or
+  reset; the count of requests a saved answer refused is not shown; and the effects listed under
+  "In force now" (a held camera, a hidden avatar, changed movement, voice turned off) cannot be
+  refused.
 - **Places is one grid.** The page has no separate Live Now or Featured sections: every
   destination appears once, in the order of the chosen sort, and a featured place carries a
   ribbon on its card. The layout is the Unity client's, so a place is found the same way in
@@ -2774,15 +2826,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Controls rows instead of a tab, and the Controls tab is there even when the engine sends no
   Controls category.
 - **The rail's order is fixed.** From the top: Sidebar settings, Me, Backpack, Map, Discover,
-  Shop, System, Notifications; Scene permissions, Volume, Emotes, Friends, Camera, Nearby Voice,
-  Chat, as unity-explorer's after its Backpack button (unity-explorer #10750). Me, Discover and
-  System open a panel of rows beside the rail: Me has Profile and Badges, then Sign Out (a
-  sign-in on the web, a guest's included) and Exit (where the page can close); Discover has
-  Events, Places and Communities, Events and Communities with their counts; System has Settings,
-  Mouse / Key Controls, Create, Report Bug and the help links. Shop opens its panel where the
-  Shop runs in world, and the web Shop in a new tab elsewhere. Volume opens the AUDIO panel's
-  four sliders; Camera opens the rows Take A Shot and Gallery. The Night/Day controls are in the
-  minimap's footer, as unity-explorer's.
+  Shop, System, Notifications; Scene permissions (hidden for now), Volume, Emotes, Friends,
+  Camera, Nearby Voice, Chat, as unity-explorer's after its Backpack button (unity-explorer
+  #10750). Me, Discover and System open a panel of rows beside the rail: Me has Profile and
+  Badges, then Sign Out (a sign-in on the web, a guest's included) and Exit (where the page can
+  close); Discover has Events, Places and Communities, Events and Communities with their counts;
+  System has Settings, Mouse / Key Controls, Create, Report Bug and the help links. Shop opens
+  its panel where the Shop runs in world, and the web Shop in a new tab elsewhere. Volume opens
+  the AUDIO panel's four sliders; Camera opens the rows Take A Shot and Gallery. The Night/Day
+  controls are in the minimap's footer, as unity-explorer's.
   The end-to-end suite reads these buttons by name
   (`apps/bevy-explorer/e2e/specs/navbar.test.ts`).
 - **A guest signs out as unity-explorer's does.** Sign Out ends a guest's session and keeps the
