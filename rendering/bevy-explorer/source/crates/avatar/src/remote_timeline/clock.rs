@@ -32,9 +32,8 @@ struct Probe {
 /// The offset of local real time from one clock's time, `θ̂ = min(received − server)` over
 /// the regular deltas of the last [`CLOCK_WINDOW_SECS`], or of the last [`CLOCK_MIN_PROBES`] if
 /// that is longer. It reads as the true offset plus the fastest downlink; delays measured against
-/// it are queueing and jitter alone, the sender's uplink jitter included (Pulse stamps a state
-/// with when its sender sampled it), which is what the playback delay has to cover. The minimum
-/// ignores jitter that a mean would absorb.
+/// it are queueing and jitter alone, the sender's uplink jitter included, which is what the
+/// playback delay has to cover. The minimum ignores jitter that a mean would absorb.
 ///
 /// Playback keeps one floor for the Pulse clock, shared by every remote avatar, so an avatar first
 /// heard in a settled session starts on the settled offset; a new clock epoch starts it over.

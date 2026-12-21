@@ -16,10 +16,9 @@ pub const NO_SEQ: u32 = u32::MAX;
 pub struct EmoteState {
     pub emote_id: Option<Arc<str>>,
     pub start_seq: u32,
-    /// When the server took the start in: the emote's timer runs on this.
+    /// When the server took the start in. The emote's timer runs on this time.
     pub start_tick: u32,
-    /// When the emote started on the subject's own time (`PeerSnapshot::sample_tick`): what
-    /// observers are told. Set by [`SnapshotBoard::publish`] on the snapshot that starts it.
+    /// When the emote started on the subject's own time. Observers are told this start.
     pub start_sample_tick: u32,
     pub duration_ms: Option<u32>,
     pub mask: Option<i32>,
@@ -84,7 +83,7 @@ pub struct SceneContentRegistry {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChangeMoment {
     pub server_tick: u32,
-    /// `server_tick` on the subject's own time ([`PeerSnapshot::sample_tick`]).
+    /// `server_tick` on the subject's own time.
     pub sample_tick: u32,
     pub parcel: i32,
     pub position_x: u32,
@@ -329,11 +328,11 @@ impl SceneAnimationState {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PeerSnapshot {
     pub seq: u32,
-    /// When the server took the state in: its own logic (emote timers, ordering) runs on this.
+    /// When the server took the state in. The server's own logic (emote timers, ordering) runs on
+    /// this time.
     pub server_tick: u32,
-    /// When the subject sampled this state, on the server's clock: the input's `sample_ms` as the
-    /// sender's [`SenderClock`] places it, else `server_tick`. Set by [`SnapshotBoard::publish`];
-    /// what every observer is sent as the state's `server_tick`.
+    /// When the subject sampled this state, as the sender's [`SenderClock`] places it on the
+    /// server's clock. Observers are sent this time as the state's `server_tick`.
     pub sample_tick: u32,
 
     pub parcel: i32,
@@ -454,8 +453,8 @@ impl SnapshotBoard {
         let index = id as usize;
         let sample_tick = self.sample_tick(id, snapshot.server_tick);
         let emote = match snapshot.emote.clone() {
-            // An emote this snapshot starts begins as much earlier on the subject's time as the
-            // snapshot is placed before its arrival; every later state carries that start.
+            // The start goes as far before its arrival as this snapshot does. Later snapshots
+            // keep it, so every observer is told the same start.
             Some(mut emote) if emote.start_seq == snapshot.seq => {
                 let placed_before = snapshot.server_tick.wrapping_sub(sample_tick);
                 let placed_before = placed_before.cast_signed().max(0).cast_unsigned();
@@ -524,14 +523,12 @@ impl SnapshotBoard {
         self.peers[id as usize].last_seq
     }
 
-    /// Take in the subject's input that arrived at `arrival`, sampled at the sender's
-    /// `sample_ms`, for the states it publishes from now on.
     pub fn observe_sample(&mut self, id: u32, arrival: u32, sample_ms: Option<u32>) {
         self.peers[id as usize].clock.observe(arrival, sample_ms);
     }
 
-    /// Where a state of the subject taken in at `server_tick` lies on the subject's own time,
-    /// after its latest state.
+    /// Where a state taken in at `server_tick` lies on the subject's own time, after its latest
+    /// state.
     pub fn sample_tick(&self, id: u32, server_tick: u32) -> u32 {
         let p = &self.peers[id as usize];
         let previous = (p.last_seq != NO_SEQ)

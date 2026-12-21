@@ -284,8 +284,8 @@ pub const MAX_SCENE_CONTENT_TOLD: usize = 1024;
 pub const MAX_SCENE_ANIMATION_CHANGE_BYTES: usize = 900;
 
 /// Every change of a subject's animation between two snapshots, oldest first, each with how long
-/// before `to` the subject made it, on its own time ([`PeerSnapshot::sample_tick`], as the delta's
-/// `server_tick`), and the subject's pose then, with the scene files they name.
+/// before `to` the subject made it, on the subject's own time, and the subject's pose then, with
+/// the scene files they name.
 /// Read from the subject's snapshot history, so an observer sent only every few ticks still
 /// receives each change. Every tier: the clip is visible at any distance, and it changes far less
 /// often than the pose.
@@ -1591,9 +1591,8 @@ impl PeerSimulation {
     }
 }
 
-/// How long before `to` the subject made a change it made at `made` (at `to` when `None`), both
-/// on the subject's own time. A change noted on an input that was not published can lie after the
-/// state that carries it when a later input came slower: it is then as old as `to`.
+/// How long before `to` the subject made a change, on the subject's own time. A change noted on an
+/// unpublished input can lie after `to` when a later input came slower, and then its age is 0.
 fn age_on_subject_clock(to: &PeerSnapshot, made: Option<&ChangeMoment>) -> u32 {
     let age = to
         .sample_tick

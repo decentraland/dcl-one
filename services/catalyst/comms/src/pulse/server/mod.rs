@@ -1114,8 +1114,8 @@ impl PulseServer {
                 if !validate::player_state(&state, &self.encoder) {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidInputField);
                 }
-                // A repeat of the state still times the sender's clock; `sample_ms` is not part
-                // of the state, so it never makes one.
+                // Before the repeat check, because a repeat of the state still times the
+                // sender's clock.
                 self.board.observe_sample(peer, now, input.sample_ms);
                 let sample_tick = self.board.sample_tick(peer, now);
                 self.board

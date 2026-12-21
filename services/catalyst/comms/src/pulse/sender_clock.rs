@@ -1,38 +1,26 @@
-//! A subject's own time on the server's clock: what `PlayerStateInput.sample_ms` maps to.
-//!
-//! The server stamps a state with the time its input arrived, so jitter on the sender's uplink
-//! moves every state in time and an observer draws a path whose speed saws. A sender that states
-//! when it sampled each state (`sample_ms`, its own monotonic milliseconds modulo 2^16) lets the
-//! server place the state at that moment on its own clock instead: the input that came fastest
-//! fixes the offset between the two clocks, and a slower one is placed earlier than its arrival
-//! by how much slower it came, at most [`SAMPLE_WINDOW_MS`]. The time is the subject's alone and
-//! only moves its own states: never later than their arrival, and after the previous one (at the
-//! same time only when both arrived in the same millisecond, as with arrival time). Every
-//! observer reads it as the state's `server_tick`; a sender that sends no `sample_ms` keeps its
-//! arrival time.
+//! Places each state of a sender on the server's clock at the moment the sender sampled it
+//! (`PlayerStateInput.sample_ms`), so that jitter on the sender's uplink does not move it in time.
 
-/// The most a state is placed before its arrival: uplink jitter past it keeps the excess.
+/// The most a state is placed before its arrival.
 pub const SAMPLE_WINDOW_MS: u32 = 250;
 
-/// An input this much slower than the fastest is taken as a new clock (a sender that restarted
-/// its clock, a new route) rather than as jitter: it becomes the fastest.
+/// An input this much slower than the fastest starts a new clock (a restarted sender clock, a new
+/// route) instead of counting as jitter.
 pub const RESET_EXCESS_MS: u32 = 2_000;
 
-/// How fast the fastest transit is allowed to grow, so that clock drift and a slower route are
-/// followed: 1 ms for every [`CREEP_PERIOD_MS`] of server time.
+/// The fastest transit grows 1 ms in each period of this length, to follow clock drift and a
+/// slower route.
 pub const CREEP_PERIOD_MS: u32 = 1_000;
 
 /// `sample_ms` and every difference taken with it are read modulo 2^16.
 const RING: u32 = 0xFFFF;
 
-/// One sender's clock as the server reads it. A slot's clock starts afresh with each connection
-/// and after each teleport.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SenderClock {
-    /// `arrival - sample_ms` of the fastest input, modulo 2^16, with the creep since; `None`
-    /// until the first input that carries a time.
+    /// `arrival - sample_ms` of the fastest input, modulo 2^16, with the creep since. `None`
+    /// until the first timed input.
     offset: Option<u32>,
-    /// When the previous timed input arrived, for the creep.
+    /// When the previous timed input arrived.
     last_arrival: u32,
     /// Server milliseconds not yet turned into creep.
     creep_carry_ms: u32,
@@ -41,15 +29,14 @@ pub struct SenderClock {
 }
 
 impl SenderClock {
-    /// Take in an input that arrived at `arrival` with the sender's `sample_ms`. An input without
-    /// one is placed at its arrival.
+    /// An input without `sample_ms` is placed at its arrival.
     pub fn observe(&mut self, arrival: u32, sample_ms: Option<u32>) {
         let Some(sample_ms) = sample_ms else {
             self.excess_ms = 0;
             return;
         };
-        // Both clocks are read modulo 2^16: the difference is unambiguous while jitter and drift
-        // stay under 32 s. An input faster than the fastest has an excess past half the ring.
+        // The difference is unambiguous while jitter and drift stay under 32 s. An input faster
+        // than the fastest wraps to an excess past half the ring, so it becomes the new fastest.
         let transit = arrival.wrapping_sub(sample_ms) & RING;
         let crept = self.offset.map(|offset| {
             self.creep_carry_ms = self.creep_carry_ms.saturating_add(
@@ -79,10 +66,10 @@ impl SenderClock {
         }
     }
 
-    /// Where a state the server takes in at `server_tick` lies on the sender's time: earlier by
-    /// the latest input's excess, and after `previous`, the subject's last state. A state the
-    /// window would put at or before `previous` goes 1 ms after it, or at it when that is past
-    /// `server_tick`: an observer drops a state no newer than the one it holds.
+    /// Where a state taken in at `server_tick` lies on the sender's time. `previous` is the
+    /// subject's last placed state. The result is after `previous`, because an observer drops a
+    /// state no newer than the one it holds. It equals `previous` only when 1 ms later would be
+    /// past `server_tick`.
     pub fn place(&self, server_tick: u32, previous: Option<u32>) -> u32 {
         let placed = server_tick.wrapping_sub(self.excess_ms);
         match previous {
@@ -98,7 +85,6 @@ impl SenderClock {
         }
     }
 
-    /// Forget the clock: the next timed input is taken as the fastest.
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -111,8 +97,9 @@ mod tests {
     use super::*;
 
     proptest! {
-        /// Whatever a sender sends, each state lies within the window before its arrival, never
-        /// after it, and after the previous state unless both arrived in the same millisecond.
+        /// Whatever a sender sends, each state lies within the window before its arrival and after
+        /// the previous state. It equals the previous state only when both arrived in the same
+        /// millisecond.
         #[test]
         fn any_input_stays_within_its_window(
             start in any::<u32>(),
@@ -139,7 +126,6 @@ mod tests {
         }
     }
 
-    /// Feed `(arrival, sample)` pairs and return where each state is placed.
     fn placements(inputs: &[(u32, u32)]) -> Vec<u32> {
         let mut clock = SenderClock::default();
         let mut previous = None;

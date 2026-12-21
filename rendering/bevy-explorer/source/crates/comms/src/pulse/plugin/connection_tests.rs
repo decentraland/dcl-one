@@ -2716,7 +2716,7 @@ fn a_teleport_goes_ahead_of_the_movement_from_its_new_position() {
     }
 }
 
-/// The sender's time needs no protocol feature: the handshake asks only for the scene animation.
+/// The sender's time needs no protocol feature.
 #[test]
 fn the_handshake_asks_for_the_scene_animation_alone() {
     let mut harness = Harness::idle();
@@ -2727,8 +2727,6 @@ fn the_handshake_asks_for_the_scene_animation_alone() {
     );
 }
 
-/// Every input says when its state was sampled, on the real clock modulo 2^16, whatever the
-/// server stated in its handshake: a server that does not read it skips the field.
 #[test]
 fn every_input_carries_its_sample_time() {
     let mut harness = Harness::established(10.0);
@@ -2743,7 +2741,6 @@ fn every_input_carries_its_sample_time() {
     harness.drain_at(30.0);
     assert_eq!(sample(&harness.sent()), Some(30_000));
 
-    // The clock wraps at 2^16 ms.
     harness.broadcast(movement());
     harness.drain_at(70.25);
     assert_eq!(sample(&harness.sent()), Some(70_250 - 65_536));

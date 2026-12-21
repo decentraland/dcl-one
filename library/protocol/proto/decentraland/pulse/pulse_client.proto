@@ -34,14 +34,9 @@ message ProfileVersionAnnouncement {
 // Since the server doesn't simulate the scenes state, it trusts the values from the client
 message PlayerStateInput {
   PlayerState state = 1;
-  // When the sender sampled `state`, in milliseconds of a monotonic clock, truncated to its low
-  // 16 bits (the value modulo 2^16, so it wraps every 65.536 s). The clock must not be rebased or
-  // jump within a connection; it may start anywhere, and a new connection may start a new one.
-  // The server maps it onto its own clock per sender and sends that time as the state's
-  // `server_tick` to every observer: never later than the input's arrival, at most 250 ms before
-  // it, and after the sender's previous state. An input without it keeps its arrival time. It is
-  // not part of the state: an input that differs from the last one only here publishes nothing,
-  // and still times the sender's clock.
+  // When the sender sampled `state`: milliseconds of a monotonic clock, modulo 2^16.
+  // The clock may start anywhere. It must not be rebased or jump within a connection.
+  // Without this field, the server stamps the state with its arrival time.
   optional uint32 sample_ms = 2;
 }
 

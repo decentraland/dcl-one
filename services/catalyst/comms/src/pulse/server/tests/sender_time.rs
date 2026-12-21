@@ -1,6 +1,5 @@
-//! A subject's own time on the wire: the server maps `PlayerStateInput.sample_ms` onto its clock
-//! and every observer reads that time wherever the wire carries the time of one of the subject's
-//! states. No protocol feature: an observer reads `server_tick` as it always has.
+//! A subject's own time on the wire: every observer reads `PlayerStateInput.sample_ms`, mapped onto
+//! the server's clock, wherever the wire carries the time of one of the subject's states.
 use super::*;
 
 use crate::protocol::pulse::decentraland::pulse::EmoteStart;
@@ -56,7 +55,7 @@ fn observed() -> PulseServer {
     srv
 }
 
-/// The time of the sender's state `message` carries to `observer`, if it is one.
+/// Each of the sender's states that `out` sends to `observer`, with its kind and time.
 fn tick_to(out: &[OutgoingMessage], observer: u32) -> Vec<(&'static str, u32)> {
     out.iter()
         .filter(|m| m.target == observer)
@@ -87,8 +86,8 @@ fn delta_tick(out: &[OutgoingMessage], observer: u32) -> Option<u32> {
         .find_map(|(kind, tick)| (kind == "delta").then_some(tick))
 }
 
-/// A slower input is drawn when its sender sampled it, for every observer: one that asked for
-/// nothing reads it as one that reads the scene animation does.
+/// A slower input is stamped with when its sender sampled it, for an observer that set no feature
+/// too.
 #[test]
 fn every_observer_reads_when_the_sender_sampled_the_state() {
     let mut srv = observed();
@@ -113,7 +112,6 @@ fn every_observer_reads_when_the_sender_sampled_the_state() {
     assert_eq!(delta_tick(&out, PLAIN), Some(1900 - 250));
 }
 
-/// A sender that sends no time keeps its arrival time.
 #[test]
 fn an_input_without_a_time_keeps_its_arrival() {
     let mut srv = observed();
@@ -125,7 +123,6 @@ fn an_input_without_a_time_keeps_its_arrival() {
     assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1290);
 }
 
-/// A joining observer is sent the subject's state at its own time too.
 #[test]
 fn a_joining_observer_reads_the_full_state_at_the_senders_time() {
     let mut srv = observed();
@@ -148,8 +145,7 @@ fn a_joining_observer_reads_the_full_state_at_the_senders_time() {
     assert_eq!(joined, Some(1200));
 }
 
-/// `sample_ms` is not part of the state: a repeat sampled later is no news, and it still times
-/// the sender's clock.
+/// A repeat sampled later publishes nothing, but it still times the sender's clock.
 #[test]
 fn a_repeat_that_differs_only_in_its_time_changes_nothing() {
     let mut srv = observed();
@@ -166,8 +162,8 @@ fn a_repeat_that_differs_only_in_its_time_changes_nothing() {
     assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1250);
 }
 
-/// A teleport starts the sender's clock afresh: the first input after it is placed at its
-/// arrival, and no state goes before the teleport's.
+/// The first input after a teleport is placed at its arrival, and no state goes before the
+/// teleport's.
 #[test]
 fn a_teleport_starts_the_senders_clock_afresh() {
     let mut srv = observed();
@@ -175,18 +171,18 @@ fn a_teleport_starts_the_senders_clock_afresh() {
     srv.dispatch(SENDER, 0, &input_at(9.0, Some(200)), 0, 1300);
     assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1200);
     teleport_in(&mut srv, SENDER, 1400);
-    // The teleport went over the same uplink as the last input: placed as late as it was.
+    // The teleport carries no time: it is placed by the last input's excess, 100 ms.
     assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1300);
     let out = srv.simulate(1450);
     assert_eq!(tick_to(&out, PLAIN), [("teleport", 1300)]);
-    // 200 ms slower than the first input before the teleport: a new clock, at its arrival.
+    // 300 ms slower than the fastest input before the teleport, but on a new clock: placed at
+    // its arrival.
     srv.dispatch(SENDER, 0, &input_at(8.0, Some(300)), 0, 1600);
     assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1600);
 }
 
-/// Emote events carry a full state that observers put on the subject's timeline with its deltas,
-/// so they read the same clock: an emote stamped at its arrival between deltas stamped when they
-/// were sampled would put the next delta before it. The emote's own timer keeps arrival time.
+/// Emote events are stamped on the subject's clock, as its deltas are. The emote's own timer keeps
+/// arrival time.
 #[test]
 fn emote_events_and_deltas_share_the_subjects_clock() {
     let mut srv = observed();
@@ -195,7 +191,7 @@ fn emote_events_and_deltas_share_the_subjects_clock() {
     srv.dispatch(SENDER, 0, &input_at(9.0, Some(200)), 0, 1280);
     srv.simulate(1300);
 
-    // An emote goes reliably and carries no time: placed as late as the last input came.
+    // An emote carries no time: it is placed by the last input's excess, 80 ms.
     srv.dispatch(SENDER, 0, &emote_start(9.0, 500), 0, 1310);
     let out = srv.simulate(1350);
     assert_eq!(tick_to(&out, PLAIN), [("emote started", 1230)]);
@@ -214,7 +210,7 @@ fn emote_events_and_deltas_share_the_subjects_clock() {
 }
 
 /// An observer that comes into view while the emote plays is told the same start as one that
-/// saw it begin, whatever the sender's latest input: one emote has one start.
+/// saw it begin, whatever the sender's latest input.
 #[test]
 fn a_late_observer_is_told_the_same_emote_start() {
     let mut srv = observed();
@@ -235,14 +231,11 @@ fn a_late_observer_is_told_the_same_emote_start() {
     assert_eq!(tick_to(&out, peer), [("emote started", 1230)]);
 }
 
-/// A subject's states never go back in time, nor share a time: an observer that drops a state no
-/// newer than the one it holds keeps each of them.
 #[test]
 fn a_subjects_states_never_go_back_nor_repeat_a_time() {
     let mut srv = observed();
     srv.dispatch(SENDER, 0, &input_at(8.0, Some(100)), 0, 1100);
-    // 200 ms slower than the first, then sampled at the same moment and as slow: the window
-    // places it before the first, so it goes just after.
+    // Sampled at the same moment as the first and 200 ms slower: placed 1 ms after the first.
     srv.dispatch(SENDER, 0, &input_at(9.0, Some(100)), 0, 1300);
     assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1101);
     srv.dispatch(SENDER, 0, &input_at(10.0, Some(101)), 0, 1301);
