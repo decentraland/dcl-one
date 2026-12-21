@@ -3007,7 +3007,14 @@ sample. Cleanup continues independently of scrapes.
 `comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
 These values exclude PostgreSQL table, index and WAL overhead and process memory.
 `comms_webhook_pending_receipts` counts all unfinished receipts, including active
-claims and delayed retries. `comms_webhook_oldest_pending_age_seconds` measures
+claims, delayed retries and parked receipts.
+`comms_webhook_parked_receipts` counts the unfinished subset with at least 300
+claims and no live lease at sample time. A failed final attempt counts even
+during backoff. A crashed final attempt counts once its lease expires.
+Background recovery skips these receipts. See
+[LiveKit webhook recovery](DATABASE.md#livekit-webhook-authority-and-recovery-workload)
+for signed redelivery and operator retry instructions.
+`comms_webhook_oldest_pending_age_seconds` measures
 elapsed time since the oldest unfinished receipt was created. It reads zero
 when none are pending. Retries do not reset the age.
 
