@@ -251,3 +251,8 @@ test('the verifier accepts the committed pnpm lockfile and rejects a changed che
   hashes[1] = hashes[0]
   assert.throws(() => verifyRelease(lock, version, hashes), /@dcl\/sdk-commands/)
 })
+
+test('a missing callback or missing release stops selection instead of using a fallback', () => {
+  assert.throws(() => [...covered([b], a)], /Missing release callback/)
+  assert.throws(() => plan([b, a], [b], { after: 'b' }), /No SDK release run found for a/)
+})

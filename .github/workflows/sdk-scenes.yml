@@ -165,6 +165,7 @@ jobs:
         env:
           INTEGRITY: ${{ toJSON(matrix.integrity) }}
       - name: Refuse a stale retry
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -183,6 +184,7 @@ jobs:
           path: ${{ runner.temp }}/deployment.json
           if-no-files-found: error
       - name: Link the verified scene on the merged PR
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           FEATURE: ${{ matrix.mixed }}

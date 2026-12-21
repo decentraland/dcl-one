@@ -79,7 +79,10 @@ a release artifact, the build checks the lockfile against the five SDK
 tarballs in that artifact. The deployed entity keeps the five checksums
 alongside its SDK version and release revision. Subsequent edits verify the
 lockfile against those checksums and reject a snapshot without them.
-Other dependencies can change during resolution.
+The release checksums cover only those five snapshot packages. A changed
+pin can also resolve different build tools, including esbuild and TypeScript.
+For a regular npm version, the entire tree uses registry integrity and the
+resolved lockfile. The isolated build runner has no signing credentials.
 To reproduce the install, check out the plan revision in a disposable copy,
 use the matching run’s `package.json` from the scene build artifact and
 `pnpm-lock.yaml` from the lock artifact, then run the frozen install above.
@@ -94,13 +97,19 @@ key out of GitHub.
 2. Create the `sdk-test-scenes` environment. Under **Deployment branches and
    tags**, choose **Selected branches and tags** and add only the branch
    `main`. Store the deployer wallet's `DCL_PRIVATE_KEY` as an environment
-   secret. Only the deploy job uses this environment.
+   secret. Only the deploy job uses this environment. The signing CLI and
+   its dependencies run with that key. Limit the wallet to deployments on
+   this World and keep the key out of repository secrets.
 3. Set the repository variable `SDK_SCENES_ENABLED` to `true`. To publish
    existing examples for the first time, include each in a scene-only PR.
    For example, update each `scene.json` description with its test steps.
    Changing the variable alone starts no workflow.
 
 ### Recovery and retirement
+
+Main runs share a queue. A pending approval delays later runs.
+[GitHub keeps up to 100 pending runs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency).
+Check cancelled runs for missed edits and rerun them after the queue drains.
 
 The deploy matrix attempts to download a bundle for each planned scene.
 A failed build can leave a deploy job waiting for environment approval.
@@ -112,8 +121,9 @@ Other selected scenes can still deploy. Rerun failed jobs while the SDK
 release artifact is available (seven days). A full rerun creates a new plan
 and needs fresh builds. The signer refuses a stale build, an occupied parcel
 belonging to another scene or a changed footprint. A confirmed revision and
-SDK need no second upload. A link proves publication. Check behavior in
-Explorer separately.
+SDK need no second upload. The source check also applies to retries after
+a failed link comment. If the scene changed on main, use the newer run’s
+verified link. Check behavior in Explorer separately.
 
 Keep the scene and release Actions runs until publication. The planner reads
 the push range from the scene run title and fetches both commits. If a run,

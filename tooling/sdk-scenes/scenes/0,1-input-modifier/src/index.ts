@@ -121,16 +121,15 @@ export function main() {
   })
 
   const platform = engine.addEntity()
-  Transform.create(platform, {
-    position: Vector3.create(4, 1, 4)
-  })
+  const start = Vector3.create(1, 0.5, 1)
+  Transform.create(platform, { position: start })
   MeshRenderer.setBox(platform)
   MeshCollider.setBox(platform)
 
   Tween.create(platform, {
     mode: Tween.Mode.Move({
-      start: Vector3.create(1, 0, 1),
-      end: Vector3.create(1, 0, 15)
+      start,
+      end: Vector3.create(1, 0.5, 15)
     }),
     duration: 5000,
     easingFunction: EasingFunction.EF_LINEAR
