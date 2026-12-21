@@ -3,7 +3,7 @@
 //! Queues keep their own lease names for upgrades and unequal replica capabilities.
 //! A periodic group runs locally or takes separate fleet leases for its operations.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::stream::FuturesUnordered;
@@ -72,7 +72,10 @@ struct Route {
     operations: Option<Arc<[Handler]>>,
     fleet_wide: bool,
     trace: Arc<parking_lot::Mutex<super::Trace>>,
-    name: String,
+    name: Arc<str>,
+    // Resolve handles on the first real pass, after recorder setup and
+    // only on a replica that actually owns this operation.
+    metrics: OnceLock<PeriodicJob>,
     cfg: PeriodicCfg,
     body: JobBody<Duration>,
     wake: Option<Arc<Notify>>,
@@ -398,7 +401,8 @@ impl Jobs {
                 },
             earliest_wake: None,
             failures: 0,
-            name,
+            name: name.into(),
+            metrics: OnceLock::new(),
             cfg,
             body,
         });
@@ -592,7 +596,7 @@ impl Route {
         matches!(
             error.downcast_ref::<super::FenceError>(),
             Some(super::FenceError::Fenced { name, held, .. })
-                if name == &self.name && *held == guard.fence().generation()
+                if name == self.name.as_ref() && *held == guard.fence().generation()
         )
     }
 
@@ -629,7 +633,9 @@ impl Route {
             && let Some(leases) = &leases
             && self.guard.is_none()
         {
-            match leases.try_acquire(&self.name).await {
+            // The SQL future is much larger than a normal pass. Only a
+            // contender pays for it, once per attempt including standby retries.
+            match Box::pin(leases.try_acquire(&self.name)).await {
                 Ok(guard) => {
                     self.trace.lock().lease_error = None;
                     self.guard = guard;
@@ -660,9 +666,9 @@ impl Route {
         pass.cancel = ctx.cancel.child_token();
         pass.trace = self.trace.clone();
         let version = pass.trace.lock().progress_version;
-        pass.name = Arc::from(self.name.as_str());
+        pass.name = self.name.clone();
         pass.lease = self.guard.as_ref().map(LeaseGuard::control);
-        let metrics = PeriodicJob::new(&self.name);
+        let metrics = self.metrics.get_or_init(|| PeriodicJob::new(&self.name));
         let measure = metrics.begin();
         let started = Instant::now();
         let cancel = pass.cancel.clone();
@@ -708,7 +714,7 @@ impl Route {
             if let Some(guard) = self.guard.take()
                 && !guard.lost().is_cancelled()
             {
-                guard.release().await;
+                Box::pin(guard.release()).await;
             }
             return self;
         }
@@ -731,7 +737,7 @@ impl Route {
                 && let Some(leases) = &leases
                 && let Some(guard) = self.guard.take()
             {
-                guard.release().await;
+                Box::pin(guard.release()).await;
                 self.due = Instant::now() + leases.settings.handoff_wait(self.failures);
                 self.trace.lock().state = Some(super::JobState::Standby);
             } else {
@@ -782,6 +788,47 @@ mod tests {
     use super::*;
     use crate::LeaseSettings;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_passes_share_one_name_allocation() {
+        let recorder = dcl_metrics::Registry::new(&[crate::instrumentation::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let jobs = Jobs::new();
+        let (tx, mut passes) = unbounded_channel();
+        jobs.spawn_local_group("dispatch", |group| {
+            group.register(
+                "probe",
+                PeriodicCfg::every(Duration::from_secs(1)),
+                move |ctx| {
+                    tx.send((ctx.name, ctx.cancel)).unwrap();
+                    async { Ok(()) }
+                },
+            );
+        });
+        let (name, cancel) = passes.recv().await.unwrap();
+        let (again, _) = passes.recv().await.unwrap();
+        assert!(Arc::ptr_eq(&name, &again));
+        let metrics = recorder.handle().render();
+        assert!(
+            metrics
+                .lines()
+                .any(|line| line == r#"dcl_job_runs_total{worker="probe",outcome="success"} 2"#),
+            "{metrics}"
+        );
+        assert!(
+            metrics
+                .lines()
+                .any(|line| line == r#"dcl_job_in_progress{worker="probe"} 0"#),
+            "{metrics}"
+        );
+        assert!(cancel.is_cancelled());
+        assert!(!jobs.root_token().is_cancelled());
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn media_routes_keep_separate_budgets_and_skip_ineligible_nodes() {

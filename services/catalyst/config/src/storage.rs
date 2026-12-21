@@ -28,6 +28,11 @@ pub struct StorageConfig {
     #[arg(long, env = "STORAGE_REQUIRE_AVAILABLE", action = clap::ArgAction::Set)]
     pub storage_require_available: Option<bool>,
 
+    /// Deadline in milliseconds for one complete guarded probe across all blob trees.
+    #[arg(long, env = "STORAGE_PROBE_TIMEOUT_MS", default_value_t = 1000,
+          value_parser = clap::value_parser!(u64).range(100..=10000))]
+    pub storage_probe_timeout_ms: u64,
+
     /// The content tree (`<shard>/<cid>`) in place of `<STORAGE_ROOT_FOLDER>/contents`;
     /// absolute. A gateway serving `/contents` must alias the same directory.
     #[arg(long, env = "STORAGE_CONTENT_DIR", value_parser = absolute_dir)]

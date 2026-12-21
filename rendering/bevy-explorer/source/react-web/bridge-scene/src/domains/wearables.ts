@@ -3,6 +3,7 @@
 //   from: catalyst GET /explorer/:address/wearables (owned catalog, paged),
 //         GET /lambdas/collections/wearables (equipped-by-urn resolve, via ./collections),
 //         the Backpack's look (equipped; ./avatarDraft, which deploys it on close).
+import { getPlayer } from '@dcl/sdk/players'
 import { catalystBase, getJson } from '../http'
 import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
@@ -189,19 +190,33 @@ export async function resolveEquippedSet(urns: string[], opts: ResolveOpts = {})
   return await resolveWearables(urns, opts)
 }
 
+// A retry or a newer look supersedes a lookup still resolving item definitions.
+let latestLook = 0
+
 // The Backpack's look as the page's equipped set (category slots): the body shape, which fills its own
 // slot, then the wearables. Resolved by urn, DECOUPLED from the paged grid so every equipped item shows
 // regardless of which catalog page it's on.
 export async function sendEquipped(ctx: Ctx): Promise<void> {
+  const request = ++latestLook
+  const isCurrent = identity.session(() => getPlayer()?.userId ?? null)
   const look = currentLook()
   if (look == null) {
     ctx.send({ kind: 'wearables', equipped: [] })
     return
   }
   const urns = look.bodyShape !== '' ? [look.bodyShape, ...look.wearables] : look.wearables
+  let equipped: Wearable[]
+  try {
+    equipped = await resolveEquippedSet(urns, { bodyShape: look.bodyShape })
+  } catch (error) {
+    // The bridge would report an old failure against the current request too.
+    if (request === latestLook && isCurrent()) throw error
+    return
+  }
+  if (request !== latestLook || !isCurrent()) return
   ctx.send({
     kind: 'wearables',
-    equipped: await resolveEquippedSet(urns, { bodyShape: look.bodyShape }),
+    equipped,
     bodyShape: look.bodyShape || undefined,
     forceRender: look.forceRender,
     colors: { skin: look.skin ?? undefined, hair: look.hair ?? undefined, eyes: look.eyes ?? undefined }

@@ -95,6 +95,8 @@ fn fault_of(
 
 /// What each avatar after the first adds to a run's time limit.
 const ENTRY_TIMEOUT: Duration = Duration::from_secs(15);
+/// Give the renderer time to report its deadline before the worker kills the process group.
+const RENDERER_EXIT_GRACE: Duration = Duration::from_secs(1);
 /// A run's work directory older than this was left by a run that never
 /// cleaned up (its worker was killed); far past any run's time limit at the
 /// default settings. [`stale_workdir_age`] raises it for longer limits.
@@ -306,9 +308,18 @@ impl AvatarRenderer {
         if let Some(display) = &self.cfg.display {
             cmd.env("DISPLAY", display);
         }
+        let limit = self.time_limit(entries.len());
         let limit_jobs = self.cfg.effective_jobs_per_process();
         let reuse = entries.len() == 1 && limit_jobs > 1;
         if self.cfg.backend == RenderBackend::Bevy {
+            // Reused processes only take single-avatar requests, all with the same budget.
+            let grace = RENDERER_EXIT_GRACE.min(limit / 10);
+            let renderer_timeout_ms =
+                u64::try_from((limit - grace).as_millis()).unwrap_or(u64::MAX);
+            cmd.env(
+                "DCL_AVATAR_RENDER_TIMEOUT_MS",
+                renderer_timeout_ms.to_string(),
+            );
             // The engine rejects relative paths. Runs can share one wearable cache
             // because each write uses a unique staging file before the rename.
             let engine = std::path::absolute(Path::new(&self.cfg.workdir_root).join("engine"))?;
@@ -320,7 +331,6 @@ impl AvatarRenderer {
             }
         }
 
-        let limit = self.time_limit(entries.len());
         let mut reusable = None;
         let end = if reuse {
             // The process can outlive the job directory.
