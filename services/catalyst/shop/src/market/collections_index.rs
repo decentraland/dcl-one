@@ -1872,13 +1872,10 @@ async fn pending_heights(
     .await
 }
 
-async fn revalidate_with_retry(
+async fn revalidation_state(
     pool: &PgPool,
-    rpc: &Rpc<'_>,
-    max_heights: usize,
-    single_first: &AtomicBool,
-) -> anyhow::Result<usize> {
-    let net = ChainNet::Matic;
+    net: ChainNet,
+) -> sqlx::Result<(ReadsToken, Option<i64>, Option<i64>)> {
     // Always return one row. Rotation can exist before the first cursor,
     // while a partial walk carries a token but cannot decide old hints.
     let (generation, epoch, walked, through): (Option<i64>, i64, Option<i64>, Option<i64>) =
@@ -1894,6 +1891,17 @@ async fn revalidate_with_retry(
         .fetch_one(pool)
         .await?;
     let token = generation.map(|g| (g, epoch));
+    Ok((token, walked, through))
+}
+
+async fn revalidate_with_retry(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    max_heights: usize,
+    single_first: &AtomicBool,
+) -> anyhow::Result<usize> {
+    let net = ChainNet::Matic;
+    let (token, walked, through) = revalidation_state(pool, net).await?;
     let mut turn = pending_heights(pool, walked, through, max_heights).await?;
     let pending = turn.len();
     turn.truncate(max_heights);
@@ -4768,6 +4776,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn revalidation_state_matches_the_write_fence_even_for_partial_history() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let net = ChainNet::Matic;
+        sqlx::query("INSERT INTO shop.collection_walk(network, epoch, checked_through) VALUES ('matic',7,42)")
+            .execute(&pool).await.unwrap();
+        assert_eq!(
+            revalidation_state(&pool, net).await.unwrap(),
+            (None, None, Some(42))
+        );
+        for full in [false, true] {
+            sqlx::query(
+                "INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,full_history)
+                VALUES ('collections','matic',0,100,$1) ON CONFLICT (indexer,network)
+                DO UPDATE SET full_history=EXCLUDED.full_history",
+            )
+            .bind(full)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let token = reads_token(&pool, net).await.unwrap();
+            assert_eq!(token.unwrap().1, 7);
+            assert_eq!(
+                revalidation_state(&pool, net).await.unwrap(),
+                (token, full.then_some(100), Some(42))
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn idle_checks_insert_then_preserve_the_walk_tuple_until_rotation_changes() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
@@ -4815,7 +4854,8 @@ mod tests {
              SELECT 'matic','f',n,n::text,n <> 208,n = 209,
                     CASE WHEN n <> 207 THEN n / 2 END,
                     CASE WHEN n NOT IN (206,207) THEN 'h' END
-             FROM generate_series(0,209) n",
+             FROM generate_series(0,209) n
+             UNION ALL SELECT 'ethereum','f',0,'other',true,false,103,'h'",
         )
         .execute(&pool)
         .await
@@ -4844,8 +4884,10 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "manual timings with an isolated PostgreSQL database"]
-    async fn benchmark_collection_checkpoints() {
-        let pool = crate::db::scratch::isolated_pool(2).await.unwrap();
+    async fn benchmark_collection_pending_pages() {
+        let pool = crate::db::scratch::isolated_pool(2)
+            .await
+            .expect("set CATALYST_TEST_DATABASE_URL");
         let http = crate::http::Outbound::for_tests();
         let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
         let rpc = Rpc::at(&http, &url);
