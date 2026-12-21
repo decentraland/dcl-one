@@ -406,6 +406,32 @@ CA store unless `PGSSLROOTCERT` or `~/.postgresql/root.crt` names a CA (pass
 Database errors are printed terse, without the failing row; `--verbose-errors`
 (before the command) adds PostgreSQL's DETAIL, which can print row values.
 
+### Saved referral login days
+
+After draining legacy login consumers, stopping every legacy referral writer and
+completing the final `social-service-ea` referral import, keep
+`SOCIAL_WRITES_ENABLED=false` and export the Redis JSON day arrays at
+`referral:invited-user:<wallet>`. Save a JSONL file whose records contain
+`invited_user` (the wallet) and `login_days` (an array of `YYYY-MM-DD` strings).
+Use the operator's protected export location; this file contains wallet activity
+and does not belong in the repository.
+
+```sh
+python3 tooling/migration/migrate.py referral-login-days <export.jsonl> --writers-stopped --dry-run
+python3 tooling/migration/migrate.py referral-login-days <export.jsonl> --writers-stopped
+```
+
+The target URL comes from `TARGET_DATABASE_URL` (or `--target-env`). Invalid input
+fails before connecting to the target. A single transaction unions the dates into
+pending or signed-up, ungranted referrals; retries keep dates already present.
+Completed and rejected referrals stay unchanged, and missing referrals are never
+created. The output reports how many referrals changed, how many were absent and
+how many were terminal; reconcile absent wallets with the final import before
+enabling Social writes. No grant, receipt, notification or reward work is created.
+The dry run reports the same counts and rolls back. The
+[social migration mapping](sources/social-service-ea/MAPPING.md#referral-state)
+gives the full cutover order.
+
 ## How a step runs
 
 Each step is a keyset walk over its extract query, ordered by its cursor:

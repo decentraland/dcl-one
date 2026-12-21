@@ -296,15 +296,26 @@ pub enum LoginRecordError {
     Refused(String),
 }
 
-/// Social records an authenticated login of `wallet`: comms calls it once a
-/// wallet signs a fresh server challenge. `login_id` is unique per
-/// handshake; recording the same id again is a no-op.
+/// Social records an authenticated login of `wallet` after a completed
+/// handshake or signed player admission. Recording the same id again is a no-op.
 #[async_trait::async_trait]
 pub trait LoginRecorder: Send + Sync {
     async fn record_login(
         &self,
         wallet: &str,
         login_id: uuid::Uuid,
+    ) -> Result<(), LoginRecordError> {
+        self.record_login_at(wallet, login_id, chrono::Utc::now().timestamp_millis())
+            .await
+    }
+
+    /// The authenticated observation's epoch milliseconds and UTC date stay
+    /// fixed across retries, including when processing crosses midnight.
+    async fn record_login_at(
+        &self,
+        wallet: &str,
+        login_id: uuid::Uuid,
+        occurred_at: i64,
     ) -> Result<(), LoginRecordError>;
 }
 
@@ -320,10 +331,11 @@ pub mod test_support {
 
     #[async_trait::async_trait]
     impl LoginRecorder for RecordedLogins {
-        async fn record_login(
+        async fn record_login_at(
             &self,
             wallet: &str,
             login_id: uuid::Uuid,
+            _occurred_at: i64,
         ) -> Result<(), LoginRecordError> {
             self.0.lock().unwrap().push((wallet.to_string(), login_id));
             Ok(())

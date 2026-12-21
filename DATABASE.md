@@ -6468,9 +6468,24 @@ recording for its wallet, on a spawned task after the welcome (at most 16
 attempts at once, a retry's wait holding none, and 4,096 waiting; a 5-second
 timeout per attempt; three attempts with the same login ID). It is off while
 `SOCIAL_WRITES_ENABLED` is. Its login ID is a UUID v5 of the handshake's single-use
-challenge, and its occurrence is the server's time. Each handshake adds one
-indexed invited-wallet lookup; the receipts, quota and locks below are shared
-by both sources. Only the primary `serve` runs `/ws`.
+challenge, and its occurrence is the server's time at admission. Successful signed player
+`/get-scene-adapter`, `/worlds/{name}/comms`, `/worlds/{name}/scenes/{id}/comms`
+and `/get-comms-adapter/world-{name}` requests use that same dispatcher on every
+serving replica. Their stable login ID derives from the verified wallet and signed
+request timestamp; the occurrence is that timestamp capped at reception time, so a
+fast client clock cannot credit tomorrow. These comms observations keep their UTC
+occurrence date across retries; `client-login` keeps its UTC processing-date contract.
+Each admission adds one indexed invited-wallet lookup; receipts, quota and locks
+below are shared by all sources. Only the connector lease holder admits `/ws`.
+
+At cutover, `migrate.py referral-login-days` unions an operator JSONL export of the
+saved login days into `social.referral_progress` (`invited_user`, `status`,
+`tier_granted`, `login_days`, `updated_at`). It stages and groups wallet/date pairs
+in a temporary table, joins the invited-wallet primary key and updates only pending
+or signed-up rows with missing dates. The command validates the entire export
+before its single transaction, supports rollback, and creates no referrals, receipts,
+notifications or reward work. Legacy writers must be stopped and Social writes off.
+It reads no other domain table and adds no persistent index.
 
 Most logins have no referral attribution and require only the indexed invited
 wallet lookup. For an attributed wallet, `social.referral_login_receipts` stores

@@ -13,6 +13,170 @@ async fn reward_database() -> Option<RewardDatabase> {
     reward_database_with_legacy_receipts(false).await
 }
 
+#[tokio::test]
+async fn a_world_only_login_grants_the_referral_and_notifies_once() {
+    use crate::comms::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
+    use crate::comms::rooms::ResolvedRoom;
+    use crate::comms::world_identity::{RealmId, WorldName};
+    use crate::shared::test_keys::{address_of, random_key, signed};
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let Some(database) = reward_database().await else {
+        return;
+    };
+    let pool = database.pool.clone();
+    let referral = Arc::new(Referral::new(
+        pool.clone(),
+        Outbound::for_tests(),
+        Settings {
+            min_login_days: 0.0,
+            ..Settings::for_tests()
+        },
+    ));
+    let key = random_key();
+    let invited = Address::parse(&address_of(&key)).unwrap();
+    let referrer = wallet();
+    referral
+        .create(&referrer, &invited, "192.0.2.1")
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO worlds.worlds(name) VALUES('referral.dcl.eth')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let world = WorldName::parse("referral.dcl.eth").unwrap();
+    let state = Arc::new(crate::comms::gatekeeper::CommsState::new(
+        pool.clone(),
+        Outbound::for_tests(),
+        crate::comms::gatekeeper::Settings::for_tests(),
+        None,
+        None,
+        Arc::new(StubPolicy::default()),
+        Arc::new(StubScenes {
+            room: Ok(ResolvedRoom {
+                realm: RealmId::World(world.clone()),
+                scene_id: None,
+                deployment: None,
+                room: crate::comms::rooms::worlds_service_world_room(&world),
+            }),
+            ..Default::default()
+        }),
+        Arc::new(crate::comms::presence::Presence::new()),
+        Arc::new(StubDirectory::default()),
+    ));
+    state.presence.complete_empty_fixture();
+    let jobs = crate::jobs::Jobs::new();
+    let connector = crate::comms::archipelago::build_state_for_role(
+        crate::comms::archipelago::Settings::for_tests(),
+        state.clone(),
+        Some(referral),
+        false,
+        &jobs,
+    )
+    .await
+    .unwrap();
+    let app = crate::comms::gatekeeper::admission::world_mint::router(state);
+    let path = "/worlds/referral.dcl.eth/comms";
+    let headers = signed(&key, "post", path, "{}").await;
+    for _ in 0..2 {
+        let mut request = Request::post(path).body(Body::empty()).unwrap();
+        *request.headers_mut() = headers.clone();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let granted: bool = sqlx::query_scalar(
+                "SELECT tier_granted FROM social.referral_progress WHERE invited_user=$1",
+            )
+            .bind(&invited)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if granted {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("world-only login must grant without /ws or client-login");
+    connector.logins.shutdown().await;
+    let notices: i64 = sqlx::query_scalar("SELECT count(*) FROM social.notifications WHERE address=$1 AND type='referral_invited_users_accepted'")
+        .bind(&referrer).fetch_one(&pool).await.unwrap();
+    assert_eq!(notices, 1);
+    let badge_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.referral_progress WHERE referrer=$1 AND tier_granted",
+    )
+    .bind(&referrer)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(badge_count, 1);
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(2))
+            .await
+            .is_empty()
+    );
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn comms_login_retries_preserve_the_observed_utc_day() {
+    use crate::comms::interfaces::LoginRecorder;
+    let Some(database) = reward_database().await else {
+        return;
+    };
+    let pool = database.pool.clone();
+    let referral = Referral::new(pool.clone(), Outbound::for_tests(), Settings::for_tests());
+    let (referrer, invited) = (wallet(), wallet());
+    referral
+        .create(&referrer, &invited, "192.0.2.1")
+        .await
+        .unwrap();
+    let today = chrono::Utc::now().date_naive();
+    let yesterday = today.pred_opt().unwrap();
+    let occurrence = yesterday
+        .and_hms_opt(23, 59, 59)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    // Processing and retries occur today, but this observation belongs to yesterday.
+    for _ in 0..2 {
+        LoginRecorder::record_login_at(
+            &referral,
+            invited.as_str(),
+            uuid::Uuid::new_v4(),
+            occurrence,
+        )
+        .await
+        .unwrap();
+    }
+    let days: Vec<chrono::NaiveDate> =
+        sqlx::query_scalar("SELECT login_days FROM social.referral_progress WHERE invited_user=$1")
+            .bind(&invited)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(days, vec![yesterday]);
+    referral
+        .record_login(invited.as_str(), uuid::Uuid::new_v4())
+        .await
+        .unwrap();
+    let days: Vec<chrono::NaiveDate> =
+        sqlx::query_scalar("SELECT login_days FROM social.referral_progress WHERE invited_user=$1")
+            .bind(&invited)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(days, vec![yesterday, today]);
+    database.drop().await;
+}
+
 async fn reward_database_with_legacy_receipts(legacy: bool) -> Option<RewardDatabase> {
     let Some(database) = RewardDatabase::new(
         "referral",

@@ -261,6 +261,9 @@ pub async fn get_scene_adapter(
         identity.clone(),
     )
     .await;
+    if record && let Some(logins) = state.login_credits.get() {
+        logins.credit_signed_fetch(identity.as_str(), &headers);
+    }
     Ok(Json(SceneAdapterResponse {
         adapter: build_adapter_url(&state.livekit.client_url, &token),
     }))

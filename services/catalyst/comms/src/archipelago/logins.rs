@@ -1,6 +1,5 @@
-//! Login credit for a completed `/ws` handshake. The wallet signed this
-//! connector's single-use challenge, so the login cannot be replayed. The
-//! credit never delays or fails the handshake: it runs on a spawned task,
+//! Login credit for completed `/ws` handshakes and signed player admissions.
+//! The credit never delays or fails admission: it runs on a spawned task,
 //! bounded in concurrency and backlog, and retries a transient failure with
 //! the same login id. After socket teardown the server cancels pending
 //! credits, counts them as dropped and waits for their permits to return.
@@ -36,6 +35,7 @@ const LIMITS: Limits = Limits {
     retry_delay: Duration::from_secs(2),
 };
 
+#[derive(Clone)]
 pub struct LoginCredits {
     inner: Option<Arc<Inner>>,
 }
@@ -86,6 +86,31 @@ impl LoginCredits {
 
     /// Credits `wallet`'s login for the handshake that signed `challenge`.
     pub fn credit(&self, wallet: &str, challenge: &str) {
+        self.credit_at(
+            wallet,
+            Self::login_id(challenge),
+            chrono::Utc::now().timestamp_millis(),
+        );
+    }
+
+    /// Call only after the request's signed fetch and player admission have
+    /// succeeded. Retries of the same wallet/timestamp share an identity, and
+    /// the signed timestamp fixes the login day independently of processing.
+    pub(crate) fn credit_signed_fetch(&self, wallet: &str, headers: &axum::http::HeaderMap) {
+        use crate::shared::signed_fetch::{AUTH_TIMESTAMP_HEADER, header_str};
+        let Some(occurred_at) =
+            header_str(headers, AUTH_TIMESTAMP_HEADER).and_then(|value| value.parse::<i64>().ok())
+        else {
+            return;
+        };
+        let id = Self::login_id(&format!("signed-fetch:{wallet}:{occurred_at}"));
+        // The authentication window permits a slightly fast client clock;
+        // it must not credit a UTC date the server has not reached yet.
+        let observed_at = occurred_at.min(chrono::Utc::now().timestamp_millis());
+        self.credit_at(wallet, id, observed_at);
+    }
+
+    fn credit_at(&self, wallet: &str, login_id: uuid::Uuid, occurred_at: i64) {
         let Some(inner) = &self.inner else { return };
         let Ok(permit) = inner.backlog.clone().try_acquire_owned() else {
             dropped(if inner.stop.is_cancelled() {
@@ -102,13 +127,13 @@ impl LoginCredits {
             return;
         }
         let inner = inner.clone();
-        let (wallet, login_id) = (wallet.to_string(), Self::login_id(challenge));
+        let wallet = wallet.to_string();
         crate::shared::task::spawn(async move {
             let _permit = permit;
             tokio::select! {
                 biased;
                 _ = inner.stop.cancelled() => dropped("shutdown"),
-                _ = inner.record(&wallet, login_id) => {}
+                _ = inner.record(&wallet, login_id, occurred_at) => {}
             }
         });
     }
@@ -121,7 +146,7 @@ fn dropped(reason: &'static str) {
 }
 
 impl Inner {
-    async fn record(&self, wallet: &str, login_id: uuid::Uuid) {
+    async fn record(&self, wallet: &str, login_id: uuid::Uuid, occurred_at: i64) {
         let limits = self.limits;
         for attempt in 1..=limits.attempts {
             let outcome = {
@@ -130,7 +155,7 @@ impl Inner {
                 };
                 tokio::time::timeout(
                     limits.attempt_timeout,
-                    self.recorder.record_login(wallet, login_id),
+                    self.recorder.record_login_at(wallet, login_id, occurred_at),
                 )
                 .await
             };
@@ -176,13 +201,14 @@ mod tests {
     struct Scripted {
         steps: Mutex<VecDeque<Step>>,
         calls: Mutex<Vec<uuid::Uuid>>,
+        occurrences: Mutex<Vec<i64>>,
     }
 
     impl Scripted {
         fn new(steps: impl IntoIterator<Item = Step>) -> Arc<Self> {
             Arc::new(Self {
                 steps: Mutex::new(steps.into_iter().collect()),
-                calls: Mutex::default(),
+                ..Default::default()
             })
         }
 
@@ -193,12 +219,14 @@ mod tests {
 
     #[async_trait::async_trait]
     impl LoginRecorder for Scripted {
-        async fn record_login(
+        async fn record_login_at(
             &self,
             _: &str,
             login_id: uuid::Uuid,
+            occurred_at: i64,
         ) -> Result<(), LoginRecordError> {
             self.calls.lock().unwrap().push(login_id);
+            self.occurrences.lock().unwrap().push(occurred_at);
             let step = self.steps.lock().unwrap().pop_front();
             match step {
                 None => Ok(()),
@@ -218,6 +246,29 @@ mod tests {
     fn backlog(credits: &LoginCredits) -> usize {
         let inner = credits.inner.as_ref().unwrap();
         inner.limits.backlog - inner.backlog.available_permits()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn signed_admissions_preserve_the_identity_and_day_across_retries() {
+        let recorder = Scripted::new([Step::Transient]);
+        let credits = LoginCredits::start(recorder.clone());
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-identity-timestamp", "1700000000000".parse().unwrap());
+        credits.credit_signed_fetch(WALLET, &headers);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        credits.credit_signed_fetch(WALLET, &headers);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 3);
+        assert!(calls.iter().all(|id| *id == calls[0]));
+        assert_eq!(
+            *recorder.occurrences.lock().unwrap(),
+            vec![1_700_000_000_000; 3]
+        );
+        headers.insert("x-identity-timestamp", "1700086400000".parse().unwrap());
+        credits.credit_signed_fetch(WALLET, &headers);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_ne!(recorder.calls()[3], calls[0]);
     }
 
     #[tokio::test(start_paused = true)]

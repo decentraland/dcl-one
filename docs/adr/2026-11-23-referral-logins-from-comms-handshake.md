@@ -6,6 +6,7 @@
 - Decided by: owner, 2026-11-23.
 - Amends: [Native social events](2026-11-04-native-social-events.md), for clients that do not call `client-login`.
 - Decision: A completed `/ws` challenge handshake counts as a login of its wallet for referral progress.
+- Related: [Referral logins from signed player admission](2026-12-21-referral-logins-from-player-admission.md).
 
 ## Context
 
@@ -30,7 +31,7 @@ When a wallet completes the `/ws` handshake, comms credits one login of that wal
   - A transient failure (a server error or a timeout) is retried with the same login ID. A refused login (an invalid wallet, the quota, an occurrence outside the window) is not retried; it is logged and counted.
   - After socket teardown, `serve` cancels pending credits and counts them as dropped. Each admitted credit holds one backlog permit through completion. Shutdown waits for all permits alongside the existing job shutdown, within the same 30-second budget. A later handshake that day still counts.
 - `serve` builds one `Referral` and hands it to both comms and social. Comms depends only on the interface.
-- Only the primary `serve` runs `/ws`, so only the primary credits. A node with `SOCIAL_WRITES_ENABLED` off credits nothing, as its `client-login` answers 503.
+- Only the connector lease holder admits `/ws`. Signed player HTTP admissions can also credit on other replicas. A node with `SOCIAL_WRITES_ENABLED` off credits nothing, as its `client-login` answers 503.
 - Reconnects count as logins here, but a login on a date already counted stores no receipt and takes no slot of the 120-per-day quota. This changes the earlier rule that room admissions are not logins, but only for referral days: several handshakes on one date are still one day.
 - `POST /v1/client-login` shares that rule. A login on a date already counted, while the threshold is not reached, answers 204 and stores no receipt; it used to store one, and to answer 429 once the quota was full. Without a receipt, the same signed request replayed after UTC midnight, inside the signed-fetch time window, counts the new date. The signer could sign that login anyway, so this gains nothing; storing a receipt that takes no quota slot would need a new receipt column.
 
@@ -38,11 +39,12 @@ When a wallet completes the `/ws` handshake, comms credits one login of that wal
 
 Referrals progress for invitees whose client joins a realm through `/ws`. The referral badge and referral notifications follow, because both read the grant this path writes.
 
-Some sessions never complete the `/ws` handshake, so they are not credited:
+World-only sessions and mobile clients with archipelago disabled need another
+source. [Signed player admissions](2026-12-21-referral-logins-from-player-admission.md)
+supply that source through the same recorder. Comms observations preserve their
+UTC occurrence date across retries; `/ws` captures its server time at admission.
 
-- a session that only visits worlds, where clients get their room from the gatekeeper's signed-fetch `/get-scene-adapter`. That request is timestamp-bound, not bound to a challenge the server issued;
-- a mobile client whose archipelago connection is turned off by its feature flag.
-
-Those invitees need `client-login` or a later login on a realm that uses `/ws`.
-
-Legacy queued logins and Redis login days are not imported. `tooling/migration/sources/social-service-ea/MAPPING.md` gives the operator steps at cutover and their order.
+The PostgreSQL import does not read legacy queued logins or Redis login days.
+`tooling/migration/sources/social-service-ea/MAPPING.md` describes draining the queue,
+performing the final referral import and merging an exported day file with
+`migrate.py referral-login-days` before enabling Social writes.

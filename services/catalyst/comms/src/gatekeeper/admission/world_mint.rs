@@ -741,6 +741,9 @@ async fn mint(
             }
         }
     }
+    if let Some(logins) = state.login_credits.get() {
+        logins.credit_signed_fetch(identity.as_str(), headers);
+    }
     Ok(Json(CommsAdapterResponse {
         fixed_adapter: build_adapter_url(&state.livekit.client_url, &token),
     }))

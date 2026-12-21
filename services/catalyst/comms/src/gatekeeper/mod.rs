@@ -513,6 +513,9 @@ crate::shared::send_sync_once! {
         pub moderation: Moderation,
         pub bans: Arc<dyn moderation::BanStatus>,
         pub social: Arc<dyn crate::interfaces::SocialDirectory>,
+        /// Shared with the connector, including on replicas that only serve
+        /// HTTP admissions. Installed once while constructing serve's states.
+        pub(crate) login_credits: std::sync::OnceLock<crate::archipelago::logins::LoginCredits>,
         // Only metadata inventory (listing or projections) and due repairs.
         // Voice teardown has its own budget and cannot delay repair permits.
         background_rooms: tokio::sync::Semaphore,
@@ -623,6 +626,7 @@ impl CommsState {
             caches: admission::scene::SceneCaches::default(),
             content_denylist: Arc::default(),
             room_events: None,
+            login_credits: Default::default(),
             room_event_store: None,
             webhooks: webhook::WebhookCoordinator::default(),
             relay_authority: None,

@@ -1363,7 +1363,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     } else {
         presence_badge_store
     };
-    // One referral state: comms credits `/ws` logins to it, social serves it.
+    // One referral state: comms credits authenticated player logins to it, social serves it.
     let referral = Arc::new(communities::referral::Referral::new(
         pool.clone(),
         http_client.clone(),

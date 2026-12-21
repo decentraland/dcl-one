@@ -2742,6 +2742,75 @@ DELETE FROM dcl_migration.checkpoint WHERE source = 'worlds-content-server' AND 
     return 0
 
 
+def cmd_referral_login_days(args, sources):
+    """Union an operator export of saved login days into unfinished referrals."""
+    if not args.writers_stopped:
+        raise MigrationError('stop legacy referral writers and keep SOCIAL_WRITES_ENABLED=false;'
+                             ' then pass --writers-stopped')
+    # Prepare the complete COPY before connecting: invalid later input must never leave
+    # a partially applied export. The spool bounds memory independently of export size.
+    with tempfile.TemporaryFile(mode='w+', encoding='utf-8') as script:
+        script.write("\\set ON_ERROR_STOP on\nBEGIN;\nSET LOCAL lock_timeout='60s';\n"
+                     "SET LOCAL statement_timeout='30min';\n"
+                     "CREATE TEMP TABLE referral_days (invited_user text, login_day date) ON COMMIT DROP;\n"
+                     "COPY referral_days FROM STDIN WITH (FORMAT csv);\n")
+        rows = 0
+        try:
+            with Path(args.export).open(encoding='utf-8') as export:
+                writer = csv.writer(script, lineterminator='\n')
+                for number, line in enumerate(export, 1):
+                    if not line.strip():
+                        continue
+                    try:
+                        record = json.loads(line)
+                        wallet = record['invited_user']
+                        days = record['login_days']
+                        if not isinstance(wallet, str) or not re.fullmatch(r'0x[0-9a-fA-F]{40}', wallet):
+                            raise ValueError('wallet')
+                        if not isinstance(days, list):
+                            raise ValueError('days')
+                        for day in days:
+                            if not isinstance(day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+                                raise ValueError('day')
+                            datetime.date.fromisoformat(day)
+                            writer.writerow((wallet.lower(), day))
+                            rows += 1
+                    except (ValueError, KeyError, TypeError) as e:
+                        raise MigrationError(f'invalid referral login-day export at line {number}') from e
+        except (OSError, UnicodeError) as e:
+            raise MigrationError('cannot read the referral login-day export') from e
+        script.write(r"""\.
+WITH days AS (
+    SELECT invited_user, array_agg(DISTINCT login_day ORDER BY login_day) AS dates
+    FROM referral_days GROUP BY invited_user
+), written AS (
+    UPDATE social.referral_progress p
+    SET login_days=ARRAY(SELECT DISTINCT d FROM unnest(p.login_days || days.dates) d ORDER BY d),
+        updated_at=timezone('UTC',now())
+    FROM days WHERE p.invited_user=days.invited_user AND NOT p.tier_granted
+      AND p.status IN ('pending','signed_up')
+      AND NOT p.login_days @> days.dates
+    RETURNING 1
+)
+SELECT '@@merged', count(*) FROM written
+UNION ALL
+SELECT '@@absent', count(*) FROM days d
+WHERE NOT EXISTS (SELECT 1 FROM social.referral_progress p WHERE p.invited_user=d.invited_user)
+UNION ALL
+SELECT '@@terminal', count(*) FROM days d
+JOIN social.referral_progress p USING(invited_user)
+WHERE p.tier_granted OR p.status NOT IN ('pending','signed_up');
+""")
+        script.write('ROLLBACK;\n' if args.dry_run else 'COMMIT;\n')
+        script.seek(0)
+        out = psql(database_url(args.target_env), stdin=script)
+    counts = dict(line[2:].split('\t', 1) for line in out.splitlines() if line.startswith('@@'))
+    print(f'referral login days: {rows} input days, {counts["merged"]} referrals merged, '
+          f'{counts["absent"]} absent and {counts["terminal"]} terminal referrals skipped'
+          + (' (rolled back)' if args.dry_run else ''))
+    return 0
+
+
 def parser():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument('--sources-dir', type=Path, default=SOURCES, help=argparse.SUPPRESS)
@@ -2751,6 +2820,11 @@ def parser():
                    help=f'environment variable holding the target URL (default {TARGET_ENV})')
     sub = p.add_subparsers(dest='command', required=True)
     sub.add_parser('list', help='sources, steps and their environment variables')
+    days = sub.add_parser('referral-login-days', help='merge an exported JSONL of saved referral login days')
+    days.add_argument('export', help='JSONL records with invited_user and login_days (YYYY-MM-DD strings)')
+    days.add_argument('--writers-stopped', action='store_true',
+                      help='confirm legacy referral writers are stopped and social writes remain off')
+    days.add_argument('--dry-run', action='store_true', help='merge, then roll back')
     check = sub.add_parser('check', help='validate manifests; with URLs set, compile extracts and loads')
     check.add_argument('sources', nargs='*')
     status = sub.add_parser('status', help='checkpoints in the target')
@@ -2866,6 +2940,7 @@ def main(argv=None):
         sources = discover(args.sources_dir, selected or ['all'])
         return {'list': cmd_list, 'check': cmd_check, 'run': cmd_run, 'status': cmd_status, 'blobs': cmd_blobs,
                 'worlds-limits': cmd_worlds_limits,
+                'referral-login-days': cmd_referral_login_days,
                 'worlds-unban-quota-blocks': cmd_worlds_unban_quota_blocks}[args.command](args, sources)
     except MigrationError as e:
         print(f'error: {e}', file=sys.stderr)

@@ -59,9 +59,9 @@ pub async fn build_state(
 /// receives the feed. Connector candidates keep the outbound job across
 /// lease terms and run the island subscriber while holding the lease.
 ///
-/// Pass no recorder when Social writes are disabled. Connector candidates
-/// (`primary`) use it for successful handshakes while holding the lease.
-/// Non-candidates ignore any supplied recorder.
+/// Pass no recorder when Social writes are disabled. Every replica shares
+/// one dispatcher with HTTP player admissions; connector candidates also
+/// use it for successful handshakes while holding the lease.
 pub async fn build_state_for_role(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
@@ -123,6 +123,13 @@ pub async fn build_state_for_role(
     let statistics = Arc::new(crate::stats::Reader::default());
     let population = statistics.population();
     let statistics_subscription = statistics.subscribe(gatekeeper.bus.as_ref());
+    let logins = gatekeeper
+        .login_credits
+        .get_or_init(|| match logins {
+            Some(recorder) => logins::LoginCredits::start(recorder),
+            None => logins::LoginCredits::disabled(),
+        })
+        .clone();
     let state = Arc::new(AppStateInner {
         #[cfg(feature = "test-support")]
         ws_ping_gate: Default::default(),
@@ -162,10 +169,7 @@ pub async fn build_state_for_role(
         ban_checker,
         deny_list,
         primary,
-        logins: match logins {
-            Some(recorder) if primary => logins::LoginCredits::start(recorder),
-            _ => logins::LoginCredits::disabled(),
-        },
+        logins,
     });
     feed::start(&state, jobs);
     Ok(state)
@@ -424,7 +428,7 @@ mod tests {
 
             state.logins.credit("wallet", "challenge");
             let deadline = std::time::Duration::from_secs(2);
-            if primary && writes {
+            if writes {
                 tokio::time::timeout(deadline, async {
                     while recorder.0.lock().unwrap().is_empty() {
                         tokio::task::yield_now().await;
@@ -438,10 +442,7 @@ mod tests {
                 .unwrap();
             state.logins.credit("wallet", "after-drain");
             assert!(jobs.shutdown(deadline).await.is_empty());
-            assert_eq!(
-                recorder.0.lock().unwrap().len(),
-                usize::from(primary && writes)
-            );
+            assert_eq!(recorder.0.lock().unwrap().len(), usize::from(writes));
         }
     }
 

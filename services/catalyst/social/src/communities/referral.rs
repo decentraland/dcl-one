@@ -3,8 +3,8 @@
 //! attribution (first referrer wins), PATCH marks the signer as signed up,
 //! GET reports the signer's own stats as a referrer. Login events grant
 //! progress after the configured distinct UTC login days; they come from
-//! the signed `POST /v1/client-login` and from each completed `/ws`
-//! challenge handshake (`comms::archipelago::logins`). `POST
+//! the signed `POST /v1/client-login`, completed `/ws` challenge handshakes
+//! and successful signed player scene/world admissions (`comms::archipelago::logins`). `POST
 //! /v1/referral-email` stores the contact email of a referrer at the IRL-swag
 //! tier, checked as upstream's `setReferralEmail` checks it.
 
@@ -949,18 +949,23 @@ pub async fn create_referral(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A wallet that signed a fresh `/ws` challenge logged in now; the login id
-/// is the handshake's.
+/// Comms supplies an authenticated observation with a stable identity and time.
 #[async_trait::async_trait]
 impl crate::comms::interfaces::LoginRecorder for Referral {
-    async fn record_login(
+    async fn record_login_at(
         &self,
         wallet: &str,
         login_id: uuid::Uuid,
+        occurred_at: i64,
     ) -> Result<(), crate::comms::interfaces::LoginRecordError> {
         use crate::comms::interfaces::LoginRecordError;
-        let now = chrono::Utc::now().timestamp_millis();
-        let Err(error) = self.record_authenticated_login(wallet, login_id, now).await else {
+        let day = chrono::DateTime::from_timestamp_millis(occurred_at)
+            .ok_or_else(|| LoginRecordError::Refused("Invalid login occurrence".into()))?
+            .date_naive();
+        let Err(error) = self
+            .record_login_at(wallet, Some(day), Some((login_id, occurred_at)))
+            .await
+        else {
             return Ok(());
         };
         let reason = format!("{error:?}");

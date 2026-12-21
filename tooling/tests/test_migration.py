@@ -3504,5 +3504,69 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
 
 import unittest.mock  # noqa: E402
 
+
+
+class ReferralLoginDays(PostgresCase):
+    def setUp(self):
+        self.catalyst_db('referral_days')
+        self.wallet = '0x' + 'a' * 40
+        self.referrer = '0x' + '2' * 40
+        self.granted = '0x' + '3' * 40
+        self.rejected = '0x' + '4' * 40
+        self.missing = '0x' + '5' * 40
+        self.sql('referral_days', f"""
+            INSERT INTO social.referral_progress(invited_user,referrer,login_days,status,tier_granted) VALUES
+            ('{self.wallet}','{self.referrer}',ARRAY['2026-01-01'::date],'pending',false),
+            ('{self.granted}','{self.referrer}','{{}}','tier_granted',true),
+            ('{self.rejected}','{self.referrer}','{{}}','rejected_ip_match',false);
+        """)
+        self.file = self.tmp / 'login-days.jsonl'
+
+    def run_merge(self, *extra):
+        with unittest.mock.patch.dict(os.environ, TARGET_DATABASE_URL=self.url('referral_days')):
+            return self.migrate('referral-login-days', str(self.file), '--writers-stopped', *extra, sources_dir=migrate.SOURCES)
+
+    def days(self):
+        return self.sql('referral_days', f"SELECT login_days FROM social.referral_progress WHERE invited_user='{self.wallet}';").strip()
+
+    def test_merge_is_idempotent_and_keeps_completed_and_rejected_referrals(self):
+        self.file.write_text('\n'.join(json.dumps({'invited_user': wallet.upper().replace('0X', '0x'),
+                                                 'login_days': days}) for wallet, days in [
+            (self.wallet, ['2026-01-02', '2026-01-01', '2026-01-02']),
+            (self.wallet, ['2026-01-03']), (self.granted, ['2026-01-02']),
+            (self.rejected, ['2026-01-02']), (self.missing, ['2026-01-02'])]))
+        code, out = self.run_merge('--dry-run')
+        self.assertEqual(code, 0)
+        self.assertIn('rolled back', out)
+        self.assertIn('1 absent and 2 terminal', out)
+        self.assertEqual(self.days(), '{2026-01-01}')
+        self.assertEqual(self.run_merge()[0], 0)
+        self.assertEqual(self.days(), '{2026-01-01,2026-01-02,2026-01-03}')
+        self.assertEqual(self.run_merge()[0], 0)
+        self.assertEqual(self.days(), '{2026-01-01,2026-01-02,2026-01-03}')
+        self.assertEqual(self.sql('referral_days', f"SELECT count(*) FROM social.referral_progress WHERE invited_user IN ('{self.granted}','{self.rejected}') AND login_days='{{}}';").strip(), '2')
+        self.assertEqual(self.count('referral_days', 'social.referral_progress'), 3)
+        self.assertEqual(self.count('referral_days', 'social.referral_login_receipts'), 0)
+        self.assertEqual(self.count('referral_days', 'social.notifications'), 0)
+
+    def test_merge_requires_writers_to_be_stopped(self):
+        self.file.write_text(json.dumps({'invited_user': self.wallet, 'login_days': ['2026-01-02']}))
+        with unittest.mock.patch.dict(os.environ, TARGET_DATABASE_URL=self.url('referral_days')):
+            with contextlib.redirect_stderr(io.StringIO()):
+                code, _ = self.migrate('referral-login-days', str(self.file), sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.days(), '{2026-01-01}')
+
+    def test_invalid_export_never_applies_a_partial_merge(self):
+        for invalid in ["not-json", json.dumps({'invited_user': self.wallet, 'login_days': ['2026-02-30']}),
+                        json.dumps({'invited_user': self.wallet, 'login_days': ['20260102']}),
+                        json.dumps({'invited_user': 'invalid', 'login_days': ['2026-01-02']})]:
+            self.file.write_text(json.dumps({'invited_user': self.wallet, 'login_days': ['2026-01-02']})
+                                 + '\n' + invalid)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.run_merge()[0], 1)
+            self.assertEqual(self.days(), '{2026-01-01}')
+
+
 if __name__ == '__main__':
     unittest.main()
