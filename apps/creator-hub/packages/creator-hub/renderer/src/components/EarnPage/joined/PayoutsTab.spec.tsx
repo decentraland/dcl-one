@@ -477,6 +477,91 @@ describe('PayoutsTab', () => {
     });
   });
 
+  describe('when a World has several scenes in the program', () => {
+    const rowOf = (table: HTMLElement, text: string) =>
+      within(table).getByText(text).closest('[role="row"]') as HTMLElement;
+    const cellsOf = (table: HTMLElement, text: string) =>
+      within(rowOf(table, text))
+        .getAllByRole('cell')
+        .map(cell => cell.textContent);
+
+    it('should show one closed row with the reward of the World and its number of scenes', async () => {
+      serveCycle(LATEST_CLOSED, [
+        exampleWorld('w1', { title: 'Example Stage' }),
+        paid(exampleWorld('w2', { title: 'Example Karaoke' }), 13, LATEST_CLOSED),
+        paid(place('a', { title: 'Example Place A' }), 9, LATEST_CLOSED),
+      ]);
+      await renderTab();
+
+      const table = await screen.findByRole('table', { name: 'Payouts' });
+      const world = cycleButton(table, 'example-world.dcl.eth');
+      expect(world.getAttribute('aria-expanded')).toBe('false');
+      expect(world.hasAttribute('aria-controls')).toBe(false);
+      expect(cellsOf(table, 'example-world.dcl.eth')).toEqual([
+        'example-world.dcl.eth',
+        'Paid',
+        '2',
+        '13 USDC',
+        '',
+      ]);
+      expect(cellsOf(table, 'Oct 16 - Oct 31, 2026').slice(1, 4)).toEqual(['Paid', '3', '22 USDC']);
+      expect(within(table).queryByText('Example Stage')).toBeNull();
+      expect(within(table).getByText('Example Place A')).toBeTruthy();
+    });
+
+    it('should open to its scenes, the unpaid ones included in the reward of the World', async () => {
+      serveCycle(LATEST_CLOSED, [
+        exampleWorld('w1', { title: 'Example Stage' }),
+        paid(
+          exampleWorld('w2', { title: 'Example Karaoke', base_position: '2,1' }),
+          13,
+          LATEST_CLOSED,
+        ),
+      ]);
+      await renderTab();
+      const table = await screen.findByRole('table', { name: 'Payouts' });
+      const world = cycleButton(table, 'example-world.dcl.eth');
+
+      fireEvent.click(world);
+
+      expect(world.getAttribute('aria-expanded')).toBe('true');
+      expect(
+        world
+          .getAttribute('aria-controls')!
+          .split(' ')
+          .map(id => document.getElementById(id)),
+      ).toEqual([rowOf(table, 'Example Stage'), rowOf(table, 'Example Karaoke')]);
+      expect(cellsOf(table, 'Example Stage').slice(1)).toEqual([
+        'Included in World Reward',
+        '',
+        '',
+        '',
+      ]);
+      expect(cellsOf(table, 'Example Karaoke').slice(1)).toEqual(['Paid', '', '13 USDC', '']);
+      expect(within(rowOf(table, 'Example Stage')).getByText('0,0')).toBeTruthy();
+      expect(within(rowOf(table, 'Example Karaoke')).getByText('2,1')).toBeTruthy();
+
+      fireEvent.mouseEnter(within(table).getByText('Included in World Reward'));
+      expect((await screen.findByRole('tooltip')).textContent).toBe(
+        "A World earns one reward. This scene's activity counted towards it.",
+      );
+    });
+
+    it('should mark the World and its scenes Not Eligible when it earned nothing', async () => {
+      serveCycle(LATEST_CLOSED, [
+        exampleWorld('w1', { title: 'Example Stage' }),
+        exampleWorld('w2', { title: 'Example Karaoke' }),
+      ]);
+      await renderTab();
+      const table = await screen.findByRole('table', { name: 'Payouts' });
+
+      fireEvent.click(cycleButton(table, 'example-world.dcl.eth'));
+
+      expect(within(table).getAllByText('Not Eligible')).toHaveLength(4);
+      expect(within(table).queryByText('Included in World Reward')).toBeNull();
+    });
+  });
+
   describe('when no place was in the program in a closed cycle', () => {
     it('should leave that cycle out', async () => {
       cyclePlaces.mockImplementation(async (cycleId: number) =>
