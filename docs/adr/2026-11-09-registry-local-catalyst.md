@@ -111,10 +111,20 @@ with an overflow detected by reading at most 100,001. Database failures are cach
 for the same five seconds and return 500; expired successful data is not served
 on a failed refresh. Operator changes become visible after expiry on the next
 read, and restart rebuilds the cache. No table, index or pool is added. The cache
-bounds table reads; merging and JSON serialization still run per request.
+bounds table reads.
 
-The source is fetched and validated on every request, independently of that
-cache. A non-200 source answer preserves its status and body; malformed JSON or
+A new public poll starts a fresh source request. Overlapping anonymous polls
+on the same replica can share the pending fetch, validation and merge. The
+router distinguishes the two paths, GET and HEAD, and three Accept choices
+(absent, application/json and */*). These twelve keys bound the number of
+weak references. Requests with a query, body, content type, credentials,
+identity headers, cookies or other Accept choices run independently. The
+router applies CORS and HEAD handling to each response separately.
+
+Each waiter can drive the shared request. The last cancellation drops it.
+A completed response cannot satisfy a later poll, even when an earlier
+waiter has yet to consume it. A non-200 source answer preserves its status
+and body. Malformed JSON or
 a 200 body that is not an array returns 502, and a refused source configuration
 returns 503. The gateway never serves just the local half after a source failure:
 a content server polling the list keeps its last good copy on an error, and would

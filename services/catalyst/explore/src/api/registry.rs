@@ -569,6 +569,9 @@ const LOCAL_DENYLIST_TTL: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub struct LocalDenylist {
     cached: tokio::sync::Mutex<Option<(std::time::Instant, LocalRows)>>,
+    pending: parking_lot::Mutex<
+        std::collections::HashMap<Poll, futures::future::WeakShared<PendingPoll>>,
+    >,
     #[cfg(test)]
     loads: std::sync::atomic::AtomicUsize,
 }
@@ -597,6 +600,83 @@ impl LocalDenylist {
     }
 }
 
+/// Anonymous reads with the same forwarded representation may join one
+/// pending request. Only the two canonical aliases and common Accept values
+/// enter this per-router map (at most twelve keys, including HEAD).
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct Poll {
+    path: &'static str,
+    accept: Option<&'static str>,
+    head: bool,
+}
+
+impl Poll {
+    fn identify(
+        method: &Method,
+        original: &Uri,
+        uri: &Uri,
+        headers: &HeaderMap,
+        body: &Bytes,
+    ) -> Option<Self> {
+        if !body.is_empty()
+            || uri.path() != "/denylist"
+            || uri.query().is_some()
+            || original.query().is_some()
+            || headers.contains_key(header::AUTHORIZATION)
+            || headers.contains_key(header::COOKIE)
+            || headers.contains_key(header::CONTENT_TYPE)
+            || headers
+                .keys()
+                .any(|name| name.as_str().starts_with("x-identity-"))
+        {
+            return None;
+        }
+        let path = match original.path() {
+            "/denylist" => "/denylist",
+            "/asset-bundle-registry/denylist" => "/asset-bundle-registry/denylist",
+            _ => return None,
+        };
+        let mut accept = headers.get_all(header::ACCEPT).iter();
+        let accept = match (accept.next(), accept.next()) {
+            (None, None) => None,
+            (Some(value), None) if value == "application/json" => Some("application/json"),
+            (Some(value), None) if value == "*/*" => Some("*/*"),
+            _ => return None,
+        };
+        Some(Self {
+            path,
+            accept,
+            head: method == Method::HEAD,
+        })
+    }
+}
+
+type PendingPoll = futures::future::BoxFuture<'static, axum::http::Response<Bytes>>;
+
+impl LocalDenylist {
+    /// Weak handles keep no completed body alive. Waiting callers poll the
+    /// same future, so cancellation of the first caller cannot strand them.
+    /// The last cancellation drops the request and releases its backend slot.
+    fn join(
+        &self,
+        key: Poll,
+        make: impl FnOnce() -> PendingPoll,
+    ) -> futures::future::Shared<PendingPoll> {
+        use futures::FutureExt;
+        let mut pending = self.pending.lock();
+        if let Some(read) = pending
+            .get(&key)
+            .and_then(futures::future::WeakShared::upgrade)
+            && read.peek().is_none()
+        {
+            return read;
+        }
+        let read = make().shared();
+        pending.insert(key, read.downgrade().expect("unpolled read"));
+        read
+    }
+}
+
 /// `GET /denylist` (and `HEAD`): the source's moderation list plus this
 /// node's `content.denylist` rows, newest first. A local row whose id the
 /// source names exactly is left out (ids compare exactly: CIDv0 is
@@ -613,20 +693,54 @@ impl LocalDenylist {
 /// source the answer is the local rows.
 async fn denylist(
     State(state): State<Shared>,
+    method: Method,
     OriginalUri(original_uri): OriginalUri,
     uri: Uri,
     headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !state.settings.sources.moderation_source().1.is_empty()
+        && let Some(key) = Poll::identify(&method, &original_uri, &uri, &headers, &body)
+    {
+        let read = state.registry_denylist.join(key, || {
+            let state = state.clone();
+            Box::pin(async move {
+                // Retain only the headers the anonymous backend actually receives.
+                let mut headers = HeaderMap::new();
+                if let Some(accept) = key.accept {
+                    headers.insert(header::ACCEPT, header::HeaderValue::from_static(accept));
+                }
+                let response = denylist_response(&state, &original_uri, &uri, &headers, body).await;
+                let (parts, body) = response.into_parts();
+                // Every path produces an in-memory body from the capped upstream
+                // response, bounded local rows, or a gateway error.
+                let bytes = axum::body::to_bytes(body, usize::MAX)
+                    .await
+                    .expect("buffered Registry answer");
+                axum::http::Response::from_parts(parts, bytes)
+            })
+        });
+        return read.await.map(axum::body::Body::from);
+    }
+    denylist_response(&state, &original_uri, &uri, &headers, body).await
+}
+
+async fn denylist_response(
+    state: &Shared,
+    original_uri: &Uri,
+    uri: &Uri,
+    headers: &HeaderMap,
     body: Bytes,
 ) -> Response {
     let source = if state.settings.sources.moderation_source().1.is_empty() {
         Vec::new()
     } else {
         match forward(
-            &state,
-            &original_uri,
+            state,
+            original_uri,
             Method::GET,
-            &uri,
-            &headers,
+            uri,
+            headers,
             body,
             Read::Denylist,
         )
@@ -945,6 +1059,158 @@ mod tests {
             .unwrap()
             .to_vec();
         (status, headers, bytes)
+    }
+
+    #[tokio::test]
+    async fn only_overlapping_anonymous_polls_share_the_same_answer() {
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use std::future::IntoFuture;
+        use std::sync::atomic::AtomicUsize;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let origin = axum::Router::new().route(
+            "/denylist",
+            get(move || {
+                let seq = counter.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    match seq {
+                        0 => (StatusCode::OK, r#"[{"entity_id":"added"}]"#).into_response(),
+                        1 => (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [("retry-after", "7")],
+                            "busy",
+                        )
+                            .into_response(),
+                        2 => (StatusCode::OK, "{").into_response(),
+                        _ => (StatusCode::OK, "[]").into_response(),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (app, state) = denylist_app(format!("http://{}", listener.local_addr().unwrap())).await;
+        tokio::spawn(axum::serve(listener, origin).into_future());
+        let poll = || {
+            app.clone()
+                .oneshot(Request::get("/denylist").body(Body::empty()).unwrap())
+        };
+        for (i, expected) in [
+            StatusCode::OK,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::OK,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            cached_rows(&state, vec![]).await;
+            // Poll each request once before the single-threaded runtime can
+            // drive the origin. Cancel the caller that began the fetch.
+            let mut first = Box::pin(poll());
+            let mut second = Box::pin(poll());
+            let mut third = Box::pin(poll());
+            assert!(futures::poll!(&mut first).is_pending());
+            assert!(futures::poll!(&mut second).is_pending());
+            assert!(futures::poll!(&mut third).is_pending());
+            drop(first);
+            let reply = second.await.unwrap();
+            assert_eq!(reply.status(), expected);
+            if i == 1 {
+                assert_eq!(reply.headers()["retry-after"], "7");
+            }
+            let bytes = to_bytes(reply.into_body(), usize::MAX).await.unwrap();
+            if i == 0 {
+                assert_eq!(bytes.as_ref(), br#"[{"entity_id":"added"}]"#);
+            }
+            if i == 3 {
+                assert_eq!(bytes.as_ref(), b"[]");
+            }
+            let follower = third.await.unwrap();
+            assert_eq!(follower.status(), expected);
+            assert_eq!(
+                to_bytes(follower.into_body(), usize::MAX).await.unwrap(),
+                bytes
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), i + 1);
+        }
+        let mut cancelled = Box::pin(poll());
+        assert!(futures::poll!(&mut cancelled).is_pending());
+        drop(cancelled);
+        assert!(
+            state
+                .registry_denylist
+                .pending
+                .lock()
+                .values()
+                .all(|v| v.upgrade().is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_completed_poll_cannot_be_reused_by_a_later_caller() {
+        use super::Poll;
+        use axum::body::Bytes;
+        let polls = super::LocalDenylist::default();
+        let key = Poll {
+            path: "/denylist",
+            accept: None,
+            head: false,
+        };
+        let run = |value: &'static str| {
+            polls.join(key, || {
+                Box::pin(
+                    async move { axum::http::Response::new(Bytes::from_static(value.as_bytes())) },
+                )
+            })
+        };
+        let first = run("a");
+        let waiting = run("b");
+        assert_eq!(first.await.body(), "a");
+        assert_eq!(run("c").await.body(), "c");
+        assert_eq!(waiting.await.body(), "a");
+    }
+
+    #[test]
+    fn poll_selection_excludes_request_specific_inputs_and_distinguishes_aliases() {
+        use super::Poll;
+        use axum::body::Bytes;
+        use axum::http::{Method, Uri};
+        let root = Uri::from_static("/denylist");
+        let alias = Uri::from_static("/asset-bundle-registry/denylist");
+        let headers = HeaderMap::new();
+        let key = |method: &Method, path: &Uri, headers: &HeaderMap, body: &'static [u8]| {
+            Poll::identify(method, path, &root, headers, &Bytes::from_static(body))
+        };
+        let plain = key(&Method::GET, &root, &headers, b"").unwrap();
+        assert!(plain != key(&Method::GET, &alias, &headers, b"").unwrap());
+        assert!(plain != key(&Method::HEAD, &root, &headers, b"").unwrap());
+        assert!(key(&Method::GET, &root, &headers, b"body").is_none());
+        assert!(
+            key(
+                &Method::GET,
+                &Uri::from_static("/denylist?q=one"),
+                &headers,
+                b""
+            )
+            .is_none()
+        );
+        for name in [
+            "authorization",
+            "cookie",
+            "content-type",
+            "x-identity-timestamp",
+            "accept",
+        ] {
+            let mut specific = HeaderMap::new();
+            specific.insert(name, "other".parse().unwrap());
+            assert!(key(&Method::GET, &root, &specific, b"").is_none());
+        }
+        let mut accept = HeaderMap::new();
+        accept.insert("accept", "application/json".parse().unwrap());
+        assert!(plain != key(&Method::GET, &root, &accept, b"").unwrap());
+        accept.append("accept", "*/*".parse().unwrap());
+        assert!(key(&Method::GET, &root, &accept, b"").is_none());
     }
 
     /// Failure caching also bounds anonymous polls during a database outage;
