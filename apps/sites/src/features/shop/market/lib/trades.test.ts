@@ -279,8 +279,8 @@ describe("signing listings and bids", () => {
     await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: bound(onItem), item, usdCents: 150, uses: 25, expiresAtMs }, deps);
     await expect(createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: bound(onItem), item, usdCents: 150, uses: 26, expiresAtMs }, deps)).rejects.toMatchObject({ code: 4100 });
     // TokenTransfer: the collection's meta-transaction, as sendMetaTransaction signs it.
-    const transfer = { kind: "transfer", account, chainId: CHAIN.POLYGON, contract: COLLECTION, tokenId: 42n, to: friend } as const;
-    const call = (to: string) => encodeFunctionData({ abi: ERC721_ABI, functionName: "transferFrom", args: [account as Hex, to as Hex, 42n] });
+    const transfer = { kind: "transfer", account, chainId: CHAIN.POLYGON, contract: COLLECTION, tokenId: 42n, to: friend, call: "safeTransferFrom" } as const;
+    const call = (to: string) => encodeFunctionData({ abi: ERC721_ABI, functionName: "safeTransferFrom", args: [account as Hex, to as Hex, 42n] });
     const metaTx = (to: string) => metaTransactionTypedData(collectionV2(CHAIN.POLYGON, COLLECTION), "collection", account, 3n, call(to));
     await signTypedData(bound(transfer), account, metaTx(friend), reviewAttempt());
     await expect(signTypedData(bound(transfer), account, metaTx(COLLECTION), reviewAttempt())).rejects.toMatchObject({ code: 4100 });
