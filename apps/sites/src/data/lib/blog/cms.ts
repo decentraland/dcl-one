@@ -252,6 +252,25 @@ export function createBlogCms(base: string) {
   });
 
   return {
+    // Sitemaps need the published slugs, without the asset requests made for each page of cards.
+    async sitemapPosts(signal: AbortSignal) {
+      const refs = await lookups();
+      const posts: { category: string; slug: string; updated?: string }[] = [];
+      const limit = 100;
+      for (let skip = 0; skip < 50_000; skip += limit) {
+        const page = await cmsList(cmsUrl(base, "/blog/posts", { locale: LOCALE, limit, skip }), signal);
+        for (const entry of page.items) {
+          if (!refs.categories.has(linkId(entry.fields?.category))) continue;
+          const post = mapPost(entry, { ...refs, assets: new Map() });
+          if (!post) continue;
+          const updated = "updatedAt" in entry.sys ? entry.sys.updatedAt : undefined;
+          posts.push({ category: post.category.slug, slug: post.slug, updated: typeof updated === "string" ? updated : undefined });
+        }
+        if (skip + page.items.length >= page.total) return posts;
+        if (page.items.length < limit) break;
+      }
+      throw new BlogUnavailableError({ cause: "incomplete sitemap listing" });
+    },
     categories: () => categoriesMemo(base),
     authors: () => authorsMemo(base),
     async shareImage(id: string) {
