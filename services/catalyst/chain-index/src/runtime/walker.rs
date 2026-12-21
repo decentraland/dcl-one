@@ -11,7 +11,8 @@ use crate::rpc::{BlockHeader, RpcLog, hex_to_i64};
 
 /// The end hash is accepted only after the closing witness. A stable window
 /// with a changed predecessor sets `diverged`. The caller must recover
-/// before committing any returned logs.
+/// before committing any returned logs. When adding verification fields,
+/// audit both chain_walk and chain_group, which destructure with `..`.
 #[non_exhaustive]
 pub struct VerifiedWindow {
     pub window: Window,
@@ -162,6 +163,10 @@ mod tests {
     use crate::rpc::RpcError;
     use std::{collections::VecDeque, sync::Mutex};
 
+    fn at(number: u64, hash: &str) -> (u64, BlockHeader) {
+        (number, header(number, hash))
+    }
+
     fn header(number: u64, hash: &str) -> BlockHeader {
         BlockHeader {
             number,
@@ -275,11 +280,7 @@ mod tests {
                 "window opening header mismatch",
             ),
             (
-                vec![
-                    (9, header(9, "tip")),
-                    (6, header(7, "prefix")),
-                    (9, header(9, "tip")),
-                ],
+                vec![at(9, "tip"), (6, header(7, "prefix")), at(9, "tip")],
                 "window end header mismatch",
             ),
         ] {
@@ -328,7 +329,7 @@ mod tests {
     async fn matching_finalized_header_opens_once_but_still_requires_a_closing_read() {
         let source = Source {
             reached: 9,
-            headers: Mutex::new([(9, header(9, "tip"))].into()),
+            headers: Mutex::new([at(9, "tip")].into()),
         };
         let mut finalized = Some(header(9, "tip"));
         let read = read_window(&source, 2, 9, &[], &mut 1, &mut finalized, None)
@@ -357,7 +358,7 @@ mod tests {
         // schema both enforce lowercase hashes for production checkpoints.
         let source = Source {
             reached: 9,
-            headers: Mutex::new([(1, header(1, "0xAb")), (9, header(9, "tip"))].into()),
+            headers: Mutex::new([at(1, "0xAb"), at(9, "tip")].into()),
         };
         let read = read_window(
             &source,
@@ -379,10 +380,10 @@ mod tests {
             reached: 6,
             headers: Mutex::new(
                 [
-                    (9, header(9, "tip")),
-                    (6, header(6, "prefix")),
-                    (1, header(1, "replacement")),
-                    (9, header(9, "tip")),
+                    at(9, "tip"),
+                    at(6, "prefix"),
+                    at(1, "replacement"),
+                    at(9, "tip"),
                 ]
                 .into(),
             ),
@@ -409,7 +410,7 @@ mod tests {
     async fn changed_closing_header_rejects_the_entire_window() {
         let source = Source {
             reached: 9,
-            headers: Mutex::new([(9, header(9, "old")), (9, header(9, "new"))].into()),
+            headers: Mutex::new([at(9, "old"), at(9, "new")].into()),
         };
         let result = read_window(&source, 2, 9, &[], &mut 1, &mut None, None).await;
         assert_eq!(
