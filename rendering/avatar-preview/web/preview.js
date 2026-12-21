@@ -1105,6 +1105,7 @@ const ui = (() => {
       body.classList.toggle('hide-controls', hidesControls(o));
       body.classList.toggle('emote-item', marketplace && !!state.itemEmote);
       body.classList.toggle('thumbnail-bounds', !!o.showThumbnailBoundaries);
+      body.classList.toggle('page-scroll', !!o.lockRadius);
       api.emote();
     },
     emote() {
@@ -1134,6 +1135,17 @@ const ui = (() => {
   };
   return api;
 })();
+
+// While the zoom is locked (`lockRadius`, from the URL or the last update) the wheel and a vertical
+// swipe belong to the embedding page. Stopped here, in the capture phase on the window, a wheel or a
+// touch start never reaches the engine's canvas listeners, which would cancel it, and the browser
+// scrolls the page around the frame; the canvas then takes only horizontal swipes (`page-scroll`,
+// index.html), which still turn the avatar.
+const leaveToPage = (event) => {
+  if (options().lockRadius) event.stopImmediatePropagation();
+};
+window.addEventListener('wheel', leaveToPage, { capture: true });
+window.addEventListener('touchstart', leaveToPage, { capture: true });
 
 window.addEventListener('message', async (event) => {
   const data = event.data;

@@ -23,8 +23,14 @@ import WearablePreview from "../wearable-preview/WearablePreview";
 
 // The three.js renderer: the page must never load it.
 vi.mock("../wearable-preview/WearablePreview", () => ({ default: vi.fn(() => null) }));
-const device = vi.hoisted(() => ({ renderer: "lite", reason: "mobile" }));
-vi.mock("../shop/detail/lib/pickRenderer", () => ({ pickRenderer: () => ({ renderer: device.renderer, reason: device.reason }) }));
+// `reads`: how often the device was read, which only a mounted stage does.
+const device = vi.hoisted(() => ({ renderer: "lite", reason: "mobile", reads: 0 }));
+vi.mock("../shop/detail/lib/pickRenderer", () => ({
+  pickRenderer: () => {
+    device.reads++;
+    return { renderer: device.renderer, reason: device.reason };
+  },
+}));
 
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 
@@ -548,11 +554,12 @@ describe("ProfileOverviewScreen avatar", () => {
   describe("when the device has no WebGL", () => {
     it("should mount nothing and keep the snapshot", async () => {
       device.reason = "no-webgl";
+      device.reads = 0;
       show(profile({ bodyUrl: snapshot }), false, vi.fn(), true);
       near();
-      // Let the lazily loaded stage settle: it renders nothing where nothing can draw.
-      await waitFor(() => expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot));
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      // The lazily loaded stage has mounted and read the device; what it renders then is settled.
+      await waitFor(() => expect(device.reads).toBeGreaterThan(0));
+      await act(async () => {});
       expect(frame()).toBeNull();
       expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot);
     });

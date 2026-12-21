@@ -5,7 +5,7 @@ import { waitForFixture } from './fixture-state.helpers'
 
 const browser = productionBrowser('test/consumer/profile-avatar.tsx')
 
-it('should show the snapshot and hide the mounted Profile preview while loading', async () => {
+it('should show the snapshot and keep the mounted Profile preview transparent and out of the pointer\'s way while loading', async () => {
   const { session, evaluate } = browser
   await session.navigate(`${browser.origin}?loading`)
   await session.send('Page.bringToFront')
@@ -19,8 +19,9 @@ it('should show the snapshot and hide the mounted Profile preview while loading'
 
   const portrait = await evaluate<{
     snapshotVisible: boolean
-    previewVisibility: string
-    canvasVisibility: string
+    previewOpacity: string
+    previewPointerEvents: string
+    canvasShown: boolean
   }>(`(async () => {
     const canvas = document.querySelector('main canvas')
     const preview = canvas.closest('[role="img"]')
@@ -31,13 +32,16 @@ it('should show the snapshot and hide the mounted Profile preview while loading'
     return {
       snapshotVisible: box.width > 0 && box.height > 0 &&
         snapshot.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
-      previewVisibility: getComputedStyle(preview).visibility,
-      canvasVisibility: getComputedStyle(canvas).visibility
+      // Transparent, not hidden: a hidden frame from another origin would be throttled and never draw.
+      previewOpacity: getComputedStyle(preview).opacity,
+      previewPointerEvents: getComputedStyle(preview).pointerEvents,
+      canvasShown: canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
     }
   })()`)
   expect(portrait.snapshotVisible).toBe(true)
-  expect(portrait.previewVisibility).toBe('hidden')
-  expect(portrait.canvasVisibility).toBe('hidden')
+  expect(portrait.previewOpacity).toBe('0')
+  expect(portrait.previewPointerEvents).toBe('none')
+  expect(portrait.canvasShown).toBe(false)
   expect(session.runtimeErrors).toEqual([])
 })
 
