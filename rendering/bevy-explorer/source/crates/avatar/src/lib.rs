@@ -1825,6 +1825,80 @@ fn avatar_emission(factor: f32) -> f32 {
 /// worst point of its capsule, so all of it shows the floor. Higher than text's for that reason.
 const AVATAR_DITHER_BASE_OPACITY: f32 = 0.5;
 
+/// The first body to appear (the ghost or the outfit) starts the animator. Both sets of
+/// bones follow it through the handover, so a stride continues at the same point in the clip.
+fn start_avatar_animator(
+    commands: &mut Commands,
+    graphs: &mut Assets<AnimationGraph>,
+    owner: Entity,
+    idle: Option<Handle<AnimationClip>>,
+    frozen: bool,
+) -> Handle<AnimationGraph> {
+    let mut player = AnimationPlayer::default();
+    let mut graph = AnimationGraph::new();
+    let mut clips = Clips::default();
+    let mut transitions = AnimationTransitions::default();
+    if let Some(clip) = idle {
+        let ix = graph.add_clip(clip, 1.0, graph.root);
+        clips.named.insert("Idle_Male".into(), (ix, 0.0));
+        let playing = transitions.play(&mut player, ix, Duration::from_secs_f32(0.2));
+        if frozen {
+            // held at its first frame: `animate` does not touch a frozen avatar
+            playing.repeat().set_speed(0.0).seek_to(0.0);
+        }
+    }
+    let graph = graphs.add(graph);
+    commands.entity(owner).try_insert((
+        player,
+        transitions,
+        clips,
+        AnimationGraphHandle(graph.clone()),
+        AvatarAnimPlayer(owner),
+    ));
+    graph
+}
+
+/// Both bodies use the same paths from the armature. The first one also sets up the
+/// lower-body mask so hips and legs keep moving under an upper-body emote.
+fn bind_avatar_bones<'a>(
+    commands: &mut Commands,
+    nodes: &Query<(&Name, &ChildOf)>,
+    player: Entity,
+    armature: Entity,
+    body_shape: &str,
+    bones: impl IntoIterator<Item = (&'a str, Entity)>,
+    mut new_graph: Option<&mut AnimationGraph>,
+) {
+    'bone: for (bone, entity) in bones {
+        let mut path = VecDeque::new();
+        let mut current = entity;
+        loop {
+            let Ok((name, parent)) = nodes.get(current) else {
+                warn!("bone {bone} of body {body_shape} is outside its armature");
+                continue 'bone;
+            };
+            path.push_front(name);
+            if name.eq_ignore_ascii_case("armature") {
+                break;
+            }
+            current = parent.parent();
+        }
+        let id = AnimationTargetId::from_names(path.into_iter());
+        if LOWER_BODY_BONES.contains(&bone) {
+            if let Some(graph) = new_graph.as_deref_mut() {
+                graph.add_target_to_mask_group(id, LOWER_BODY_MASK_GROUP);
+            }
+        }
+        commands
+            .entity(entity)
+            .try_insert(AnimationTarget { id, player });
+    }
+    commands.entity(armature).try_insert(AnimationTarget {
+        id: AnimationTargetId::from_name(&Name::new("Armature")),
+        player,
+    });
+}
+
 // update materials and hide base parts
 fn process_avatar(
     mut commands: Commands,
@@ -1871,6 +1945,7 @@ fn process_avatar(
         Query<
             (),
             (
+                With<AvatarAnimPlayer>,
                 With<AnimationPlayer>,
                 With<AnimationGraphHandle>,
                 With<Clips>,
@@ -2186,33 +2261,19 @@ fn process_avatar(
         // fresh graph gets once the bone targets are known below
         let mut new_graph = None;
         if previous_animator.get(root_player_entity.parent()).is_err() {
-            let mut player = AnimationPlayer::default();
-            let mut graph = AnimationGraph::new();
-            let mut clips = Clips::default();
-            let mut transitions = AnimationTransitions::default();
-            // play default idle anim to avoid t-posing
-            if let Some(clip) = frozen_clip.or_else(|| {
+            let idle = frozen_clip.or_else(|| {
                 emote_loader
                     .get_representation(EmoteUrn::new("Idle_Male").unwrap(), &def.body_shape)
                     .ok()
                     .and_then(|rep| rep.avatar_animation(&gltfs).ok())
                     .flatten()
-            }) {
-                let ix = graph.add_clip(clip, 1.0, graph.root);
-                clips.named.insert("Idle_Male".into(), (ix, 0.0));
-                let playing = transitions.play(&mut player, ix, Duration::from_secs_f32(0.2));
-                if frozen {
-                    // held at its first frame: `animate` does not touch a frozen avatar
-                    playing.repeat().set_speed(0.0).seek_to(0.0);
-                }
-            }
-            let graph = graphs.add(graph);
-            new_graph = Some(graph.clone());
-            commands.entity(root_player_entity.parent()).try_insert((
-                player,
-                transitions,
-                clips,
-                AnimationGraphHandle(graph),
+            });
+            new_graph = Some(start_avatar_animator(
+                &mut commands,
+                &mut graphs,
+                root_player_entity.parent(),
+                idle,
+                frozen,
             ));
         }
 
@@ -2222,11 +2283,6 @@ fn process_avatar(
                 .entity(root_player_entity.parent())
                 .try_insert(emote.clone());
         }
-
-        // record the node with the animator
-        commands
-            .entity(root_player_entity.parent())
-            .try_insert(AvatarAnimPlayer(root_player_entity.parent()));
 
         {
             // reparent hands
@@ -2268,48 +2324,17 @@ fn process_avatar(
                 warn!("no attach points");
             }
 
-            // add AnimationTargets
-            for (bone, ent) in target_armature_entities.iter() {
-                let mut path = VecDeque::default();
-                let mut e = *ent;
-                // a bone outside the armature (malformed body) is left unanimated
-                let in_armature = loop {
-                    let Ok((name, parent)) = name_and_parent.get(e) else {
-                        break false;
-                    };
-                    path.push_front(name);
-                    if name.to_lowercase() == "armature" {
-                        break true;
-                    }
-                    e = parent.parent();
-                };
-                if !in_armature {
-                    warn!(
-                        "bone {bone} of body {} is outside its armature",
-                        def.body_shape
-                    );
-                    continue;
-                }
-                let id = AnimationTargetId::from_names(path.into_iter());
-
-                // hips and legs stay with locomotion under an upper-body emote (`MaskedEmote`)
-                if LOWER_BODY_BONES.contains(&bone.as_str()) {
-                    if let Some(graph) = new_graph.as_ref().and_then(|graph| graphs.get_mut(graph))
-                    {
-                        graph.add_target_to_mask_group(id, LOWER_BODY_MASK_GROUP);
-                    }
-                }
-
-                commands.entity(*ent).try_insert(AnimationTarget {
-                    id,
-                    player: root_player_entity.parent(),
-                });
-            }
-
-            commands.entity(armature_node).try_insert(AnimationTarget {
-                id: AnimationTargetId::from_name(&Name::new("Armature")),
-                player: root_player_entity.parent(),
-            });
+            bind_avatar_bones(
+                &mut commands,
+                &name_and_parent,
+                root_player_entity.parent(),
+                armature_node,
+                &def.body_shape,
+                target_armature_entities
+                    .iter()
+                    .map(|(name, &bone)| (name.as_str(), bone)),
+                new_graph.as_ref().and_then(|graph| graphs.get_mut(graph)),
+            );
         }
 
         // color the components of wearables

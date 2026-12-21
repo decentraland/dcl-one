@@ -1,15 +1,14 @@
-//! The ghost avatar: a hologram of the base body in the player's name colour, standing in its
-//! idle, shown from the moment a player appears until their avatar has loaded, so nobody stands
+//! The ghost avatar: a hologram of the base body in the player's name colour, following the player's
+//! animation, shown from the moment a player appears until their avatar has loaded, so nobody stands
 //! invisible while their files are fetched. It appears bottom-up; once the avatar is built, the
 //! two swap bottom-up: the avatar's meshes are clipped to a reveal height rising from the feet
 //! (`reveal_mesh_tag`) while the ghost is clipped to the same height from the other side
 //! (ghost_avatar.wgsl). A player gets one ghost, on their first appearance; a later change of look
 //! rebuilds the avatar without one. Scene avatars and photo booths never get one.
 
-use std::{collections::VecDeque, f32::consts::PI};
+use std::f32::consts::PI;
 
 use bevy::{
-    animation::{AnimationTarget, AnimationTargetId},
     app::PropagateStop,
     gltf::{Gltf, GltfAssetLabel},
     pbr::NotShadowCaster,
@@ -39,6 +38,7 @@ const HANDOVER_DURATION: f32 = 0.5;
 /// the content server's BaseMale body (`urn:decentraland:off-chain:base-avatars:BaseMale`),
 /// without its textures and face masks, skinned to the "Avatar_*" armature the embedded
 /// animations drive
+pub(crate) const GHOST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
 const GHOST_BODY_PATH: &str = "embedded://avatars/ghost_body.glb";
 /// the file's only animation is Idle_Male
 const IDLE_PATH: &str = "embedded://animations/idle.glb";
@@ -53,8 +53,10 @@ impl Plugin for GhostAvatarPlugin {
             Update,
             (
                 spawn_ghosts,
-                dress_ghosts,
-                clip_built_avatars.after(process_avatar),
+                dress_ghosts
+                    .after(process_avatar)
+                    .before(crate::animate::animate),
+                clip_built_avatars,
                 animate_ghosts,
             )
                 .chain(),
@@ -87,7 +89,7 @@ impl Material for GhostMaterial {
     }
 }
 
-/// the body every ghost wears, and the idle it stands in
+/// The ghost body and its initial pose before the first movement clip is ready.
 #[derive(Resource)]
 struct GhostBody {
     gltf: Handle<Gltf>,
@@ -235,7 +237,7 @@ impl AvatarGhost {
 }
 
 /// a ghost's body until it is dressed: the base body's scene spawns under it once the glTF is
-/// in, then every mesh gets the ghost material and the armature the idle
+/// in, then every mesh gets the ghost material and the armature follows the player
 #[derive(Component)]
 struct GhostDressing {
     material: Handle<GhostMaterial>,
@@ -294,19 +296,21 @@ fn spawn_ghosts(
 }
 
 /// spawns the base body under each new ghost, then dresses it: the ghost material on every
-/// mesh, the idle clip on the armature, as `process_avatar` does for an avatar
+/// mesh and the player's animation targets on the armature
 fn dress_ghosts(
     mut commands: Commands,
     body: Res<GhostBody>,
     asset_server: Res<AssetServer>,
     gltfs: Res<Assets<Gltf>>,
     mut scene_spawner: ResMut<SceneSpawner>,
-    mut bodies: Query<(Entity, &mut GhostDressing)>,
-    nodes: Query<(&Name, &ChildOf, Option<&Mesh3d>, Has<SkinnedMesh>)>,
+    mut bodies: Query<(Entity, &ChildOf, &mut GhostDressing)>,
+    animators: Query<(), With<crate::AvatarAnimPlayer>>,
+    nodes: Query<(&Name, &ChildOf)>,
+    mesh_nodes: Query<(&Mesh3d, Has<SkinnedMesh>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
 ) {
-    for (root, mut dressing) in &mut bodies {
+    for (root, parent, mut dressing) in &mut bodies {
         let Some(scene) = dressing.scene else {
             if asset_server.load_state(&body.gltf).is_failed() {
                 warn!("the ghost body didn't load: ghosts stay invisible");
@@ -336,16 +340,16 @@ fn dress_ghosts(
         let mut armature = None;
         let mut bones = Vec::new();
         for entity in scene_spawner.iter_instance_entities(scene) {
-            let Ok((name, _, mesh, skinned)) = nodes.get(entity) else {
+            let Ok((name, _)) = nodes.get(entity) else {
                 continue;
             };
             let name = name.to_lowercase();
             if name == "armature" {
                 armature = Some(entity);
             } else if name.starts_with("avatar_") {
-                bones.push(entity);
+                bones.push((entity, name));
             }
-            if let Some(mesh) = mesh {
+            if let Ok((mesh, skinned)) = mesh_nodes.get(entity) {
                 commands
                     .entity(entity)
                     .try_remove::<MeshMaterial3d<StandardMaterial>>()
@@ -357,32 +361,25 @@ fn dress_ghosts(
         }
 
         if let Some(armature) = armature {
-            // the clip's targets are named by their path from the armature
-            for bone in bones {
-                let mut path = VecDeque::new();
-                let mut entity = bone;
-                while let Ok((name, parent, ..)) = nodes.get(entity) {
-                    path.push_front(name);
-                    if entity == armature {
-                        break;
-                    }
-                    entity = parent.parent();
-                }
-                commands.entity(bone).try_insert(AnimationTarget {
-                    id: AnimationTargetId::from_names(path.into_iter()),
-                    player: root,
-                });
-            }
-            commands.entity(armature).try_insert(AnimationTarget {
-                id: AnimationTargetId::from_name(&Name::new("Armature")),
-                player: root,
+            let owner = parent.parent();
+            let new_graph = (!animators.contains(owner)).then(|| {
+                crate::start_avatar_animator(
+                    &mut commands,
+                    &mut graphs,
+                    owner,
+                    Some(body.idle.clone()),
+                    false,
+                )
             });
-            let (graph, idle) = AnimationGraph::from_clip(body.idle.clone());
-            let mut player = AnimationPlayer::default();
-            player.play(idle).repeat();
-            commands
-                .entity(root)
-                .try_insert((player, AnimationGraphHandle(graphs.add(graph))));
+            crate::bind_avatar_bones(
+                &mut commands,
+                &nodes,
+                owner,
+                armature,
+                GHOST_BODY_SHAPE,
+                bones.iter().map(|(bone, name)| (name.as_str(), *bone)),
+                new_graph.as_ref().and_then(|graph| graphs.get_mut(graph)),
+            );
         } else {
             warn!("the ghost body has no armature: ghosts stand still");
         }
@@ -484,7 +481,10 @@ fn animate_ghosts(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use bevy::asset::LoadState;
+    use bevy::{
+        animation::{AnimationTarget, AnimationTargetId},
+        asset::LoadState,
+    };
 
     use super::*;
 
@@ -679,69 +679,196 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_dressed_ghost_is_culled_by_its_joints() {
+    fn dressed_ghost() -> (App, Entity) {
         use bevy::{
-            asset::AssetPlugin,
+            animation::AnimationPlugin,
             gltf::GltfPlugin,
-            render::{
-                mesh::skinning::SkinnedMeshInverseBindposes,
-                view::{visibility::VisibilityClass, VisibilityPlugin},
-            },
-            scene::ScenePlugin,
+            render::view::{visibility::VisibilityClass, VisibilityPlugin},
+            time::TimeUpdateStrategy,
+        };
+        use common::structs::{
+            AvatarDynamicState, EmoteLifecycleEvent, SceneDrivenAnimationFeedback,
         };
 
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            assets::EmbedAssetsPlugin,
-            TransformPlugin,
-            VisibilityPlugin,
-            ScenePlugin,
-            GltfPlugin::default(),
-        ))
-        .init_asset::<Mesh>()
-        .init_asset::<Image>()
-        .init_asset::<StandardMaterial>()
-        .init_asset::<GhostMaterial>()
-        .init_asset::<SkinnedMeshInverseBindposes>()
-        .init_asset::<AnimationClip>()
-        .init_asset::<AnimationGraph>()
-        // the scene spawner fails an instance whose component types are not registered
-        .register_type::<Mesh3d>()
-        .register_type::<MeshMaterial3d<StandardMaterial>>()
-        .register_type::<SkinnedMesh>()
-        .register_type::<bevy::render::primitives::Aabb>()
-        .register_type::<Visibility>()
-        .register_type::<InheritedVisibility>()
-        .register_type::<ViewVisibility>()
-        .register_type::<VisibilityClass>()
-        .add_systems(Startup, load_ghost_body)
-        .add_systems(Update, dress_ghosts);
-        app.finish();
-        app.cleanup();
+        let mut app = crate::tests::app_with_avatar_scenes_and(|app| {
+            app.add_plugins((
+                assets::EmbedAssetsPlugin,
+                VisibilityPlugin,
+                GltfPlugin::default(),
+                AnimationPlugin,
+            ))
+            .init_asset::<Image>()
+            .init_asset::<GhostMaterial>()
+            .init_asset::<bevy_kira_audio::AudioSource>()
+            .init_resource::<SceneDrivenAnimationFeedback>()
+            .add_event::<EmoteLifecycleEvent>()
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                FRAME,
+            )))
+            .register_type::<Mesh3d>()
+            .register_type::<MeshMaterial3d<StandardMaterial>>()
+            .register_type::<SkinnedMesh>()
+            .register_type::<bevy::render::primitives::Aabb>()
+            .register_type::<VisibilityClass>()
+            .add_systems(Startup, load_ghost_body)
+            .add_systems(
+                Update,
+                (
+                    spawn_ghosts,
+                    crate::spawn_scenes,
+                    process_avatar,
+                    dress_ghosts,
+                    clip_built_avatars,
+                    animate_ghosts,
+                    crate::animate::animate,
+                    crate::animate::play_systems(),
+                )
+                    .chain(),
+            );
+        });
         load_ghost_body_in(&mut app);
-        let body = app
+        let owner = app
             .world_mut()
             .spawn((
                 Transform::default(),
-                Visibility::Hidden,
-                GhostDressing {
-                    material: Handle::default(),
+                Visibility::Inherited,
+                PrimaryUser::default(),
+                UserProfile::default(),
+                AvatarDynamicState::default(),
+                AvatarSelection {
                     scene: None,
+                    shape: crate::AvatarShape(default()),
+                    automatic_delete: false,
+                    disable_dither: true,
                 },
             ))
             .id();
         let started = Instant::now();
-        while app.world().get::<AnimationPlayer>(body).is_none() {
+        while app.world().get::<AnimationPlayer>(owner).is_none() {
             assert!(
-                started.elapsed() < Duration::from_secs(60),
+                started.elapsed() < Duration::from_secs(10),
                 "the ghost never dressed"
             );
             app.update();
         }
+        (app, owner)
+    }
 
+    #[test]
+    fn a_ghost_walks_before_the_outfit_resolves_and_keeps_its_stride_at_handover() {
+        use crate::{
+            animate::{URN_RUN, URN_WALK},
+            tests::{register_test_emote_gltf, render_definition},
+        };
+        use common::structs::{AvatarDynamicState, SceneDrivenAnim, SceneDrivenAnimationRequest};
+
+        let (mut app, owner) = dressed_ghost();
+        let world = app.world_mut();
+        let leg = world
+            .query::<(Entity, &Name)>()
+            .iter(world)
+            .find(|(_, name)| name.as_str() == "Avatar_LeftLeg")
+            .unwrap()
+            .0;
+        assert_eq!(world.get::<AnimationTarget>(leg).unwrap().player, owner);
+        for (urn, path) in [
+            (&*URN_WALK, "embedded://animations/walk.glb"),
+            (&*URN_RUN, "embedded://animations/run.glb"),
+        ] {
+            let gltf = world.resource::<AssetServer>().load(path);
+            register_test_emote_gltf(world, urn.as_str(), gltf);
+        }
+        for (urn, speed) in [(&*URN_WALK, 1.5), (&*URN_RUN, 5.0)] {
+            app.world_mut()
+                .get_mut::<AvatarDynamicState>(owner)
+                .unwrap()
+                .velocity = Vec3::NEG_Z * speed;
+            let started = Instant::now();
+            while !crate::tests::body_plays(app.world(), owner, urn) {
+                app.update();
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "never played {urn}"
+                );
+            }
+            for _ in 0..5 {
+                app.update();
+            }
+            let pose = app.world().get::<Transform>(leg).unwrap().rotation;
+            for _ in 0..3 {
+                app.update();
+            }
+            assert!(pose.angle_between(app.world().get::<Transform>(leg).unwrap().rotation) > 0.01);
+        }
+
+        // The movement scene can override the velocity selection while the ghost is visible.
+        app.world_mut().entity_mut(owner).insert(SceneDrivenAnim {
+            active: Some(SceneDrivenAnimationRequest {
+                urn: URN_WALK.as_str().to_owned(),
+                speed: 0.75,
+                r#loop: true,
+                ..default()
+            }),
+        });
+        // The walk glTF includes a reference mesh. Its scene spawns on the first frame
+        // and the clip starts once the scene is ready.
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        assert!(crate::tests::body_plays(world, owner, &URN_WALK));
+        let node = world
+            .get::<AnimationTransitions>(owner)
+            .unwrap()
+            .get_main_animation()
+            .unwrap();
+        let walk = world
+            .get::<AnimationPlayer>(owner)
+            .unwrap()
+            .animation(node)
+            .unwrap();
+        assert_eq!(walk.speed(), 0.75);
+        let elapsed = walk.elapsed();
+        let graph = world.get::<AnimationGraphHandle>(owner).unwrap().0.id();
+        let mut render = render_definition(false, true);
+        render.body_shape = GHOST_BODY_SHAPE.to_owned();
+        render.body.model.as_mut().unwrap().gltf = world.resource::<GhostBody>().gltf.clone();
+        let build = world
+            .spawn((
+                crate::AvatarDefinition {
+                    render,
+                    emote: None,
+                },
+                ChildOf(owner),
+                Transform::default(),
+                Visibility::Hidden,
+            ))
+            .id();
+        for _ in 0..40 {
+            app.update();
+        }
+        let world = app.world();
+        assert!(world.get::<AvatarProcessed>(build).is_some());
+        assert!(!world.get::<AvatarGhost>(owner).unwrap().showing());
+        assert!(world.get_entity(leg).is_err());
+        assert_eq!(
+            world.get::<AnimationGraphHandle>(owner).unwrap().0.id(),
+            graph
+        );
+        assert!(crate::tests::body_plays(world, owner, &URN_WALK));
+        let walk = world
+            .get::<AnimationPlayer>(owner)
+            .unwrap()
+            .animation(node)
+            .unwrap();
+        assert!(
+            walk.elapsed() >= elapsed + 39.0 * FRAME,
+            "the stride restarted"
+        );
+    }
+
+    #[test]
+    fn a_dressed_ghost_is_culled_by_its_joints() {
+        let (mut app, _) = dressed_ghost();
         let world = app.world_mut();
         let mut meshes = world.query::<(&Mesh3d, Has<DynamicSkinnedMeshBounds>)>();
         let marked: Vec<bool> = meshes.iter(world).map(|(_, marked)| marked).collect();
@@ -903,16 +1030,18 @@ mod tests {
             Transform::from_xyz(1.0, 3.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
         ));
         // a ghost, as spawn_ghosts spawns one; dress_ghosts dresses it
-        let body = world
-            .spawn((
-                Transform::default(),
-                Visibility::Hidden,
-                GhostDressing {
-                    material: ghost,
-                    scene: None,
-                },
-            ))
+        let owner = world
+            .spawn((Transform::default(), Visibility::Inherited))
             .id();
+        world.spawn((
+            ChildOf(owner),
+            Transform::default(),
+            Visibility::Hidden,
+            GhostDressing {
+                material: ghost,
+                scene: None,
+            },
+        ));
         let revealed = reveal_mesh_tag(SCENE_MATERIAL_TOON_MESH_TAG, 1.0);
         world.spawn((
             Mesh3d(cube.clone()),
@@ -931,7 +1060,7 @@ mod tests {
         }
 
         let started = Instant::now();
-        while app.world().get::<AnimationPlayer>(body).is_none() {
+        while app.world().get::<AnimationPlayer>(owner).is_none() {
             assert!(
                 started.elapsed() < Duration::from_secs(60),
                 "the ghost never dressed"

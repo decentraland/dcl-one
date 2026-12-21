@@ -55,7 +55,7 @@ use console::DoAddConsoleCommand;
 use ipfs::partition::PartitionedEmoteDownloads;
 use ipfs::IpfsAssetServer;
 use scene_material::{
-    gltf_scene_material, highlight::Highlight, insert_gltf_scene_material, SceneBound,
+    gltf_scene_material, highlight::Highlight, insert_gltf_scene_material, SceneBound, SceneBounds,
     SceneMaterial, SCENE_MATERIAL_NO_DITHERING_MESH_TAG,
 };
 #[cfg(feature = "explorer")]
@@ -68,8 +68,7 @@ use scene_runner::{
 use crate::foreign_dynamics::RemoteGait;
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
-    process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
-    AVATAR_DITHER_BASE_OPACITY,
+    process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarShape, AVATAR_DITHER_BASE_OPACITY,
 };
 
 #[derive(Component)]
@@ -1781,16 +1780,16 @@ fn ensure_prop(
 fn show_prop(
     commands: &mut Commands,
     params: &mut PlayParams,
-    render: &AvatarRenderDefinition,
+    (bounds, disable_dither): (&SceneBounds, bool),
     (wrapper, instance): (Entity, InstanceId),
 ) {
     let oob = params.config.graphics.oob;
-    let bound = SceneBound::new(&render.bounds, oob)
+    let bound = SceneBound::new(bounds, oob)
         .with_base_opacity(AVATAR_DITHER_BASE_OPACITY)
         .with_capsule_dither();
-    let bounds = bounds_bits(&render.bounds);
+    let bounds = bounds_bits(bounds);
     // the body's camera dither switch alone: a per-draw value, no pipeline of its own
-    let tag = if render.disable_dither {
+    let tag = if disable_dither {
         SCENE_MATERIAL_NO_DITHERING_MESH_TAG
     } else {
         0
@@ -2128,7 +2127,7 @@ fn play_slot(
     avatar: Entity,
     player_ent: Entity,
     bodyshape: &str,
-    render: &AvatarRenderDefinition,
+    prop_bounds: (&SceneBounds, bool),
     playback: &mut EmotePlayback,
     scene_clip: &mut scene_clips::SceneClipLoad,
     mut slot: Slot,
@@ -2323,7 +2322,7 @@ fn play_slot(
     if prop_fresh {
         if let Some(extras) = extras.get_mut(&avatar) {
             if let Some(prop) = extras.scene {
-                show_prop(commands, params, render, prop);
+                show_prop(commands, params, prop_bounds, prop);
             }
             extras.scene_initialized = true;
         }
@@ -2368,6 +2367,7 @@ fn play_current_emote(
         Option<&mut EmoteControl>,
     )>,
     definitions: Query<&AvatarDefinition>,
+    #[cfg(feature = "explorer")] ghosts: Query<&crate::ghost::AvatarGhost>,
     mut emote_loader: CollectibleManager<Emote>,
     mut gltfs: ResMut<Assets<Gltf>>,
     mut players: PlayerQuery,
@@ -2400,9 +2400,32 @@ fn play_current_emote(
     {
         scene_clip.retain_request(Some(&active_emote.playback));
         debug!("emote {}", active_emote.urn);
-        let Some(definition) = children.iter().flat_map(|c| definitions.get(c).ok()).next() else {
-            warn!("no definition");
-            continue;
+        let definition = children.iter().find_map(|c| definitions.get(c).ok());
+        #[cfg(feature = "explorer")]
+        let ghost_bounds;
+        let (bodyshape, prop_bounds) = match definition {
+            Some(definition) => {
+                let render = &definition.render;
+                (
+                    render.body_shape.as_str(),
+                    (&render.bounds, render.disable_dither),
+                )
+            }
+            // A loading ghost can walk before the outfit has resolved. Leave user emotes
+            // pending until we know which body representation they need.
+            #[cfg(feature = "explorer")]
+            None if ghosts
+                .get(entity)
+                .is_ok_and(crate::ghost::AvatarGhost::showing)
+                && active_emote.source != ActiveEmoteSource::TriggeredEmote =>
+            {
+                ghost_bounds = SceneBounds::unbounded();
+                (
+                    crate::ghost::GHOST_BODY_SHAPE,
+                    (&ghost_bounds, maybe_primary.is_some()),
+                )
+            }
+            None => continue,
         };
 
         // clean up old extras. Last frame's stand-in (below) waits aside until we know whether
@@ -2429,8 +2452,6 @@ fn play_current_emote(
         }
 
         let ent = target_entity.0;
-        let bodyshape = &definition.render.body_shape;
-        let render = &definition.render;
         let active_emote = &mut *active_emote;
         if let Some(seek) = control.as_mut().and_then(|control| control.seek.take()) {
             active_emote.pending_seek = Some(seek);
@@ -2452,7 +2473,7 @@ fn play_current_emote(
                 entity,
                 ent,
                 bodyshape,
-                render,
+                prop_bounds,
                 &mut active_emote.playback,
                 &mut scene_clip,
                 Slot::FullBody {
@@ -2517,7 +2538,7 @@ fn play_current_emote(
                     entity,
                     ent,
                     bodyshape,
-                    render,
+                    prop_bounds,
                     &mut fb.playback,
                     &mut scene_clip,
                     Slot::FullBody {
@@ -2675,7 +2696,7 @@ fn play_masked_emote(
                 entity,
                 ent,
                 &definition.render.body_shape,
-                &definition.render,
+                (&definition.render.bounds, definition.render.disable_dither),
                 &mut request.playback,
                 scene_clip,
                 Slot::UpperBody {

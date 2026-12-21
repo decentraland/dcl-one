@@ -2598,7 +2598,7 @@ fn playing_props(world: &mut World, body: Entity) -> Vec<Entity> {
 }
 
 /// Whether the body runs `urn`'s clip as its main animation.
-fn body_plays(world: &World, body: Entity, urn: &EmoteUrn) -> bool {
+pub(crate) fn body_plays(world: &World, body: Entity, urn: &EmoteUrn) -> bool {
     let node = world
         .get::<common::structs::Clips>(body)
         .and_then(|clips| clips.named.get(urn.as_str()))
