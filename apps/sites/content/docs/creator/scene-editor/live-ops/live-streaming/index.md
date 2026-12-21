@@ -191,6 +191,8 @@ Stream keys are generated per scene and are valid for 4 days (96 hours). A singl
 > [!CAUTION]
 > **❗Warning**: Treat stream keys as secrets. Reset the key between presenters if needed.
 
+You can also get, reset or revoke the stream key without entering the scene. In the Creator Hub, open **Places**, open the scene, and select **Streaming and screens** under **Live**. The same page lists the scene's DCL Cast presenters and what its video screens show.
+
 
 ## Streaming from URL (advanced)
 

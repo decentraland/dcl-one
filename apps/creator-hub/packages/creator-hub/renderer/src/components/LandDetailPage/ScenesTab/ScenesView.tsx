@@ -50,6 +50,7 @@ type Props = {
   alternate?: ReactNode;
   unpublishScene: (scene: LandScene) => Promise<unknown>;
   noticeFor?: (scenes: LandScene[]) => ReactNode;
+  placeHref?: (scene: LandScene) => string;
 };
 
 /** A Scenes table over any scene source: sort, search, download and unpublish; `alternate` replaces the table. */
@@ -65,6 +66,7 @@ export function ScenesView({
   alternate,
   unpublishScene,
   noticeFor,
+  placeHref,
 }: Props) {
   const { pushGeneric } = useSnackbar();
   const [sortBy, setSortBy] = useState(SortBy.LATEST);
@@ -161,6 +163,7 @@ export function ScenesView({
             key={scene.id}
             scene={scene}
             mode={mode}
+            placeHref={placeHref?.(scene)}
             selected={selected.has(scene.id)}
             download={downloads[scene.id] ?? IDLE}
             deployer={deployers[scene.id]}

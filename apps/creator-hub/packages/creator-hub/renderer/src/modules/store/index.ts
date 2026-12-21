@@ -24,7 +24,7 @@ import * as settings from './settings';
 import * as defaultEditor from './defaultEditor';
 import * as featureFlags from './featureFlags';
 import * as management from './management';
-import * as placeAnalytics from './placeAnalytics';
+import * as places from './places';
 import * as profiles from './profiles';
 import * as optimizer from './optimizer';
 import * as creatorFund from './creatorFund';
@@ -45,7 +45,7 @@ export function createRootReducer() {
     defaultEditor: defaultEditor.reducer,
     featureFlags: featureFlags.reducer,
     management: management.reducer,
-    placeAnalytics: placeAnalytics.reducer,
+    places: places.reducer,
     profiles: profiles.reducer,
     optimizer: optimizer.reducer,
     creatorFund: creatorFund.reducer,

@@ -10,7 +10,6 @@ import type {
   CreatorFundBanner,
   CreatorFundCycles,
   CreatorFundNews,
-  CreatorFundPlace,
   CreatorFundTerms,
   Cycle,
   Eligibility,
@@ -26,7 +25,6 @@ import type {
 
 import * as api from '/@/lib/creatorFundApi';
 import type { CreatorFundResponse } from '/@/lib/creatorFundApi';
-import { fetchMetrics, type LocationMetrics, type MetricLocation } from '/@/lib/metricsApi';
 import { Worlds } from '/@/lib/worlds';
 import type { AppState } from '/@/modules/store';
 import { accountChanged } from '/@/modules/store/account';
@@ -50,7 +48,6 @@ export type Resource<T> = Async<{
 export type PayoutSetupStep = 'verify_email' | 'add_wallet';
 
 /** The analytics export for my places, keyed by place id. */
-export type PlaceMetrics = { exported_at: string; byPlaceId: Record<string, LocationMetrics> };
 
 const NOT_ENROLLED = 'not enrolled';
 
@@ -133,25 +130,6 @@ export const fetchHasActivePlace = createAsyncThunk(
     const response = await api.getPlaces();
     if (!response.ok) return rejectWithValue(response);
     return response.data.places.some(place => place.status === 'in_program');
-  },
-);
-
-const locationOf = (place: CreatorFundPlace): MetricLocation => {
-  const [x, y] = place.base_position.split(',').map(Number);
-  return place.world && place.world_name ? { world: place.world_name, x, y } : { x, y };
-};
-
-/** The analytics API's (`METRICS_API_URL`) 30-day metrics for my places, read positionally into place ids. */
-export const fetchPlaceMetrics = createAsyncThunk(
-  'creatorFund/fetchPlaceMetrics',
-  async (places: CreatorFundPlace[]): Promise<PlaceMetrics> => {
-    const batch = await fetchMetrics(places.map(locationOf));
-    return {
-      exported_at: batch.exported_at,
-      byPlaceId: Object.fromEntries(
-        places.map((place, index) => [place.id, batch.locations[index]]),
-      ),
-    };
   },
 );
 
@@ -253,7 +231,6 @@ type Resources = {
   leaderboard: Resource<Leaderboard>;
   places: Resource<MyPlaces>;
   hasActivePlace: Resource<boolean>;
-  placeMetrics: Resource<PlaceMetrics>;
   news: Resource<CreatorFundNews>;
   banner: Resource<CreatorFundBanner>;
   payouts: Resource<PayoutRow[]>;
@@ -280,7 +257,6 @@ export const initialState: CreatorFundState = {
   leaderboard: resource(),
   places: resource(),
   hasActivePlace: resource(),
-  placeMetrics: resource(),
   news: resource(),
   banner: resource(),
   payouts: resource(),
@@ -358,7 +334,6 @@ const slice = createSlice({
     });
     track(builder, 'places', fetchPlaces);
     track(builder, 'hasActivePlace', fetchHasActivePlace);
-    track(builder, 'placeMetrics', fetchPlaceMetrics);
     track(builder, 'news', fetchNews);
     track(builder, 'banner', fetchBanner);
     track(builder, 'payouts', fetchPayouts);
@@ -502,7 +477,6 @@ export const actions = {
   fetchLeaderboard,
   fetchPlaces,
   fetchHasActivePlace,
-  fetchPlaceMetrics,
   fetchWorldSceneCount,
   fetchNews,
   fetchBanner,

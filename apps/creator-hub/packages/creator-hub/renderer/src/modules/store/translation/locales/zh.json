@@ -409,8 +409,7 @@
       "scenes": "场景",
       "templates": "模板",
       "collections": "收藏",
-      "analytics": "数据分析",
-      "manage": "管理",
+      "places": "地点",
       "earn": "赚取",
       "learn": "学习",
       "more": "更多"
@@ -2123,5 +2122,261 @@
     "go_home": "返回主页",
     "close": "关闭",
     "reload": "重新加载"
+  },
+  "places": {
+    "title": "地点",
+    "description": "你拥有或协助运营的每个场景，它们的表现，以及需要你处理的事项。",
+    "sign_in": "登录以查看你的地点",
+    "error": "无法加载你的地点",
+    "empty": {
+      "title": "还没有地点",
+      "description": "将场景发布到 World 或你的 LAND 后，它会显示在这里。"
+    },
+    "actions": {
+      "publish": "发布场景",
+      "retry": "重试"
+    },
+    "totals": {
+      "visitors": "上周访客",
+      "live": "当前在你地点中的人数",
+      "people": "{count, plural, other {# 人}}",
+      "fund": "本周期 Creator Fund",
+      "fund_places": "{count, plural, other {# 个地点}}",
+      "fund_link": "收益",
+      "attention": "需要你处理"
+    },
+    "live": "实时",
+    "filters": {
+      "all": "全部",
+      "worlds": "Worlds",
+      "genesis": "Genesis City",
+      "pinned": "已置顶"
+    },
+    "search": "搜索地点",
+    "sort": {
+      "label": "排序方式",
+      "attention": "需要处理的优先",
+      "visitors": "访客最多",
+      "name": "名称"
+    },
+    "columns": {
+      "place": "地点",
+      "role": "你的角色",
+      "visitors": "上周访客",
+      "now": "当前",
+      "fund": "Creator Fund",
+      "needs": "需要你"
+    },
+    "list": {
+      "pin": "置顶 {name}",
+      "unpin": "取消置顶 {name}",
+      "no_match": "没有符合此筛选条件的地点。"
+    },
+    "where": {
+      "world_scene": "{world} · 第 {index} 个场景，共 {count} 个",
+      "genesis": "Genesis City {coords} · {parcels, plural, other {# 个地块}}"
+    },
+    "multiplayer_server": "多人服务器",
+    "role": {
+      "owner": "所有者",
+      "land_manager": "LAND 管理员",
+      "collaborator": "协作者"
+    },
+    "fund": {
+      "unknown": "–",
+      "paid": "已支付 {amount} USDC",
+      "status": {
+        "in_program": "已加入计划",
+        "eligible": "符合条件",
+        "not_eligible": "不符合条件",
+        "replaced": "已替换"
+      },
+      "reason": {
+        "content_policy": "不符合内容政策",
+        "excluded": "已被排除在 Creator Fund 之外",
+        "not_owner": "只有所有者获得收益",
+        "creator_not_eligible": "你的账户不符合条件",
+        "terms_outdated": "接受更新后的计划条款"
+      }
+    },
+    "needs": {
+      "nothing": "无",
+      "terms_outdated": "接受更新后的计划条款",
+      "content_policy": "查看内容政策"
+    },
+    "trend": {
+      "flat": "无变化"
+    },
+    "freshness": {
+      "with_export": "访客数据来自每日导出，截至 {date}。“当前”为实时数据。",
+      "live_only": "“当前”为实时数据。"
+    }
+  },
+  "place": {
+    "back": "地点",
+    "loading": "加载中…",
+    "refused": "你可以查看此地点，但无法在这里管理此项：{reason}",
+    "unavailable": "此网络上不可用。",
+    "failed": "出了点问题：{reason}",
+    "retry": "重试",
+    "remove": "移除",
+    "save": "保存",
+    "cancel": "取消",
+    "address_placeholder": "钱包地址（0x…）",
+    "address_invalid": "请输入钱包地址",
+    "not_found": {
+      "title": "未找到地点",
+      "description": "它可能已被取消发布，或属于其他账户。"
+    },
+    "menu": {
+      "label": "地点分区",
+      "performance": "表现",
+      "overview": "概览",
+      "analytics": "分析",
+      "earnings": "收益",
+      "moderation": "管理",
+      "admins": "管理员",
+      "bans": "封禁",
+      "live": "直播",
+      "streaming": "直播与屏幕",
+      "multiplayer": "多人服务器",
+      "logs": "服务器日志",
+      "storage": "存储",
+      "setup": "设置",
+      "settings": "设置"
+    },
+    "overview": {
+      "title": "概览",
+      "see_earnings": "查看收益",
+      "scene": "场景",
+      "where": "位置",
+      "parcels": "地块",
+      "published": "最近发布",
+      "server": "多人服务器",
+      "server_on": "已启用",
+      "server_off": "无",
+      "on_demand": "直播密钥和服务器状态会在你打开相应分区时读取。"
+    },
+    "analytics": {
+      "title": "分析",
+      "description": "来自每日分析导出。"
+    },
+    "earnings": {
+      "title": "收益",
+      "description": "此地点在本周期 Creator Fund 中的表现。",
+      "program": "Creator Fund",
+      "cycle": "周期",
+      "cycle_dates": "{start} – {end}",
+      "status": "状态",
+      "reason": "原因",
+      "paid": "已支付",
+      "paid_amount": "{amount} USDC"
+    },
+    "admins": {
+      "title": "管理员",
+      "description": "管理员可以封禁他人、管理直播并在世界中使用 Admin Tools。此场景重新发布后他们仍保留权限。",
+      "empty": "还没有管理员。",
+      "add": "添加管理员",
+      "remove": "移除管理员 {name}",
+      "permanent": "所有者或 LAND 管理员",
+      "added_by": "由 {address} 添加"
+    },
+    "bans": {
+      "title": "封禁",
+      "description": "封禁会立即将此人移出此场景并阻止其再次进入。所有者和管理员无法被封禁。",
+      "empty": "没有人被封禁。",
+      "add": "封禁",
+      "remove": "解除对 {name} 的封禁"
+    },
+    "live": {
+      "title": "直播与屏幕",
+      "description": "向此场景直播，并设置其屏幕播放的内容。",
+      "stream_key": "直播密钥",
+      "no_key": "此场景没有直播密钥。",
+      "create_key": "创建直播密钥",
+      "key_active": "有效期至 {date}",
+      "key_expired": "已于 {date} 过期",
+      "server": "服务器地址",
+      "key": "直播密钥",
+      "show": "显示",
+      "hide": "隐藏",
+      "copy": "复制{label}",
+      "copy_short": "复制",
+      "new_key": "生成新密钥",
+      "revoke": "停止并撤销",
+      "screens": "屏幕",
+      "no_screens": "还没有屏幕设置视频。请先在世界中用 Admin Tools 设置，然后在这里修改。",
+      "screen_url": "屏幕 {entity} 的视频 URL",
+      "presenters": "演示者",
+      "no_presenters": "没有演示者。",
+      "add_presenter": "添加演示者",
+      "remove_presenter": "移除演示者 {name}",
+      "in_world": "公告和智能物品触发器在场景内运行。请在世界中使用 Admin Tools 进行操作。"
+    },
+    "logs": {
+      "title": "服务器日志",
+      "description": "来自 scene insights。显示已部署场景的服务器；本地多人服务器的日志仍在编辑器控制台中。",
+      "status": "状态",
+      "following": "正在实时跟踪",
+      "last_line": "最后一行 {time}",
+      "no_lines": "暂无日志",
+      "errors_today": "今日错误（已显示的日志）",
+      "level": "级别",
+      "levels": {
+        "all": "所有级别",
+        "error": "错误",
+        "warn": "警告",
+        "info": "信息",
+        "debug": "调试"
+      },
+      "search": "搜索日志",
+      "live": "实时",
+      "stop_live": "停止实时",
+      "empty": "没有匹配的日志。",
+      "older": "显示更早的日志",
+      "truncated": "（已截断）"
+    },
+    "storage": {
+      "title": "存储",
+      "description": "此场景的多人服务器保存的数据。",
+      "usage": "已保存场景数据 {used}，共 {max}，由该 world 的场景共享",
+      "tabs": {
+        "scene": "场景值",
+        "players": "玩家值",
+        "env": "环境变量"
+      },
+      "export": "导出为 JSON",
+      "no_values": "没有保存的值。",
+      "delete": "删除",
+      "delete_value": "删除 {key}",
+      "players": "玩家",
+      "no_players": "没有玩家保存过值。",
+      "pick_player": "选择一名玩家以查看其值。",
+      "env_hidden": "只有服务器能读取这些值。值可以替换或删除，但永远不会显示。",
+      "env_key": "名称",
+      "env_value": "值",
+      "env_set": "设置",
+      "env_set_value": "已设置值",
+      "replace": "替换",
+      "no_env": "没有环境变量。"
+    },
+    "settings": {
+      "title": "设置",
+      "description": "谁可以进入、谁可以发布，是为整个 world 设置的。",
+      "listing": "名称和描述",
+      "name": "名称",
+      "about": "描述",
+      "no_description": "无描述",
+      "edit_in_project": "请在场景项目中修改后重新发布。",
+      "world": "World",
+      "land": "LAND",
+      "parent_description": "访问权限、协作者和已用空间在其独立页面中。",
+      "open_world": "打开 {world}",
+      "open_land": "打开 LAND",
+      "unpublish": "取消发布",
+      "unpublish_description": "取消发布此场景。其管理员和封禁也会随之结束。",
+      "unpublish_action": "取消发布场景",
+      "unpublish_confirm_title": "取消发布 {name}？"
+    }
   }
 }

@@ -19,7 +19,7 @@ import { DraftContext, type Draft } from './draft';
 import styles from './DetailShell.module.css';
 
 const PANEL_ID = 'detail-panel';
-const MANAGE = '/manage';
+const PLACES = '/places';
 
 export type HeaderPeople =
   | { kind: 'self'; owner: string }
@@ -39,7 +39,7 @@ type Props = {
 export function DetailPage({ children }: { children: ReactNode }) {
   return (
     <main className={styles.page}>
-      <Navbar active={NavbarItem.MANAGE} />
+      <Navbar active={NavbarItem.PLACES} />
       <Container>
         <div className={styles.content}>{children}</div>
       </Container>
@@ -57,7 +57,7 @@ export function DetailMissing({ message, description }: { message: string; descr
       action={{
         label: t('land_detail.back_to_manage'),
         variant: 'secondary',
-        onClick: () => navigate(MANAGE),
+        onClick: () => navigate(PLACES),
       }}
     />
   );
@@ -166,7 +166,7 @@ export function DetailShell({ title, basePath, people, menu, tabs, activeTab, ch
           <Title
             id={titleId}
             value={title}
-            onBack={() => leave(MANAGE, false)}
+            onBack={() => leave(PLACES, false)}
           />
           {people && <PeopleRow people={people} />}
         </div>

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { scenePlaceHref } from '/@/lib/places';
 import { useNavigate } from 'react-router';
 import Toggle from '/@/atoms/Toggle';
 
@@ -61,6 +62,7 @@ export function ScenesTab({ worldName, mode }: Props) {
         mode={mode}
         placeName={worldName}
         source="world"
+        placeHref={scene => scenePlaceHref(scene.base, worldName)}
         unpublishScene={unpublishScene}
         noticeFor={targets =>
           targets.length === all.length

@@ -1,7 +1,5 @@
 import type { CreatorFundPlace } from '/shared/types/creator-fund';
 
-import type { LocationMetrics } from '/@/lib/metricsApi';
-
 type Located = Pick<CreatorFundPlace, 'world' | 'world_name' | 'base_position'>;
 
 /** A place as the leaderboard and the jump-in button need it. */
@@ -50,21 +48,4 @@ export const placeTitle = (place: Located & Pick<CreatorFundPlace, 'title'>) =>
 export const jumpInLocation = (place: Located) => {
   const [x, y] = place.base_position.split(',').map(Number);
   return { world: place.world ? (place.world_name ?? undefined) : undefined, x, y };
-};
-
-/** A metric's whole-population value (series `all`, or the single series), or `null` when absent. */
-export const metricValue = (location: LocationMetrics | undefined, name: string) =>
-  location?.metrics[name]?.find(row => row.series === 'all' || row.series === null)?.value ?? null;
-
-/**
- * A place's total playtime over the last 30 days, in seconds, AFK time included; `null` when
- * either input is absent.
- *
- * The analytics API exports no total, but `avg_playtime_seconds_30d` averages over exactly the
- * visits `unique_visits_30d` counts, so their product is the sum.
- */
-export const totalPlaytimeSeconds30d = (location: LocationMetrics | undefined) => {
-  const average = metricValue(location, 'avg_playtime_seconds_30d');
-  const visits = metricValue(location, 'unique_visits_30d');
-  return average === null || visits === null ? null : average * visits;
 };

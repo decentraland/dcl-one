@@ -43,7 +43,7 @@ export function LandDetailPage() {
   if (!isSignedIn && !isSigningIn)
     return (
       <Navigate
-        to="/manage"
+        to="/places"
         replace
       />
     );
@@ -74,7 +74,7 @@ export function LandDetailPage() {
     return (
       <DetailShell
         title={t('land_detail.title', { name })}
-        basePath={`/manage/land/${encodeURIComponent(id)}`}
+        basePath={`/places/land/${encodeURIComponent(id)}`}
         people={
           permissions.roleRow
             ? { kind: 'other', role: getRoleTag(land.role), owner: land.owner }

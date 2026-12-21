@@ -18,7 +18,7 @@ import { setCurrentLocale } from '/@/modules/store/translation/utils';
 import { createTestStore } from '../../../tests/utils/testStore';
 import { LandDetailPage } from '.';
 
-vi.mock('../Navbar', () => ({ Navbar: () => null, NavbarItem: { MANAGE: 'manage' } }));
+vi.mock('../Navbar', () => ({ Navbar: () => null, NavbarItem: { PLACES: 'places' } }));
 vi.mock('/@/hooks/useAuth', () => ({ useAuth: vi.fn() }));
 vi.mock('../AvatarWithInfo', () => ({
   AvatarWithInfo: ({ value }: { value: string }) => <span>{value}</span>,
@@ -73,7 +73,7 @@ function renderPage(path: string, lands: Land[]) {
         <TestProviders>
           <Routes>
             <Route
-              path="/manage/land/:id/:tab?"
+              path="/places/land/:id/:tab?"
               element={<LandDetailPage />}
             />
           </Routes>
@@ -100,7 +100,7 @@ describe('LandDetailPage', () => {
 
   describe('when the owner opens a LAND', () => {
     beforeEach(() => {
-      renderPage('/manage/land/96%2C15/details', [parcel(RoleType.OWNER)]);
+      renderPage('/places/land/96%2C15/details', [parcel(RoleType.OWNER)]);
     });
 
     it('should title the page after the LAND, with all four tabs and no role row', () => {
@@ -118,7 +118,7 @@ describe('LandDetailPage', () => {
 
   describe('when the owner transfers the LAND and it leaves the list', () => {
     it('should keep the transfer dialog open over the empty state', async () => {
-      const store = renderPage('/manage/land/96%2C15/details', [parcel(RoleType.OWNER)]);
+      const store = renderPage('/places/land/96%2C15/details', [parcel(RoleType.OWNER)]);
       fireEvent.click(screen.getByRole('button', { name: 'Options for Land Name' }));
       fireEvent.click(screen.getByRole('menuitem', { name: 'Transfer' }));
 
@@ -144,7 +144,7 @@ describe('LandDetailPage', () => {
           (() => (dispatch: Dispatch) => dispatch(fetchLandProjects.pending('refetch'))) as never,
         );
 
-      const store = renderPage('/manage/land/96%2C15/details', [parcel(RoleType.OWNER)]);
+      const store = renderPage('/places/land/96%2C15/details', [parcel(RoleType.OWNER)]);
 
       expect(refetch).toHaveBeenCalledTimes(1);
       expect(store.getState().management.lands.status).toBe('loading');
@@ -154,7 +154,7 @@ describe('LandDetailPage', () => {
 
   describe('when a manager opens a LAND', () => {
     it('should show the role as Collaborator', () => {
-      renderPage('/manage/land/96%2C15/details', [parcel(RoleType.MANAGER)]);
+      renderPage('/places/land/96%2C15/details', [parcel(RoleType.MANAGER)]);
 
       expect(screen.getAllByRole('term').map(term => term.textContent)).toEqual(['Role', 'Owner']);
       expect(screen.getByText('Collaborator')).toBeTruthy();
@@ -164,7 +164,7 @@ describe('LandDetailPage', () => {
 
   describe('when a collaborator opens a LAND', () => {
     beforeEach(() => {
-      renderPage('/manage/land/96%2C15/managers', [parcel(RoleType.OPERATOR)]);
+      renderPage('/places/land/96%2C15/managers', [parcel(RoleType.OPERATOR)]);
     });
 
     it('should show the role and the owner, and only Details and Scenes', () => {
@@ -183,7 +183,7 @@ describe('LandDetailPage', () => {
 
   describe('when the LAND is no longer in the list', () => {
     it('should say so once the refetch settles, and offer the way back', async () => {
-      renderPage('/manage/land/unknown/details', [parcel(RoleType.OWNER)]);
+      renderPage('/places/land/unknown/details', [parcel(RoleType.OWNER)]);
 
       expect(
         await screen.findByRole('heading', { name: 'This LAND is no longer in your list.' }),
@@ -205,7 +205,7 @@ describe('LandDetailPage', () => {
 
     describe('and the LAND list is still loading', () => {
       beforeEach(() => {
-        const store = renderPage('/manage/land/96%2C15/details', []);
+        const store = renderPage('/places/land/96%2C15/details', []);
         act(() => {
           listInProjects(store);
           store.dispatch(fetchLandList.pending('list', { address: '' }));
@@ -220,7 +220,7 @@ describe('LandDetailPage', () => {
 
     describe('and the LAND list failed', () => {
       beforeEach(() => {
-        const store = renderPage('/manage/land/96%2C15/details', []);
+        const store = renderPage('/places/land/96%2C15/details', []);
         act(() => {
           listInProjects(store);
           store.dispatch(fetchLandList.pending('list', { address: '' }));

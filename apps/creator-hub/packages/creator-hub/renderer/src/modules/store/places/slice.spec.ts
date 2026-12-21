@@ -1,0 +1,336 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { settings as settingsPreload } from '#preload';
+
+import { watchlistFor, withWatchlist } from '../../../../../shared/types/analytics-watchlist';
+import type { CreatorFundPlace } from '../../../../../shared/types/creator-fund';
+import { AuthServerProvider } from '../../../lib/auth';
+import * as creatorFundApi from '../../../lib/creatorFundApi';
+import { fetchMetrics, type LocationMetrics } from '../../../lib/metricsApi';
+import type { Place } from '../../../lib/places';
+import { WorldRoleType, type WorldScene } from '../../../lib/worlds';
+import { createTestStore } from '../../../../tests/utils/testStore';
+import type * as ManagementUtils from '../management/utils';
+import { fetchDeployedWorlds } from '../management/utils';
+import { accountChanged } from '../account';
+import { actions, placeNeeds, selectors, visibleRows, type PlaceRow } from './slice';
+
+const WALLET = '0x00000000000000000000000000000000000000aa';
+
+vi.mock('../../../lib/auth', () => ({ AuthServerProvider: { getAccount: vi.fn() } }));
+vi.mock('../../../lib/metricsApi', () => ({ fetchMetrics: vi.fn() }));
+vi.mock('../../../lib/creatorFundApi', () => ({ getPlaces: vi.fn() }));
+vi.mock('/@/config', () => ({
+  config: { get: (key: string) => (key === 'PLACES_API_URL' ? 'https://places.example' : '') },
+}));
+vi.mock('../management/utils', async importOriginal => ({
+  ...(await importOriginal<typeof ManagementUtils>()),
+  fetchDeployedWorlds: vi.fn(),
+}));
+vi.mock('/@/modules/store/land', async () => {
+  const actual = await import('../land');
+  const asDispatchedThunk = <T>(value: T) =>
+    Object.assign(Promise.resolve(value), { unwrap: () => Promise.resolve(value) });
+  return {
+    ...actual,
+    fetchLandList: vi.fn(() => () => asDispatchedThunk({ land: [] as unknown[] })),
+  };
+});
+
+const scene = (entityId: string, base: string, title: string, extra = {}): WorldScene =>
+  ({
+    entityId,
+    parcels: [base],
+    createdAt: '2026-12-01T00:00:00.000Z',
+    deployer: WALLET,
+    entity: {
+      content: [],
+      metadata: { display: { title }, scene: { base, parcels: [base] }, ...extra },
+    },
+  }) as unknown as WorldScene;
+
+const worlds = [
+  {
+    project: { id: 'plaza.dcl.eth', owner: WALLET, role: WorldRoleType.OWNER },
+    scenes: [
+      scene('bafkreib', '10,0', 'Market'),
+      scene('bafkreia', '0,0', 'Gate', { authoritativeMultiplayer: true }),
+    ],
+  },
+] as unknown as Awaited<ReturnType<typeof fetchDeployedWorlds>>;
+
+const fundPlace = (overrides: Partial<CreatorFundPlace>): CreatorFundPlace => ({
+  id: 'fund-1',
+  title: 'Gate',
+  image: null,
+  world: true,
+  world_name: 'plaza.dcl.eth',
+  base_position: '0,0',
+  positions: ['0,0'],
+  owner: WALLET,
+  role: 'owner',
+  status: 'not_eligible',
+  reasons: ['terms_outdated'],
+  payout: null,
+  ...overrides,
+});
+
+const weekly = (lastWeek: number, before: number): LocationMetrics =>
+  ({
+    location_key: 'unused',
+    x: 0,
+    y: 0,
+    builder_project_id: null,
+    metrics: {
+      unique_visitors_weekly: [
+        { series: 'all', period: '2026-11-30', value: before },
+        { series: 'all', period: '2026-12-07', value: lastWeek },
+      ],
+    },
+  }) as LocationMetrics;
+
+describe('places slice', () => {
+  let store: ReturnType<typeof createTestStore>;
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(AuthServerProvider.getAccount).mockReturnValue(WALLET);
+    vi.mocked(fetchDeployedWorlds).mockResolvedValue(worlds);
+    vi.mocked(fetchMetrics).mockResolvedValue({
+      exported_at: '2026-12-08T00:00:00.000Z',
+      locations: [weekly(120, 100), weekly(5, 10)],
+    } as never);
+    vi.mocked(creatorFundApi.getPlaces).mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { cycle: null, places: [fundPlace({})] },
+    } as never);
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: 'uuid-gate',
+              world: true,
+              world_name: 'plaza.dcl.eth',
+              base_position: '0,0',
+              user_count: 7,
+            },
+          ],
+        }),
+      ),
+    );
+    store = createTestStore();
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+  });
+
+  describe('when the places load', () => {
+    beforeEach(async () => {
+      await store.dispatch(actions.fetchPlaces());
+      await vi.waitFor(() => {
+        const { metrics, catalogue, fund } = store.getState().places;
+        expect([metrics.status, catalogue.status, fund.status]).toEqual([
+          'succeeded',
+          'succeeded',
+          'succeeded',
+        ]);
+      });
+    });
+
+    it('should list one place per world scene, ordered by base parcel and numbered in the world', () => {
+      const places = store.getState().places.places;
+      expect(places.map(p => [p.name, p.sceneIndex, p.sceneCount])).toEqual([
+        ['Gate', 1, 2],
+        ['Market', 2, 2],
+      ]);
+    });
+
+    it('should know which scene runs a Multiplayer Server', () => {
+      expect(store.getState().places.places.map(p => p.multiplayer)).toEqual([true, false]);
+    });
+
+    it("should attach the catalogue's place id and live count to the matching scene", () => {
+      const [gate, market] = store.getState().places.places;
+      expect(gate.placeId).toBe('uuid-gate');
+      expect(market.placeId).toBeNull();
+      expect(store.getState().places.liveByKey).toEqual({ 'world:plaza.dcl.eth@0,0': 7 });
+    });
+
+    it('should ask the catalogue for the world by name', () => {
+      expect(String(fetchSpy.mock.calls[0][0])).toBe(
+        'https://places.example/places?names=plaza.dcl.eth&limit=100',
+      );
+    });
+
+    it("should attach last week's visitors and the change from the week before", () => {
+      const rows = selectors.getRows(store.getState());
+      expect(rows.map(row => [row.visitors, row.trend])).toEqual([
+        [120, 20],
+        [5, -50],
+      ]);
+    });
+
+    it("should attach the Creator Fund's view and what needs the creator", () => {
+      const [gate, market] = selectors.getRows(store.getState());
+      expect(gate.fund?.status).toBe('not_eligible');
+      expect(gate.needs).toEqual(['terms_outdated']);
+      expect(market.fund).toBeNull();
+    });
+
+    it('should find a place by its place id or by its key', () => {
+      const state = store.getState();
+      expect(selectors.getPlace(state, 'uuid-gate')?.name).toBe('Gate');
+      expect(selectors.getPlace(state, 'world:plaza.dcl.eth@10,0')?.name).toBe('Market');
+    });
+  });
+
+  describe('when no account is signed in', () => {
+    beforeEach(() => {
+      vi.mocked(AuthServerProvider.getAccount).mockReturnValue(undefined as never);
+    });
+
+    it('should fail without asking for anything', async () => {
+      await store.dispatch(actions.fetchPlaces());
+      expect(store.getState().places.status).toBe('failed');
+      expect(fetchDeployedWorlds).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the account changes while the places load', () => {
+    it("should drop the previous account's late answer and attach nothing to it", async () => {
+      let answer: (value: typeof worlds) => void = () => {};
+      vi.mocked(fetchDeployedWorlds).mockReturnValue(new Promise(resolve => (answer = resolve)));
+      const pending = store.dispatch(actions.fetchPlaces());
+      await vi.waitFor(() => expect(fetchDeployedWorlds).toHaveBeenCalled());
+
+      store.dispatch(accountChanged());
+      answer(worlds);
+      await pending;
+
+      expect(store.getState().places.places).toEqual([]);
+      expect(fetchMetrics).not.toHaveBeenCalled();
+    });
+  });
+});
+
+const row = (name: string, overrides: Partial<PlaceRow> = {}, place: Partial<Place> = {}) =>
+  ({
+    place: { key: name, name, kind: 'world', world: `${name}.dcl.eth`, ...place } as Place,
+    visitors: null,
+    trend: null,
+    live: null,
+    fund: null,
+    needs: [],
+    pinned: false,
+    ...overrides,
+  }) as PlaceRow;
+
+describe('visibleRows', () => {
+  const rows = [
+    row('alpha', { visitors: 10 }),
+    row('bravo', { visitors: 50 }, { kind: 'land', world: null }),
+    row('charlie', { visitors: 5, needs: ['terms_outdated'] }),
+    row('delta', { pinned: true }),
+  ];
+  const names = (list: PlaceRow[]) => list.map(r => r.place.name);
+
+  describe('when sorting by what needs attention', () => {
+    it('should list pinned places first, then places that need the creator, then by visitors', () => {
+      expect(names(visibleRows(rows, 'all', '', 'attention'))).toEqual([
+        'delta',
+        'charlie',
+        'bravo',
+        'alpha',
+      ]);
+    });
+  });
+
+  describe('when sorting by name', () => {
+    it('should ignore visitors', () => {
+      expect(names(visibleRows(rows, 'all', '', 'name'))).toEqual([
+        'delta',
+        'alpha',
+        'bravo',
+        'charlie',
+      ]);
+    });
+  });
+
+  describe('when filtering', () => {
+    it.each([
+      ['worlds', ['delta', 'alpha', 'charlie']],
+      ['genesis', ['bravo']],
+      ['pinned', ['delta']],
+    ] as const)('should keep only the %s places', (filter, expected) => {
+      expect(names(visibleRows(rows, filter, '', 'visitors'))).toEqual(expected);
+    });
+  });
+
+  describe('when searching', () => {
+    it('should match the name or the world', () => {
+      expect(names(visibleRows(rows, 'all', 'CHAR', 'name'))).toEqual(['charlie']);
+      expect(names(visibleRows(rows, 'all', 'alpha.dcl', 'name'))).toEqual(['alpha']);
+    });
+  });
+});
+
+describe('placeNeeds', () => {
+  it('should name only the reasons the creator can act on', () => {
+    expect(
+      placeNeeds({
+        reasons: ['not_owner', 'content_policy', 'terms_outdated'],
+      } as CreatorFundPlace),
+    ).toEqual(['terms_outdated', 'content_policy']);
+    expect(placeNeeds(null)).toEqual([]);
+  });
+});
+
+describe('pinned places', () => {
+  let stored: unknown;
+  let store: ReturnType<typeof createTestStore>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    stored = undefined;
+    vi.mocked(AuthServerProvider.getAccount).mockReturnValue(WALLET);
+    vi.mocked(settingsPreload.getAnalyticsWatchlist).mockImplementation(async address =>
+      watchlistFor(stored, address),
+    );
+    vi.mocked(settingsPreload.setAnalyticsWatchlist).mockImplementation(
+      async (address, placeIds) => {
+        stored = withWatchlist(stored, address, placeIds);
+      },
+    );
+    store = createTestStore();
+  });
+
+  describe('when a place is pinned after the stored list loaded', () => {
+    beforeEach(async () => {
+      await store.dispatch(actions.loadPinnedPlaces({ address: WALLET }));
+      await store.dispatch(actions.togglePin('world:plaza.dcl.eth@0,0'));
+    });
+
+    it('should pin it and save the list for the wallet', () => {
+      expect(store.getState().places.pinnedPlaceIds).toEqual(['world:plaza.dcl.eth@0,0']);
+      expect(settingsPreload.setAnalyticsWatchlist).toHaveBeenCalledWith(WALLET, [
+        'world:plaza.dcl.eth@0,0',
+      ]);
+    });
+
+    it('should unpin it when toggled again', async () => {
+      await store.dispatch(actions.togglePin('world:plaza.dcl.eth@0,0'));
+      expect(store.getState().places.pinnedPlaceIds).toEqual([]);
+    });
+  });
+
+  describe('when a place is pinned before the stored list loaded', () => {
+    it('should not save over the stored list', async () => {
+      await store.dispatch(actions.togglePin('land:1,1'));
+      expect(settingsPreload.setAnalyticsWatchlist).not.toHaveBeenCalled();
+    });
+  });
+});

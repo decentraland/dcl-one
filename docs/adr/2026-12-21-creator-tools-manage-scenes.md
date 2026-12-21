@@ -1,0 +1,114 @@
+# ADR: Creator tools manage a scene from outside the world
+
+- Status: Proposed
+- Date: 2026-12-21
+
+## Context
+
+The Creator Hub's Place page manages one scene: its admins, bans, stream key,
+screen, presenters, server logs and storage. Today a creator can do the first five
+only from inside the scene, through the Admin Tools smart item.
+
+The gatekeeper's scene-management routes accept a request only when its signed
+metadata says `signer: "decentraland-kernel-scene"`. The Explorer writes that
+metadata itself when a scene asks for a signed fetch (`restricted_actions`: the
+`signer`, the `sceneId`, the scene's base `parcel` and the `realm`), and a scene
+cannot change it. Only the Explorer's own system scene signs with metadata it
+chooses (`SystemApi::SignRequest`).
+
+The gatekeeper then turns that metadata into the scene currently deployed there
+(`moderation::context::Context::resolve`). The signed `sceneId` must be the active
+deployment at the signed parcel, or the request answers 400. The gatekeeper next
+decides on the wallet that signed: `scene_owner_or_admin_decision` and
+`scene_manager_decision` in `admission/scene_policy.rs`. The signer value plays no
+part in that decision. It only says where the request came from.
+
+Two of the Place page's sections already work for a wallet signing for itself:
+
+- **Storage** (`worlds::storage`) refuses the scene signer. It admits the world's
+  owner, a `deployment` grantee whose grant covers the scene, and the LAND owner or a
+  LAND manager of a Genesis parcel. It never admits a scene admin. The command-line
+  tool and the storage web page use it this way.
+- **Server logs** (scene insights) refuse the scene signer and a full login. They
+  admit only an `insights` scoped login of at most 12 hours that grants `logs-read`,
+  `executions-read` or `metrics-read`.
+
+## Decision
+
+A creator tool signs a scene-management request as itself:
+`signer: "dcl:creator-tool"` (`CREATOR_TOOL_SIGNER` beside `SCENE_SIGNER` in
+`gatekeeper::auth`). The routes below accept it as well as the scene signer.
+
+- **Same metadata.** The request carries the same scene metadata as a scene's
+  request: `realmName` (or `realm.serverName` with `realm.hostname`), `sceneId`,
+  the active entity id of the place, and `parcel`, its base parcel.
+- **Same rules.** It goes through the same `Context::resolve` and the same
+  authority decision. Who may act does not change.
+- **No guests.** A guest identity signing as a creator tool is refused with 401.
+- **The Creator Hub never signs as the scene.**
+
+| Route | Used for | Authority (unchanged) |
+| --- | --- | --- |
+| `POST`, `DELETE /scene-admin` | Admins | owner or admin |
+| `GET /scene-bans`, `GET /scene-bans/addresses` | Bans list | owner, admin or scene manager |
+| `POST`, `DELETE /scene-bans` | Ban, unban | owner or admin |
+| `PUT /scene-screens` | Screen video | owner or admin |
+| `GET`, `POST`, `PUT`, `DELETE /scene-stream-access` | Stream key | scene manager |
+| `GET /cast/generate-stream-link` | Stream link | owner or admin |
+| `GET /cast/presenters`, `PUT`, `DELETE /cast/presenters/{id}` | Presenters | owner or admin |
+
+`GET /scene-admin` already accepts any signed caller. `GET /scene-screens`, which
+answers any wallet, now also takes the creator-tool signer, so the Creator Hub reads
+the screens it edits.
+
+These stay as they are:
+
+- `/cast/streamer-token` and the other token routes, where the stream key is the
+  credential.
+- The platform moderator routes.
+- Announcements and smart item triggers. They travel on the running scene's
+  message bus and need someone in the scene.
+
+### The Creator Hub's side
+
+- **Scene identity.** The Creator Hub reads the place's active entity id and base
+  parcel from the deployment it already lists. On a 400 for a scene that is no longer
+  deployed there, it reads the deployment again and retries once.
+- **Storage.** It calls storage signed by the wallet, with the world as realm and
+  the base parcel, and needs no server change. Storage shows only for a scene that
+  runs a Multiplayer Server.
+- **Server logs.** Once per session it makes an `insights` scoped login with the
+  three read grants, 11 hours long, under the 12-hour limit. New keys are delegated
+  by the signed-in session's own key, so the wallet is not asked again. A leaked
+  scoped key reads logs and nothing else. The service needs no change.
+- **What it shows.** The place list holds the scenes the wallet owns, may deploy
+  as a World collaborator, or manages as LAND owner or manager. A scene where the
+  wallet is only a scene admin is not listed yet, so Storage, which never admits a
+  scene admin, is never offered to one. The server's answer is final: a 401 or 403
+  turns the section read-only with the reason.
+
+## Alternatives
+
+- **Sign as the scene from the Creator Hub.** This works today, since the decision
+  is on the wallet. It is rejected because every in-world action and every desktop
+  action would read the same in the gatekeeper. That breaks the one fact the scene
+  signer states: that the Explorer built this context from a running scene.
+- **Routes keyed by place id, with no scene metadata.** This would need a second
+  resolver path from a place id to its current deployment. The current resolver
+  already binds the request to the active deployment and refuses a stale one.
+- **A scoped login for moderation, like scene insights.** It would limit what a
+  leaked desktop key can do, but it costs a wallet signature each session for a key
+  that already holds a full login. It remains a follow-up if a narrower credential is
+  wanted.
+
+## Consequences
+
+- One signer constant and the allow-lists of the handlers above change. Nothing
+  changes in the Explorer, the database or the authority rules.
+- The gatekeeper can tell an in-world action from a desktop one by the signer.
+- Tests show that each route listed accepts the creator-tool signer for the same
+  wallets it accepts from a scene and refuses the same others. They also show that
+  a guest creator-tool request is refused, and that a stale `sceneId` still answers
+  400.
+- The Admin Tools smart item keeps working unchanged. Both surfaces read and write
+  the same grants, bans and keys, so a change made in one shows in the other.

@@ -31,5 +31,8 @@
   "WORLDS_STORAGE_SERVICE_URL": "https://dcl.dev/world-storage",
   "METRICS_API_URL": "https://creators-data.decentraland.zone/v2",
   "CREATOR_FUND_API_URL": "https://creators-data.decentraland.zone",
-  "AI_SHARING_API_URL": ""
+  "AI_SHARING_API_URL": "",
+  "COMMS_GATEKEEPER_URL": "https://dcl.dev/comms-gatekeeper",
+  "SCENE_INSIGHTS_URL": "https://dcl.dev/multiplayer-scenes-insights-service",
+  "PLACES_API_URL": "https://dcl.dev/places/api"
 }

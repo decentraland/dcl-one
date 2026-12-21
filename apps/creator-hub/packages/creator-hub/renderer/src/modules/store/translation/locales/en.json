@@ -409,8 +409,7 @@
       "scenes": "Scenes",
       "templates": "Templates",
       "collections": "Collections",
-      "analytics": "Analytics",
-      "manage": "Manage",
+      "places": "Places",
       "earn": "Earn",
       "learn": "Learn",
       "more": "More"
@@ -2123,5 +2122,261 @@
     "go_home": "Go to Home",
     "close": "Close",
     "reload": "Reload"
+  },
+  "places": {
+    "title": "Places",
+    "description": "Every scene you own or help run, with how it's doing and what needs you.",
+    "sign_in": "Sign in to see your places",
+    "error": "Your places could not be loaded",
+    "empty": {
+      "title": "No places yet",
+      "description": "Publish a scene to a World or to your LAND and it shows up here."
+    },
+    "actions": {
+      "publish": "Publish a scene",
+      "retry": "Try again"
+    },
+    "totals": {
+      "visitors": "Visitors, last week",
+      "live": "People in your places now",
+      "people": "{count, plural, one {# person} other {# people}}",
+      "fund": "Creator Fund this cycle",
+      "fund_places": "{count, plural, one {# place} other {# places}}",
+      "fund_link": "Earn",
+      "attention": "Need your attention"
+    },
+    "live": "Live",
+    "filters": {
+      "all": "All",
+      "worlds": "Worlds",
+      "genesis": "Genesis City",
+      "pinned": "Pinned"
+    },
+    "search": "Search places",
+    "sort": {
+      "label": "Sort by",
+      "attention": "Needs attention first",
+      "visitors": "Most visitors",
+      "name": "Name"
+    },
+    "columns": {
+      "place": "Place",
+      "role": "Your role",
+      "visitors": "Visitors, last week",
+      "now": "Now",
+      "fund": "Creator Fund",
+      "needs": "Needs you"
+    },
+    "list": {
+      "pin": "Pin {name}",
+      "unpin": "Unpin {name}",
+      "no_match": "No place matches this filter."
+    },
+    "where": {
+      "world_scene": "{world} · scene {index} of {count}",
+      "genesis": "Genesis City {coords} · {parcels, plural, one {# parcel} other {# parcels}}"
+    },
+    "multiplayer_server": "Multiplayer Server",
+    "role": {
+      "owner": "Owner",
+      "land_manager": "LAND manager",
+      "collaborator": "Collaborator"
+    },
+    "fund": {
+      "unknown": "–",
+      "paid": "Paid {amount} USDC",
+      "status": {
+        "in_program": "In program",
+        "eligible": "Eligible",
+        "not_eligible": "Not eligible",
+        "replaced": "Replaced"
+      },
+      "reason": {
+        "content_policy": "Doesn't meet the Content Policy",
+        "excluded": "Excluded from the Creator Fund",
+        "not_owner": "Only the owner earns",
+        "creator_not_eligible": "Your account isn't eligible",
+        "terms_outdated": "Accept the updated Program Terms"
+      }
+    },
+    "needs": {
+      "nothing": "Nothing",
+      "terms_outdated": "Accept the updated Program Terms",
+      "content_policy": "Review the Content Policy"
+    },
+    "trend": {
+      "flat": "No change"
+    },
+    "freshness": {
+      "with_export": "Visitors come from the daily export, as of {date}. \"Now\" is live.",
+      "live_only": "\"Now\" is live."
+    }
+  },
+  "place": {
+    "back": "Places",
+    "loading": "Loading…",
+    "refused": "You can see this place, but you can't manage this here: {reason}",
+    "unavailable": "This isn't available on this network.",
+    "failed": "Something went wrong: {reason}",
+    "retry": "Try again",
+    "remove": "Remove",
+    "save": "Save",
+    "cancel": "Cancel",
+    "address_placeholder": "Wallet address (0x…)",
+    "address_invalid": "Enter a wallet address",
+    "not_found": {
+      "title": "Place not found",
+      "description": "It may have been unpublished, or it belongs to another account."
+    },
+    "menu": {
+      "label": "Place sections",
+      "performance": "Performance",
+      "overview": "Overview",
+      "analytics": "Analytics",
+      "earnings": "Earnings",
+      "moderation": "Moderation",
+      "admins": "Admins",
+      "bans": "Bans",
+      "live": "Live",
+      "streaming": "Streaming and screens",
+      "multiplayer": "Multiplayer Server",
+      "logs": "Server logs",
+      "storage": "Storage",
+      "setup": "Setup",
+      "settings": "Settings"
+    },
+    "overview": {
+      "title": "Overview",
+      "see_earnings": "See Earnings",
+      "scene": "Scene",
+      "where": "Where",
+      "parcels": "Parcels",
+      "published": "Last published",
+      "server": "Multiplayer Server",
+      "server_on": "Runs one",
+      "server_off": "None",
+      "on_demand": "Stream key and server status are read when you open their sections."
+    },
+    "analytics": {
+      "title": "Analytics",
+      "description": "From the daily analytics export."
+    },
+    "earnings": {
+      "title": "Earnings",
+      "description": "How this place does in the Creator Fund this cycle.",
+      "program": "Creator Fund",
+      "cycle": "Cycle",
+      "cycle_dates": "{start} – {end}",
+      "status": "Status",
+      "reason": "Why",
+      "paid": "Paid",
+      "paid_amount": "{amount} USDC"
+    },
+    "admins": {
+      "title": "Admins",
+      "description": "Admins can ban people, run the stream and use the Admin Tools in-world. They stay through new publishes of this scene.",
+      "empty": "No admins yet.",
+      "add": "Add admin",
+      "remove": "Remove {name} as admin",
+      "permanent": "Owner or LAND manager",
+      "added_by": "Added by {address}"
+    },
+    "bans": {
+      "title": "Bans",
+      "description": "A ban removes the person from this scene at once and keeps them out. Owners and admins can't be banned.",
+      "empty": "Nobody is banned.",
+      "add": "Ban",
+      "remove": "Lift the ban on {name}"
+    },
+    "live": {
+      "title": "Streaming and screens",
+      "description": "Stream into this scene and set what its screens play.",
+      "stream_key": "Stream key",
+      "no_key": "This scene has no stream key.",
+      "create_key": "Create a stream key",
+      "key_active": "Active until {date}",
+      "key_expired": "Expired on {date}",
+      "server": "Server address",
+      "key": "Stream key",
+      "show": "Show",
+      "hide": "Hide",
+      "copy": "Copy {label}",
+      "copy_short": "Copy",
+      "new_key": "Make a new key",
+      "revoke": "Stop and revoke",
+      "screens": "Screens",
+      "no_screens": "No screen has a video yet. Set one with the Admin Tools in-world, then change it here.",
+      "screen_url": "Video URL of screen {entity}",
+      "presenters": "Presenters",
+      "no_presenters": "No presenters.",
+      "add_presenter": "Add presenter",
+      "remove_presenter": "Remove {name} as presenter",
+      "in_world": "Announcements and smart item triggers run inside the scene. Use the Admin Tools in-world for those."
+    },
+    "logs": {
+      "title": "Server logs",
+      "description": "From scene insights. Shows the deployed scene's server; your local Multiplayer Server stays in the editor's console.",
+      "status": "Status",
+      "following": "Following live",
+      "last_line": "Last line {time}",
+      "no_lines": "No lines yet",
+      "errors_today": "Errors today (shown lines)",
+      "level": "Level",
+      "levels": {
+        "all": "All levels",
+        "error": "Errors",
+        "warn": "Warnings",
+        "info": "Info",
+        "debug": "Debug"
+      },
+      "search": "Search logs",
+      "live": "Live",
+      "stop_live": "Stop live",
+      "empty": "No log lines match.",
+      "older": "Show older lines",
+      "truncated": "(cut)"
+    },
+    "storage": {
+      "title": "Storage",
+      "description": "What this scene's Multiplayer Server saved.",
+      "usage": "{used} of {max} saved scene data, shared by the world's scenes",
+      "tabs": {
+        "scene": "Scene values",
+        "players": "Player values",
+        "env": "Environment"
+      },
+      "export": "Export as JSON",
+      "no_values": "No values saved.",
+      "delete": "Delete",
+      "delete_value": "Delete {key}",
+      "players": "Players",
+      "no_players": "No player has saved values.",
+      "pick_player": "Pick a player to see their values.",
+      "env_hidden": "Only the server reads these. Values can be replaced or deleted, never shown.",
+      "env_key": "Name",
+      "env_value": "Value",
+      "env_set": "Set",
+      "env_set_value": "Value set",
+      "replace": "Replace",
+      "no_env": "No environment values."
+    },
+    "settings": {
+      "title": "Settings",
+      "description": "Who can enter and who can publish are set for the whole world.",
+      "listing": "Name and description",
+      "name": "Name",
+      "about": "Description",
+      "no_description": "No description",
+      "edit_in_project": "Change them in the scene's project and publish again.",
+      "world": "World",
+      "land": "LAND",
+      "parent_description": "Access, collaborators and space used are on its own page.",
+      "open_world": "Open {world}",
+      "open_land": "Open the LAND",
+      "unpublish": "Unpublish",
+      "unpublish_description": "Unpublish this scene. Its admins and bans end with it.",
+      "unpublish_action": "Unpublish scene",
+      "unpublish_confirm_title": "Unpublish {name}?"
+    }
   }
 }

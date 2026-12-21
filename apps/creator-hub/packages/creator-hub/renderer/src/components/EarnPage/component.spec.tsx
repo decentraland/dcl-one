@@ -430,7 +430,7 @@ describe('EarnPage', () => {
       page();
 
       expect(await screen.findByRole('tab', { name: 'Home' })).toBeTruthy();
-      expect(screen.getByRole('tab', { name: 'My Places' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: 'Payouts' })).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Join Creators Fund' })).toBeNull();
     });
   });
@@ -445,7 +445,7 @@ describe('EarnPage', () => {
       const view = within(page().container);
 
       expect(await view.findByRole('heading', { name: 'Program Terms updated' })).toBeTruthy();
-      expect(view.queryByRole('tab', { name: 'My Places' })).toBeNull();
+      expect(view.queryByRole('tab', { name: 'Payouts' })).toBeNull();
       expect(view.queryByRole('button', { name: 'Close' })).toBeNull();
 
       fireEvent.keyDown(view.getByRole('region', { name: 'Program Terms' }), { key: 'Escape' });
@@ -460,12 +460,12 @@ describe('EarnPage', () => {
       expect(view.getByText('home page')).toBeTruthy();
     });
 
-    it('should accept the current version and open the joined page on My Places', async () => {
+    it('should accept the current version and open the joined page on its first tab', async () => {
       const view = within(page().container);
       await acceptUpdatedTerms(view);
 
-      const myPlaces = await view.findByRole('tab', { name: 'My Places' });
-      expect(myPlaces.getAttribute('aria-selected')).toBe('true');
+      const home = await view.findByRole('tab', { name: 'Home' });
+      expect(home.getAttribute('aria-selected')).toBe('true');
       expect(api.putEnrollment).toHaveBeenCalledWith({
         first_name: 'Jane',
         last_name: 'Doe',

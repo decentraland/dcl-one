@@ -1,0 +1,258 @@
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.description {
+  margin-top: 4px;
+  max-width: 640px;
+}
+
+.actions,
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--palette-whiteTransparent-soft, var(--dark-gray));
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.cardTitle {
+  margin: 0;
+}
+
+.notice {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--darker-gray);
+  color: var(--white);
+  font-size: 0.875rem;
+  line-height: 20px;
+}
+
+.notice[data-tone="warning"] {
+  background: color-mix(in srgb, var(--palette-warning-dark2, #a86b00) 35%, transparent);
+}
+
+.notice[data-tone="error"] {
+  background: color-mix(in srgb, var(--palette-error-dark2, #a3202e) 35%, transparent);
+}
+
+.muted {
+  margin: 0;
+  color: var(--gray);
+  font-size: 0.8125rem;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.stats > div {
+  padding: 14px 16px;
+  border: 1px solid var(--palette-whiteTransparent-soft, var(--dark-gray));
+  border-radius: 12px;
+}
+
+.stats dt {
+  color: var(--gray);
+  font-size: 0.8125rem;
+}
+
+.stats dd {
+  margin: 6px 0 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 24px;
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.details dt {
+  color: var(--gray);
+}
+
+.details dd {
+  margin: 0;
+}
+
+.addressList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.addForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.addForm > :first-child {
+  flex: 1 1 260px;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--palette-whiteTransparent-soft, var(--dark-gray));
+}
+
+.rowMain {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rowName {
+  font-weight: 600;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fieldLabel {
+  color: var(--gray);
+  font-size: 0.8125rem;
+}
+
+.fieldValue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.logs {
+  max-height: 520px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--palette-whiteTransparent-soft, var(--dark-gray));
+  border-radius: 8px;
+  list-style: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8125rem;
+}
+
+.logLine {
+  display: grid;
+  grid-template-columns: 150px 52px 1fr;
+  gap: 12px;
+  padding: 4px 12px;
+}
+
+.logLine:nth-child(odd) {
+  background: color-mix(in srgb, var(--white) 3%, transparent);
+}
+
+.logTime,
+.logLevel {
+  color: var(--gray);
+}
+
+.logLine[data-level="warn"] .logLevel {
+  color: var(--palette-warning-light2, var(--white));
+}
+
+.logLine[data-level="error"] .logLevel,
+.logLine[data-level="error"] .logMessage {
+  color: var(--palette-error-light2, var(--white));
+}
+
+.logMessage {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tabPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 20px;
+}
+
+.pick {
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pick:hover,
+.pick[aria-pressed="true"] {
+  background: var(--darker-gray);
+}
+
+.usage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.875rem;
+}

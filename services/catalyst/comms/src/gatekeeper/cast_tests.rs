@@ -2487,6 +2487,76 @@ async fn scene_admins_list_promote_and_demote_presenters() {
     );
 }
 
+/// A creator tool's stream link, stream key and presenter requests run the
+/// same flow as a scene's: an owner or admin gets the same answers in the
+/// same order, and a caller who is neither gets the same refusals.
+#[tokio::test]
+async fn a_creator_tool_streams_and_manages_presenters_as_the_scene_does() {
+    use crate::gatekeeper::auth::CREATOR_TOOL_SIGNER;
+    use crate::gatekeeper::auth::test_support::signed_delegated;
+    let Some(pool) = scratch().await else { return };
+    let presenter = "/cast/presenters/0x1234567890abcdef1234567890abcdef12345678";
+    let flow = [
+        ("GET", "/cast/generate-stream-link"),
+        ("GET", "/scene-stream-access"),
+        ("PUT", "/scene-stream-access"),
+        ("GET", "/cast/presenters"),
+        ("PUT", presenter),
+        ("DELETE", presenter),
+        ("DELETE", "/scene-stream-access"),
+        ("GET", "/scene-stream-access"),
+        ("POST", "/scene-stream-access"),
+    ];
+    let mut flows = Vec::new();
+    for signer in [SCENE_SIGNER, CREATOR_TOOL_SIGNER] {
+        let scene = genesis_scene();
+        seed_genesis_place(&pool, &scene, None).await;
+        let room = resolved_room(RealmId::Shared("main".into()), &scene.id, &scene.parcel);
+        let mut metadata = scene_metadata(&scene);
+        metadata["signer"] = json!(signer);
+        // Each run has its own scene; refusals are compared without its names.
+        let neutral = |body: &Value| {
+            body.to_string()
+                .replace(&scene.room, "<room>")
+                .replace(&scene.place_id, "<place>")
+                .replace(&scene.id, "<scene>")
+        };
+        let mut answers = Vec::new();
+        for (wallet, key, decision) in [
+            (
+                "outsider",
+                OUTSIDER_KEY,
+                PermissionDecision::refused("not an admin"),
+            ),
+            ("admin", KEY, PermissionDecision::Allowed),
+        ] {
+            let h = harness(pool.clone(), Some(room.clone()), decision, None).await;
+            for (method, path) in flow {
+                let headers =
+                    signed_delegated(key, &method.to_lowercase(), path, &metadata.to_string())
+                        .await;
+                let (status, body) = h.send(method, path, headers, None).await;
+                let refusal = (!status.is_success()).then(|| neutral(&body));
+                answers.push((wallet, method, path, status, refusal));
+            }
+        }
+        flows.push(answers);
+    }
+    assert_eq!(flows[0], flows[1], "scene signer, then creator tool");
+    for (wallet, method, path, status, _) in &flows[1] {
+        match *wallet {
+            "outsider" => assert!(
+                status.is_client_error(),
+                "{method} {path}: the outsider is refused: {status}"
+            ),
+            _ if (*method, *path) == ("GET", "/cast/generate-stream-link") => {
+                assert_eq!(*status, StatusCode::OK, "the admin gets a stream link")
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Cast requires a public World even when the signer can enter privately.
 #[tokio::test]
 async fn only_public_worlds_admit_cast_watchers() {

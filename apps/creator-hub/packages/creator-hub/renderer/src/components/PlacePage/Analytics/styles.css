@@ -1,0 +1,105 @@
+
+.PlaceAnalytics .Metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.PlaceAnalytics .TabsBar {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--palette-whiteTransparent-soft);
+}
+
+.PlaceAnalytics .TabsBar .Tabs {
+  gap: 40px;
+  min-height: 40px;
+  align-self: flex-end;
+  border-bottom: none;
+}
+
+.PlaceAnalytics .TabsBar .Tab {
+  min-width: 0;
+  min-height: 40px;
+  padding: 10px 4px;
+  color: var(--dcl-silver);
+  font-family: Roboto, Helvetica, Arial, sans-serif;
+  font-size: var(--type-h6-semi-caps-size);
+  font-weight: var(--type-h6-semi-caps-weight);
+  line-height: normal;
+  letter-spacing: var(--type-h6-semi-caps-letter-spacing);
+  text-transform: uppercase;
+}
+
+.PlaceAnalytics .TabsBar .Tab:hover {
+  background: var(--palette-whiteTransparent-subtle);
+}
+
+.PlaceAnalytics .TabsBar .Tab[aria-selected="true"] {
+  color: var(--palette-neutral-softWhite);
+}
+
+.PlaceAnalytics .TabsBar .Tab:focus-visible {
+  outline: 2px solid var(--palette-info-light);
+  outline-offset: -2px;
+}
+
+.PlaceAnalytics .TabsBar .Tab[aria-selected="true"]::after {
+  height: 2px;
+  background: var(--palette-neutral-softWhite);
+}
+
+.PlaceAnalytics .DateRange {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.PlaceAnalytics .DateRange > .DateRangeLabel {
+  color: var(--dcl-silver);
+  font-size: var(--type-h6-regular-size);
+  font-weight: var(--type-h6-regular-weight);
+  line-height: normal;
+  letter-spacing: var(--type-h6-regular-letter-spacing);
+  white-space: nowrap;
+}
+
+.PlaceAnalytics .DateRange .Select {
+  padding: 10px;
+  border-radius: var(--shape-borderRadius);
+}
+
+.PlaceAnalytics .DateRange .Select [role="combobox"] {
+  color: var(--palette-neutral-softWhite);
+  font-size: var(--type-h7-regular-size);
+  font-weight: var(--type-h7-regular-weight);
+  line-height: normal;
+  letter-spacing: var(--type-h7-regular-letter-spacing);
+}
+
+.PlaceAnalytics .DateRange .Select [role="combobox"]:focus-visible {
+  outline: 2px solid var(--palette-info-light);
+  outline-offset: 2px;
+}
+
+.PlaceAnalytics .DateRange .Select svg {
+  color: var(--dcl-silver);
+  font-size: 16px;
+}
+
+.PlaceAnalytics .ErrorContainer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  height: 50vh;
+  text-align: center;
+}

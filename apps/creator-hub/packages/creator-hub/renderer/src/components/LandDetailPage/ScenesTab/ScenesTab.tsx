@@ -1,4 +1,5 @@
 import { useNavigate } from 'react-router';
+import { scenePlaceHref } from '/@/lib/places';
 
 import type { Land } from '/@/lib/land';
 import { getLandName } from '/@/modules/store/management/utils';
@@ -26,6 +27,7 @@ export function ScenesTab({ land, project, mode }: Props) {
       mode={mode}
       placeName={getLandName(project)}
       source="land"
+      placeHref={scene => scenePlaceHref(scene.base)}
       unpublishScene={unpublishScene}
       stats={
         <>

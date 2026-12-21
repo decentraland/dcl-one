@@ -1,0 +1,437 @@
+import { createSelector, createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import { settings as settingsPreload } from '#preload';
+
+import type { Async, Status } from '/shared/types/async';
+import type { CreatorFundPlace, Cycle } from '/shared/types/creator-fund';
+import { MetricsWindow } from '/shared/types/place-analytics';
+
+import { config } from '/@/config';
+import { AuthServerProvider } from '/@/lib/auth';
+import * as creatorFundApi from '/@/lib/creatorFundApi';
+import { type Land, Lands, ownedCoords } from '/@/lib/land';
+import { fetchMetrics, type LocationMetrics } from '/@/lib/metricsApi';
+import {
+  type CataloguePlace,
+  type Place,
+  landPlaces,
+  liveCounts,
+  placeKey,
+  placeLocation,
+  withPlaceIds,
+  worldPlaces,
+} from '/@/lib/places';
+import { toWeeklyVisitors, weeklyTrend } from '/@/lib/placeAnalytics.adapter';
+import { Worlds } from '/@/lib/worlds';
+import type { AppState } from '/@/modules/store';
+import { accountChanged, isSignedInAccount } from '/@/modules/store/account';
+import { fetchLandList } from '/@/modules/store/land';
+import { fetchDeployedWorlds, groupLandDeployments } from '/@/modules/store/management/utils';
+import { createAsyncThunk } from '/@/modules/store/thunk';
+
+/**
+ * The Places store: every scene the signed-in wallet owns, manages or helps publish, read once.
+ * Analytics, the Creator Fund and the live counts attach to it by place key; the Places list,
+ * the World and LAND pages and the Place page all read from here.
+ */
+
+export type PlaceFilter = 'all' | 'worlds' | 'genesis' | 'pinned';
+export type PlaceSort = 'attention' | 'visitors' | 'name';
+
+/** Something on a place only its creator can sort out. */
+export type PlaceNeed = 'terms_outdated' | 'content_policy';
+
+type Part = { status: Status; error: string | null };
+const idle = (): Part => ({ status: 'idle', error: null });
+
+export type PlacesState = {
+  places: Place[];
+  /** The analytics export, keyed by place key. */
+  metricsByKey: Record<string, LocationMetrics>;
+  /** The warehouse's export stamp, shown as an "as of" date. */
+  exportedAt: string;
+  metrics: Part;
+  /** People in each place now, by place key, from the places catalogue. */
+  liveByKey: Record<string, number>;
+  catalogue: Part;
+  /** The Creator Fund's view of each place this cycle, by place key. */
+  fundByKey: Record<string, CreatorFundPlace>;
+  fundCycle: Cycle | null;
+  fund: Part;
+  window: MetricsWindow;
+  filter: PlaceFilter;
+  sortBy: PlaceSort;
+  searchQuery: string;
+  /** Saved per wallet in the app settings, by place key; may name places no longer listed. */
+  pinnedPlaceIds: string[];
+  watchlist: { address: string | null; status: Status; requestId: string | null };
+  requestId: string | null;
+};
+
+export const initialState: Async<PlacesState> = {
+  places: [],
+  metricsByKey: {},
+  exportedAt: '',
+  metrics: idle(),
+  liveByKey: {},
+  catalogue: idle(),
+  fundByKey: {},
+  fundCycle: null,
+  fund: idle(),
+  window: MetricsWindow.LAST_30_DAYS,
+  filter: 'all',
+  sortBy: 'attention',
+  searchQuery: '',
+  pinnedPlaceIds: [],
+  watchlist: { address: null, status: 'idle', requestId: null },
+  requestId: null,
+  status: 'idle',
+  error: null,
+};
+
+/** The wallet's world scenes and Genesis City scenes, one place each. */
+async function collectPlaces(address: string, lands: Land[]) {
+  const worldsApi = new Worlds();
+  const landsApi = new Lands();
+  const [worlds, landScenes] = await Promise.all([
+    fetchDeployedWorlds(worldsApi, address),
+    ownedCoords(lands).length ? landsApi.fetchLandPublishedScenes(ownedCoords(lands)) : [],
+  ]);
+  return [
+    ...worldPlaces(
+      worlds.map(({ project, scenes }) => ({
+        name: project.id,
+        owner: project.owner,
+        role: project.role,
+        scenes,
+      })),
+      hash => worldsApi.getContentSrcUrl(hash),
+    ),
+    ...landPlaces(lands, groupLandDeployments(lands, landScenes), hash =>
+      landsApi.getContentSrcUrl(hash),
+    ),
+  ];
+}
+
+/** Loads the place list, then attaches analytics, the catalogue and the Creator Fund to it. */
+export const fetchPlaces = createAsyncThunk(
+  'places/fetchPlaces',
+  async (_: void, { dispatch, getState, requestId }) => {
+    const address = AuthServerProvider.getAccount();
+    if (!address) throw new Error('No connected account found');
+    const { land: lands } = await dispatch(fetchLandList({ address })).unwrap();
+    const places = await collectPlaces(address, lands);
+    // An answer for an account that is no longer signed in attaches nothing.
+    if ((getState() as AppState).places.requestId !== requestId) return places;
+    void dispatch(fetchPlaceMetrics(places));
+    void dispatch(fetchCatalogue(places));
+    void dispatch(fetchFundPlaces());
+    return places;
+  },
+  {
+    condition: (_: void, { getState }) => (getState() as AppState).places.status !== 'loading',
+  },
+);
+
+/** One batched request answers the list and every Analytics tab. */
+export const fetchPlaceMetrics = createAsyncThunk(
+  'places/fetchPlaceMetrics',
+  async (places: Place[]) => {
+    if (places.length === 0) return { exportedAt: '', metricsByKey: {} };
+    const batch = await fetchMetrics(places.map(placeLocation));
+    return {
+      exportedAt: batch.exported_at,
+      metricsByKey: Object.fromEntries(
+        places.map((place, index) => [place.key, batch.locations[index]]),
+      ),
+    };
+  },
+);
+
+const CATALOGUE_PAGE = 100;
+
+async function catalogueRows(query: URLSearchParams): Promise<CataloguePlace[]> {
+  const base = config.get('PLACES_API_URL');
+  if (!base) return [];
+  query.set('limit', String(CATALOGUE_PAGE));
+  const response = await fetch(`${base}/places?${query.toString()}`);
+  if (!response.ok) throw new Error(`The places catalogue answered ${response.status}`);
+  const body = await response.json();
+  return Array.isArray(body?.data) ? body.data : [];
+}
+
+/**
+ * Place ids and live counts from the places catalogue: Genesis City scenes by base parcel, world
+ * scenes by world name. A place the catalogue does not list keeps its key as its route.
+ */
+export const fetchCatalogue = createAsyncThunk('places/fetchCatalogue', async (places: Place[]) => {
+  const positions = [...new Set(places.filter(p => !p.world).map(p => `${p.base.x},${p.base.y}`))];
+  const worlds = [...new Set(places.flatMap(p => (p.world ? [p.world] : [])))];
+  const requests: Promise<CataloguePlace[]>[] = [];
+  for (let i = 0; i < positions.length; i += CATALOGUE_PAGE) {
+    const query = new URLSearchParams();
+    positions.slice(i, i + CATALOGUE_PAGE).forEach(p => query.append('positions', p));
+    requests.push(catalogueRows(query));
+  }
+  for (let i = 0; i < worlds.length; i += 20) {
+    const query = new URLSearchParams();
+    worlds.slice(i, i + 20).forEach(name => query.append('names', name));
+    requests.push(catalogueRows(query));
+  }
+  return (await Promise.all(requests)).flat();
+});
+
+/** The Creator Fund's current cycle and the wallet's places in it. */
+export const fetchFundPlaces = createAsyncThunk('places/fetchFundPlaces', async () => {
+  const response = await creatorFundApi.getPlaces();
+  if (!response.ok) throw new Error(response.error);
+  return response.data;
+});
+
+export const loadPinnedPlaces = createAsyncThunk(
+  'places/loadPinnedPlaces',
+  async ({ address }: { address: string }) => settingsPreload.getAnalyticsWatchlist(address),
+  { condition: isSignedInAccount },
+);
+
+export const savePinnedPlaces = createAsyncThunk(
+  'places/savePinnedPlaces',
+  async ({ address, placeIds }: { address: string; placeIds: string[] }) =>
+    settingsPreload.setAnalyticsWatchlist(address, placeIds),
+  { condition: isSignedInAccount },
+);
+
+const fundKey = (place: CreatorFundPlace) => {
+  const [x, y] = place.base_position.split(',').map(Number);
+  return placeKey(place.world && place.world_name ? { world: place.world_name, x, y } : { x, y });
+};
+
+const slice = createSlice({
+  name: 'places',
+  initialState,
+  reducers: {
+    setFilter: (state, action: PayloadAction<PlaceFilter>) => {
+      state.filter = action.payload;
+    },
+    setSortBy: (state, action: PayloadAction<PlaceSort>) => {
+      state.sortBy = action.payload;
+    },
+    setSearchQuery: (state, action: PayloadAction<string>) => {
+      state.searchQuery = action.payload;
+    },
+    setWindow: (state, action: PayloadAction<MetricsWindow>) => {
+      state.window = action.payload;
+    },
+    setPinnedPlace: (state, action: PayloadAction<{ placeId: string; pinned: boolean }>) => {
+      const { placeId, pinned } = action.payload;
+      const others = state.pinnedPlaceIds.filter($ => $ !== placeId);
+      state.pinnedPlaceIds = pinned ? [...others, placeId] : others;
+    },
+    /** A place published again: its active deployment, read after a stale-scene answer. */
+    updatePlace: (state, action: PayloadAction<Place>) => {
+      const index = state.places.findIndex(place => place.key === action.payload.key);
+      if (index !== -1) state.places[index] = action.payload;
+    },
+  },
+  extraReducers: builder => {
+    builder
+      .addCase(accountChanged, () => initialState)
+      .addCase(loadPinnedPlaces.pending, (state, action) => {
+        state.watchlist = {
+          address: action.meta.arg.address.toLowerCase(),
+          status: 'loading',
+          requestId: action.meta.requestId,
+        };
+      })
+      .addCase(loadPinnedPlaces.fulfilled, (state, action) => {
+        if (action.meta.requestId !== state.watchlist.requestId) return;
+        state.pinnedPlaceIds = action.payload;
+        state.watchlist.status = 'succeeded';
+      })
+      .addCase(loadPinnedPlaces.rejected, (state, action) => {
+        if (action.meta.requestId !== state.watchlist.requestId) return;
+        state.watchlist.status = 'failed';
+      })
+      .addCase(fetchPlaces.pending, (state, action) => {
+        state.status = 'loading';
+        state.error = null;
+        state.requestId = action.meta.requestId;
+      })
+      .addCase(fetchPlaces.fulfilled, (state, action) => {
+        if (action.meta.requestId !== state.requestId) return;
+        const known = new Map(state.places.map(place => [place.key, place.placeId]));
+        state.places = action.payload.map(place => ({
+          ...place,
+          placeId: place.placeId ?? known.get(place.key) ?? null,
+        }));
+        state.status = 'succeeded';
+      })
+      .addCase(fetchPlaces.rejected, (state, action) => {
+        if (action.meta.requestId !== state.requestId) return;
+        state.status = 'failed';
+        state.error = action.error.message || 'Failed to load your places';
+      })
+      .addCase(fetchPlaceMetrics.pending, state => {
+        state.metrics = { status: 'loading', error: null };
+      })
+      .addCase(fetchPlaceMetrics.fulfilled, (state, action) => {
+        state.metricsByKey = action.payload.metricsByKey;
+        state.exportedAt = action.payload.exportedAt;
+        state.metrics = { status: 'succeeded', error: null };
+      })
+      .addCase(fetchPlaceMetrics.rejected, (state, action) => {
+        state.metrics = { status: 'failed', error: action.error.message ?? null };
+      })
+      .addCase(fetchCatalogue.pending, state => {
+        state.catalogue = { status: 'loading', error: null };
+      })
+      .addCase(fetchCatalogue.fulfilled, (state, action) => {
+        state.places = withPlaceIds(state.places, action.payload);
+        state.liveByKey = liveCounts(action.payload);
+        state.catalogue = { status: 'succeeded', error: null };
+      })
+      .addCase(fetchCatalogue.rejected, (state, action) => {
+        state.catalogue = { status: 'failed', error: action.error.message ?? null };
+      })
+      .addCase(fetchFundPlaces.pending, state => {
+        state.fund = { status: 'loading', error: null };
+      })
+      .addCase(fetchFundPlaces.fulfilled, (state, action) => {
+        state.fundCycle = action.payload.cycle;
+        state.fundByKey = Object.fromEntries(
+          action.payload.places.map(place => [fundKey(place), place]),
+        );
+        state.fund = { status: 'succeeded', error: null };
+      })
+      .addCase(fetchFundPlaces.rejected, (state, action) => {
+        state.fund = { status: 'failed', error: action.error.message ?? null };
+      });
+  },
+});
+
+/**
+ * Pins or unpins a place, then saves the account's whole list. Nothing is saved before the stored
+ * list has loaded: that save would replace it. A list that could not be read is read again first.
+ * Rejects when the pin is not on disk, which the snackbar slice reports.
+ */
+export const togglePin = createAsyncThunk(
+  'places/togglePin',
+  async (placeId: string, { dispatch, getState }) => {
+    const pinned = !getState().places.pinnedPlaceIds.includes(placeId);
+    const unread = getState().places.watchlist;
+    if (unread.status === 'failed' && unread.address) {
+      await dispatch(loadPinnedPlaces({ address: unread.address }));
+    }
+    dispatch(slice.actions.setPinnedPlace({ placeId, pinned }));
+    const { pinnedPlaceIds, watchlist } = getState().places;
+    if (watchlist.status === 'failed') throw new Error('The stored watchlist could not be read');
+    if (watchlist.status !== 'succeeded' || !watchlist.address) return;
+    await dispatch(
+      savePinnedPlaces({ address: watchlist.address, placeIds: pinnedPlaceIds }),
+    ).unwrap();
+  },
+);
+
+/** One row of the Places list: the place and what is attached to it. */
+export type PlaceRow = {
+  place: Place;
+  visitors: number | null;
+  trend: number | null;
+  live: number | null;
+  fund: CreatorFundPlace | null;
+  needs: PlaceNeed[];
+  pinned: boolean;
+};
+
+export function placeNeeds(fund: CreatorFundPlace | null | undefined): PlaceNeed[] {
+  if (!fund) return [];
+  return (['terms_outdated', 'content_policy'] as const).filter(reason =>
+    fund.reasons.includes(reason),
+  );
+}
+
+const getState = (state: AppState) => state.places;
+
+export const getRows = createSelector(getState, (state): PlaceRow[] =>
+  state.places.map(place => {
+    const metrics = state.metricsByKey[place.key];
+    const weekly = metrics ? toWeeklyVisitors(metrics) : null;
+    const fund = state.fundByKey[place.key] ?? null;
+    return {
+      place,
+      visitors: weekly?.lastWeek ?? null,
+      trend: weekly ? weeklyTrend(weekly) : null,
+      live: state.liveByKey[place.key] ?? null,
+      fund,
+      needs: placeNeeds(fund),
+      pinned: state.pinnedPlaceIds.includes(place.key),
+    };
+  }),
+);
+
+const byNumberDesc = (a: number | null, b: number | null) => {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return b - a;
+};
+
+/** The rows the list shows: the filter tab, then the search, pinned first, then the sort. */
+export function visibleRows(
+  rows: PlaceRow[],
+  filter: PlaceFilter,
+  searchQuery: string,
+  sortBy: PlaceSort,
+): PlaceRow[] {
+  const query = searchQuery.trim().toLowerCase();
+  return rows
+    .filter(row =>
+      filter === 'worlds'
+        ? row.place.kind === 'world'
+        : filter === 'genesis'
+          ? row.place.kind === 'land'
+          : filter === 'pinned'
+            ? row.pinned
+            : true,
+    )
+    .filter(
+      row =>
+        !query ||
+        row.place.name.toLowerCase().includes(query) ||
+        (row.place.world ?? '').toLowerCase().includes(query),
+    )
+    .sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (sortBy === 'attention' && a.needs.length !== b.needs.length) {
+        return b.needs.length - a.needs.length;
+      }
+      if (sortBy !== 'name') {
+        const byVisitors = byNumberDesc(a.visitors, b.visitors);
+        if (byVisitors !== 0) return byVisitors;
+      }
+      return a.place.name.localeCompare(b.place.name);
+    });
+}
+
+export const getVisibleRows = createSelector(getState, getRows, (state, rows) =>
+  visibleRows(rows, state.filter, state.searchQuery, state.sortBy),
+);
+
+/** A place by its route: its place id, or its key when the catalogue does not list it. */
+export const getPlace = (state: AppState, id: string): Place | undefined =>
+  state.places.places.find(place => place.placeId === id || place.key === id);
+
+export const getPlaceMetrics = (state: AppState, key: string): LocationMetrics | undefined =>
+  state.places.metricsByKey[key];
+
+export const selectors = { getRows, getVisibleRows, getPlace, getPlaceMetrics };
+export const actions = {
+  ...slice.actions,
+  fetchPlaces,
+  fetchPlaceMetrics,
+  fetchCatalogue,
+  fetchFundPlaces,
+  loadPinnedPlaces,
+  savePinnedPlaces,
+  togglePin,
+};
+export const reducer = slice.reducer;

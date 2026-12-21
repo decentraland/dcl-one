@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthServerProvider } from '/@/lib/auth';
 import { LandType, RoleType, type Authorization, type Land } from '/@/lib/land';
-import { fetchAnalytics as fetchAnalyticsSnapshot } from '/@/lib/placeAnalytics';
 import type * as ManagementUtils from '/@/modules/store/management/utils';
 import { createTestStore } from '../../../tests/utils/testStore';
 import { accountChanged, isSignedInAccount } from './account';
@@ -17,7 +16,7 @@ import {
   fetchStreamOnlyWorlds,
   fetchWorlds,
 } from './management';
-import { fetchAnalytics } from './placeAnalytics';
+import { fetchPlaces } from './places';
 
 const PREVIOUS_ACCOUNT = '0x00000000000000000000000000000000000000a1';
 const NEXT_ACCOUNT = '0x00000000000000000000000000000000000000b2';
@@ -53,11 +52,9 @@ vi.mock('/@/lib/land', async importOriginal => ({
   },
 }));
 
-vi.mock('/@/lib/placeAnalytics', () => ({ fetchAnalytics: vi.fn() }));
-
 vi.mock('/@/modules/store/management/utils', async importOriginal => ({
   ...(await importOriginal<typeof ManagementUtils>()),
-  fetchAllDeployedWorlds: vi.fn(async () => []),
+  fetchDeployedWorlds: vi.fn(async () => []),
 }));
 
 describe('when the account changes while the previous account LAND list is in flight', () => {
@@ -66,25 +63,15 @@ describe('when the account changes while the previous account LAND list is in fl
   beforeEach(async () => {
     landAnswers.length = 0;
     vi.mocked(AuthServerProvider.getAccount).mockReturnValue(PREVIOUS_ACCOUNT);
-    vi.mocked(fetchAnalyticsSnapshot).mockImplementation(async (_projects, lands) => ({
-      exportedAt: '2026-11-01T00:00:00.000Z',
-      places: lands.map(land => ({
-        placeId: land.id,
-        name: land.name ?? land.id,
-        thumbnail: '',
-        location: { x: land.x ?? 0, y: land.y ?? 0 },
-      })),
-      metricsByPlaceId: {},
-    }));
     store = createTestStore();
 
     const landProjects = store.dispatch(fetchLandProjects());
-    const analytics = store.dispatch(fetchAnalytics());
+    const places = store.dispatch(fetchPlaces());
     await vi.waitFor(() => expect(landAnswers).toHaveLength(2));
 
     store.dispatch(accountChanged());
     landAnswers.forEach(answer => answer([[previousAccountLand], []]));
-    await Promise.all([landProjects, analytics]);
+    await Promise.all([landProjects, places]);
   });
 
   it('should keep the late answer out of the LAND list', () => {
@@ -95,8 +82,8 @@ describe('when the account changes while the previous account LAND list is in fl
     expect(store.getState().management.lands.projects).toEqual([]);
   });
 
-  it('should keep the late answer out of the analytics places', () => {
-    expect(store.getState().placeAnalytics.places).toEqual([]);
+  it('should keep the late answer out of the places', () => {
+    expect(store.getState().places.places).toEqual([]);
   });
 });
 

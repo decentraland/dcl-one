@@ -1,0 +1,111 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { signedFetch } from './signedFetch';
+import {
+  CREATOR_TOOL_SIGNER,
+  SceneToolError,
+  creatorToolMetadata,
+  gatekeeper,
+  storageMetadata,
+} from './sceneTools';
+
+vi.mock('/@/config', () => ({
+  config: {
+    get: (key: string) =>
+      ({
+        COMMS_GATEKEEPER_URL: 'https://comms.example',
+        PEER_URL: 'https://peer.example',
+      })[key] ?? '',
+  },
+}));
+vi.mock('./auth', () => ({ AuthServerProvider: { getAccount: () => '0xabc' } }));
+vi.mock('@dcl/single-sign-on-client', () => ({
+  localStorageGetIdentity: () => ({ authChain: [] }),
+}));
+vi.mock('./signedFetch', () => ({ signedFetch: vi.fn() }));
+
+const WORLD_SCENE = { world: 'plaza.dcl.eth', base: { x: 0, y: 0 }, entityId: 'bafkreiold' };
+
+const answer = (status: number, body: unknown = {}) =>
+  new Response(JSON.stringify(body), { status });
+
+describe('creatorToolMetadata', () => {
+  it('should sign as the creator tool with the scene its deployment and base parcel name', async () => {
+    expect(await creatorToolMetadata(WORLD_SCENE)).toEqual({
+      signer: CREATOR_TOOL_SIGNER,
+      realmName: 'plaza.dcl.eth',
+      realm: { serverName: 'plaza.dcl.eth' },
+      sceneId: 'bafkreiold',
+      parcel: '0,0',
+    });
+  });
+
+  describe('when the scene is in Genesis City', () => {
+    it("should take the realm name from the catalyst's /about", async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(answer(200, { configurations: { realmName: 'hela' } }));
+
+      const metadata = await creatorToolMetadata({ ...WORLD_SCENE, world: null });
+
+      expect(metadata.realmName).toBe('hela');
+      expect(String(fetchSpy.mock.calls[0][0])).toBe('https://peer.example/about');
+      fetchSpy.mockRestore();
+    });
+  });
+});
+
+describe('storageMetadata', () => {
+  it('should name the world as realm for a world scene, and only the parcel otherwise', () => {
+    expect(storageMetadata(WORLD_SCENE)).toEqual({
+      realm: { serverName: 'plaza.dcl.eth' },
+      realmName: 'plaza.dcl.eth',
+      parcel: '0,0',
+    });
+    expect(storageMetadata({ world: null, base: { x: 1, y: 2 } })).toEqual({ parcel: '1,2' });
+  });
+});
+
+describe('gatekeeper', () => {
+  beforeEach(() => {
+    vi.mocked(signedFetch).mockReset();
+  });
+
+  describe('when the scene was published again since the list was read', () => {
+    it('should retry once with the deployment read again', async () => {
+      vi.mocked(signedFetch)
+        .mockResolvedValueOnce(answer(400, { error: 'Scene id mismatch' }))
+        .mockResolvedValueOnce(answer(200, [{ admin: '0x1' }]));
+      const refresh = vi.fn(async () => ({ ...WORLD_SCENE, entityId: 'bafkreinew' }));
+
+      const admins = await gatekeeper(WORLD_SCENE, 'GET', '/scene-admin', undefined, refresh);
+
+      expect(admins).toEqual([{ admin: '0x1' }]);
+      expect(vi.mocked(signedFetch).mock.calls.map(([, init]) => init.metadata?.sceneId)).toEqual([
+        'bafkreiold',
+        'bafkreinew',
+      ]);
+    });
+
+    it('should not retry when the deployment is the same', async () => {
+      vi.mocked(signedFetch).mockResolvedValue(answer(400, { error: 'Bad request' }));
+
+      await expect(
+        gatekeeper(WORLD_SCENE, 'GET', '/scene-admin', undefined, async () => WORLD_SCENE),
+      ).rejects.toThrow('Bad request');
+      expect(signedFetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when the wallet may not manage the scene', () => {
+    it("should say it was refused, with the server's reason", async () => {
+      vi.mocked(signedFetch).mockResolvedValue(answer(403, { error: 'Not an admin' }));
+
+      const error = await gatekeeper(WORLD_SCENE, 'GET', '/scene-admin').catch(e => e);
+
+      expect(error).toBeInstanceOf(SceneToolError);
+      expect(error.refused).toBe(true);
+      expect(error.message).toBe('Not an admin');
+    });
+  });
+});

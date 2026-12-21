@@ -409,8 +409,7 @@
       "scenes": "Escenas",
       "templates": "Plantillas",
       "collections": "Colecciones",
-      "analytics": "Analíticas",
-      "manage": "Gestionar",
+      "places": "Lugares",
       "earn": "Ganar",
       "learn": "Aprender",
       "more": "Más"
@@ -2123,5 +2122,261 @@
     "go_home": "Ir al Inicio",
     "close": "Cerrar",
     "reload": "Recargar"
+  },
+  "places": {
+    "title": "Lugares",
+    "description": "Cada escena que tienes o ayudas a gestionar, cómo le va y qué necesita de ti.",
+    "sign_in": "Inicia sesión para ver tus lugares",
+    "error": "No se pudieron cargar tus lugares",
+    "empty": {
+      "title": "Aún no tienes lugares",
+      "description": "Publica una escena en un World o en tu LAND y aparecerá aquí."
+    },
+    "actions": {
+      "publish": "Publicar una escena",
+      "retry": "Reintentar"
+    },
+    "totals": {
+      "visitors": "Visitantes, la semana pasada",
+      "live": "Personas en tus lugares ahora",
+      "people": "{count, plural, one {# persona} other {# personas}}",
+      "fund": "Creator Fund en este ciclo",
+      "fund_places": "{count, plural, one {# lugar} other {# lugares}}",
+      "fund_link": "Ganar",
+      "attention": "Requieren tu atención"
+    },
+    "live": "En vivo",
+    "filters": {
+      "all": "Todos",
+      "worlds": "Worlds",
+      "genesis": "Genesis City",
+      "pinned": "Fijados"
+    },
+    "search": "Buscar lugares",
+    "sort": {
+      "label": "Ordenar por",
+      "attention": "Primero los que requieren atención",
+      "visitors": "Más visitantes",
+      "name": "Nombre"
+    },
+    "columns": {
+      "place": "Lugar",
+      "role": "Tu rol",
+      "visitors": "Visitantes, la semana pasada",
+      "now": "Ahora",
+      "fund": "Creator Fund",
+      "needs": "Te necesita"
+    },
+    "list": {
+      "pin": "Fijar {name}",
+      "unpin": "Dejar de fijar {name}",
+      "no_match": "Ningún lugar coincide con este filtro."
+    },
+    "where": {
+      "world_scene": "{world} · escena {index} de {count}",
+      "genesis": "Genesis City {coords} · {parcels, plural, one {# parcela} other {# parcelas}}"
+    },
+    "multiplayer_server": "Servidor multijugador",
+    "role": {
+      "owner": "Dueño",
+      "land_manager": "Administrador de LAND",
+      "collaborator": "Colaborador"
+    },
+    "fund": {
+      "unknown": "–",
+      "paid": "Pagado {amount} USDC",
+      "status": {
+        "in_program": "En el programa",
+        "eligible": "Elegible",
+        "not_eligible": "No elegible",
+        "replaced": "Reemplazado"
+      },
+      "reason": {
+        "content_policy": "No cumple la Política de Contenido",
+        "excluded": "Excluido del Creator Fund",
+        "not_owner": "Solo gana el dueño",
+        "creator_not_eligible": "Tu cuenta no es elegible",
+        "terms_outdated": "Acepta los nuevos Términos del Programa"
+      }
+    },
+    "needs": {
+      "nothing": "Nada",
+      "terms_outdated": "Acepta los nuevos Términos del Programa",
+      "content_policy": "Revisa la Política de Contenido"
+    },
+    "trend": {
+      "flat": "Sin cambios"
+    },
+    "freshness": {
+      "with_export": "Los visitantes vienen de la exportación diaria, al {date}. \"Ahora\" es en vivo.",
+      "live_only": "\"Ahora\" es en vivo."
+    }
+  },
+  "place": {
+    "back": "Lugares",
+    "loading": "Cargando…",
+    "refused": "Puedes ver este lugar, pero no gestionar esto aquí: {reason}",
+    "unavailable": "No está disponible en esta red.",
+    "failed": "Algo salió mal: {reason}",
+    "retry": "Reintentar",
+    "remove": "Quitar",
+    "save": "Guardar",
+    "cancel": "Cancelar",
+    "address_placeholder": "Dirección de billetera (0x…)",
+    "address_invalid": "Ingresa una dirección de billetera",
+    "not_found": {
+      "title": "Lugar no encontrado",
+      "description": "Puede que se haya despublicado o que pertenezca a otra cuenta."
+    },
+    "menu": {
+      "label": "Secciones del lugar",
+      "performance": "Rendimiento",
+      "overview": "Resumen",
+      "analytics": "Analíticas",
+      "earnings": "Ganancias",
+      "moderation": "Moderación",
+      "admins": "Administradores",
+      "bans": "Bloqueos",
+      "live": "En vivo",
+      "streaming": "Transmisión y pantallas",
+      "multiplayer": "Servidor multijugador",
+      "logs": "Registros del servidor",
+      "storage": "Almacenamiento",
+      "setup": "Configuración",
+      "settings": "Ajustes"
+    },
+    "overview": {
+      "title": "Resumen",
+      "see_earnings": "Ver Ganancias",
+      "scene": "Escena",
+      "where": "Dónde",
+      "parcels": "Parcelas",
+      "published": "Última publicación",
+      "server": "Servidor multijugador",
+      "server_on": "Tiene uno",
+      "server_off": "Ninguno",
+      "on_demand": "La clave de transmisión y el estado del servidor se leen al abrir sus secciones."
+    },
+    "analytics": {
+      "title": "Analíticas",
+      "description": "De la exportación diaria de analíticas."
+    },
+    "earnings": {
+      "title": "Ganancias",
+      "description": "Cómo le va a este lugar en el Creator Fund en este ciclo.",
+      "program": "Creator Fund",
+      "cycle": "Ciclo",
+      "cycle_dates": "{start} – {end}",
+      "status": "Estado",
+      "reason": "Motivo",
+      "paid": "Pagado",
+      "paid_amount": "{amount} USDC"
+    },
+    "admins": {
+      "title": "Administradores",
+      "description": "Los administradores pueden bloquear personas, manejar la transmisión y usar las Admin Tools dentro del mundo. Se mantienen en nuevas publicaciones de esta escena.",
+      "empty": "Aún no hay administradores.",
+      "add": "Agregar administrador",
+      "remove": "Quitar a {name} como administrador",
+      "permanent": "Dueño o administrador de LAND",
+      "added_by": "Agregado por {address}"
+    },
+    "bans": {
+      "title": "Bloqueos",
+      "description": "Un bloqueo saca a la persona de esta escena al instante y la mantiene afuera. No se puede bloquear a dueños ni administradores.",
+      "empty": "No hay nadie bloqueado.",
+      "add": "Bloquear",
+      "remove": "Quitar el bloqueo a {name}"
+    },
+    "live": {
+      "title": "Transmisión y pantallas",
+      "description": "Transmite en esta escena y elige qué reproducen sus pantallas.",
+      "stream_key": "Clave de transmisión",
+      "no_key": "Esta escena no tiene clave de transmisión.",
+      "create_key": "Crear una clave de transmisión",
+      "key_active": "Activa hasta el {date}",
+      "key_expired": "Venció el {date}",
+      "server": "Dirección del servidor",
+      "key": "Clave de transmisión",
+      "show": "Mostrar",
+      "hide": "Ocultar",
+      "copy": "Copiar {label}",
+      "copy_short": "Copiar",
+      "new_key": "Crear una clave nueva",
+      "revoke": "Detener y revocar",
+      "screens": "Pantallas",
+      "no_screens": "Ninguna pantalla tiene video todavía. Configura una con las Admin Tools dentro del mundo y luego cámbiala aquí.",
+      "screen_url": "URL del video de la pantalla {entity}",
+      "presenters": "Presentadores",
+      "no_presenters": "No hay presentadores.",
+      "add_presenter": "Agregar presentador",
+      "remove_presenter": "Quitar a {name} como presentador",
+      "in_world": "Los anuncios y los disparadores de smart items funcionan dentro de la escena. Para eso usa las Admin Tools dentro del mundo."
+    },
+    "logs": {
+      "title": "Registros del servidor",
+      "description": "De scene insights. Muestra el servidor de la escena desplegada; tu servidor multijugador local sigue en la consola del editor.",
+      "status": "Estado",
+      "following": "Siguiendo en vivo",
+      "last_line": "Última línea {time}",
+      "no_lines": "Aún no hay líneas",
+      "errors_today": "Errores de hoy (líneas mostradas)",
+      "level": "Nivel",
+      "levels": {
+        "all": "Todos los niveles",
+        "error": "Errores",
+        "warn": "Advertencias",
+        "info": "Info",
+        "debug": "Depuración"
+      },
+      "search": "Buscar en los registros",
+      "live": "En vivo",
+      "stop_live": "Detener en vivo",
+      "empty": "Ninguna línea coincide.",
+      "older": "Ver líneas anteriores",
+      "truncated": "(cortada)"
+    },
+    "storage": {
+      "title": "Almacenamiento",
+      "description": "Lo que guardó el servidor multijugador de esta escena.",
+      "usage": "{used} de {max} de datos guardados, compartidos por las escenas del world",
+      "tabs": {
+        "scene": "Valores de la escena",
+        "players": "Valores de jugadores",
+        "env": "Entorno"
+      },
+      "export": "Exportar como JSON",
+      "no_values": "No hay valores guardados.",
+      "delete": "Eliminar",
+      "delete_value": "Eliminar {key}",
+      "players": "Jugadores",
+      "no_players": "Ningún jugador tiene valores guardados.",
+      "pick_player": "Elige un jugador para ver sus valores.",
+      "env_hidden": "Solo el servidor los lee. Los valores se pueden reemplazar o eliminar, nunca mostrar.",
+      "env_key": "Nombre",
+      "env_value": "Valor",
+      "env_set": "Guardar",
+      "env_set_value": "Valor guardado",
+      "replace": "Reemplazar",
+      "no_env": "No hay valores de entorno."
+    },
+    "settings": {
+      "title": "Ajustes",
+      "description": "Quién puede entrar y quién puede publicar se configura para todo el world.",
+      "listing": "Nombre y descripción",
+      "name": "Nombre",
+      "about": "Descripción",
+      "no_description": "Sin descripción",
+      "edit_in_project": "Cámbialos en el proyecto de la escena y vuelve a publicar.",
+      "world": "World",
+      "land": "LAND",
+      "parent_description": "El acceso, los colaboradores y el espacio usado están en su propia página.",
+      "open_world": "Abrir {world}",
+      "open_land": "Abrir la LAND",
+      "unpublish": "Despublicar",
+      "unpublish_description": "Despublica esta escena. Sus administradores y bloqueos terminan con ella.",
+      "unpublish_action": "Despublicar escena",
+      "unpublish_confirm_title": "¿Despublicar {name}?"
+    }
   }
 }

@@ -1,5 +1,4 @@
 import type {
-  PlaceAnalyticsSummary,
   PlaceEngagementMetrics,
   PlaceOverviewMetrics,
   PlaceRetentionMetrics,
@@ -236,21 +235,19 @@ export function toEngagement(
   };
 }
 
-/** The headline figures one row of the Places list shows. */
-export function toSummary(
-  location: LocationMetrics,
-  window: MetricsWindow,
-  { placeId, name, thumbnail }: { placeId: string; name: string; thumbnail: string },
-): PlaceAnalyticsSummary {
-  const overview = toOverview(location, window);
+/** Visitors in the last complete week of the export and in the week before it. */
+export type WeeklyVisitors = { lastWeek: number | null; weekBefore: number | null };
+
+export function toWeeklyVisitors({ metrics }: LocationMetrics): WeeklyVisitors {
+  const weeks = weeklySeries(metrics, 'unique_visitors_weekly', 'all');
   return {
-    placeId,
-    name,
-    thumbnail,
-    totalVisits: overview.totalVisits,
-    day7Retention: overview.day7Retention,
-    medianPlaytime: overview.medianPlaytime,
-    concurrentUsers: overview.concurrentUsers,
-    hasNoData: hasNoData(location),
+    lastWeek: weeks.at(-1)?.value ?? null,
+    weekBefore: weeks.at(-2)?.value ?? null,
   };
+}
+
+/** The change from the week before, in percent; `null` when either week is missing or zero. */
+export function weeklyTrend({ lastWeek, weekBefore }: WeeklyVisitors): number | null {
+  if (lastWeek === null || weekBefore === null || weekBefore === 0) return null;
+  return Math.round(((lastWeek - weekBefore) / weekBefore) * 100);
 }

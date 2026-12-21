@@ -23,9 +23,8 @@ export enum NavbarItem {
   SCENES = 'scenes',
   TEMPLATES = 'templates',
   COLLECTIONS = 'collections',
-  ANALYTICS = 'analytics',
   LEARN = 'learn',
-  MANAGE = 'manage',
+  PLACES = 'places',
   EARN = 'earn',
   MORE = 'more',
 }
@@ -134,13 +133,8 @@ export function Navbar(props: { active: NavbarItem }) {
             disable={true}
           />
           <MenuItem
-            item={NavbarItem.ANALYTICS}
-            active={props.active}
-            disable={!isEnabled(FeatureFlag.ANALYTICS)}
-          />
-          <MenuItem
-            data-testid="navbar-menu-manage"
-            item={NavbarItem.MANAGE}
+            data-testid="navbar-menu-places"
+            item={NavbarItem.PLACES}
             active={props.active}
           />
           <MenuItem

@@ -14,13 +14,13 @@ You can view all of this data from a web UI, and you can also **change it direct
 
 You can open the storage UI directly at [decentraland.org/storage](https://decentraland.org/storage).
 
-You can also reach it from the Creator Hub:
+You can also see and edit the same data in the Creator Hub:
 
-1. Open the **Manage** section of the Creator Hub.
-2. Click the **three dots** next to a place where you have published content.
-3. Select **View Storage**.
+1. Open **Places** in the Creator Hub.
+2. Open the scene that runs the Multiplayer Server.
+3. Select **Storage** under **Multiplayer Server**. The same group has **Server logs**, the live log of the scene's server.
 
-<img src="/docs/creator/images/editor/view-storage.webp" alt="View Storage option in the Creator Hub" width="400"/>
+Storage is shown only for scenes that use a Multiplayer Server, and only to the scene's owner and the wallets that can deploy it.
 
 The storage UI shows a list of all the Worlds and LAND locations where you have published scenes, or have operator permissions. Open a scene to see its data, organized into three tabs: **Scene**, **Player**, and **Environment**.
 

@@ -18,28 +18,28 @@ The [Creator Hub](https://decentraland.org/create) includes an **Analytics** sec
 ## View your scene's analytics
 
 1. Open the Creator Hub and sign in with your account.
-2. Select the **Analytics** tab on the top navigation bar. You'll see a list of all the published scenes you own or operate, with headline metrics for each.
-3. Click on a scene to open its detail page, with the full set of metrics organized into tabs.
+2. Select **Places** on the top navigation bar. You'll see a list of all the published scenes you own or operate, with last week's visitors for each.
+3. Click on a scene to open its page, then select **Analytics** under **Performance** for the full set of metrics, organized into tabs.
 
 Data is tracked per scene. If a World contains multiple scenes, each scene appears as a separate entry in the list, with its own metrics.
 
-## The scenes list
+## The places list
 
 The list shows one row per scene, with the following fields:
 
-- **Unique Visits**: Distinct users who visited your scene, counted once each.
-- **New Users**: Users who visited your scene for the first time.
-- **D7 Retention**: The percentage of new users who returned to your scene at least once over the 7 days after their first visit.
-- **Revenue**: MANA earned in your scene.
-- **Median Playtime**: Median time each user spends in your scene per day: half of the daily visits are longer, half shorter.
+- **Your role**: Owner, World collaborator, or LAND manager.
+- **Visitors, last week**: Distinct users who visited your scene in the last complete week of the daily export, and the change from the week before.
+- **Now**: People in the scene right now.
+- **Creator Fund**: Whether the scene is in the Creator Fund this cycle, and why not when it isn't.
+- **Needs you**: What you have to do, such as accepting updated Program Terms.
 
-You can sort the list or search by name, and pin the scenes you care about most to the top.
+You can filter the list to Worlds, Genesis City or your pinned scenes, sort it, search by name, and pin the scenes you care about most to the top.
 
-## The detail page
+## The place page
 
-Click on any scene in the list to open its detail page. Next to the metrics you'll find a card with general information about the scene: its like rate, whether access is public or private, the World it's published in, who last published it, and when it was last updated. You can also copy the scene's URL, jump into the scene, or create an event for it directly from this page.
+Click on any scene in the list to open its page. Its **Overview** shows the same headline numbers, where the scene is published, when it was last published, and whether it runs a Multiplayer Server. You can also jump into the scene, copy its URL, or create an event for it from there.
 
-Use the **Date Range** selector to compute the metrics over the last 7, 30, or 60 days, and the **Export Analytics** button to download the data as a .csv.
+Select **Analytics** under **Performance** for the full set of metrics, organized into tabs. Use the **Date Range** selector to compute them over the last 30 or 60 days.
 
 Week-by-week charts, such as the retention cohorts, weekly active users, and socially engaged visitors, always cover the last 16 complete weeks, whatever date range you pick.
 

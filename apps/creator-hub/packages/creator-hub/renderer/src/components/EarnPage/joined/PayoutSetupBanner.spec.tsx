@@ -26,7 +26,6 @@ vi.mock('/@/lib/creatorFundApi', () => ({
   getPlaces: vi.fn(),
 }));
 vi.mock('./LeaderboardTab', () => ({ LeaderboardTab: () => <p>leaderboard panel</p> }));
-vi.mock('./MyPlacesTab', () => ({ MyPlacesTab: () => <p>my places panel</p> }));
 
 const UNVERIFIED: Enrollment = {
   status: 'active',
@@ -118,7 +117,7 @@ describe('PayoutSetupBanner', () => {
   });
 
   describe('when the email is verified and no payout wallet is set', () => {
-    it.each(['leaderboard', 'my_places', 'payouts'] as const)(
+    it.each(['leaderboard', 'payouts'] as const)(
       'should ask for the payout wallet on %s, above the tabs',
       async tab => {
         await renderPage(tab);
@@ -192,7 +191,7 @@ describe('PayoutSetupBanner', () => {
     });
 
     it('should keep the same banner while arriving on Payouts refetches the wallet and the places', async () => {
-      await renderPage('my_places');
+      await renderPage('leaderboard');
       const region = banner(WALLET_STEP);
       vi.mocked(api.getPayoutWallet).mockReturnValue(never());
       vi.mocked(api.getPlaces).mockReturnValue(never());
@@ -207,7 +206,7 @@ describe('PayoutSetupBanner', () => {
 
   describe('when its button is pressed', () => {
     it('should switch to Payouts and open Add payout wallet once the tab loads', async () => {
-      await renderPage('my_places');
+      await renderPage('leaderboard');
 
       press(bannerButton(WALLET_STEP, 'Add wallet'));
 
@@ -244,7 +243,7 @@ describe('PayoutSetupBanner', () => {
     });
 
     it('should open no dialog when the reloaded answer no longer names the step', async () => {
-      await renderPage('my_places');
+      await renderPage('leaderboard');
       vi.mocked(api.getPayoutWallet).mockResolvedValue(ok(WALLET));
 
       press(bannerButton(WALLET_STEP, 'Add wallet'));
@@ -255,7 +254,7 @@ describe('PayoutSetupBanner', () => {
     });
 
     it('should open no dialog when the tab fails to load', async () => {
-      await renderPage('my_places');
+      await renderPage('leaderboard');
       vi.mocked(api.getPayoutWallet).mockResolvedValue(fail(500));
 
       press(bannerButton(WALLET_STEP, 'Add wallet'));
@@ -265,7 +264,7 @@ describe('PayoutSetupBanner', () => {
     });
 
     it('should open no dialog after Retry once the failed request was dropped', async () => {
-      await renderPage('my_places');
+      await renderPage('leaderboard');
       vi.mocked(api.getPayoutWallet).mockResolvedValue(fail(500));
       press(bannerButton(WALLET_STEP, 'Add wallet'));
       const retry = await screen.findByRole('button', { name: 'Retry' });
@@ -278,7 +277,7 @@ describe('PayoutSetupBanner', () => {
     });
 
     it('should give focus back to the banner button on Cancel', async () => {
-      await renderPage('my_places');
+      await renderPage('leaderboard');
       press(bannerButton(WALLET_STEP, 'Add wallet'));
       const dialog = await screen.findByRole('dialog', { name: ADD_WALLET_DIALOG });
 

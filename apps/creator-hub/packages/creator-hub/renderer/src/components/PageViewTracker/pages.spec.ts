@@ -9,11 +9,11 @@ describe('pageOf', () => {
   });
 
   it('should keep ids and world names out and report the tab', () => {
-    expect(pageOf('/manage/world/my-world.dcl.eth/settings')).toEqual({
-      page: '/manage/world/:name',
+    expect(pageOf('/places/world/my-world.dcl.eth/settings')).toEqual({
+      page: '/places/world/:name',
       tab: 'settings',
     });
-    expect(pageOf('/analytics/0b1c2d')).toEqual({ page: '/analytics/:placeId', tab: null });
+    expect(pageOf('/places/0b1c2d')).toEqual({ page: '/places/:placeId', tab: null });
   });
 
   it('should tell the Learn sub-pages apart', () => {
@@ -29,8 +29,12 @@ describe('pageOf', () => {
     expect(pageOf('/home')).toEqual({ page: '/home', tab: null });
   });
 
-  it('should list every route the app declares, and no other', () => {
-    const routes = Array.from(appSource.matchAll(/<Route[^>]*?\spath="([^"]+)"/g), m => m[1]);
+  it('should list every page route the app declares, and no other', () => {
+    // A route whose element only redirects renders no page of its own.
+    const routes = Array.from(
+      appSource.matchAll(/<Route[^>]*?\spath="([^"]+)"\s+element=\{\s*<(\w+)/g),
+      m => (m[2] === 'Navigate' || m[2] === 'RedirectParams' ? null : m[1]),
+    ).filter(route => route !== null);
     expect(routes.length).toBeGreaterThan(0);
     expect([...PAGES].sort()).toEqual([...new Set(routes)].sort());
   });

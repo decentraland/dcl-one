@@ -1,0 +1,220 @@
+import type { WorldScene } from './worlds';
+import { WorldRoleType } from './worlds';
+import type { Land, LandDeployment } from './land';
+import { RoleType, coordsToId, parseCoords } from './land';
+import type { MetricLocation } from './metricsApi';
+
+/** What the signed-in wallet is to a place, as the place list knows it. */
+export type PlaceRole = 'owner' | 'land_manager' | 'collaborator';
+
+/**
+ * One deployed scene: a world scene or a Genesis City scene. Every section of the Places pages
+ * hangs off one of these.
+ */
+export type Place = {
+  /**
+   * Our own key: `world:<name>@x,y` or `land:x,y`. It never changes for a place and is what the
+   * pins are saved under, so it is the fallback route when the place id is not known.
+   */
+  key: string;
+  /** The place id of the places catalogue, which the Creator Fund and admin grants use. */
+  placeId: string | null;
+  kind: 'world' | 'land';
+  name: string;
+  /** The world's name; `null` in Genesis City. */
+  world: string | null;
+  base: { x: number; y: number };
+  parcels: string[];
+  /** Its position among the world's scenes, from 1, and how many there are. */
+  sceneIndex: number;
+  sceneCount: number;
+  /** The LAND (parcel or estate id) the scene stands on, in Genesis City. */
+  landId: string | null;
+  role: PlaceRole;
+  /** The active deployment: what scene-management requests sign as `sceneId`. */
+  entityId: string;
+  description: string;
+  thumbnail: string;
+  /** Epoch milliseconds of the active deployment. */
+  publishedAt: number | null;
+  publishedBy: string | null;
+  /** The scene sets `authoritativeMultiplayer`, so it has a Multiplayer Server. */
+  multiplayer: boolean;
+};
+
+const ID_SEPARATOR = '@';
+
+export function placeKey({ world, x, y }: MetricLocation): string {
+  const coords = coordsToId(x, y);
+  return world ? `world:${world}${ID_SEPARATOR}${coords}` : `land:${coords}`;
+}
+
+export function parsePlaceKey(key: string): MetricLocation | null {
+  const [kind, rest] = key.split(':', 2);
+  if (!rest || (kind !== 'world' && kind !== 'land')) return null;
+  const [name, coords] = kind === 'world' ? rest.split(ID_SEPARATOR) : [undefined, rest];
+  const parsed = parseCoords(coords ?? '');
+  if (!parsed) return null;
+  return name ? { world: name, ...parsed } : parsed;
+}
+
+export const placeLocation = (place: Pick<Place, 'world' | 'base'>): MetricLocation =>
+  place.world ? { world: place.world, ...place.base } : { ...place.base };
+
+/** Where the Places pages show a place: by its place id when known, else by its key. */
+export const placePath = (place: Pick<Place, 'key' | 'placeId'>, section?: string) =>
+  `/places/${encodeURIComponent(place.placeId ?? place.key)}${section ? `/${section}` : ''}`;
+
+type SceneMetadata = {
+  scene?: { base?: string; parcels?: string[] };
+  display?: { title?: string; description?: string; navmapThumbnail?: string };
+  authoritativeMultiplayer?: unknown;
+};
+
+function baseOf(metadata: SceneMetadata | undefined, parcels: string[]) {
+  const base = metadata?.scene?.base && parseCoords(metadata.scene.base);
+  if (base) return base;
+  return (
+    parcels
+      .map(parseCoords)
+      .filter(coords => coords !== null)
+      .sort((a, b) => a.x - b.x || a.y - b.y)[0] ?? null
+  );
+}
+
+function thumbnailOf(
+  metadata: SceneMetadata | undefined,
+  content: { file: string; hash: string }[] | undefined,
+  contentUrl: (hash: string) => string,
+): string {
+  const file = metadata?.display?.navmapThumbnail;
+  const hash = file && content?.find(item => item.file === file)?.hash;
+  return hash ? contentUrl(hash) : '';
+}
+
+export type WorldWithScenes = {
+  name: string;
+  owner: string | undefined;
+  role: WorldRoleType | RoleType;
+  scenes: WorldScene[];
+};
+
+/** The scenes of the wallet's worlds, one place each, ordered by base parcel within a world. */
+export function worldPlaces(
+  worlds: WorldWithScenes[],
+  contentUrl: (hash: string) => string,
+): Place[] {
+  return worlds.flatMap(world => {
+    const scenes = world.scenes
+      .map(scene => {
+        const metadata = scene.entity?.metadata as SceneMetadata | undefined;
+        const parcels = scene.parcels ?? metadata?.scene?.parcels ?? [];
+        return { scene, metadata, parcels, base: baseOf(metadata, parcels) };
+      })
+      .filter(item => item.base !== null)
+      .sort((a, b) => a.base!.x - b.base!.x || a.base!.y - b.base!.y);
+
+    return scenes.map(({ scene, metadata, parcels, base }, index): Place => {
+      const location = { world: world.name, ...base! };
+      return {
+        key: placeKey(location),
+        placeId: null,
+        kind: 'world',
+        name: metadata?.display?.title || world.name,
+        world: world.name,
+        base: base!,
+        parcels,
+        sceneIndex: index + 1,
+        sceneCount: scenes.length,
+        landId: null,
+        role: world.role === WorldRoleType.OWNER ? 'owner' : 'collaborator',
+        entityId: scene.entityId,
+        description: metadata?.display?.description ?? '',
+        thumbnail: thumbnailOf(metadata, scene.entity?.content, contentUrl),
+        publishedAt: scene.createdAt ? new Date(scene.createdAt).getTime() : null,
+        publishedBy: scene.deployer || null,
+        multiplayer: metadata?.authoritativeMultiplayer === true,
+      };
+    });
+  });
+}
+
+const landRole = (role: RoleType): PlaceRole =>
+  role === RoleType.OWNER || role === RoleType.LESSOR ? 'owner' : 'land_manager';
+
+/** The Genesis City scenes on the wallet's LAND, one place each. */
+export function landPlaces(
+  lands: Land[],
+  deployments: Record<string, LandDeployment[]>,
+  contentUrl: (hash: string) => string,
+): Place[] {
+  const seen = new Set<string>();
+  return lands.flatMap(land =>
+    (deployments[land.id] ?? []).flatMap((deployment): Place[] => {
+      const metadata = deployment.metadata as SceneMetadata;
+      const base = baseOf(metadata, deployment.pointers);
+      if (!base || seen.has(deployment.id)) return [];
+      seen.add(deployment.id);
+      return [
+        {
+          key: placeKey(base),
+          placeId: null,
+          kind: 'land',
+          name: metadata.display?.title || coordsToId(base.x, base.y),
+          world: null,
+          base,
+          parcels: deployment.pointers,
+          sceneIndex: 1,
+          sceneCount: 1,
+          landId: land.id,
+          role: landRole(land.role),
+          entityId: deployment.id,
+          description: metadata.display?.description ?? '',
+          thumbnail: thumbnailOf(metadata, deployment.content, contentUrl),
+          publishedAt: deployment.timestamp ?? null,
+          publishedBy: null,
+          multiplayer: metadata.authoritativeMultiplayer === true,
+        },
+      ];
+    }),
+  );
+}
+
+/** A place catalogue row, as far as the Places pages read it. */
+export type CataloguePlace = {
+  id: string;
+  world: boolean;
+  world_name: string | null;
+  base_position: string;
+  user_count?: number;
+};
+
+/** Attaches the catalogue's place id to each place, matched by world and base parcel. */
+export function withPlaceIds(places: Place[], catalogue: CataloguePlace[]): Place[] {
+  const ids = new Map<string, string>();
+  for (const row of catalogue) {
+    const base = parseCoords(row.base_position);
+    if (!base) continue;
+    const world = row.world ? row.world_name : null;
+    ids.set(placeKey(world ? { world, ...base } : base), row.id);
+  }
+  return places.map(place => ({ ...place, placeId: ids.get(place.key) ?? place.placeId }));
+}
+
+/** People in each place right now, by place key, as the catalogue counts them. */
+export function liveCounts(catalogue: CataloguePlace[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const row of catalogue) {
+    const base = parseCoords(row.base_position);
+    if (!base || typeof row.user_count !== 'number') continue;
+    const world = row.world ? row.world_name : null;
+    counts[placeKey(world ? { world, ...base } : base)] = row.user_count;
+  }
+  return counts;
+}
+
+/** The Place page of a deployed scene, from its base parcel (`"x,y"`) and its world, if any. */
+export function scenePlaceHref(base: string, world?: string | null): string {
+  const [x, y] = base.split(',').map(Number);
+  return placePath({ key: placeKey(world ? { world, x, y } : { x, y }), placeId: null });
+}
