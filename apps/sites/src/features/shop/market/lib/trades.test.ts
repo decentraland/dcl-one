@@ -685,8 +685,8 @@ describe("a permission still confirming", () => {
       }) as unknown as typeof fetch;
       await expect(ask()).rejects.toBeInstanceOf(TypeError);
       globalThis.fetch = relay;
-      // The next call's first read still finds the first one's nonce; any read after it would find the next one.
-      let reads = 1;
+      // The next call's reads of the nonce still find the first one's; any read after them would find the next one.
+      let reads = 0;
       Object.defineProperty(state, "nonce", { get: () => (reads++ < 2 ? 0n : 1n) });
       await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
       const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
@@ -709,6 +709,69 @@ describe("a permission still confirming", () => {
       Object.defineProperty(state, "granted", { get: () => landed() });
       expect(await ask()).toBeNull();
       expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
+    });
+
+    it.each<[string, ("nonce" | "granted")[]]>([
+      ["the owner's nonce", ["nonce"]],
+      ["the permission", ["granted"]],
+      ["both", ["nonce", "granted"]],
+    ])("stays unknown, asking nothing, while the read of %s fails, and asks again once the reads answer", async (_, failing) => {
+      const { state, wallet, ask } = confirming();
+      const relay = globalThis.fetch;
+      globalThis.fetch = (async () => {
+        state.posts += 1;
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof fetch;
+      await expect(ask()).rejects.toBeInstanceOf(TypeError);
+      globalThis.fetch = relay;
+      const answers = { nonce: state.nonce, granted: state.granted };
+      let down = true;
+      for (const name of ["nonce", "granted"] as const) {
+        Object.defineProperty(state, name, {
+          get: () => {
+            if (down && failing.includes(name)) throw new Error("The node didn't answer.");
+            return answers[name];
+          },
+        });
+      }
+      await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
+      expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
+      down = false;
+      await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
+      expect([state.posts, wallet.signed.length]).toEqual([2, 2]);
+    });
+
+    it("asks nothing when the permission shows by the time it is read again", async () => {
+      const { state, wallet, ask } = confirming();
+      const relay = globalThis.fetch;
+      globalThis.fetch = (async () => {
+        state.posts += 1;
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof fetch;
+      await expect(ask()).rejects.toBeInstanceOf(TypeError);
+      globalThis.fetch = relay;
+      // The first one runs between the next call's two reads of the permission.
+      let reads = 0;
+      Object.defineProperty(state, "granted", { get: () => reads++ > 0 });
+      expect(await ask()).toBeNull();
+      expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
+    });
+
+    it("asks for it as any other once the owner's nonce is past it, even when the record ends between reads", async () => {
+      const { state, wallet, ask } = confirming();
+      const relay = globalThis.fetch;
+      globalThis.fetch = (async () => {
+        state.posts += 1;
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof fetch;
+      await expect(ask()).rejects.toBeInstanceOf(TypeError);
+      globalThis.fetch = relay;
+      // Another meta-transaction of the owner's runs right after the next call's first read: the first can never run now.
+      let reads = 0;
+      Object.defineProperty(state, "nonce", { get: () => (reads++ < 1 ? 0n : 1n) });
+      await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
+      const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
+      expect(nonces).toEqual(["0", "1"]);
     });
 
     it("asks for it again after a second lost answer, or a declined second signature, at the same nonce", async () => {

@@ -491,11 +491,13 @@ export class ApprovalNotShownError extends Error {
  * `account`: the owner who confirmed it. Another account on the wallet is asked nothing. Either way the send is bound to the
  * owner read first: a wallet that switched accounts since signs or sends nothing for it, and nothing is kept under another
  * owner's key. `shown: false`: the owner wasn't told what the permission covers, so a missing one throws
- * `ApprovalNotShownError` instead of being asked for. `onAsk`: the permission is missing, and the wallet is about to be asked
- * for it. Each read is bounded (`wait.readTimeoutMs`): a wallet or a node that never answers fails it, with nothing sent.
- * While a permission this page asked for earlier may still confirm (`pendingPermissions`), it throws `TxPendingError` with
- * that one's hash, or `OutcomeUnknownError` for one whose hash it never learnt, and asks for nothing, unless the permission
- * already shows. One decision runs at a time for each chain, owner, contract and operator: the next starts once the earlier
+ * `ApprovalNotShownError` instead of being asked for. `beforeAsk`: the permission is missing and is about to be asked for;
+ * the decision may have waited behind another one, so a caller reads again there what asking depends on, and throws to ask
+ * for nothing. `onAsk`: the wallet is about to be asked for it. Each read is bounded (`wait.readTimeoutMs`): a wallet or a
+ * node that never answers fails it, with nothing sent. While a permission this page asked for earlier may still confirm
+ * (`pendingPermissions`), it throws `TxPendingError` with that one's hash and asks for nothing, unless the permission already
+ * shows. One whose hash it never learnt is asked for again at the nonce it was relayed with, once the reads show it hasn't
+ * run (Polygon); otherwise it throws `OutcomeUnknownError`. One decision runs at a time for each chain, owner, contract and operator: the next starts once the earlier
  * one ended or kept its permission, so two calls never both read it missing and ask for it twice.
  */
 export async function ensureApproval(opts: {
@@ -506,6 +508,7 @@ export async function ensureApproval(opts: {
   operator?: ContractData;
   wait?: WaitOptions;
   onPosted?: () => void;
+  beforeAsk?: () => Promise<void>;
   onAsk?: () => void;
   account?: string;
   shown?: boolean;
@@ -546,7 +549,18 @@ async function decidePermission(
       // one of the two through, so the permission is never given twice and nothing holds it until a reload. A send on
       // Ethereum has no such nonce, and a second one would cost a second fee: it stays unknown.
       if (earlier.nonce === undefined) throw new OutcomeUnknownError();
-      again = earlier.nonce;
+      // Asked again only once both reads answer, the permission missing and the owner's nonce still the one it was signed
+      // with: a read that fails tells neither, so it stays unknown.
+      const read = await Promise.all([bounded(readNonce(collection, owner), readTimeoutMs), granted()]).catch(() => null);
+      if (read === null) throw new OutcomeUnknownError();
+      const [current, shows] = read;
+      if (shows) {
+        if (pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
+        return null;
+      }
+      if (current === earlier.nonce) again = earlier.nonce;
+      // Past it: it can never run, and the permission is asked for as any other.
+      else if (pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
     } else if (pendingPermissions.get(key) === earlier) {
       // Ended: it no longer holds another permission back.
       pendingPermissions.delete(key);
@@ -554,6 +568,7 @@ async function decidePermission(
   }
   if (again === undefined && (await granted())) return null;
   if (opts.shown === false) throw new ApprovalNotShownError();
+  await opts.beforeAsk?.();
   opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   let record: PendingPermission & { hash: string };

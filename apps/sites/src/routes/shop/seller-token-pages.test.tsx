@@ -10,7 +10,7 @@ import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
-import { createManaListing, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
+import { createManaListing, ensureApproval, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
@@ -136,6 +136,44 @@ describe("List a token for sale: a resale, MANA only", () => {
     switched = true;
     fireEvent.click(within(confirm).getByRole("button", { name: /^(Sell for .* MANA|Put up for sale)$/ }));
     expect(await dialog().findByText(/Nothing was listed\./)).toBeInTheDocument();
+    expect([wallet.signed.length, relayed.length]).toEqual([0, 0]);
+  });
+
+  it.each<[string, "date" | "owner"]>([
+    ["its date passes", "date"],
+    ["the token changes owner", "owner"],
+  ])("asks for no permission when %s while it waits behind another one", async (_, change) => {
+    approved = false;
+    const wallet = fakeWallet();
+    let owner = wallet.address;
+    let reads = 0;
+    const token: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => ((reads += 1), { body: { data: [nftRow({ tokenId: "105313", itemId: "8", name: "Cyber Boots", owner })], total: 1 } }) };
+    mountShop({ path: page("105313"), who: "web3", wallet, routes: [token, publish()] });
+    await price("7.25");
+    // Another permission of this collection is being asked for: its prompt stays open until the owner declines it.
+    const request = wallet.request.bind(wallet);
+    let decline!: () => void;
+    const prompt = new Promise<never>((_, reject) => (decline = () => reject(Object.assign(new Error("User rejected the request."), { code: 4001 }))));
+    let held = false;
+    wallet.request = async (args) => (args.method === "eth_signTypedData_v4" && !held ? ((held = true), prompt) : request(args));
+    const first = ensureApproval({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON }).catch((e: unknown) => e);
+    await waitFor(() => expect(held).toBe(true));
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+    const before = reads;
+    fireEvent.click(within(await screen.findByTestId("shop-sell-confirm")).getByRole("button", { name: /^(Sell for .* MANA|Put up for sale)$/ }));
+    // The listing read its token, and waits behind the open prompt.
+    await waitFor(() => expect(reads).toBeGreaterThan(before));
+    if (change === "date") {
+      const real = Date.now.bind(Date);
+      vi.spyOn(Date, "now").mockImplementation(() => real() + 400 * 86_400_000);
+      onTestFinished(() => void vi.restoreAllMocks());
+    } else {
+      owner = fakeWallet({ key: `0x${"7".repeat(64)}` }).address;
+    }
+    decline();
+    await first;
+    if (change === "date") expect(await dialog().findByRole("textbox", { name: "Price" })).toBeInTheDocument();
+    else expect(await screen.findByRole("dialog", { name: /^This listing changed/ })).toBeInTheDocument();
     expect([wallet.signed.length, relayed.length]).toEqual([0, 0]);
   });
 
