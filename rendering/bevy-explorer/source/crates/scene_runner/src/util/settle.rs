@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::{
     initialize_scene::{
-        NoParcelScene, SceneLoadFailures, SceneLoadMayPass, SceneLoading, SuperUserScene,
+        NoParcelScene, SceneLoadMayPass, SceneLoadRetry, SceneLoading, SuperUserScene,
     },
     renderer_context::RendererSceneContext,
     stage::{state_of, Stage},
@@ -95,7 +95,7 @@ struct Frame {
 struct Parcels<'a, 'w, 's> {
     containing: &'a ContainingScene<'w, 's>,
     bans: &'a comms::SceneBanGate<'w>,
-    load_failures: &'a SceneLoadFailures,
+    load_retry: &'a SceneLoadRetry,
 }
 
 type Scenes<'w, 's> = Query<
@@ -197,7 +197,7 @@ pub(super) fn settle_scenes(
     bans: comms::SceneBanGate,
     player: Query<Has<OutOfWorld>, With<PrimaryUser>>,
     scenes: Scenes,
-    load_failures: Res<SceneLoadFailures>,
+    load_retry: Res<SceneLoadRetry>,
 ) {
     let landed = returned
         .read()
@@ -216,7 +216,7 @@ pub(super) fn settle_scenes(
     let parcels = Parcels {
         containing: &containing,
         bans: &bans,
-        load_failures: &load_failures,
+        load_retry: &load_retry,
     };
     waits
         .0
@@ -303,11 +303,8 @@ impl SceneWait {
         let warning = if presented {
             None
         } else if let Some(halted) = halted {
-            let again = if parcels
-                .load_failures
-                .loads_again(may_pass && halted == "failed")
-            {
-                "; the failure may pass, so the scene loads again later while it is in range"
+            let again = if parcels.load_retry.loads_again(loading, may_pass) {
+                "; the failure may pass, so the scene loads again later while it is required"
             } else {
                 ""
             };
@@ -457,7 +454,7 @@ mod tests {
             .init_resource::<wallet::Wallet>()
             .init_resource::<FrameCount>()
             .init_resource::<Time<Real>>()
-            .init_resource::<SceneLoadFailures>()
+            .init_resource::<SceneLoadRetry>()
             .add_event::<LoadingEvent>()
             .add_systems(Update, settle_scenes);
         app.world_mut().spawn((
@@ -659,9 +656,9 @@ mod tests {
 
     #[test]
     fn a_failed_scene_ends_the_wait_and_says_whether_it_loads_again() {
-        let warning = |may_pass: bool, failures: SceneLoadFailures| {
+        let warning = |may_pass: bool, retry: SceneLoadRetry| {
             let mut app = app();
-            app.insert_resource(failures);
+            app.insert_resource(retry);
             let old = scene(&mut app, "h", 40);
             app.world_mut()
                 .resource_mut::<LiveScenes>()
@@ -683,11 +680,11 @@ mod tests {
         };
         let again = "the scene loads again later";
 
-        assert!(warning(true, SceneLoadFailures::default()).contains(again));
-        let definitive = warning(false, SceneLoadFailures::default());
+        assert!(warning(true, SceneLoadRetry::default()).contains(again));
+        let definitive = warning(false, SceneLoadRetry::default());
         assert!(definitive.contains("the scene is failed; it will not become ready"));
         assert!(!definitive.contains(again));
-        assert!(!warning(true, SceneLoadFailures::without_retry()).contains(again));
+        assert!(!warning(true, SceneLoadRetry::off()).contains(again));
     }
 
     #[test]

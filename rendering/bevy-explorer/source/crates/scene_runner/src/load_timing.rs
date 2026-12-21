@@ -50,7 +50,8 @@ fn count_arrivals(
         .count() as u64;
 }
 
-/// When the lifecycle spawned the scene.
+/// When the lifecycle spawned the scene: for a scene loaded again after failures
+/// (`SceneLoadRetried`), when it spawned its first attempt.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct SpawnedAt(pub Instant);
 
@@ -144,7 +145,12 @@ pub fn report_scene_load_times(
     // a new current scene is an arrival worth timing only while it is still loading; behind the
     // loading screen (spawn, teleport) the player's provisional parcel is the destination, which
     // is still loading there
-    if let Some(current) = containing_scene.get_parcel_oow(player) {
+    let current = containing_scene.get_parcel_oow(player);
+    if current.is_none() {
+        // off the arrival's scene: coming back to it later is an arrival of its own
+        timing.arrival_scene = None;
+    }
+    if let Some(current) = current {
         if timing.arrival.is_none_or(|(scene, _)| scene != current) {
             if let Ok((_, hash, spawned, context, (_, retried), _)) = scenes.get(current) {
                 if retried && timing.arrival_scene.as_ref() == Some(&hash.0) {

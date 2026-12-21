@@ -54,23 +54,28 @@ the spawn order was left to this decision.
 - **Loading again after a failure that may pass.** A scene whose entity definition, main.crdt
   or main js could not be downloaded for a reason that may pass (`ipfs::may_pass_on_retry`: a
   connection error, a timeout or stall, a status that is not a definitive client error) is
-  despawned and spawned again, as a new scene, while it is still required. It waits first for
-  the downloader's failure window (10 s, so the new request is sent), then twice as long after
-  each failure in a row, at most 60 s. Every other failure (a definitive status, a file that does
-  not parse, a scene that started and broke) stays final while the scene is kept. The count
-  starts again when the scene is ready or leaves the keep range. A scene loading again does not
-  hold back the other scenes as the player's own scene or a startup scene does on its first
-  load, since it may keep failing; one that is not exempt still takes a wave slot. It does not
-  hold the player either, as `/reload --current` does. A scene reports one failed load, its
-  first attempt's, as before; loaded again, it reports only a success, its load time counted
-  from the first attempt; it starts no new arrival for the first ring's timing when it is the
-  arrival's own scene. A portable spawned on request that fails before the request is answered
-  is not loaded again: the request is answered with the failure and the portable dropped. Once
-  answered (its renderer context exists), its main js failing is loaded again like any scene's.
-  A settling wait (`/teleport --wait`, `/reload --wait`) still ends on the failed entity and says
-  that the scene loads again. A failed or reloading scene shows no content, so a stand-in it has within its band stays
-  over its parcels meanwhile. The orchestrated headless server turns this off: its orchestrator
-  removes and re-adds a scene that failed, within its restart budget.
+  loaded again while it is still required. It waits first for the downloader's failure window
+  (10 s, so the new request is sent), then twice as long after each failure in a row, at most
+  60 s. Every other failure (a definitive status, a file that does not parse, a scene that
+  started and broke) stays final while the scene is kept.
+- **The failed scene stays until its replacement spawns.** The failed entity is kept and listed
+  until a lifecycle pass spawns the new one in its place. The new entity takes over the count of
+  failures in a row and the first attempt's spawn time. A scene that leaves the keep range, or
+  is reloaded by `/reload`, is spawned afresh with no count. A failed or reloading scene shows no
+  content, so a stand-in it has within its band stays over its parcels meanwhile.
+- **A scene loading again holds back less.** It does not hold back the other scenes as the
+  player's own scene or a startup scene does on its first load, since it may keep failing, but
+  one that is not exempt still takes a wave slot. It does not hold the player either, unlike
+  `/reload --current`.
+- **One outcome is reported.** A scene reports one failed load, its first attempt's. Loaded
+  again, it reports only a success, its load time counted from the first attempt. When it is
+  the scene of the latest arrival, it continues that arrival for the first ring's timing.
+- **Where it does not apply.** A portable spawned on request that fails before the request is
+  answered is not loaded again: the request is answered with the failure and the portable is
+  dropped. Once answered (its renderer context exists), its main js failing is loaded again like
+  any scene's. A settling wait (`/teleport --wait`, `/reload --wait`) still ends on the failed
+  entity, and says that the scene loads again. The orchestrated headless server turns loading
+  again off: its orchestrator removes and re-adds a scene that failed, within its restart budget.
 
 How many scenes are live stays set by the live ring and the two distance settings; this decision
 adds no cap on the total and no memory reaction.

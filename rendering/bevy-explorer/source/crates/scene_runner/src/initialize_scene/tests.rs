@@ -28,7 +28,7 @@ fn setup_lifecycle(world: &mut World) {
     world.init_resource::<PortableScenes>();
     world.init_resource::<LiveScenes>();
     world.init_resource::<RequiredScenes>();
-    world.init_resource::<SceneLoadFailures>();
+    world.init_resource::<SceneLoadRetry>();
     world.init_resource::<Events<LoadSceneEvent>>();
     world.init_resource::<Events<RuntimeAnalytics>>();
     world.init_resource::<CurrentImposterScene>();
@@ -666,17 +666,9 @@ fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
         crate::load_timing::SpawnedAt(first_spawned),
     ));
 
-    // the failure is counted and its wait starts: nothing is spawned again yet
+    // its wait starts: nothing is spawned again yet
     world.run_system_once(process_scene_lifecycle).unwrap();
     assert_eq!(spawned_hashes(&world), vec!["neighbour".to_owned()]);
-    assert_eq!(
-        world
-            .resource::<SceneLoadFailures>()
-            .counts
-            .get("current")
-            .map(|failures| failures.count),
-        Some(1)
-    );
     advance(&mut world, Duration::from_secs(9));
     world.run_system_once(process_scene_lifecycle).unwrap();
     assert!(world.get_entity(failed).is_ok());
@@ -692,8 +684,8 @@ fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
     );
     let again = world.resource::<LiveScenes>().scenes["current"];
     assert_ne!(again, failed);
-    // its load time counts from the first attempt, and only its success reports
-    assert!(world.entity(again).contains::<SceneLoadRetried>());
+    // it takes over the failure count, and its load time counts from the first attempt
+    assert_eq!(world.get::<SceneLoadRetried>(again).map(|r| r.0), Some(1));
     assert_eq!(
         world
             .get::<crate::load_timing::SpawnedAt>(again)
@@ -706,14 +698,6 @@ fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
         .entity_mut(again)
         .insert((SceneLoading::Failed, SceneLoadMayPass));
     world.run_system_once(process_scene_lifecycle).unwrap();
-    assert_eq!(
-        world
-            .resource::<SceneLoadFailures>()
-            .counts
-            .get("current")
-            .map(|failures| failures.count),
-        Some(2)
-    );
     advance(&mut world, Duration::from_secs(19));
     world.run_system_once(process_scene_lifecycle).unwrap();
     assert!(world.get_entity(again).is_ok());
@@ -721,11 +705,17 @@ fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
     world.run_system_once(process_scene_lifecycle).unwrap();
     assert!(world.get_entity(again).is_err());
     assert_eq!(spawned_hashes(&world).len(), 3);
+    let third = world.resource::<LiveScenes>().scenes["current"];
+    assert_eq!(world.get::<SceneLoadRetried>(third).map(|r| r.0), Some(2));
 
-    // a scene that leaves the keep range forgets its failures
+    // a scene that leaves the keep range goes with its count: back in range, it starts afresh
     move_player(&mut world, 1000.0);
     world.run_system_once(process_scene_lifecycle).unwrap();
-    assert!(world.resource::<SceneLoadFailures>().counts.is_empty());
+    assert!(world.get_entity(third).is_err());
+    move_player(&mut world, 8.0);
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    let fresh = world.resource::<LiveScenes>().scenes["current"];
+    assert!(!world.entity(fresh).contains::<SceneLoadRetried>());
 }
 
 #[test]
@@ -740,7 +730,6 @@ fn a_definitive_load_failure_is_not_loaded_again_while_in_range() {
 
     assert!(world.get_entity(failed).is_ok());
     assert_eq!(spawned_hashes(&world), vec!["neighbour".to_owned()]);
-    assert!(world.resource::<SceneLoadFailures>().counts.is_empty());
 }
 
 /// Spawns a failed `scene` that may pass and runs a lifecycle pass, which starts its wait; then,
@@ -782,7 +771,7 @@ fn a_current_scene_loading_again_holds_back_no_other_scene() {
 }
 
 #[test]
-fn a_reload_waits_for_the_scene_to_be_required_and_a_ready_scene_starts_its_count_again() {
+fn a_reload_waits_for_the_scene_to_be_required() {
     let mut world = lifecycle_world();
     // distances wider than the keep ring, so the margin alone decides
     world.insert_resource(load_distance(40.0, 20.0));
@@ -810,60 +799,101 @@ fn a_reload_waits_for_the_scene_to_be_required_and_a_ready_scene_starts_its_coun
     assert!(world.get_entity(neighbour).is_err());
     assert!(spawned_hashes(&world).contains(&"neighbour".to_owned()));
     let again = world.resource::<LiveScenes>().scenes["neighbour"];
-    assert_eq!(
-        world
-            .resource::<SceneLoadFailures>()
-            .counts
-            .get("neighbour")
-            .map(|failures| failures.count),
-        Some(1)
-    );
+    assert_eq!(world.get::<SceneLoadRetried>(again).map(|r| r.0), Some(1));
+}
 
-    // ready: the count starts again, so a later failure waits the first wait
-    let mut context = RendererSceneContext::new(
-        dcl_types::SceneId(again),
-        "neighbour".to_owned(),
-        String::new(),
-        false,
-        0,
-        "title".to_owned(),
-        IVec2::X,
-        [IVec2::X].into_iter().collect(),
-        vec![],
-        default(),
-        vec![],
-        again,
-        0.0,
-        false,
-        "sdk7",
-        false,
-        false,
-    );
-    context.tick_number = 7;
+#[test]
+fn a_due_reload_that_cannot_spawn_keeps_the_failed_scene_until_a_pass_spawns_it() {
+    let mut world = lifecycle_world();
+    // the player's own scene holds nothing back
+    spawn_current_scene(&mut world, SceneLoading::Failed);
+    let neighbour = spawn_live_neighbour(&mut world);
     world
-        .entity_mut(again)
-        .remove::<SceneLoading>()
-        .insert(context);
-    world.run_system_once(process_scene_lifecycle).unwrap();
-
-    // a later failure waits the first wait again, not the second's 20 s
-    world
-        .entity_mut(again)
-        .remove::<RendererSceneContext>()
+        .entity_mut(neighbour)
         .insert((SceneLoading::Failed, SceneLoadMayPass));
     world.run_system_once(process_scene_lifecycle).unwrap();
-    advance(&mut world, Duration::from_secs(9));
+    advance(&mut world, scene_load_retry_delay(1));
+
+    // due, but no new scene spawns this pass: the failed one stays, settled, where it was
+    world.resource_mut::<LiveScenes>().block_new_scenes = true;
     world.run_system_once(process_scene_lifecycle).unwrap();
-    assert!(world.get_entity(again).is_ok(), "within its wait");
-    advance(&mut world, Duration::from_secs(1));
+    assert!(world.get_entity(neighbour).is_ok());
+    assert_eq!(
+        world.resource::<LiveScenes>().scenes.get("neighbour"),
+        Some(&neighbour)
+    );
+    assert!(spawned_hashes(&world).is_empty());
+
+    // the next pass that may spawn replaces it
+    world.resource_mut::<LiveScenes>().block_new_scenes = false;
     world.run_system_once(process_scene_lifecycle).unwrap();
-    assert!(world.get_entity(again).is_err(), "loaded again after 10 s");
+    assert!(world.get_entity(neighbour).is_err());
+    let again = world.resource::<LiveScenes>().scenes["neighbour"];
+    assert_eq!(world.get::<SceneLoadRetried>(again).map(|r| r.0), Some(1));
+}
+
+#[test]
+fn a_reload_command_spawns_a_fresh_scene_during_a_wait_or_after_a_final_failure() {
+    let mut world = lifecycle_world();
+    let failed = spawn_current_scene(&mut world, SceneLoading::Failed);
+    world.entity_mut(failed).insert(SceneLoadMayPass);
+    world.run_system_once(process_scene_lifecycle).unwrap();
+
+    // `/reload` during the wait (`reload_hash` takes the scene off the live list)
+    world.resource_mut::<LiveScenes>().scenes.remove("current");
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.get_entity(failed).is_err());
+    let reloaded = world.resource::<LiveScenes>().scenes["current"];
+    assert!(!world.entity(reloaded).contains::<SceneLoadRetried>());
+
+    // a retry that fails for good, then `/reload`: a fresh scene again
+    world
+        .entity_mut(reloaded)
+        .insert((SceneLoading::Failed, SceneLoadRetried(1)));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    world.resource_mut::<LiveScenes>().scenes.remove("current");
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    let fresh = world.resource::<LiveScenes>().scenes["current"];
+    assert_ne!(fresh, reloaded);
+    assert!(!world.entity(fresh).contains::<SceneLoadRetried>());
+    // as a first load, it holds back its neighbour
+    assert!(world.resource::<CurrentSceneLoading>().0);
+}
+
+#[test]
+fn a_requested_portable_that_failed_before_its_answer_is_not_loaded_again() {
+    let mut world = lifecycle_world();
+    spawn_current_scene(&mut world, SceneLoading::Failed);
+    world.resource_mut::<PortableScenes>().insert(
+        "portable".to_owned(),
+        PortableSource::new("portable".to_owned(), None, None, false),
+    );
+    let portable = world
+        .spawn((
+            SceneHash("portable".to_owned()),
+            SceneLoading::Failed,
+            SceneLoadMayPass,
+        ))
+        .id();
+    world
+        .resource_mut::<LiveScenes>()
+        .scenes
+        .insert("portable".to_owned(), portable);
+    world.run_system_once(process_scene_lifecycle).unwrap();
+
+    // the request is answered with the failure, which drops the portable (`restricted_actions`)
+    world.resource_mut::<PortableScenes>().remove("portable");
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    advance(&mut world, Duration::from_secs(60));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.get_entity(portable).is_err());
+    assert!(!spawned_hashes(&world).contains(&"portable".to_owned()));
 }
 
 #[test]
 fn without_retry_a_load_that_may_pass_is_not_loaded_again() {
     let mut world = lifecycle_world();
-    world.insert_resource(SceneLoadFailures::without_retry());
+    world.insert_resource(SceneLoadRetry::off());
     let failed = spawn_current_scene(&mut world, SceneLoading::Failed);
     world.entity_mut(failed).insert(SceneLoadMayPass);
 

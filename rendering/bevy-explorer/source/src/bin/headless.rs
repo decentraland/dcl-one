@@ -33,9 +33,7 @@ use dcl_types::SceneLogMessage;
 use ipfs::{map_realm_name, IpfsAssetServer};
 use restricted_actions::process_startup_scenes;
 use scene_runner::{
-    initialize_scene::{
-        PortableScenes, PortableSource, SceneHash, SceneLoadFailures, SceneLoading,
-    },
+    initialize_scene::{PortableScenes, PortableSource, SceneHash, SceneLoadRetry, SceneLoading},
     renderer_context::RendererSceneContext,
 };
 use system_api_types::{
@@ -633,7 +631,7 @@ fn main() -> AppExit {
             .init_resource::<OrchestratedScenes>()
             // the orchestrator removes and re-adds a scene that failed to load, within its
             // restart budget (`emit_failed_scene_status`): the lifecycle does not load it again
-            .insert_resource(SceneLoadFailures::without_retry())
+            .insert_resource(SceneLoadRetry::off())
             // only an orchestrated server holds Credits delegations, so only it can pay Credits
             .init_resource::<CreditsDelegations>()
             // structural gate: the engine must never sign gatekeeper handshakes in

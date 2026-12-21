@@ -45,8 +45,6 @@ impl Plugin for SceneUtilPlugin {
         app.add_preview_console_command::<DebugDumpScene, _>(debug_dump_scene);
         app.add_console_command::<ReloadCommand, _>(reload_command);
         app.init_resource::<settle::SceneWaits>();
-        // what a settling wait reads of the lifecycle's failed loads
-        app.init_resource::<crate::initialize_scene::SceneLoadFailures>();
         app.add_event::<LoadingEvent>();
         app.add_plugins(rapid_reload::RapidReloadPlugin);
         app.add_preview_console_command::<ClearStoreCommand, _>(clear_store_command);
