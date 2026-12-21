@@ -2507,6 +2507,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   and leaves mesh extraction alone. Extra fades carry their threshold directly in the mesh tag,
   including a distinct code for equality. WebGL2 lacks storage buffers and uses the camera
   hash with an inline threshold. Neither path needs another sampled texture.
+  The [GPU test capture](lod-crossfade.gif) shows the change from the original vase and
+  lantern meshes to their lower-detail versions.
 - **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
   flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
