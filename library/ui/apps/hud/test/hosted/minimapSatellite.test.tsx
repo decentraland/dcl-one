@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { DETAIL_BASE_LEVEL, levelFor, tileRect } from '@explorer-core/features/map/atlas'
 import type { DetailTile, DetailView } from '@explorer-core/features/map/satelliteTiles'
-import { DEFAULT_VISIBLE_METERS, MIN_VISIBLE_METERS, loadZoom, saveZoom } from '@explorer-core/features/minimap/minimapPrefs'
+import { DEFAULT_VISIBLE_METERS, MIN_VISIBLE_METERS, loadZoom, saveRotation, saveZoom } from '@explorer-core/features/minimap/minimapPrefs'
 import { notifyHudScaleSubscribers } from '@explorer-core/lib/hudScale'
 import { Minimap } from '../../features/minimap/Minimap'
 import { fakeSession, renderSettled } from '../harness'
@@ -43,8 +43,8 @@ vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
 const lastView = (): DetailView | null => detail.state.views.at(-1) ?? null
 const width = (view: DetailView | null): number => (view == null ? NaN : view.rect.xMax - view.rect.xMin)
 const centre = (view: DetailView): { x: number; y: number } => ({ x: (view.rect.xMin + view.rect.xMax) / 2, y: (view.rect.yMin + view.rect.yMax) / 2 })
-/** The parcels the rotated square of `meters` shows, a quarter of that again on each side. */
-const reach = (meters: number): number => (meters / 16) * Math.SQRT2 * 1.5
+/** The parcels across the square of `meters` (its diagonal when the map turns), a quarter of that again on each side. */
+const reach = (meters: number, turns = false): number => (meters / 16) * (turns ? Math.SQRT2 : 1) * 1.5
 const setPixelRatio = (value: number): void => {
   Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value })
 }
@@ -79,18 +79,30 @@ describe('the minimap satellite detail', () => {
 
     // each step eases, then commits its zoom, which re-renders the button
     const zoomIn = screen.getByRole<HTMLButtonElement>('button', { name: 'Zoom in' })
+    const settled = [DEFAULT_VISIBLE_METERS]
     for (let steps = 0; !zoomIn.disabled && steps < 10; steps++) {
       const before = loadZoom()
       fireEvent.click(zoomIn)
       await waitFor(() => expect(loadZoom()).not.toBe(before))
+      settled.push(loadZoom())
     }
     expect(zoomIn.disabled).toBe(true)
-    // 64 m over 240 px is 60 px a parcel, two levels finer. The last step reports that level while
-    // it eases, over a square that already covers the 64 m one, so the end of it asks for no more.
+    // 64 m over 240 px is 60 px a parcel, two levels finer
+    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(60))
     expect(levelFor(60)).toBe(DETAIL_BASE_LEVEL + 2)
-    expect(levelFor(lastView()!.pxPerParcel)).toBe(DETAIL_BASE_LEVEL + 2)
-    expect(width(lastView())).toBeGreaterThan((64 / 16) * Math.SQRT2)
-    expect(width(lastView())).toBeLessThan(reach(256) / 2)
+    expect(width(lastView())).toBeCloseTo(reach(64), 6)
+    // an ease asks for nothing on its way: every view is one a step settled on
+    const settledPx = settled.map((meters) => (240 / meters) * 16)
+    for (const view of detail.state.views) {
+      if (view != null) expect(settledPx).toContain(view.pxPerParcel)
+    }
+  })
+
+  it('asks for the square the map shows: its diagonal only while the map turns', async () => {
+    saveRotation('camera')
+    await renderMinimap()
+    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(15))
+    expect(width(lastView())).toBeCloseTo(reach(256, true), 6)
   })
 
   it("counts the screen's pixels, and keeps up with the HUD's scale and the pixel ratio", async () => {

@@ -139,6 +139,9 @@ export const Minimap = memo(function Minimap({
   // The animated zoom, read by the RAF loop. Mirrors `visibleMeters` but updates every frame
   // during the ease, without a render per frame.
   const zoomRef = useRef(visibleMeters)
+  // The zoom the last ease settled on. The detail view waits for it, so an ease asks for no level
+  // it only passes through.
+  const settledZoomRef = useRef(visibleMeters)
 
   // Outside Genesis City (a World, a local scene) there are no satellite/parcel tiles, so only
   // the engine-rendered style can show anything. Matches the SDK7 HUD's forceImposters.
@@ -243,11 +246,15 @@ export const Minimap = memo(function Minimap({
           lastChunkKey = key
           setChunks(next)
         }
-        // the same extent for the detail tiles, at the device px a parcel covers on screen
-        const view = nextDetailView(reported, layerRect(here.x, here.y, r, LAYER_PX_PER_PARCEL), pxPerParcel * layout * (window.devicePixelRatio || 1))
-        if (view != null) {
-          reported = view
-          setDetail(view)
+        // The detail tiles, at the device px a parcel covers on screen, once a zoom has settled:
+        // the rotated extent while the map turns, the square's own when it stays north-up.
+        if (meters === settledZoomRef.current) {
+          const reach = rotation === 'north' ? MAP_SIZE / 2 / scale : r
+          const view = nextDetailView(reported, layerRect(here.x, here.y, reach, LAYER_PX_PER_PARCEL), pxPerParcel * layout * (window.devicePixelRatio || 1))
+          if (view != null) {
+            reported = view
+            setDetail(view)
+          }
         }
       } else if (effectiveStyle === 'parcel') {
         const tile = parcelTileFor(p.x, p.z)
@@ -281,6 +288,7 @@ export const Minimap = memo(function Minimap({
         return
       }
       zoomRef.current = to
+      settledZoomRef.current = to
       setVisibleMeters(to)
       saveZoom(to)
     }

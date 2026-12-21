@@ -18358,7 +18358,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "sha256": "cdb19ffc39d877fc02edc41fc9f49038f96e0427c59a3f529a40eeb6a9f8f227"
+      "sha256": "6ae9e3c0445ec60a793311d122dce00a35b3a759ca63ca82ceeef290f96da865"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
@@ -19542,7 +19542,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
-      "sha256": "9377d5d611c92f613356a18a0adcfb409dae65f0d2688ca476c8dda88a75ed93"
+      "sha256": "2e8a0fc011f9ed1485d058e6112b5f9e24a7b5f1b9c16674065bf4167d43a2d9"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",
