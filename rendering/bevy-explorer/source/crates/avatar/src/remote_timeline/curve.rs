@@ -23,9 +23,10 @@ const HOLE_MISMATCH_SHARE: f32 = 0.25;
 /// carries while it walks, seconds ([`carried_walk_speed`]): three pairs at the 10 Hz cadence.
 const CARRY_SPAN_SECS: f64 = 0.3;
 /// The shortest pair of the regular stream a carry is read over, seconds ([`carried_walk_speed`]):
-/// the 100 ms interval of the tiers that send velocities over 1.7, the catch-up's bound. A queue
-/// the sender's uplink drains steadily packs states sent 100 ms apart closer, and each of their
-/// pairs runs further than its sent velocities, the same way, as a walk on moving ground does.
+/// the sender's 100 ms regular spacing, the shortest interval a tier sends at, over 1.7, the
+/// catch-up's bound. A queue the sender's uplink drains steadily packs states sent 100 ms apart
+/// closer, and each of their pairs runs further than its sent velocities, the same way, as a walk
+/// on moving ground does.
 /// Drained no faster than 1.7 times the pace, a pair's chord reads no more than 1.7 times the
 /// sender's speed. A drained queue the server thins to its tier's tick, every other state, keeps
 /// its pairs 100 ms apart and still reads as a carry.

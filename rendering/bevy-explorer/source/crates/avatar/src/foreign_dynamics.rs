@@ -84,7 +84,8 @@ const PRUNE_MARGIN_SECS: f64 = 0.6;
 const CADENCE_GAPS: usize = 6;
 /// The longest gap between two deltas the cadence takes in, server seconds. A longer one is a
 /// pause or a loss: a stream of two deltas a second or fewer is not told apart from a sender that
-/// moves now and then.
+/// moves now and then. So an interval this long or longer is not measured: an avatar a server sends
+/// that seldom plays at the nominal interval, its pairs read as pauses.
 const CADENCE_GAP_MAX_SECS: f64 = 0.5;
 
 /// Half a step of the `movement_blend` Pulse sends, 5 bits over 0 to 3: a blend at a gait's
@@ -757,9 +758,13 @@ impl Cadence {
         })
     }
 
-    /// [`Self::interval`], or [`NOMINAL_INTERVAL_SECS`] until it is measured.
+    /// [`Self::interval`], or [`NOMINAL_INTERVAL_SECS`] until it is measured, and never under
+    /// it: the sender spaces its regular states no closer, so a run of shorter gaps is a queue
+    /// draining, not the cadence.
     fn interval_or_nominal(&self) -> f64 {
-        self.interval().unwrap_or(NOMINAL_INTERVAL_SECS)
+        self.interval()
+            .unwrap_or(NOMINAL_INTERVAL_SECS)
+            .max(NOMINAL_INTERVAL_SECS)
     }
 
     /// A new clock: the next gap is measured from its first delta. The gaps seen stay; the
@@ -2632,6 +2637,7 @@ mod tests {
             }
             previous = Some(x);
             let gait = *app.world().get::<RemoteGait>(avatar).unwrap();
+            assert!(gait.0.is_some(), "no sent gait at {:.3} s", t - start);
             assert_ne!(
                 gait.move_kind(),
                 Some(MoveKind::Idle),
