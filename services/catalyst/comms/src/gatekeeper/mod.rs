@@ -1133,18 +1133,19 @@ impl CommsState {
     }
 
     /// [`Self::start_island_feed`] under the lease `role`: the subscriber runs, and `term`
-    /// admits sockets, only while this process holds it.
+    /// admits sockets, only while this process holds it. Cancel the returned job token
+    /// to stop contending and drain the current term before releasing the lease.
     pub fn start_island_feed_leased(
         self: &Arc<Self>,
         jobs: &Jobs,
         sockets: Arc<dyn admission::cluster::sockets::IslandSockets>,
         role: &'static str,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
-    ) {
+    ) -> tokio_util::sync::CancellationToken {
         let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> = Arc::new(
             admission::cluster::gateway::StateGateway::leased(self.clone()),
         );
-        self.start_island_feed_leased_through(jobs, sockets, gateway, role, term);
+        self.start_island_feed_leased_through(jobs, sockets, gateway, role, term)
     }
 
     pub(crate) fn start_island_feed_leased_through(
@@ -1154,7 +1155,7 @@ impl CommsState {
         gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway>,
         role: &'static str,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
-    ) {
+    ) -> tokio_util::sync::CancellationToken {
         let runtime = admission::cluster::ClusterRuntime::with_gateway(
             self.bus.clone(),
             gateway,
@@ -1163,8 +1164,9 @@ impl CommsState {
         );
         runtime.subscriber.attach_sockets(sockets);
         self.connector_term.get_or_init(Default::default);
-        runtime.start_leased(jobs, role, term);
+        let cancel = runtime.start_leased(jobs, role, term);
         *self.island_feed.lock() = Arc::downgrade(&runtime.subscriber);
+        cancel
     }
 
     /// [`Self::start_island_feed`] minting through `gateway` in place of this state's ban store

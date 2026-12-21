@@ -89,6 +89,11 @@ class ListingChangedError extends Error {
   override name = "ListingChangedError";
 }
 
+/** The listing's date passed while a step waited: nothing is asked or listed, and the form shows again. */
+class ListingDatePassedError extends Error {
+  override name = "ListingDatePassedError";
+}
+
 /**
  * The Shop's own word that it took no listing: it read the signed one and refused it. Not a 409, which it also answers for a
  * signature it already holds, nor what a gateway answers for it.
@@ -227,7 +232,14 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // So is an Estate: one that isn't as the page shows it has nothing taken down or approved for it.
       await estate.fingerprint();
       // The Marketplace's permission comes before the current listing goes down: a step that fails here leaves it on sale.
-      const approval = await guardStep(provider, (to) => ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait }));
+      // Given by the seller who confirmed the listing: a wallet on another account since is asked for nothing.
+      // The permission may wait behind another one this page asked for: the date and the token are read again before the
+      // wallet is asked.
+      const beforeAsk = async () => {
+        if (!(expiresAtMs > now())) throw new ListingDatePassedError();
+        await checkToken();
+      };
+      const approval = await guardStep(provider, (to) => ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, beforeAsk }));
       if (approval !== null) {
         // The permission waited for the wallet and the network: the date, the token and its listing are read again.
         if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
@@ -282,6 +294,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       setPhase({ kind: "done", wei: amount });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
+      if (error instanceof ListingDatePassedError) return setPhase({ kind: "form" });
       // Taken down in this attempt, or rejected by the network (most often a listing already sold or removed): the pages read
       // the token again.
       if (down || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });

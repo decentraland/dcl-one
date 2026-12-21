@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use super::db::{BlobVerdict, Database, NewImage, Page, WITHHELD_DELETED, WITHHELD_REJECTED};
 use super::dto::{Image, Metadata, ScreenRect, User};
-use super::handlers::images::{RankingSchedule, RankingSweep};
+use super::handlers::images::{RankingRepairProgress, RankingSchedule, RankingSweep};
 use super::http::{ApiError, ForbiddenError, ForbiddenReason};
 use super::{Settings, SharedState, State, router};
 use crate::auth::{AuthLink, AuthLinkType, hash_bytes_v1};
@@ -757,13 +757,70 @@ async fn hash_lock_timeout_rolls_back_the_upload_and_returns_retry_after() {
     s.done().await;
 }
 
+#[test]
+fn ranking_repair_backs_off_only_after_a_clean_scan() {
+    let mut pass = RankingRepairProgress::default();
+    let minute = Duration::from_secs(60);
+    assert_eq!(pass.next_delay(false), minute);
+    pass.empty_from_start = true;
+    assert_eq!(pass.next_delay(true), minute);
+    assert_eq!(pass.next_delay(false), Duration::from_secs(3600));
+    pass.timed_out = true;
+    assert_eq!(pass.next_delay(false), minute);
+    pass.timed_out = false;
+    pass.errors = 1;
+    assert_eq!(pass.next_delay(false), minute);
+    pass.errors = 0;
+    pass.fetched = 1;
+    assert_eq!(pass.next_delay(false), minute);
+}
+
+#[tokio::test]
+async fn ranking_repair_after_cutover_finds_rows_restored_while_idle() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let mut schedule = RankingSchedule::new(Instant::now());
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let clean = s
+        .state
+        .repair_ranking_pass(&mut schedule, deadline())
+        .await
+        .unwrap();
+    assert_eq!(clean.next_delay(false), Duration::from_secs(3600));
+
+    let owner = s.owner(&random_address());
+    let bytes = bytes::Bytes::from_static(b"restored upload");
+    let hash = s.hash(&hash_bytes_v1(&bytes));
+    let photo = image(&owner, &hash, &hash, false, "");
+    s.db()
+        .insert_image_within_limit(&photo, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    s.state.storage.store(&hash, bytes).await.unwrap();
+    // Make the next hourly pass due without changing the database clock.
+    for sweep in &mut schedule.sweeps {
+        sweep.next_due = Instant::now();
+    }
+    let busy = s
+        .state
+        .repair_ranking_pass(&mut schedule, deadline())
+        .await
+        .unwrap();
+    assert!(!busy.empty_from_start);
+    assert_eq!(busy.next_delay(false), Duration::from_secs(60));
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+    s.done().await;
+}
+
 #[tokio::test]
 async fn ranking_repair_discovers_a_legacy_upload_after_an_empty_first_pass() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
     let jobs = crate::jobs::Jobs::new();
-    s.state.register_ranking_repair(&jobs);
+    s.state.register_ranking_repair(&jobs, true);
     assert_eq!(jobs.delivery_names(), ["camera-photo-ranking"]);
     assert!(jobs.report().is_empty());
     jobs.start_notification_dispatcher();
@@ -854,7 +911,8 @@ async fn photo_receipt_failure_rolls_back_publication_and_repair_records_it_once
 
 #[tokio::test]
 async fn photo_ranking_finalization_is_atomic_repairable_and_never_counts_incomplete_blobs() {
-    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+    // Installing and dropping the fault trigger takes table locks even for unrelated rows.
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
     let owner = s.owner(&random_address());
@@ -886,8 +944,7 @@ async fn photo_ranking_finalization_is_atomic_repairable_and_never_counts_incomp
         true,
         &place,
     );
-    // Own the final keyset range: other parallel tests deliberately insert
-    // invalid placeholder hashes and do not share this test's blob store.
+    // Put the photo at the end of the keyset to exercise cursor wraparound.
     photo.id = Uuid::from_u128(u128::MAX - 1);
     s.db()
         .insert_image_within_limit(&photo, 500)
@@ -1004,7 +1061,8 @@ async fn repair_photo(s: &Scratch, owner: &str, id: Uuid, hash: &str, thumb: &st
 
 #[tokio::test]
 async fn ranking_repair_continues_after_first_middle_and_last_row_faults() {
-    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+    // Installing and dropping the fault trigger takes table locks even for unrelated rows.
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
     let owner = s.owner(&random_address());

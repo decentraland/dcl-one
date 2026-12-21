@@ -15,6 +15,11 @@ vi.hoisted(() => {
 
 const ACCOUNT = privateKeyToAccount(`0x${"56".repeat(32)}`);
 const sdk = vi.hoisted(() => ({ signs: 0, address: "", sign: (_raw: string): Promise<string> => Promise.reject(new Error("unset")) }));
+vi.mock("@/data/lib/catalyst/initial-profile", async importOriginal => ({
+  ...await importOriginal<typeof import("@/data/lib/catalyst/initial-profile")>(),
+  readProfile: vi.fn(async () => ({ metadata: { avatars: [{ name: "Player" }] } })),
+}));
+
 vi.mock("magic-sdk", () => ({
   Magic: class {
     user = { isLoggedIn: async () => true, logout: async () => true };

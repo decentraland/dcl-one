@@ -1168,10 +1168,17 @@ fn check_refused_method(settings: &Settings, tx: &TransactionData) -> Result<(),
 
 /// The minimum sale price, on every registered sale target of the relay's
 /// chain (`abi::sale_target`); a target outside them has nothing to price.
+/// Accepted trades of a shape it cannot price are refused first, whatever the
+/// floor (`abi::unpriced_trades`).
 fn check_sale_price(settings: &Settings, tx: &TransactionData) -> Result<(), ApiError> {
     let Some((kind, full_data)) = sale_target_call(settings, tx) else {
         return Ok(());
     };
+    if let Some(reason) = abi::unpriced_trades(&full_data, settings.collections_chain_id, kind) {
+        return Err(ApiError::InvalidTransaction(format!(
+            "The meta-transaction accepts trades this service cannot price: {reason}."
+        )));
+    }
     let Some(sale_price) = abi::get_sale_price(&full_data, settings.collections_chain_id, kind)
     else {
         return Ok(());
@@ -1208,7 +1215,8 @@ pub fn is_paid_call(settings: &Settings, tx: &TransactionData) -> bool {
     let Some(kind) = abi::sale_target(settings.collections_chain_id, contract) else {
         return false;
     };
-    abi::get_sale_price(&full_data, settings.collections_chain_id, kind).is_some()
+    abi::unpriced_trades(&full_data, settings.collections_chain_id, kind).is_none()
+        && abi::get_sale_price(&full_data, settings.collections_chain_id, kind).is_some()
 }
 
 fn is_hex_data(s: &str) -> bool {
@@ -1737,6 +1745,117 @@ mod tests {
         match check_nested_meta_tx(&nested) {
             Err(ApiError::InvalidTransaction(m)) => assert!(m.contains("0x0c53c51c"), "{m}"),
             other => panic!("expected InvalidTransaction, got {other:?}"),
+        }
+    }
+
+    /// Polygon's off-chain marketplace.
+    const POLYGON_OFF_CHAIN_MARKETPLACE: &str = "0x540fb08edb56aae562864b390542c97f562825ba";
+
+    fn bid_accept_tx(calldata: String) -> TransactionData {
+        TransactionData {
+            from: FROM.into(),
+            params: vec![POLYGON_OFF_CHAIN_MARKETPLACE.into(), calldata],
+        }
+    }
+
+    #[test]
+    fn an_acceptance_the_relay_cannot_price_is_refused_whatever_the_floor() {
+        use abi::offchain;
+        let asset = |asset_type: u64, contract: Address, value: u64| offchain::Asset {
+            assetType: U256::from(asset_type),
+            contractAddress: contract,
+            value: U256::from(value),
+            beneficiary: Address::ZERO,
+            extra: Default::default(),
+        };
+        let trade = |sent, received| offchain::Trade {
+            signer: Address::repeat_byte(0x33),
+            signature: Default::default(),
+            checks: offchain::Checks {
+                uses: U256::ONE,
+                expiration: U256::from(u64::MAX),
+                effective: U256::ZERO,
+                salt: Default::default(),
+                contractSignatureIndex: U256::ZERO,
+                signerSignatureIndex: U256::ZERO,
+                allowedRoot: Default::default(),
+                allowedProof: vec![],
+                externalChecks: vec![],
+            },
+            sent,
+            received,
+        };
+        let other = Address::repeat_byte(0x77);
+        let token = Address::repeat_byte(0xd1);
+        let five_mana = 5_000_000_000_000_000_000;
+        // Each amount clears any floor, read as MANA: a bid paying another ERC-20 for a token whose id
+        // does too, and a token listed for another ERC-20.
+        let bid = trade(
+            vec![asset(1, other, five_mana)],
+            vec![asset(3, token, u64::MAX)],
+        );
+        let listing = trade(vec![asset(3, token, 1)], vec![asset(1, other, five_mana)]);
+        let wrap = |inner: Vec<u8>| {
+            format!(
+                "0x{}",
+                hex::encode(alloy_sol_types::SolCall::abi_encode(
+                    &abi::executeMetaTransactionCall {
+                        userAddress: Address::ZERO,
+                        functionSignature: inner.into(),
+                        sigR: Default::default(),
+                        sigS: Default::default(),
+                        sigV: 27,
+                    }
+                ))
+            )
+        };
+        let accept = |trades| {
+            wrap(alloy_sol_types::SolCall::abi_encode(
+                &offchain::acceptCall { _trades: trades },
+            ))
+        };
+        let coupon_accept = |trades: Vec<offchain::Trade>| {
+            wrap(alloy_sol_types::SolCall::abi_encode(
+                &offchain::acceptWithCouponCall {
+                    _coupons: trades
+                        .iter()
+                        .map(|_| offchain::Coupon {
+                            signature: Default::default(),
+                            checks: trades[0].checks.clone(),
+                            couponAddress: Address::ZERO,
+                            data: Default::default(),
+                            callerData: Default::default(),
+                        })
+                        .collect(),
+                    _trades: trades,
+                },
+            ))
+        };
+        for (what, calldata) in [
+            ("a bid paying another ERC-20", accept(vec![bid.clone()])),
+            (
+                "a token listed for another ERC-20",
+                accept(vec![listing.clone()]),
+            ),
+            ("both in one batch", accept(vec![listing.clone(), bid])),
+            (
+                "a listing for another ERC-20 under a coupon",
+                coupon_accept(vec![listing]),
+            ),
+        ] {
+            let tx = bid_accept_tx(calldata);
+            for floor in ["1000000000000000000", "0"] {
+                let mut settings = Settings::for_tests();
+                settings.min_sale_value_in_wei = floor.into();
+                assert!(
+                    matches!(
+                        check_sale_price(&settings, &tx),
+                        Err(ApiError::InvalidTransaction(_))
+                    ),
+                    "{what}, floor {floor}"
+                );
+                assert!(!is_paid_call(&settings, &tx), "{what}, floor {floor}");
+            }
         }
     }
 

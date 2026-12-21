@@ -20,6 +20,9 @@ async function preview(backend, missingCache = false, files = null, initialise =
   const fetches = [];
   const commands = [];
   const listeners = {};
+  const listenerOptions = {};
+  // the body's classes as the page last toggled them
+  const bodyClasses = {};
   // the view switcher and its buttons: a click runs the page's own listener; attributes are kept
   const button = () => ({
     clicks: [], attributes: {},
@@ -34,7 +37,7 @@ async function preview(backend, missingCache = false, files = null, initialise =
   const window = {
     innerWidth: 700, innerHeight: 700,
     get sessionStorage() { return engine.sessionStorage; },
-    addEventListener(type, listener) { listeners[type] = listener; },
+    addEventListener(type, listener, options) { listeners[type] = listener; listenerOptions[type] = options; },
     postMessage(message) { messages.push(message); },
   };
   window.parent = window;
@@ -43,7 +46,7 @@ async function preview(backend, missingCache = false, files = null, initialise =
     window, location, navigator: {}, URL, URLSearchParams, setTimeout, clearTimeout, performance: engine.performance ?? performance, atob,
     fetch: async (...args) => { fetches.push(args); return (fetchFor && await fetchFor(...args)) || { fetched: args }; },
     document: {
-      body: { classList: { toggle() {} } },
+      body: { classList: { toggle(name, on) { bodyClasses[name] = Boolean(on); } } },
       documentElement: { style: { setProperty() {} } },
       getElementById(id) { return elements[id] ?? null; },
     },
@@ -123,7 +126,16 @@ async function preview(backend, missingCache = false, files = null, initialise =
   // any other window error, as the browser reports it
   const windowError = (event) => listeners.error(event);
   const park = (source, origin) => message({ type: 'park' }, source, origin);
-  return { message, park, boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine: send, fatal, rejection, windowError, click, switcher, stored, imports, trims, fetches, started: () => started };
+  // a wheel or a touch start over the frame, as the window's capture phase sees it before the
+  // engine's canvas does
+  const input = (type) => {
+    const event = { prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }, stopPropagation() { this.stopped = true; } };
+    listeners[type](event);
+    return { prevented: event.prevented, reachesEngine: !event.stopped };
+  };
+  const wheel = () => input('wheel');
+  const touch = () => input('touchstart');
+  return { message, park, wheel, touch, listenerOptions, bodyClasses, boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine: send, fatal, rejection, windowError, click, switcher, stored, imports, trims, fetches, started: () => started };
 }
 
 test('timings stay in the preview and retain only the last mark of each kind', async () => {
@@ -1873,4 +1885,37 @@ test('the profile modes keep the shadow alone, and shadow=off takes it away ther
   const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&mode=profile&profile=default1&shadow=off', stockProfiles);
   await page.boot();
   assert.deepEqual(floorOf(page.commands), { shadow: 0, glow: 0 });
+});
+
+// `lockRadius`: the wheel zooms nothing, so it and a vertical swipe go to the embedding page
+test('with the zoom locked the wheel and a touch start never reach the engine and are not cancelled, so the page around the frame scrolls', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&lockRadius=true');
+  await page.boot();
+  assert.equal(page.listenerOptions.wheel?.capture, true);
+  assert.equal(page.listenerOptions.touchstart?.capture, true);
+  assert.deepEqual(page.wheel(), { prevented: false, reachesEngine: false });
+  assert.deepEqual(page.touch(), { prevented: false, reachesEngine: false });
+  // vertical swipes scroll the page (index.html: `page-scroll`); the engine reads no touch input, so a touch turns nothing
+  assert.equal(page.bodyClasses['page-scroll'], true);
+});
+
+test('with the zoom free the wheel and a touch start reach the engine, as before: the wheel zooms', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true');
+  await page.boot();
+  assert.deepEqual(page.wheel(), { prevented: false, reachesEngine: true });
+  assert.deepEqual(page.touch(), { prevented: false, reachesEngine: true });
+  assert.equal(page.bodyClasses['page-scroll'], false);
+});
+
+test('an update that locks or frees the zoom moves the wheel and swipes with it', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true');
+  await page.boot();
+  await page.update({ lockRadius: true });
+  assert.equal(page.wheel().reachesEngine, false);
+  assert.equal(page.touch().reachesEngine, false);
+  assert.equal(page.bodyClasses['page-scroll'], true);
+  await page.update({ lockRadius: undefined });
+  assert.equal(page.wheel().reachesEngine, true);
+  assert.equal(page.touch().reachesEngine, true);
+  assert.equal(page.bodyClasses['page-scroll'], false);
 });

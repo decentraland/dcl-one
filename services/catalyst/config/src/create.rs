@@ -129,6 +129,11 @@ pub struct CreateConfig {
     #[arg(long, env = "MAX_IMAGES_PER_USER", default_value_t = 1000)]
     pub camera_reel_max_images_per_user: u64,
 
+    /// Check for incomplete photo rankings every minute. Once all writers and
+    /// rollback targets publish during upload, false allows hourly idle checks.
+    #[arg(long, env = "CAMERA_REEL_LEGACY_RANKING_WRITERS", default_value_t = true, action = clap::ArgAction::Set)]
+    pub camera_reel_legacy_ranking_writers: bool,
+
     /// Cache lifetime for successful world-name lookups; zero disables retention.
     #[arg(
         long,
@@ -256,6 +261,25 @@ mod tests {
                 cli.create.camera_reel_max_images_per_user
             ),
             ("0xABC", 7)
+        );
+    }
+
+    #[test]
+    fn camera_expects_legacy_ranking_writers_until_explicitly_disabled() {
+        let args = ["x", "--database-url", "postgres:///catalyst"];
+        assert!(
+            parse(&args)
+                .unwrap()
+                .create
+                .camera_reel_legacy_ranking_writers
+        );
+        let mut args = args.to_vec();
+        args.extend(["--camera-reel-legacy-ranking-writers", "false"]);
+        assert!(
+            !parse(&args)
+                .unwrap()
+                .create
+                .camera_reel_legacy_ranking_writers
         );
     }
 

@@ -418,6 +418,10 @@ impl super::world_capacity::CapacityError {
             Self::PendingLimit => {
                 ApiError::too_many("Too many pending World admissions. Try again later.", 1)
             }
+            Self::Changed => {
+                tracing::warn!("World occupancy changed during admission");
+                ApiError::service_unavailable(unavailable_message)
+            }
             Self::Unavailable(error) => {
                 tracing::error!(%error, "world capacity unavailable");
                 ApiError::service_unavailable(unavailable_message)
@@ -1176,6 +1180,12 @@ mod throttle_tests {
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many pending World admissions. Try again later.",
                 None,
+            ),
+            (
+                || CapacityError::Changed,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "World access could not be decided; retry shortly.",
+                Some("World capacity unavailable"),
             ),
             (
                 unavailable,
