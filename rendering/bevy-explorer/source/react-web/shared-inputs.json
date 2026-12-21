@@ -714,6 +714,10 @@
           "kind": "regular"
         },
         {
+          "name": "enginePreload.ts",
+          "kind": "regular"
+        },
+        {
           "name": "gateway.ts",
           "kind": "regular"
         },
@@ -15261,6 +15265,10 @@
       "sha256": "ee0e0a9c62e867993505d3390bc49b1fdaf4a03bdb2c7942036ba89dfaf37f95"
     },
     {
+      "path": "library/explorer-core/lib/enginePreload.ts",
+      "sha256": "1ff447d1d329346e7a29f1ed825d95e8f219261ec358256d5376d983e8e83501"
+    },
+    {
       "path": "library/explorer-core/lib/gateway.ts",
       "sha256": "ac9176916dfa4134bf867098d7b801840e74f3e63b0953b9cf9655ca382b1968"
     },
@@ -15718,7 +15726,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "32f3408091efa8bf465e78e1889cf2e56cf092ab212c7300f674c4260a26d2b0"
+      "sha256": "190690bb439f7588f86f4ed9da73c8d92c55b88d5a98bbb0ba3e24e3d68bc3ef"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -17822,7 +17830,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineHost.tsx",
-      "sha256": "7b90a407462d425f603c2a6b28ba90729d624cb594dcb622d6a285618411aae7"
+      "sha256": "63af47a750f57b7a843ea14bb0680b0290074250733010d04a1cbc37be52456d"
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineViewport.module.css",
@@ -25171,6 +25179,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/isMobile.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/isMobile.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/isMobile.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/lib/gpu.test.ts",
       "to": "library/explorer-core/lib/gpu.ts",
       "kind": "native:runtime"
@@ -27347,17 +27385,17 @@
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/gpu.ts",
+      "to": "library/explorer-core/lib/enginePreload.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/gpu.ts",
+      "to": "library/explorer-core/lib/enginePreload.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/gpu.ts",
+      "to": "library/explorer-core/lib/enginePreload.ts",
       "kind": "test:runtime"
     },
     {
@@ -27373,21 +27411,6 @@
     {
       "from": "library/ui/apps/hud/App.tsx",
       "to": "library/explorer-core/lib/integratedGpu.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/isMobile.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/isMobile.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/isMobile.ts",
       "kind": "test:runtime"
     },
     {
@@ -36838,6 +36861,21 @@
     {
       "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
       "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "to": "library/explorer-core/lib/enginePreload.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "to": "library/explorer-core/lib/enginePreload.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "to": "library/explorer-core/lib/enginePreload.ts",
       "kind": "test:runtime"
     },
     {
@@ -97288,6 +97326,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/debugPanelLauncher.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/enginePreload.ts",
       "kind": "type"
     },
     {
