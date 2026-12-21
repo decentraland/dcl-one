@@ -252,13 +252,42 @@ pub fn suggested_upper_bound(message: &str) -> Option<u64> {
 /// rpc.decentraland.org's second backend, 2026-09-25): "range 50000 exceeds
 /// limit of 10000" names the widest window it takes, not a block.
 pub fn suggested_range_limit(message: &str) -> Option<u64> {
-    let (_, tail) = message.split_once("exceeds limit of ")?;
-    let digits: String = tail
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse::<u64>().ok().filter(|n| *n > 0)
+    let (prefix, tail) = message.trim().split_once("exceeds limit of ")?;
+    let mut words = prefix.split_ascii_whitespace().rev();
+    let requested = match words.next() {
+        Some("range") => false,
+        Some(width)
+            if width.bytes().all(|b| b.is_ascii_digit()) && words.next() == Some("range") =>
+        {
+            true
+        }
+        None => true, // Bare gateway hint, valid only for the current retry.
+        _ => return None,
+    };
+    let tail = tail.strip_suffix(" (rate limit by plan)").unwrap_or(tail);
+    let mut fields = tail.split_ascii_whitespace();
+    let count = fields.next()?;
+    match fields.next() {
+        Some("block" | "blocks") if fields.next().is_none() => {}
+        None if requested => {}
+        _ => return None,
+    }
+    let mut groups = count.split(',');
+    let first = groups.next()?;
+    if first.is_empty()
+        || !first.bytes().all(|b| b.is_ascii_digit())
+        || (count.contains(',') && first.len() > 3)
+    {
+        return None;
+    }
+    let mut limit = first.parse::<u64>().ok()?;
+    for group in groups {
+        if group.len() != 3 || !group.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        limit = limit.checked_mul(1000)?.checked_add(group.parse().ok()?)?;
+    }
+    (limit > 0).then_some(limit)
 }
 
 /// A refusal no block range fixes: the filter names more addresses than
@@ -833,7 +862,9 @@ impl<'a> Rpc<'a> {
                     if upper <= from {
                         return Err(RpcError::Rpc(message));
                     }
-                    if hint.is_some() && hint == width {
+                    // A bare gateway hint can narrow this retry without
+                    // establishing a provider-wide block limit.
+                    if hint.is_some() && hint == width && lower.contains("range") {
                         cause = Shortening::ExplicitLimit;
                     } else if range && single.is_none() && opaque == 0 {
                         cause = Shortening::Range;
@@ -971,6 +1002,25 @@ mod tests {
     #[test]
     fn a_message_without_a_range_yields_nothing() {
         assert_eq!(suggested_upper_bound("query timeout"), None);
+    }
+
+    #[test]
+    fn only_whole_block_counts_supply_a_range_limit() {
+        assert_eq!(
+            suggested_range_limit("range exceeds limit of 2,000 blocks"),
+            Some(2000)
+        );
+        for msg in [
+            "response exceeds limit of 1 mb",
+            "range 50000 exceeds limit of 1 mb",
+            "range 50000 exceeds limit of 1.5 blocks",
+            "range exceeds limit of 2,00 blocks",
+            "range exceeds limit of 0 blocks",
+            "range exceeds limit of 18,446,744,073,709,551,616 blocks",
+            "range 100 exceeds limit of 12 requests",
+        ] {
+            assert_eq!(suggested_range_limit(msg), None, "{msg}");
+        }
     }
 
     #[test]

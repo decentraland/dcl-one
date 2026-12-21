@@ -1468,6 +1468,33 @@ async fn rpc_cost_follows_the_sending_source_through_retries_failure_and_cancell
     }
 }
 
+#[tokio::test]
+async fn only_block_limits_can_set_an_explicit_scan_width() {
+    use crate::runtime::Shortening;
+    for (message, end, cause) in [
+        (
+            "range exceeds limit of 2,000 blocks",
+            2099,
+            Shortening::ExplicitLimit,
+        ),
+        ("response exceeds limit of 1 MB", 5099, Shortening::Unknown),
+        ("Exceeds Limit Of 20", 119, Shortening::Range),
+    ] {
+        let (url, seen) = scripted_rpc(vec![
+            json!({"error": {"code": -32000, "message": message}}),
+            json!({"result": []}),
+        ])
+        .await;
+        let http = crate::http::Outbound::for_tests();
+        let (_, upper, requests, reason) = crate::rpc::Rpc::at(&http, &url)
+            .get_logs_with_cause(100, 10_099, &json!([A]), &json!([T0]), 10)
+            .await
+            .unwrap();
+        assert_eq!((upper, requests, reason), (end, 2, cause), "{message}");
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
+}
+
 /// Count actual HTTP requests for an ordinary catch-up window and a failed one.
 #[tokio::test]
 async fn log_range_request_costs() {
