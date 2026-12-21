@@ -38,9 +38,10 @@ player admission can supply the missing login. Root shutdown cancels and drains
 the same dispatcher alongside jobs on every replica.
 
 An HTTP observation's stable ID derives from its verified wallet and signed
-request timestamp. Its occurrence is that timestamp capped at reception time,
-so a fast client clock cannot credit tomorrow. Comms keeps this UTC occurrence
-date across retries; a request received after midnight for the preceding date
+request timestamp. Its occurrence is that timestamp capped at handler entry,
+before verification or minting, so a fast client clock cannot credit tomorrow.
+Comms keeps this UTC occurrence date across retries; a request received after
+midnight for the preceding date
 cannot supply another login day. `/ws` snapshots its server time at admission.
 The explicit `client-login` endpoint retains its UTC processing-date contract.
 All sources share the referral row lock, receipts, quota, grant, notification and

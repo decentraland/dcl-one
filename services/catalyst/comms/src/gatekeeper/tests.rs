@@ -1779,7 +1779,7 @@ async fn refused_and_paused_scene_admissions_do_not_credit_logins() {
         let connector = crate::archipelago::build_state_for_role(
             crate::archipelago::Settings::for_tests(),
             state.clone(),
-            writes.then(|| recorded.clone() as Arc<dyn crate::interfaces::LoginRecorder>),
+            Some(recorded.clone()),
             false,
             &crate::jobs::Jobs::new(),
         )

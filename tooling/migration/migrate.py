@@ -2747,6 +2747,7 @@ def cmd_referral_login_days(args, sources):
     if not args.writers_stopped:
         raise MigrationError('stop legacy referral writers and keep SOCIAL_WRITES_ENABLED=false;'
                              ' then pass --writers-stopped')
+    cutover_date = datetime.datetime.now(datetime.timezone.utc).date()
     # Prepare the complete COPY before connecting: invalid later input must never leave
     # a partially applied export. The spool bounds memory independently of export size.
     with tempfile.TemporaryFile(mode='w+', encoding='utf-8') as script:
@@ -2772,7 +2773,8 @@ def cmd_referral_login_days(args, sources):
                         for day in days:
                             if not isinstance(day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
                                 raise ValueError('day')
-                            datetime.date.fromisoformat(day)
+                            if datetime.date.fromisoformat(day) > cutover_date:
+                                raise ValueError('future day')
                             writer.writerow((wallet.lower(), day))
                             rows += 1
                     except (ValueError, KeyError, TypeError) as e:

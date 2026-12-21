@@ -350,9 +350,19 @@ async fn world_comms(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
+    let received_at = chrono::Utc::now().timestamp_millis();
     let path = SignedPath::from_uris(&original, &uri);
     answer(
-        mint(&state, &world_name, None, &path, &headers, false).await,
+        mint(
+            &state,
+            &world_name,
+            None,
+            &path,
+            &headers,
+            false,
+            received_at,
+        )
+        .await,
         WORLD_ROUTE_REASONS,
     )
 }
@@ -364,9 +374,10 @@ async fn get_comms_adapter(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
+    let received_at = chrono::Utc::now().timestamp_millis();
     let path = SignedPath::from_uris(&original, &uri);
     answer(
-        mint(&state, &room_id, None, &path, &headers, true).await,
+        mint(&state, &room_id, None, &path, &headers, true, received_at).await,
         ADAPTER_ROUTE_REASONS,
     )
 }
@@ -378,9 +389,19 @@ async fn world_scene_comms(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
+    let received_at = chrono::Utc::now().timestamp_millis();
     let path = SignedPath::from_uris(&original, &uri);
     answer(
-        mint(&state, &world_name, Some(&scene_id), &path, &headers, false).await,
+        mint(
+            &state,
+            &world_name,
+            Some(&scene_id),
+            &path,
+            &headers,
+            false,
+            received_at,
+        )
+        .await,
         WORLD_ROUTE_REASONS,
     )
 }
@@ -532,6 +553,7 @@ async fn mint(
     path: &SignedPath,
     headers: &HeaderMap,
     explorer_handshake: bool,
+    received_at: i64,
 ) -> Result<Json<CommsAdapterResponse>, ApiError> {
     let auth = require_verified(
         headers,
@@ -746,7 +768,7 @@ async fn mint(
         }
     }
     if let Some(logins) = state.login_credits.get() {
-        logins.credit_signed_fetch(identity.as_str(), headers);
+        logins.credit_signed_fetch(identity.as_str(), headers, received_at);
     }
     Ok(Json(CommsAdapterResponse {
         fixed_adapter: build_adapter_url(&state.livekit.client_url, &token),

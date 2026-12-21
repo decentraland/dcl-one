@@ -146,6 +146,8 @@ impl Settings {
 }
 
 pub struct Referral {
+    #[cfg(test)]
+    login_now: Option<chrono::NaiveDateTime>,
     pool: sqlx::PgPool,
     http: Outbound,
     settings: Settings,
@@ -156,6 +158,8 @@ impl Referral {
     pub fn new(pool: sqlx::PgPool, http: Outbound, settings: Settings) -> Self {
         let slack = super::referral_slack::Adapter::new(http.clone(), settings.slack.clone());
         Self {
+            #[cfg(test)]
+            login_now: None,
             pool,
             http,
             settings,
@@ -406,6 +410,8 @@ impl Referral {
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(login_database_error)?;
+            #[cfg(test)]
+            let now = self.login_now.unwrap_or(now);
             let now_ms = now.and_utc().timestamp_millis();
             if occurred_at < now_ms - LOGIN_MAX_AGE_MS
                 || occurred_at > now_ms + LOGIN_FUTURE_SKEW_MS

@@ -3557,6 +3557,27 @@ class ReferralLoginDays(PostgresCase):
         self.assertEqual(code, 1)
         self.assertEqual(self.days(), '{2026-01-01}')
 
+    def test_future_days_reject_the_entire_mixed_export_before_copy(self):
+        class CutoverClock(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 21, 23, 59, 59, tzinfo=datetime.timezone.utc)
+
+        valid = {'invited_user': self.wallet, 'login_days': ['2026-12-21']}
+        future = {'invited_user': self.wallet,
+                  'login_days': ['2026-01-02', '2026-12-22', '2099-01-02', '2099-01-03']}
+        with unittest.mock.patch.object(migrate.datetime, 'datetime', CutoverClock):
+            for records in ([valid, future], [future, valid]):
+                self.file.write_text('\n'.join(map(json.dumps, records)))
+                with unittest.mock.patch.object(migrate, 'psql') as database:
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(self.run_merge()[0], 1)
+                    database.assert_not_called()
+                self.assertEqual(self.days(), '{2026-01-01}')
+            self.file.write_text(json.dumps(valid))
+            self.assertEqual(self.run_merge()[0], 0)
+            self.assertEqual(self.days(), '{2026-01-01,2026-12-21}')
+
     def test_invalid_export_never_applies_a_partial_merge(self):
         for invalid in ["not-json", json.dumps({'invited_user': self.wallet, 'login_days': ['2026-02-30']}),
                         json.dumps({'invited_user': self.wallet, 'login_days': ['20260102']}),

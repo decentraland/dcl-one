@@ -96,7 +96,13 @@ impl LoginCredits {
     /// Call only after the request's signed fetch and player admission have
     /// succeeded. Retries of the same wallet/timestamp share an identity, and
     /// the signed timestamp fixes the login day independently of processing.
-    pub(crate) fn credit_signed_fetch(&self, wallet: &str, headers: &axum::http::HeaderMap) {
+    /// `received_at` is captured at handler entry, before verification or minting.
+    pub(crate) fn credit_signed_fetch(
+        &self,
+        wallet: &str,
+        headers: &axum::http::HeaderMap,
+        received_at: i64,
+    ) {
         use crate::shared::signed_fetch::{AUTH_TIMESTAMP_HEADER, header_str};
         let Some(occurred_at) =
             header_str(headers, AUTH_TIMESTAMP_HEADER).and_then(|value| value.parse::<i64>().ok())
@@ -105,8 +111,8 @@ impl LoginCredits {
         };
         let id = Self::login_id(&format!("signed-fetch:{wallet}:{occurred_at}"));
         // The authentication window permits a slightly fast client clock;
-        // it must not credit a UTC date the server has not reached yet.
-        let observed_at = occurred_at.min(chrono::Utc::now().timestamp_millis());
+        // it must not credit a UTC date the server had not reached at receipt.
+        let observed_at = occurred_at.min(received_at);
         self.credit_at(wallet, id, observed_at);
     }
 
@@ -254,9 +260,9 @@ mod tests {
         let credits = LoginCredits::start(recorder.clone());
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("x-identity-timestamp", "1700000000000".parse().unwrap());
-        credits.credit_signed_fetch(WALLET, &headers);
+        credits.credit_signed_fetch(WALLET, &headers, chrono::Utc::now().timestamp_millis());
         tokio::time::sleep(Duration::from_secs(10)).await;
-        credits.credit_signed_fetch(WALLET, &headers);
+        credits.credit_signed_fetch(WALLET, &headers, chrono::Utc::now().timestamp_millis());
         tokio::time::sleep(Duration::from_secs(1)).await;
         let calls = recorder.calls();
         assert_eq!(calls.len(), 3);
@@ -266,9 +272,41 @@ mod tests {
             vec![1_700_000_000_000; 3]
         );
         headers.insert("x-identity-timestamp", "1700086400000".parse().unwrap());
-        credits.credit_signed_fetch(WALLET, &headers);
+        credits.credit_signed_fetch(WALLET, &headers, chrono::Utc::now().timestamp_millis());
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_ne!(recorder.calls()[3], calls[0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn future_signed_admissions_are_capped_at_server_time() {
+        let recorder = Scripted::new([]);
+        let credits = LoginCredits::start(recorder.clone());
+        let mut headers = axum::http::HeaderMap::new();
+        let received_at = chrono::NaiveDate::from_ymd_opt(2026, 12, 21)
+            .unwrap()
+            .and_hms_milli_opt(23, 59, 59, 900)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        let current = received_at;
+        headers.insert("x-identity-timestamp", current.to_string().parse().unwrap());
+        credits.credit_signed_fetch(WALLET, &headers, received_at);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(recorder.calls().len(), 1);
+        assert_eq!(*recorder.occurrences.lock().unwrap(), vec![current]);
+
+        // Both fast clocks cross midnight; processing must keep the receipt date.
+        for offset in [200, 3 * 60 * 1_000] {
+            let future = received_at + offset;
+            headers.insert("x-identity-timestamp", future.to_string().parse().unwrap());
+            credits.credit_signed_fetch(WALLET, &headers, received_at);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(recorder.calls().len(), 3);
+        assert_eq!(
+            *recorder.occurrences.lock().unwrap(),
+            vec![current, received_at, received_at]
+        );
     }
 
     #[tokio::test(start_paused = true)]

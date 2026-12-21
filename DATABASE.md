@@ -6556,9 +6556,10 @@ challenge, and its occurrence is the server's time at admission. Successful sign
 `/get-scene-adapter`, `/worlds/{name}/comms`, `/worlds/{name}/scenes/{id}/comms`
 and `/get-comms-adapter/world-{name}` requests use that same dispatcher on every
 serving replica. Their stable login ID derives from the verified wallet and signed
-request timestamp; the occurrence is that timestamp capped at reception time, so a
-fast client clock cannot credit tomorrow. These comms observations keep their UTC
-occurrence date across retries; `client-login` keeps its UTC processing-date contract.
+request timestamp; the occurrence is that timestamp capped at handler entry,
+before verification or minting, so a fast client clock cannot credit tomorrow.
+These comms observations keep their UTC occurrence date across retries;
+`client-login` keeps its UTC processing-date contract.
 Each admission adds one indexed invited-wallet lookup; receipts, quota and locks
 below are shared by all sources. Only the connector lease holder admits `/ws`.
 
@@ -6566,9 +6567,10 @@ At cutover, `migrate.py referral-login-days` unions an operator JSONL export of 
 saved login days into `social.referral_progress` (`invited_user`, `status`,
 `tier_granted`, `login_days`, `updated_at`). It stages and groups wallet/date pairs
 in a temporary table, joins the invited-wallet primary key and updates only pending
-or signed-up rows with missing dates. The command validates the entire export
-before its single transaction, supports rollback, and creates no referrals, receipts,
-notifications or reward work. Legacy writers must be stopped and Social writes off.
+or signed-up rows with missing dates. The command validates the entire export,
+rejecting dates after its UTC cutover date before its single transaction. It
+supports rollback and creates no referrals, receipts, notifications or reward work.
+Legacy writers must be stopped and Social writes off.
 It reads no other domain table and adds no persistent index.
 
 Most logins have no referral attribution and require only the indexed invited

@@ -132,13 +132,15 @@ async fn comms_login_retries_preserve_the_observed_utc_day() {
         return;
     };
     let pool = database.pool.clone();
-    let referral = Referral::new(pool.clone(), Outbound::for_tests(), Settings::for_tests());
+    let mut referral = Referral::new(pool.clone(), Outbound::for_tests(), Settings::for_tests());
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+    let now = today.and_hms_opt(23, 59, 59).unwrap();
+    referral.login_now = Some(now);
     let (referrer, invited) = (wallet(), wallet());
     referral
         .create(&referrer, &invited, "192.0.2.1")
         .await
         .unwrap();
-    let today = chrono::Utc::now().date_naive();
     let yesterday = today.pred_opt().unwrap();
     let occurrence = yesterday
         .and_hms_opt(23, 59, 59)
@@ -146,15 +148,11 @@ async fn comms_login_retries_preserve_the_observed_utc_day() {
         .and_utc()
         .timestamp_millis();
     // Processing and retries occur today, but this observation belongs to yesterday.
+    let login_id = uuid::Uuid::new_v4();
     for _ in 0..2 {
-        LoginRecorder::record_login_at(
-            &referral,
-            invited.as_str(),
-            uuid::Uuid::new_v4(),
-            occurrence,
-        )
-        .await
-        .unwrap();
+        LoginRecorder::record_login_at(&referral, invited.as_str(), login_id, occurrence)
+            .await
+            .unwrap();
     }
     let days: Vec<chrono::NaiveDate> =
         sqlx::query_scalar("SELECT login_days FROM social.referral_progress WHERE invited_user=$1")
@@ -163,10 +161,26 @@ async fn comms_login_retries_preserve_the_observed_utc_day() {
             .await
             .unwrap();
     assert_eq!(days, vec![yesterday]);
-    referral
-        .record_login(invited.as_str(), uuid::Uuid::new_v4())
-        .await
-        .unwrap();
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.referral_login_receipts WHERE invited_user=$1 AND login_id=$2",
+    )
+    .bind(&invited)
+    .bind(login_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        receipts, 1,
+        "retrying the same observation keeps one receipt"
+    );
+    LoginRecorder::record_login_at(
+        &referral,
+        invited.as_str(),
+        uuid::Uuid::new_v4(),
+        now.and_utc().timestamp_millis(),
+    )
+    .await
+    .unwrap();
     let days: Vec<chrono::NaiveDate> =
         sqlx::query_scalar("SELECT login_days FROM social.referral_progress WHERE invited_user=$1")
             .bind(&invited)

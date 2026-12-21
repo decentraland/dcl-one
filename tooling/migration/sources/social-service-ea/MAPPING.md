@@ -226,7 +226,8 @@ The PostgreSQL steps do not read legacy login state outside PostgreSQL. At cutov
    target comes from `TARGET_DATABASE_URL`. The command unions dates with those
    already held, only for pending or signed-up, ungranted referrals. Repeating it
    is safe. It never creates referrals or grants a reward; invalid input fails
-   before any write. Completed, rejected and absent referrals stay unchanged.
+   before any write, including dates after the command's UTC cutover date.
+   Completed, rejected and absent referrals stay unchanged.
 
 Before step 1 ends, the legacy consumer still grants. Keep `SOCIAL_WRITES_ENABLED` off until
 step 3 completes: the final `referral_progress` import must finish and the saved login days
