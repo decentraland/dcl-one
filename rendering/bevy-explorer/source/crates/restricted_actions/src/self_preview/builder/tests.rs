@@ -340,6 +340,27 @@ fn an_unchanged_item_is_not_registered_again() {
 }
 
 #[test]
+fn the_answer_names_only_the_items_that_registered() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
+    let mut registered = entry(granted(), CollectionState::Registered, None);
+    let unreadable = PreviewItem {
+        metadata: "[]".to_owned(),
+        ..emote()
+    };
+    registered.items = vec![item(), unreadable];
+    apply_items(&mut registered, API, &mut drafts, false);
+    let PreviewCollectionResult::Registered { urns } = registered.registered_answer() else {
+        panic!("not registered");
+    };
+    assert_eq!(
+        urns.into_iter().collect::<Vec<_>>(),
+        [(ITEM.to_owned(), builder_preview_urn(ITEM))]
+    );
+}
+
+#[test]
 fn a_draft_missing_from_a_new_list_is_unregistered() {
     let mut world = drafts_world();
     let mut system = SystemState::<Drafts>::new(&mut world);
@@ -822,6 +843,12 @@ fn a_thumbnail_is_a_small_image_data_url() {
         .decode(url.strip_prefix("data:image/png;base64,").unwrap())
         .unwrap();
     assert_eq!(small, png(16), "a small picture is sent as it is");
+    let mut padded = png(16);
+    padded.resize(MAX_PASS_THROUGH_BYTES + 1, 0);
+    assert!(
+        thumbnail_data_url(&padded).is_none_or(|url| url.len() < MAX_PASS_THROUGH_BYTES),
+        "a padded one is not"
+    );
     let large = thumbnail_data_url(&png(1024)).unwrap();
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(large.trim_start_matches("data:image/png;base64,"))

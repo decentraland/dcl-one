@@ -50,15 +50,20 @@ vi.mock('../../bridge-scene/src/system-helpers', () => ({
 }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => null, editLook: () => {} }))
-const account = vi.hoisted(() => ({ listeners: [] as Array<() => void> }))
+const account = vi.hoisted(() => ({ listeners: [] as Array<() => void>, arrivals: [] as Array<() => void>, player: '0xme' as string | null }))
 vi.mock('../../bridge-scene/src/identity', () => ({
   identity: {
     onChange: (listener: () => void) => {
       account.listeners.push(listener)
+    },
+    onPlayer: (listener: () => void) => {
+      account.arrivals.push(listener)
     }
   }
 }))
-vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => ({ userId: '0xme', emotes: [] }) }))
+vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({
+  getPlayer: () => (account.player == null ? null : { userId: account.player, emotes: [] })
+}))
 vi.mock('~system/RestrictedActions', () => ({ triggerEmote: async () => {} }))
 
 const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [], builderTrusted: true }
@@ -115,6 +120,7 @@ await Promise.all([
 async function load(options: SelfPreviewOptions) {
   vi.resetModules()
   account.listeners.length = 0
+  account.arrivals.length = 0
   // as the engine answers: any launch list makes the session active
   const active = options.builderCollections.length > 0 || options.wearables != null || options.emotes != null
   api.BevyApi.getSelfPreview = async () => ({ ...options, active })
@@ -165,6 +171,7 @@ beforeEach(() => {
   answers.byCollection.clear()
   clock.waits.length = 0
   host.builder = BUILDER
+  account.player = '0xme'
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
@@ -296,6 +303,22 @@ describe('loading builder collections', () => {
     await stale
     expect((await builder.builderDrafts([C2], 'wearable')).map((d) => d.name)).toEqual(['New'])
     expect(registered.map((c) => c.collectionId)).toEqual([C2])
+  })
+
+  it('waits for the player before loading, when the page says hello first', async () => {
+    const { selfPreview } = await load({ ...NONE, builderCollections: [C1] })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
+    account.player = null
+    const { ask, sent } = ctxFor(selfPreview.registerSelfPreview)
+    await ask('hello')
+    expect(http.signedBody).not.toHaveBeenCalled()
+    expect(sent.at(-1)).toEqual({ kind: 'selfPreview', active: true, failures: [] })
+    account.player = '0xme'
+    for (const arrival of account.arrivals) arrival()
+    await vi.waitFor(() => {
+      expect(registered.map((c) => c.collectionId)).toEqual([C1])
+    })
+    expect(sent.at(-1)).toEqual({ kind: 'selfPreview', active: true, failures: [] })
   })
 
   it('sends nothing to the builder outside a builder session', async () => {

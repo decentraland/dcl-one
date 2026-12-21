@@ -4,6 +4,7 @@
 //         collection the engine can no longer read); SystemApi.getPreviewThumbnail (draft pictures)
 //   to:   SystemApi.setPreviewCollection; ./collections (primed definitions); ./wearables and
 //         ./emotes read the drafts; ./selfPreview reports the failures to the page
+import { getPlayer } from '@dcl/sdk/players'
 import { BevyApi } from '../bevy-api'
 import { HttpError, serviceBase, signedBody } from '../http'
 import { identity } from '../identity'
@@ -159,6 +160,12 @@ identity.onChange(() => {
   changed?.()
 })
 
+// the page's hello comes before sign-in on the web; the listing needs the player's signature
+identity.onPlayer(() => {
+  changed?.()
+  for (const listener of draftsChangedListeners) listener()
+})
+
 function fail(id: string, reason: SelfPreviewFailure['reason']): void {
   loaded = loaded.filter((c) => c.id !== id)
   failures = [...failures.filter((f) => f.collectionId !== id), { collectionId: id, reason }]
@@ -199,9 +206,10 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
   return { id, mapped: kept }
 }
 
-/** Loads the session's builder collections once per account, one after another in launch order. */
+/** Loads the session's builder collections once per account, one after another in launch order;
+ *  nothing while no player is signed in. */
 export async function loadBuilderCollections(ids: string[]): Promise<void> {
-  if (ids.length === 0) return
+  if (ids.length === 0 || getPlayer()?.userId == null) return
   loading ??= (async () => {
     const started = generation
     // a builder the engine sends no grant to gets no signed listing either: it could replay it

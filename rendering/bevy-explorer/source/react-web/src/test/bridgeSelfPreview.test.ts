@@ -12,7 +12,7 @@ const api = vi.hoisted(() => ({ BevyApi: {} as { getSelfPreview?: () => Promise<
 vi.mock('../../bridge-scene/src/bevy-api', () => api)
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => null, editLook: () => {} }))
-vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {} } }))
+vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {}, onPlayer: () => {} } }))
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => ({ userId: '0xme', emotes: [] }) }))
 vi.mock('~system/RestrictedActions', () => ({ triggerEmote: async () => {} }))
 

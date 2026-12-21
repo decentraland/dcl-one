@@ -56,6 +56,8 @@ const RENEW_RETRY: f64 = 30.0;
 const PROBE_BODY: usize = 1024;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_THUMBNAIL_BYTES: usize = 1024 * 1024;
+/// A small picture larger than this is still decoded, so padding doesn't reach the HUD.
+const MAX_PASS_THROUGH_BYTES: usize = 256 * 1024;
 const MAX_THUMBNAIL_SIDE: u32 = 1024;
 const THUMBNAIL_SIZE: u32 = 256;
 
@@ -122,13 +124,13 @@ impl Registered {
         )
     }
 
-    /// The answer to the bridge: the urn of each item kept from the last list.
+    /// The answer to the bridge: the urn of each item the collectibles hold now.
     fn registered_answer(&self) -> PreviewCollectionResult {
         PreviewCollectionResult::Registered {
             urns: self
-                .items
+                .registered
                 .iter()
-                .map(|item| (item.id.clone(), builder_preview_urn(&item.id)))
+                .map(|(_, id)| (id.clone(), builder_preview_urn(id)))
                 .collect(),
         }
     }
@@ -985,7 +987,7 @@ pub(super) fn thumbnail_data_url(bytes: &[u8]) -> Option<String> {
         Some(image::ImageFormat::Jpeg) => Some("image/jpeg"),
         _ => None,
     };
-    if let Some(mime) = mime {
+    if let Some(mime) = mime.filter(|_| bytes.len() <= MAX_PASS_THROUGH_BYTES) {
         let (width, height) = reader()?.into_dimensions().ok()?;
         if width <= THUMBNAIL_SIZE && height <= THUMBNAIL_SIZE {
             return Some(format!(

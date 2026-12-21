@@ -282,6 +282,7 @@ module.exports.getHomeScene = async function() {
 //   wearables: string[] | null, // wearable item urns; null when the launch named no wearable list
 //   emotes: string[] | null, // emote item urns; null when the launch named no emote list
 //   skipped: string[], // launch values left out
+//   builderTrusted: bool, // the builder may be sent the session's signed requests
 // }
 // Inactive, with null lists, when no self-preview option was given.
 module.exports.getSelfPreview = async function() {
@@ -292,13 +293,13 @@ module.exports.getSelfPreview = async function() {
 //   collectionId: string, // a launch builder collection id
 //   items: PreviewItem[], // the collection's complete current list; repeating it replaces them
 // }
-// resolves { status: 'registered' } or { status: 'failed', reason: 'no-access' | 'not-found' |
+// resolves { status: 'registered', urns: { [itemId]: urn } } (only the items the engine kept) or { status: 'failed', reason: 'no-access' | 'not-found' |
 // 'unavailable' | 'clock' | 'wallet-unsupported' }; rejects when the engine refuses the call.
 module.exports.setPreviewCollection = async function(collection) {
     return await Deno.core.ops.op_set_preview_collection(collection)
 }
 
-// a registered builder item's thumbnail as a PNG data URL, or null
+// a registered builder item's thumbnail as a PNG or JPEG data URL, or null
 module.exports.getPreviewThumbnail = async function(itemId) {
     return await Deno.core.ops.op_get_preview_thumbnail(itemId)
 }
