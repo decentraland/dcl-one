@@ -120,7 +120,7 @@ fn debug_lod(
 #[derive(Component)]
 struct ExampleLantern;
 
-// Share the actual client producer and both levels with the GPU capture.
+// The preview command and the GPU capture share this 23 KiB textured example.
 // Loading by glTF labels lets the group bind before the assets finish loading.
 fn spawn_lantern(world: &mut World, position: Vec3) -> Entity {
     use bevy::{asset::io::embedded::EmbeddedAssetRegistry, gltf::GltfAssetLabel};

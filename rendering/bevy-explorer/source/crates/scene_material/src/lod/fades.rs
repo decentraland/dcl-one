@@ -14,15 +14,15 @@ pub(super) struct Fades {
 }
 
 #[derive(Component, Default, PartialEq, Eq)]
-pub(super) struct FadeSlot(Option<(usize, usize)>); // word index, finer level
+pub(super) struct FadeSlot(Option<usize>);
 
 pub(super) fn update_slots(
     mut fades: ResMut<Fades>,
     mut groups: Query<(&LodState, &mut FadeSlot), Changed<LodState>>,
 ) {
     for (state, mut slot) in &mut groups {
-        if let LodState::Fading { fine, fine_weight } = *state {
-            fades.update(&mut slot, fine, fine_weight);
+        if let LodState::Fading { fine_weight, .. } = *state {
+            fades.update(&mut slot, fine_weight);
         } else {
             fades.release(&mut slot);
         }
@@ -35,16 +35,16 @@ fn threshold(weight: f32) -> u32 {
 
 impl Fades {
     pub(super) fn release(&mut self, slot: &mut FadeSlot) {
-        if let Some((index, _)) = slot.0.take() {
+        if let Some(index) = slot.0.take() {
             self.free.push(index);
         }
     }
 
-    fn update(&mut self, slot: &mut Mut<FadeSlot>, fine: usize, weight: f32) {
+    fn update(&mut self, slot: &mut Mut<FadeSlot>, weight: f32) {
         if cfg!(feature = "webgl2") {
             return;
         }
-        let index = if let Some((index, _)) = slot.0 {
+        let index = if let Some(index) = slot.0 {
             index
         } else if let Some(index) = self.free.pop() {
             index
@@ -57,7 +57,7 @@ impl Fades {
             self.bytes.extend([0; 4]);
             index
         };
-        slot.set_if_neq(FadeSlot(Some((index, fine))));
+        slot.set_if_neq(FadeSlot(Some(index)));
         self.bytes[index * 4..index * 4 + 4].copy_from_slice(&threshold(weight).to_le_bytes());
     }
 }
@@ -69,7 +69,7 @@ impl FadeSlot {
     pub(super) fn bits(&self, weight: f32) -> u32 {
         let packed = if cfg!(feature = "webgl2") {
             threshold(weight)
-        } else if let Some((slot, _)) = self.0 {
+        } else if let Some(slot) = self.0 {
             FIRST_SLOT + slot as u32
         } else {
             // Overflow keeps exactly the same blue-noise comparisons, even
@@ -131,7 +131,7 @@ fn overflow_preserves_rank_ties_and_released_slots_are_reused() {
         free: Vec::new(),
         bytes: vec![0; SLOT_COUNT * 4],
     };
-    fades.update(&mut slot, 0, 0.5);
+    fades.update(&mut slot, 0.5);
     assert!(slot.inline());
     for rank in 1..255 {
         for delta in [-1, 0, 1] {
@@ -140,7 +140,7 @@ fn overflow_preserves_rank_ties_and_released_slots_are_reused() {
             assert_eq!(code, (rank * 2 + delta) as u32);
         }
     }
-    fades.release(&mut FadeSlot(Some((0, 0))));
-    fades.update(&mut slot, 0, 0.5);
+    fades.release(&mut FadeSlot(Some(0)));
+    fades.update(&mut slot, 0.5);
     assert_eq!(slot.bits(0.5), FIRST_SLOT << SHIFT);
 }

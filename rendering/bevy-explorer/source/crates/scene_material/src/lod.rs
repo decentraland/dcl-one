@@ -8,6 +8,7 @@ use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
+        camera::CameraUpdateSystem,
         mesh::MeshTag,
         render_resource::ShaderDefVal,
         view::{RenderLayers, VisibilitySystems},
@@ -16,6 +17,7 @@ use bevy::{
 };
 use common::{
     lod::{LodGroup, LodSettings, LodState},
+    sets::PostUpdateSets,
     structs::PrimaryCamera,
 };
 
@@ -30,6 +32,8 @@ pub(super) fn shader_defs() -> [ShaderDefVal; 5] {
     .map(|(name, value)| ShaderDefVal::UInt(name.into(), value))
 }
 
+/// Installed by SceneBoundPlugin. Minimal apps without the material renderer
+/// can install this directly to exercise selection and renderer transitions.
 pub struct LodPlugin;
 
 impl Plugin for LodPlugin {
@@ -45,12 +49,18 @@ impl Plugin for LodPlugin {
             .register_type::<LodGroup>()
             .register_type::<LodSettings>()
             .register_type::<LodState>()
+            .configure_sets(
+                PostUpdate,
+                PostUpdateSets::LodSelect
+                    .after(TransformSystem::TransformPropagate)
+                    .after(CameraUpdateSystem)
+                    .before(VisibilitySystems::VisibilityPropagate),
+            )
             .add_systems(
                 PostUpdate,
                 (bind, select, fades::update_slots, apply)
                     .chain()
-                    .after(TransformSystem::TransformPropagate)
-                    .before(VisibilitySystems::VisibilityPropagate),
+                    .in_set(PostUpdateSets::LodSelect),
             );
     }
     fn finish(&self, app: &mut App) {
@@ -166,6 +176,7 @@ struct Selection {
     origin: Vec3,
     radius_squared: f32,
     target: usize,
+    level_count: usize,
 }
 
 fn select(
@@ -190,39 +201,43 @@ fn select(
         &mut LodState,
     )>,
 ) {
-    let primary = primary.single().ok();
+    let primary = primary.single().ok().and_then(|id| cameras.get(id).ok());
     for (entity, group, root, layers, mut cache, mut state) in &mut groups {
         if !group.enabled {
             state.set_if_neq(LodState::Inactive);
             continue;
         }
-        let camera = |id| {
-            let (camera, projection, transform, mask) = cameras.get(id).ok()?;
-            if !camera.is_active
-                || !layers
+        let matches_layers = |(camera, _, _, mask): &(
+            &Camera,
+            &Projection,
+            &GlobalTransform,
+            Option<&RenderLayers>,
+        )| {
+            camera.is_active
+                && layers
                     .unwrap_or_default()
                     .intersects(mask.unwrap_or_default())
-            {
-                return None;
-            }
-            let view = match projection {
-                Projection::Perspective(p) if transform.translation().is_finite() => {
-                    View::Perspective(group.reference_fov.unwrap_or(p.fov))
-                }
-                Projection::Orthographic(p) if p.area.height() > 0. => {
-                    View::Orthographic(p.area.height())
-                }
-                _ => return None,
-            };
-            Some((view, transform, projection))
         };
+        let camera = |id| cameras.get(id).ok().filter(matches_layers);
         let active = group
             .camera
             .and_then(camera)
-            .or_else(|| primary.and_then(camera));
-        let (view, position) = active
-            .map(|(view, t, _)| (view, t.translation()))
-            .unwrap_or_default();
+            .or_else(|| primary.filter(matches_layers));
+        let (view, position) = match active {
+            Some((_, Projection::Perspective(p), transform, _))
+                if transform.translation().is_finite() =>
+            {
+                (
+                    View::Perspective(group.reference_fov.unwrap_or(p.fov)),
+                    transform.translation(),
+                )
+            }
+            Some((_, Projection::Orthographic(p), _, _)) if p.area.height() > 0. => {
+                (View::Orthographic(p.area.height()), Vec3::ZERO)
+            }
+            _ => (View::Missing, Vec3::ZERO),
+        };
+        let mut removed_level = false;
         if group.is_changed()
             || root.is_changed()
             || settings.is_changed()
@@ -235,19 +250,30 @@ fn select(
                 if group.is_changed() || settings.is_changed() {
                     warn!("Invalid LOD settings on {entity:?}, showing the first level");
                 }
+                *cache = Selection {
+                    view,
+                    origin: position,
+                    radius_squared: f32::INFINITY,
+                    target: 0,
+                    level_count: group.levels.len(),
+                };
                 state.set_if_neq(LodState::Showing(0));
                 continue;
             }
             let (height, radius) = active
-                .and_then(|(_, transform, projection)| {
+                .and_then(|(_, projection, transform, _)| {
                     group.measure(&root, transform, projection, &settings)
                 })
                 .unwrap_or((f32::MAX, f32::INFINITY));
+            // Removing a level can renumber both meshes and the culled index.
+            // A newly paired group may already have a valid starting level.
+            removed_level = !group.is_added() && group.levels.len() < cache.level_count;
             *cache = Selection {
                 view,
                 origin: position,
                 radius_squared: radius * radius,
                 target: group.select(height),
+                level_count: group.levels.len(),
             };
         } else if !matches!(*state, LodState::Fading { .. }) {
             continue;
@@ -255,7 +281,7 @@ fn select(
         let duration = group
             .fade_seconds
             .unwrap_or(settings.cross_fade_animation_duration);
-        let next = if group.forced_level.is_some() || duration == 0. {
+        let next = if removed_level || group.forced_level.is_some() || duration == 0. {
             LodState::Showing(cache.target)
         } else {
             state.advance(cache.target, time.delta_secs() / duration)
@@ -430,6 +456,116 @@ mod tests {
         assert!(ticks(&app, &mut meshes)
             .iter()
             .all(|(_, _, tag)| tag & FADE == 0));
+    }
+
+    #[test]
+    fn projection_changes_apply_before_visibility_without_the_scene_runner() {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, LodPlugin))
+            .init_resource::<Time<Real>>();
+        let w = app.world_mut();
+        let camera = w
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                Projection::Orthographic(OrthographicProjection {
+                    area: Rect::from_center_size(Vec2::ZERO, Vec2::splat(1.)),
+                    ..OrthographicProjection::default_3d()
+                }),
+            ))
+            .id();
+        let fine = w.spawn(Visibility::Inherited).id();
+        let mut group = LodGroup::new(1., [Lod::new(0.5, [fine]), Lod::new(0., [])]);
+        group.fade_seconds = Some(0.);
+        w.spawn(group);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(fine),
+            Some(&Visibility::Inherited)
+        );
+        app.add_systems(
+            PostUpdate,
+            (
+                (move |mut cameras: Query<&mut Projection>| {
+                    let mut projection = cameras.get_mut(camera).unwrap();
+                    let Projection::Orthographic(p) = &mut *projection else {
+                        panic!()
+                    };
+                    p.area = Rect::from_center_size(Vec2::ZERO, Vec2::splat(4.));
+                })
+                .in_set(CameraUpdateSystem),
+                (move |visibility: Query<&Visibility>| {
+                    assert_eq!(*visibility.get(fine).unwrap(), Visibility::Hidden);
+                })
+                .in_set(VisibilitySystems::VisibilityPropagate),
+            ),
+        );
+        app.update();
+    }
+
+    #[test]
+    fn removing_a_visible_level_shows_the_survivor_immediately() {
+        remove_coarse_level(false);
+    }
+
+    #[test]
+    fn removing_a_level_mid_fade_shows_the_survivor_immediately() {
+        remove_coarse_level(true);
+    }
+
+    fn remove_coarse_level(mid_fade: bool) {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, LodPlugin))
+            .init_resource::<Time<Real>>();
+        let w = app.world_mut();
+        w.resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_millis(125));
+        w.spawn((
+            Camera3d::default(),
+            PrimaryCamera::default(),
+            Transform::from_xyz(0., 0., 8.),
+        ));
+        let [fine, coarse] = std::array::from_fn(|_| {
+            w.spawn((
+                Mesh3d::default(),
+                MeshMaterial3d::<SceneMaterial>::default(),
+                MeshTag(0),
+            ))
+            .id()
+        });
+        let root = w
+            .spawn(LodGroup::new(
+                1.,
+                [Lod::new(0.5, [fine]), Lod::new(0., [coarse])],
+            ))
+            .id();
+        app.update();
+        let state = |app: &App| *app.world().get::<LodState>(root).unwrap();
+        assert_eq!(state(&app), LodState::Showing(1));
+        if mid_fade {
+            // Editing a cutoff keeps both levels, so this must animate.
+            app.world_mut().get_mut::<LodGroup>(root).unwrap().levels[0]
+                .screen_relative_transition_height = 0.05;
+            app.update();
+            app.update();
+            assert_eq!(
+                state(&app),
+                LodState::Fading {
+                    fine: 0,
+                    fine_weight: 0.25
+                }
+            );
+        }
+        app.world_mut().despawn(coarse);
+        app.world_mut().get_mut::<LodGroup>(root).unwrap().levels = vec![Lod::new(0., [fine])];
+        app.update();
+        assert_eq!(state(&app), LodState::Showing(0));
+        assert_eq!(
+            app.world().get::<Visibility>(fine),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(app.world().get::<MeshTag>(fine).unwrap().0, 0);
+        assert!(app.world().get::<FadeSlot>(root).unwrap().inline());
     }
 
     #[test]

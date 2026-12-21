@@ -280,7 +280,7 @@ pub const SCENE_ALPHA_TEXTURE: u32 = 16;
 /// scenes with a larger bounding box fall back to the bounding box itself
 const MAX_SCENE_CELLS: u64 = 1 << 20;
 /// empty cell table for unbounded and full-rect scenes, which never read it
-pub const EMPTY_SCENE_CELLS: Handle<ShaderStorageBuffer> =
+const EMPTY_SCENE_CELLS: Handle<ShaderStorageBuffer> =
     weak_handle!("7f375a13-2034-4519-b4e9-c570a0fb345b");
 
 /// a scene's bounds in the form the scene-bound shaders read (see scene_bounds.wgsl). built once
