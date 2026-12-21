@@ -22,6 +22,19 @@ const served = (path: string) => matchRoutes(routes, path)?.at(-1)?.route.id ?? 
 
 describe("Sites paths", () => {
   describe("when scanning files alongside event authoring routes", () => {
+    it.each(["submit", "create", "new", "new-hangout"])("should serve the creation alias /events/%s", (alias) => {
+      expect(served(`/events/${alias}`)).toBe(`routes/events_.${alias}.tsx`);
+    });
+
+    it("should serve the legacy edit link only with an event id", () => {
+      expect(served("/events/edit-hangout/ev-1")).toBe("routes/events_.edit-hangout.$id.tsx");
+      expect(served("/events/edit-hangout")).toBeNull();
+    });
+
+    it("should leave unknown event paths unmatched", () => {
+      expect(served("/events/unknown")).toBeNull();
+    });
+
     it("should exclude the browser-only editor fixture", () => {
       expect(served("/events/new-event/editor-actions/browser")).toBeNull();
     });
