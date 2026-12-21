@@ -459,4 +459,13 @@ describe('when the list is drawn as a menu', () => {
     fireEvent.change(search, { target: { value: 'zzz' } });
     expect(screen.getByText('There are no results for this search.')).toBeTruthy();
   });
+
+  it("should show an option's secondary text after its label", () => {
+    const { trigger } = renderDropdown({
+      menu: true,
+      options: [{ value: 'a', label: 'Alpha', secondaryText: 'alpha.ts' }],
+    });
+    fireEvent.click(trigger);
+    expect(screen.getByRole('option').textContent).toBe('Alphaalpha.ts');
+  });
 });

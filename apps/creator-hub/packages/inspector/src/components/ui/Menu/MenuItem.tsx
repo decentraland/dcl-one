@@ -47,18 +47,6 @@ const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>((props, ref) =>
     );
   }
 
-  const leading =
-    checked === undefined ? (
-      icon
-    ) : checked ? (
-      <GeneralCheck
-        size={16}
-        aria-hidden
-      />
-    ) : (
-      <span />
-    );
-
   return (
     <div
       ref={ref}
@@ -70,7 +58,17 @@ const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>((props, ref) =>
       aria-disabled={disabled || undefined}
       {...rest}
     >
-      {leading ? <span className={styles.icon}>{leading}</span> : null}
+      {checked === undefined ? null : (
+        <span className={styles.icon}>
+          {checked ? (
+            <GeneralCheck
+              size={16}
+              aria-hidden
+            />
+          ) : null}
+        </span>
+      )}
+      {icon ? <span className={styles.icon}>{icon}</span> : null}
       <span
         className={styles.label}
         onMouseEnter={showFullTextWhenCut}

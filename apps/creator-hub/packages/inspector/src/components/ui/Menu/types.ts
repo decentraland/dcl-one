@@ -11,7 +11,7 @@ export type MenuItemProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'children
   label?: React.ReactNode;
   /** A 16px icon before the label. */
   icon?: React.ReactNode;
-  /** A check before the label when true, its empty slot when false; replaces `icon`. */
+  /** A check at the row's start when true, its empty slot when false. */
   checked?: boolean;
   /** After the label, such as a chevron or a switch. */
   trailing?: React.ReactNode;

@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo } from 'react';
 import { VscSearch as SearchIcon } from 'react-icons/vsc';
+import { IoAlertCircleOutline as AlertIcon } from 'react-icons/io5';
 import { cx } from '../../../../lib/utils/cx';
 import { TextField } from '../../TextField';
 import { InfoTooltip } from '../../InfoTooltip';
@@ -117,6 +118,14 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
     }
   }, [empty, options, filteredOptions]);
 
+  const renderMenuTrailing = (option: OptionProp) => {
+    if (option.error) return <AlertIcon className="OptionListMenuError" />;
+    if (option.secondaryText) {
+      return <span className="OptionListMenuSecondary">{option.secondaryText}</span>;
+    }
+    return option.rightIcon;
+  };
+
   const renderOption = useCallback(
     (index: number, optionProps: OptionProp) => {
       const onMouseEnter = isNavigable(optionProps) ? () => onActiveChange(index) : undefined;
@@ -142,7 +151,7 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
             label={optionProps.label ?? optionProps.value}
             icon={optionProps.leftIcon}
             checked={isField ? selected : undefined}
-            trailing={optionProps.rightIcon}
+            trailing={renderMenuTrailing(optionProps)}
             active={index === activeIndex}
             disabled={optionProps.disabled}
             onMouseEnter={onMouseEnter}
