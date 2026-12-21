@@ -4,7 +4,7 @@ Date: 2026-12-21T20:32:11+00:00
 
 ---
 diff --git a/crates/bevy_pbr/src/cluster/mod.rs b/crates/bevy_pbr/src/cluster/mod.rs
-index 7a6eea7ee9b269020c07b172aa4f7efb4da89f6d..007755d9c5d6b84e1d2695224b36fb8aae1e529e 100644
+index 7a6eea7ee9b269020c07b172aa4f7efb4da89f6d..51e0311df23ed4ad5acac265884d40883b437d22 100644
 --- a/crates/bevy_pbr/src/cluster/mod.rs
 +++ b/crates/bevy_pbr/src/cluster/mod.rs
 @@ -571,16 +571,26 @@ pub fn prepare_clusters(
@@ -27,7 +27,7 @@ index 7a6eea7ee9b269020c07b172aa4f7efb4da89f6d..007755d9c5d6b84e1d2695224b36fb8a
 -        let mut view_clusters_bindings =
 -            ViewClusterBindings::new(mesh_pipeline.clustered_forward_buffer_binding_type);
 +    for (entity, extracted_clusters, existing) in &mut views {
-+        // Keep the per-view GPU allocations and refresh the cluster data each frame.
++        // Reused bindings require clear() to reset both counts as well as the lists.
 +        let mut fresh = None;
 +        let view_clusters_bindings = match existing {
 +            Some(bindings) => bindings.into_inner(),

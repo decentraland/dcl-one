@@ -87,6 +87,13 @@ across workers:
   2D material changed in the same frame as its image binds the new texture.
 - A re-prepared `GpuImage` reuses the previous texture view only when it reuses the texture;
   a texture without `COPY_DST` is re-created even at an unchanged size.
+- Stock 0.16 creates two clustered lighting buffers per view every frame.
+  `prepare_clusters` reuses the view's bindings and clears both lists and counts.
+  Each storage buffer keeps its peak capacity and uploads its peak byte count
+  every frame until the view is removed, even when fewer lights are visible.
+  [Bevy #25869](https://github.com/bevyengine/bevy/pull/25869) covers GPU clustering.
+  Upstream's `prepare_clusters_for_cpu_clustering` still creates bindings every frame.
+  Carry this patch to that path on upgrade while it still does so.
 - Bloom shares one texture view per mip between its bind groups and render passes.
   Each camera reserves its texture from the pool every frame. It rebuilds the
   views when the texture ID changes.
@@ -405,11 +412,6 @@ across workers:
 - `check_dir_light_mesh_visibility` marks the shadow casters it deferred by entity. Stock bevy
   makes a new `ViewVisibility` query in that command every frame, which matches the archetypes
   that hold `ViewVisibility` again each time.
-- Clustered lighting keeps the index and offset buffers on each render view. Each
-  frame, `prepare_clusters` resets both counts and refreshes the contents. This
-  adapts [Bevy #25869](https://github.com/bevyengine/bevy/pull/25869) to 0.16's
-  CPU clustering path. When upgrading, check `prepare_clusters_for_cpu_clustering`
-  separately. Drop this patch once every clustering path we use reuses its bindings.
 - **Throwaway**: remove point lights and spotlights that leave the extracted set
   ([#22857](https://github.com/bevyengine/bevy/pull/22857),
   [#26480](https://github.com/bevyengine/bevy/pull/26480)). In 0.16 a light can leave
