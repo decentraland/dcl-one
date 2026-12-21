@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { signedFetch } from "../auth/signer";
 import type { AuthIdentity } from "../auth/types";
-import { entriesQuery, locationFor, removeKeys, save, usageQuery, type Selection } from "./client";
+import { entriesQuery, landLocations, locationFor, removeKeys, save, usageQuery, type Selection } from "./client";
 
 vi.mock("../auth/signer", () => ({ signedFetch: vi.fn() }));
 const send = vi.mocked(signedFetch);
@@ -67,4 +67,15 @@ describe("scene storage", () => {
     expect(send.mock.calls[0][1]).toContain("/players/" + id.signer + "/values?limit=20&offset=20");
     expect(send.mock.calls[1][1]).toContain("/usage/players/" + id.signer);
   });
+});
+
+it("includes operator and manager parcels and deduplicates overlapping estate grants", () => {
+  const p = { x: "7", y: "-5" };
+  const estate = { id: "12", parcels: [p, { x: "8", y: "-5" }] };
+  const rows = landLocations({
+    ownerParcels: [], updateOperatorParcels: [p], approvedParcels: [], grantorParcels: [{ x: "0", y: "9" }],
+    ownerEstates: [], updateOperatorEstates: [], approvedEstates: [estate], grantorEstates: [estate],
+  });
+  expect(rows.map(r => r.position).sort()).toEqual(["0,9", "7,-5", "8,-5"]);
+  expect(rows.every(r => r.realm === "main")).toBe(true);
 });

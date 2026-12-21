@@ -76,7 +76,7 @@ export function Records({ id, selection }: { id: AuthIdentity; selection: Select
           setChecked(failed);
           setEditor(null);
           const deleted = checked.length - failed.length;
-          setNotice(`Deleted ${deleted} keys.` + (failed.length ? " Could not delete: " + failed.join(", ") : ""));
+          setNotice(`Deleted ${deleted} key${deleted === 1 ? "" : "s"}.` + (failed.length ? " Could not delete: " + failed.join(", ") : ""));
           if (offset && offset >= total - deleted) setOffset(offset - limit);
         });
       }}>Delete selected ({checked.length})</Button>}
@@ -105,7 +105,7 @@ export function Records({ id, selection }: { id: AuthIdentity; selection: Select
     {action.isError && <p role="alert">{action.error.message}</p>}
     {page.isSuccess && <>
       <div className={styles.panel}>
-        <strong>{total} {players ? "players" : "keys"}</strong>
+        <strong>{total} {players ? "player" : "key"}{total === 1 ? "" : "s"}</strong>
         {!rows.length && <p>No records on this page.</p>}
         {rows.map(row => players ?
           <Link key={row.key} to={locationFor({ ...selection, player: row.key })}>{row.key}</Link> :
@@ -121,12 +121,12 @@ export function Records({ id, selection }: { id: AuthIdentity; selection: Select
       <Pager offset={offset} total={total} change={next => { if (!busy) { setChecked([]); setEditor(null); setOffset(next); } }} />
       {!secret && <div className={styles.bar}>
         <span>Export all scene and player data</span>
-        {(["json", "csv"] as const).map(format => <Button key={format} variant="outline" size="sm" disabled={busy}
+        <div className={styles.bar}>{(["json", "csv"] as const).map(format => <Button key={format} variant="outline" size="sm" disabled={busy}
           onClick={() => {
             const task = new AbortController();
             controller.current = task;
             perform(() => exportData(id, selection, format, task.signal));
-          }}>{format.toUpperCase()}</Button>)}
+          }}>{format.toUpperCase()}</Button>)}</div>
       </div>}
     </>}
   </>;

@@ -32,9 +32,10 @@ function Directory({ id, name, scope }: { id: AuthIdentity; name?: string; scope
         error={invalid ? (name ? "Enter coordinates like 0,0." : "Enter a .eth world or coordinates like 0,0.") : undefined} />
       <Button type="submit">Open</Button>
     </form>
-    {!name && <div className={styles.bar}>{(["Worlds", "LAND", "Shared"] as const).map(item =>
+    {!name && <div className={styles.bar}>{(["Worlds", "My scenes", "LAND", "Shared"] as const).map(item =>
       <Button key={item} aria-pressed={source === item} size="sm" variant={source === item ? "primary" : "outline"}
         onClick={() => { setOffset(0); setSource(item); }}>{item}</Button>)}</div>}
+    {!name && source === "LAND" && <p>Owned and managed parcels, including estates. Only deployed scenes have storage.</p>}
     {result.isPending && <p role="status">Loading locations…</p>}
     {result.isError && <p role="alert">Could not load locations. <Button size="sm" onClick={() => void result.refetch()}>Retry</Button></p>}
     {result.data && <>

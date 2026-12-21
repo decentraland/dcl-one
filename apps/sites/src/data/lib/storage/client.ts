@@ -4,7 +4,7 @@ import { z } from "zod";
 import { signedFetch } from "../auth/signer";
 import type { AuthIdentity } from "../auth/types";
 import { worldsContentServerUrl } from "../catalyst/bases";
-import { catalystBase, getJSON } from "../catalyst/client";
+import { catalystBase, getJSON, postPublicJSON } from "../catalyst/client";
 import { fetchDestinations } from "../catalyst/places/destinations";
 
 export const limit = 20;
@@ -126,19 +126,52 @@ const collaborations = z.object({
   pagination,
 });
 const worlds = z.object({ worlds: z.array(z.object({ name: z.string() })), total: z.number() });
-export type Source = "Worlds" | "LAND" | "Shared";
+export type Source = "Worlds" | "My scenes" | "Shared" | "LAND";
 type Destination = { title: string; realm: string; position?: string };
+
+const coordinates = z.object({ x: z.string(), y: z.string() });
+const parcels = z.array(coordinates);
+const estates = z.array(z.object({ id: z.string(), parcels }));
+const access = z.object({
+  ownerParcels: parcels, updateOperatorParcels: parcels, approvedParcels: parcels, grantorParcels: parcels,
+  ownerEstates: estates, updateOperatorEstates: estates, approvedEstates: estates, grantorEstates: estates,
+});
+
+// One index snapshot covers direct grants and grants inherited from an estate.
+// Storage still checks the actual deployment for every signed request.
+export function landLocations(raw: unknown): Destination[] {
+  const data = access.parse(raw);
+  const rows = new Map<string, Destination>();
+  const add = ({ x, y }: z.infer<typeof coordinates>, title: string) => {
+    const position = x + "," + y;
+    if (parcel.test(position)) rows.set(position, { realm: "main", title, position });
+  };
+  for (const list of [data.ownerParcels, data.updateOperatorParcels, data.approvedParcels, data.grantorParcels]) {
+    for (const entry of list) add(entry, "Parcel");
+  }
+  for (const list of [data.ownerEstates, data.updateOperatorEstates, data.approvedEstates, data.grantorEstates]) {
+    for (const estate of list) for (const entry of estate.parcels) add(entry, "Estate " + estate.id);
+  }
+  return [...rows.values()];
+}
 
 export function directoryQuery(id: AuthIdentity, source: Source, offset: number) {
   return queryOptions({
-    queryKey: [...storageKey(id), "directory", source, offset], gcTime: 0,
+    queryKey: [...storageKey(id), "directory", source, source === "LAND" ? 0 : offset], gcTime: 0,
+    select: (page: { rows: Destination[]; total: number }) => source === "LAND"
+      ? { rows: page.rows.slice(offset, offset + limit), total: page.total } : page,
     queryFn: async ({ signal }): Promise<{ rows: Destination[]; total: number }> => {
+      if (source === "LAND") {
+        const raw = await postPublicJSON("/lambdas/users/" + encodeURIComponent(id.signer) + "/lands-access", {}, { signal });
+        const rows = landLocations(raw);
+        return { rows, total: rows.length };
+      }
       if (source === "Worlds") {
         const page = worlds.parse(await getJSON("/worlds", { base: worldsContentServerUrl(), signal,
           query: { limit, offset, authorized_deployer: id.signer, has_deployed_scenes: true } }));
         return { rows: page.worlds.map(w => ({ title: w.name, realm: w.name })), total: page.total };
       }
-      if (source === "LAND") {
+      if (source === "My scenes") {
         const page = await fetchDestinations({ owner: id.signer, limit, offset }, { signal });
         return { rows: page.data.filter(p => !p.world && p.base_position).map(p => ({
           title: p.title || p.base_position!, realm: "main", position: p.base_position!,
