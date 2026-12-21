@@ -23,7 +23,9 @@ import {
   manaUsdRate,
   manaWei,
   parseManaInput,
+  parseRetypedMana,
   parseTypedMana,
+  retypedManaProblem,
   typedManaProblem,
   parseManaWei,
   splitLeg,
@@ -202,6 +204,29 @@ describe("bounds and formatting", () => {
       expect(parseTypedMana(over), over).toBeNull();
       expect(typedManaProblem(over), over).toBe("This amount is too large.");
     }
+  });
+
+  it("takes an amount back as it is shown, with its thousands commas, and nothing those commas could make another amount", () => {
+    const mana = (text: string) => parseManaInput(text);
+    for (const [typed, amount] of [
+      ["1,234", "1234"],
+      [" 1,234.0 ", "1234"],
+      ["1,234.5", "1234.5"],
+      ["12,345,678.9", "12345678.9"],
+      ["500", "500"],
+      ["0.5", "0.5"],
+      [".5", "0.5"],
+    ] as const) {
+      expect(parseRetypedMana(typed), typed).toBe(mana(amount));
+      expect(retypedManaProblem(typed), typed).toBeUndefined();
+    }
+    // A bid of 500 and one of 0.5: neither is "0,500" or "0,5", nor are "1,23" and its kind 1,234.
+    for (const refused of ["0,500", "00,500", "0,5", "1,23", "12,34", "1,2345", ",1234", "1,234,", "1.234,5", "1,234.5,6"]) {
+      expect(parseRetypedMana(refused), refused).toBeNull();
+      expect(retypedManaProblem(refused), refused).toBe("Enter a MANA amount, with a point for decimals, such as 2.5.");
+    }
+    // Entering a price stays strict.
+    expect(parseTypedMana("1,234")).toBeNull();
   });
 
   it("MANA is shown in exact units", () => {

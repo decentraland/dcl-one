@@ -1569,36 +1569,44 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     drawn while its centre is within 100 m plus half its diagonal, so no parcel is built that is
     never drawn.
     Only parcels the realm has confirmed empty and that lie inside the coast carry grass.
-  - Instances stand upright, where Unity tilts each to the terrain's normal. They are lit as
-    the slope they stand on: with the ground material's surface values and the normal of the
-    terrain across 4 m to each side of their root (four more height samples per vertex), so a
-    tuft takes the light of its hillside. The ground's own normal, which Unity's scatter reads
-    1 m to each side, turns so much from one metre to the next that tufts lit by it stood out
-    from their neighbours as light and dark patches; over 4 m the bumps average out and the
-    tufts of a patch share their light, at the price of not following each bump's shading.
-    That light is worked out as if the camera looked straight down the slope's normal, so a
-    tuft looks the same from every angle, as Unity's does with its highlights off: bevy's
-    diffuse light and highlight both change with the view, which showed as a sheen coming and
-    going as the camera turned. The ground keeps bevy's view-dependent light, so seen low it
-    can differ from the grass on it.
-  - A grass instance takes the colour Unity's scatter gives it: the ground and sand textures
-    under the splat's weights, all three read under its root at the splat's 1024 m tiling, so
-    the colour changes over metres and the tufts of a patch share it. A tuft is that colour from
-    root to tip, as Unity draws it: the material's darkening, vertex darkening and colour-map
-    height are not carried (they act through the package's shader, on its meshes' vertex data),
-    and its hue variation is switched off. Unity's grass material has specular highlights and
-    environment reflections switched off; here the grass keeps the ground's surface, whatever
-    that reflects, so that it never differs from the ground. Flowers and reeds blend toward
-    that colour by 0.241 over their lowest 0.178.
+  - Each side of a grass card samples the height field beneath it. A 4 cm inset
+    reduces small gaps on the nearby 1 m grid and shrinks with the card during
+    the fade. Farther away the ground uses 2 m and 4 m grid cells whose triangles can
+    differ enough from the height field to expose or bury roots. The mask leaves gaps
+    between the blades at the base. The roots take the local terrain normal and the tips
+    take the slope over 4 m to each side, so a patch shares the light of its hillside.
+    Instances stand upright to keep the blades and stems vertical on slopes. Unity
+    tilts them to the terrain normal. Flowers and reeds use one root and the wider
+    slope throughout. Unity disables grass highlights and environment reflections.
+    Here all three use the ground's surface settings so that reflections match at
+    ground level. Grass roots use the camera's view
+    direction as the ground does. The view blends toward the slope normal higher up
+    the blades to keep highlights steady as the camera turns. Flowers and reeds use
+    the slope normal throughout.
+  - Three waves in world space vary tuft height (0.76–1.44×) and width (0.78–1.22×)
+    together across parcel boundaries. Patches of shorter and taller grass break
+    up the grid without moving roots or changing the number of tufts. The height
+    multiplier averages about 1.1 to offset the 4 cm inset on a typical 40 cm tuft.
+    The width multiplier averages 1. The scatter sets the size once so mesh
+    bounds, depth and motion all use the same shape.
+  - Each side of a grass card samples the ground and sand textures at the terrain's
+    tiling, averaged over 25 cm under the local splat weights. The vertex shader samples
+    before wind displacement so the colour stays fixed as the blades sway. The tips
+    darken by patch, tuft and position across the card to distinguish individual
+    blades while keeping the ground hue and blending the roots into the terrain.
+    Unity leaves hue variation off. Flowers and reeds sample all three textures at
+    the splat's 1024 m tiling and blend toward that colour by 0.241 over their
+    lowest 0.178.
   - Flowers and reeds use the grass material's wind; the flower material's own wind values act
     through the package's shader, whose meaning is not known here.
   - Until the splat and both ground textures have loaded, and for good if one fails, no flowers
     or reeds grow: their one-texel stand-ins would read as sand everywhere and grow reeds on
     every parcel. Unity's textures ship in the build.
-  - Instances fade out between 50 and 100 m by shrinking toward their roots, so the fade needs
-    no blending, and a parcel more than 100 m plus half its diagonal from the camera is not
-    drawn. Nothing casts shadows, as in Unity; the grass, like the ground, receives the softened
-    sun shadows of the scene materials.
+  - Instances fade out between 50 and 100 m by shrinking toward their roots. The 3D
+    distance to the centre root sets both the vertex offset and the footprint sampled
+    for height and colour. The fade needs no blending. A parcel more than 100 m plus
+    half its diagonal from the camera is culled. Nothing casts shadows, as in Unity.
+    The grass and ground receive the softened sun shadows of the scene materials.
 - **Bevy's procedural cliffs stay and take Unity's cliff rock texture.** Unity places cliff
   prefabs along the terrain bounds; the procedural cliff keeps its shape and has no uvs, so the
   rock texture (Unity's cliff material: its colour and normal map, its moss colour on upward
@@ -2846,12 +2854,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   inputs cost every frame even while nothing records (process CPU per frame +2.1% with recording
   off, +9.8% with it on, native release on an Apple M4 Max), and a macOS build with the feature
   renders incorrectly, recording or not ([profiling](profiling.md)). Tracy covers native
-  profiling. A build with the feature, native or web, profiles Bevy's systems. On the web,
-  Bevy's `tracing-wasm` layer marks and measures every span on the page's performance timeline,
-  entries nothing clears, so a web build with the feature grows the page's memory and main-thread
-  time over the session; Bevy keeps that layer, since only profiling builds pay for
-  it. Recording stays a runtime switch within a `performance-profiler` build. See
+  profiling. A build with the feature, native or web, profiles Bevy's systems.
+  Recording stays a runtime switch within a `performance-profiler` build. See
   [profiling](profiling.md#profiler-profile_top-count---sort-metric-profile_enable-onoffreset).
+- **The web console layer writes no User Timing entries.** The browser retains these entries
+  for the lifetime of the page and each worker. In every web build, the layer disables event
+  timings and forwards only log events to `tracing-wasm`, which always marks and measures
+  spans it receives. The DevTools Performance panel shows none of these entries.
+  To inspect spans, use the [in-app profiler](profiling.md) in a `performance-profiler` build
+  or Tracy on native.
 - **The analytics performance event reads the sampler's snapshot.** `PerformanceMetrics` counts
   hiccups against the sampler's threshold (the larger of 50 ms and two target frames, so 66.7 ms
   at a 30 FPS cap), takes real frame times with no 250 ms cap, and is sent once per 15 s sample,

@@ -176,6 +176,10 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
 
 type Receipt = { status?: string; transactionHash?: string; blockNumber?: string } | null;
 
+/** The block a receipt says its transaction mined in, or null when it names none that can be read. */
+export const minedBlock = (receipt: { blockNumber?: unknown }): bigint | null =>
+  typeof receipt.blockNumber === "string" && /^0x[0-9a-f]+$/i.test(receipt.blockNumber) ? BigInt(receipt.blockNumber) : null;
+
 export type WaitOptions = {
   timeoutMs?: number;
   pollMs?: number;
@@ -189,6 +193,11 @@ const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(reso
 
 /** Polls the target chain for the receipt. Resolves on success; TxRevertedError on a revert; TxPendingError on timeout. */
 export async function waitForReceipt(chainId: ChainId, txHash: string, what = "The transaction", opts: WaitOptions = {}): Promise<string> {
+  return (await waitForMined(chainId, txHash, what, opts)).hash;
+}
+
+/** `waitForReceipt`, also with the block the receipt says it mined in (null when it says none that can be read). */
+export async function waitForMined(chainId: ChainId, txHash: string, what = "The transaction", opts: WaitOptions = {}): Promise<{ hash: string; block: bigint | null }> {
   const timeoutMs = opts.timeoutMs ?? 180_000;
   const pollMs = opts.pollMs ?? 3_000;
   const sleep = opts.sleep ?? realSleep;
@@ -201,7 +210,7 @@ export async function waitForReceipt(chainId: ChainId, txHash: string, what = "T
     } catch {
       // A failed (or unanswered) read is not a revert: keep waiting until the deadline.
     }
-    if (receipt?.status === "0x1") return txHash;
+    if (receipt?.status === "0x1") return { hash: txHash, block: minedBlock(receipt) };
     if (receipt?.status === "0x0") throw new TxRevertedError(txHash);
     void learnNonce((method, params) => rpc(chainId, method, params), txHash);
     if (now() - started >= timeoutMs) throw new TxPendingError(txHash, what);
