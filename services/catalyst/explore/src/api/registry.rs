@@ -1070,17 +1070,26 @@ mod tests {
         (status, headers, bytes)
     }
 
+    fn poll_recorder() -> dcl_metrics::PrometheusRecorder {
+        dcl_metrics::Registry::new(&[super::FAMILIES])
+            .unwrap()
+            .build_recorder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+    }
+
+    fn assert_joins(recorder: &dcl_metrics::PrometheusRecorder, count: usize) {
+        let scrape = recorder.handle().render();
+        let expected = format!("dcl_registry_denylist_joins_total {count}");
+        assert!(scrape.lines().any(|line| line == expected), "{scrape}");
+    }
+
     #[tokio::test]
     async fn only_overlapping_anonymous_polls_share_the_same_answer() {
         use axum::response::IntoResponse;
         use axum::routing::get;
         use std::future::IntoFuture;
         use std::sync::atomic::AtomicUsize;
-        let recorder = dcl_metrics::Registry::new(&[super::FAMILIES])
-            .unwrap()
-            .builder(dcl_metrics::PrometheusBuilder::new())
-            .unwrap()
-            .build_recorder();
+        let recorder = poll_recorder();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
@@ -1167,13 +1176,7 @@ mod tests {
         drop(cancelled);
         // Two followers in each of four groups. Neither the leaders nor
         // the final cancelled standalone poll joined an existing read.
-        let scrape = recorder.handle().render();
-        assert!(
-            scrape
-                .lines()
-                .any(|line| line == "dcl_registry_denylist_joins_total 8"),
-            "{scrape}"
-        );
+        assert_joins(&recorder, 8);
         assert!(
             state
                 .registry_denylist
@@ -1188,6 +1191,8 @@ mod tests {
     async fn a_completed_poll_cannot_be_reused_by_a_later_caller() {
         use super::Poll;
         use axum::body::Bytes;
+        let recorder = poll_recorder();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let polls = super::LocalDenylist::default();
         let key = Poll {
             path: "/denylist",
@@ -1204,8 +1209,10 @@ mod tests {
         let first = run("a");
         let waiting = run("b");
         assert_eq!(first.await.body(), "a");
+        assert_joins(&recorder, 1);
         assert_eq!(run("c").await.body(), "c");
         assert_eq!(waiting.await.body(), "a");
+        assert_joins(&recorder, 1);
     }
 
     #[test]
