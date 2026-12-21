@@ -11288,8 +11288,8 @@ and their triggers on `shop.collection_event` before building the proof-height
 index on `shop.collection_hint`. These operations hold a SHARE ROW EXCLUSIVE
 lock on the event table and a SHARE lock on the hint table through commit.
 The `(network, read_block)` index supports RPC fallback pages even after
-the schema upgrade. A rewind can finish its hint updates
-before the migrator acquires the event lock and seeds the surviving log.
+the schema upgrade. A rewind can finish its hint updates before the migrator
+acquires the event lock and seeds the surviving log.
 
 `shop.collection_factory_slots` holds consecutive groups of 32 creations for
 each network and factory, ordered by block and log index. A group stores the
