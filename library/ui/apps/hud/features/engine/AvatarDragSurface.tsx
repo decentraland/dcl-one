@@ -35,6 +35,7 @@ export function AvatarDragSurface({
   onRotate,
   onZoom,
   fitClassName,
+  fitAtNormalSize = false,
   lookKey,
   framePreview,
   onScroll,
@@ -48,6 +49,8 @@ export function AvatarDragSurface({
   onZoom?: (zoom: number, anchor: number) => void
   /** Supply the position of the fit button to show it. */
   fitClassName?: string
+  /** Fit a built-in look at whole-body scale and leave ordinary wheel and pan controls available. */
+  fitAtNormalSize?: boolean
   /** The worn items, independent of catalogue refreshes and selection. */
   lookKey?: string
   /** The Backpack normally frames the selected category. Fitting starts from the whole body. */
@@ -132,10 +135,11 @@ export function AvatarDragSurface({
   const fitAvatar = (event: React.MouseEvent<HTMLButtonElement>): void => {
     releasePointerFocus(event)
     clearCameraInput()
-    fitted.current = true
+    const scale = fitAtNormalSize ? 1 : PREVIEW_MIN_ZOOM
+    fitted.current = !fitAtNormalSize
     framePreview?.(true)
-    zoom.current = sent.current = PREVIEW_MIN_ZOOM
-    onZoom?.(PREVIEW_MIN_ZOOM, 0.5)
+    zoom.current = sent.current = scale
+    onZoom?.(scale, 0.5)
   }
 
   const surface = (

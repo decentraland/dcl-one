@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
 import { BRIDGE_CALL_TIMEOUT_MS } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
-import type { Wearable } from '@explorer-core/engine/protocol'
+import { PREVIEW_MIN_ZOOM, type Wearable } from '@explorer-core/engine/protocol'
 import { renderSession, enterAsGuest } from '../harness'
 
 // DOMAIN: wearables (backpack) — catalog fetch, preview (non-persisting), equip.
@@ -55,6 +55,39 @@ describe('wearables domain', () => {
     // Equipped set is decoupled from the grid (drives the per-category slots).
     h.driver.emit({ kind: 'wearables', equipped: [wearable('urn:mask', true)] })
     expect(h.session().backpack.equipped.map((w) => w.urn)).toEqual(['urn:mask'])
+  })
+
+  it('keeps a built-in sweater at full size and fits a custom preview until it is cleared', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().backpack.toggle())
+    const shirt = { ...wearable('urn:decentraland:off-chain:base-avatars:f_sweater', true), category: 'upper_body' }
+    const wings = { ...wearable('urn:wings', true), category: 'upper_body' }
+    h.driver.emit({ kind: 'wearables', equipped: [shirt] })
+    const page = () => {
+      const session = h.session()
+      return (
+        <SessionProvider value={session}>
+          <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={() => {}} setEngineViewport={() => {}} />
+        </SessionProvider>
+      )
+    }
+    const view = render(page())
+    const fit = async (zoom: number) => {
+      view.rerender(page())
+      await userEvent.click(screen.getByRole('button', { name: 'Fit avatar in view' }))
+      expect(h.driver.last('previewZoom')).toMatchObject({ zoom })
+    }
+    await fit(1)
+    act(() => h.session().backpack.preview([wings.urn]))
+    await fit(PREVIEW_MIN_ZOOM)
+    act(() => h.session().backpack.preview(null))
+    await fit(1)
+    h.driver.emit({ kind: 'wearables', equipped: [wings] })
+    await fit(PREVIEW_MIN_ZOOM)
+    h.driver.emit({ kind: 'wearables', equipped: [shirt] })
+    await fit(1)
+    await fit(1)
   })
 
   it.each(['EQUIP', 'double-click', 'Unequip Hat'])('%s waits for the full look when the first page arrives early', async (action) => {

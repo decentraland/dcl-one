@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
+import { isBaseWearable } from '@explorer-core/engine/outfitRandomizer'
 import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
@@ -305,6 +306,8 @@ export interface BackpackState {
   setColor: (target: AvatarColorTarget, hex: string) => void
   /** Preview a set on the avatar without equipping it (selecting); null reverts to the look. */
   preview: (urns: string[] | null) => void
+  /** The built-in outfit fits the ordinary whole-body view, including during a try-on. */
+  fitAtNormalSize?: boolean
   /** Frame part of the preview avatar (follows the selected category). */
   focus: (focus: PreviewFocus) => void
   /** Where the Shop draws its stage image on screen, for the scene to draw behind the preview avatar, and how its
@@ -5083,7 +5086,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setAvatarColors((prev) => ({ ...prev, [target]: hex }))
     driverRef.current?.send({ kind: 'setAvatarColor', target, color: hexToColor3(hex) })
   }, [])
+  // A Shop try-on replaces the displayed wearables without changing the equipped list.
+  const [previewIsBase, setPreviewIsBase] = useState<boolean | null>(null)
+  const fitAtNormalSize = useMemo(
+    () => previewIsBase ?? (lookRequest == null && equippedWearables.length > 0 && equippedWearables.every((w) => isBaseWearable(w.urn))),
+    [previewIsBase, lookRequest, equippedWearables]
+  )
   const previewWearables = useCallback((urns: string[] | null) => {
+    setPreviewIsBase(urns == null ? null : urns.every(isBaseWearable))
     driverRef.current?.send({ kind: 'previewAvatar', urns })
   }, [])
   const focusPreview = useCallback((focus: PreviewFocus) => {
@@ -5736,6 +5746,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         setAvatarPreviewRect(rect)
         if (rect == null) {
           previewOpen.current = false
+          setPreviewIsBase(null)
           previewReadyFallback.clear()
           setAvatarPreviewReady(false)
         } else if (!previewOpen.current) {
@@ -6755,7 +6766,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       equipped: lookRequest == null ? equippedWearables : NO_WEARABLES,
       loading: catalogLoading || lookRequest === 'loading', failed: catalogFailed || lookRequest === 'failed',
       query: queryCatalog, retry: retryCatalog,
-      loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
+      loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, fitAtNormalSize, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
       outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 2 * FREE_SLOTS : FREE_SLOTS, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit

@@ -61,6 +61,7 @@ function Shop(props: HudShopProps): React.JSX.Element | null {
         setEngineViewport={session.setEngineViewport}
         equipped={session.backpack.equipped}
         preview={session.backpack.preview}
+        fitAtNormalSize={session.backpack.fitAtNormalSize}
         focus={session.backpack.focus}
         stage={session.backpack.stage}
         nametag={session.backpack.nametag}

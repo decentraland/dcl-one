@@ -104,6 +104,7 @@ export interface InWorldShopProps {
   equipped: Wearable[]
   /** The Backpack's preview: a wearable set on the preview avatar, never saved; null restores the look. */
   preview: (urns: string[] | null) => void
+  fitAtNormalSize?: boolean
   /** Frames the preview avatar, whose framing the Backpack shares. */
   focus: (focus: PreviewFocus) => void
   /** Where the page draws its stage image, for the engine to draw the same behind the avatar, and how the page
@@ -217,7 +218,7 @@ async function openWebShop(
 /** How long an item asked for waits for the look to try it on before its panel opens without the try-on. */
 const ASKED_LOOK_WAIT_MS = 3000
 
-export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false, jumpIn, forceRender = NO_FORCE_RENDER }: InWorldShopProps): React.JSX.Element | null {
+export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, fitAtNormalSize, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false, jumpIn, forceRender = NO_FORCE_RENDER }: InWorldShopProps): React.JSX.Element | null {
   // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
   const queryClient = useQueryClient()
@@ -1416,6 +1417,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   onRotate={rotate}
                   onZoom={zoom}
                   fitClassName={styles.fitView}
+                  fitAtNormalSize={fitAtNormalSize}
                   lookKey={JSON.stringify([tryingOn, ...equipped.map((item) => item.urn).sort()])}
                 />
               )}

@@ -721,6 +721,7 @@ export function BackpackPage({
                 onRotate={backpack.rotate}
                 onZoom={backpack.zoom}
                 fitClassName={styles.fitView}
+                fitAtNormalSize={backpack.fitAtNormalSize}
                 lookKey={JSON.stringify(backpack.equipped.map((item) => item.urn).sort())}
                 framePreview={framePreview}
                 onScroll={tab === 'wearables' ? backpack.scroll : null}

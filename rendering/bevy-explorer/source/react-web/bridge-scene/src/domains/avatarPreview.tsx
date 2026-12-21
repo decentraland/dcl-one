@@ -654,15 +654,11 @@ export function syncShape(): void {
   if (stage !== 'lobby' || standbyEntity == null || !AvatarShape.has(avatarEntity)) {
     const first = !AvatarShape.has(avatarEntity)
     setShape(avatarEntity, shape)
-    if (stage === 'lobby') {
-      shownKey = key
-      shownLoaded = false
-      showLoad = watchLoad(avatarEntity)
-    } else if (first) {
-      // the page shows the Backpack's preview once its first look has loaded
-      shownLoaded = false
-      showLoad = watchLoad(avatarEntity)
-    }
+    if (stage === 'lobby') shownKey = key
+    // The renderer keeps the previous avatar on screen until the replacement finishes.
+    // Watch replacements as well as the initial load, without closing the preview again.
+    if (first || stage === 'lobby') shownLoaded = false
+    showLoad = watchLoad(avatarEntity)
     return
   }
   wanted = { key, shape }
@@ -907,6 +903,8 @@ export function registerAvatarPreview(ctx: Ctx): void {
     if (stage !== 'backpack' || region === 'signin' || shopStage != null) return
     const to = FRAMING[msg.focus] ?? FRAMING.body
     if (to === framingTo && !userView) return
+    // Randomize and undo can change the draft between the regular shape polls.
+    if (userView) syncShape()
     scrollTarget = null
     userView = false
     framingFrom = framing
@@ -935,6 +933,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
       pollLoad(showLoad)
       if (showLoad.done) {
         showLoad = null
+        if (shownLoaded) applyFraming(framing)
         shownLoaded = true
       }
     }
@@ -1007,6 +1006,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
   ctx.on('previewZoom', (msg) => {
     if (stage !== 'backpack') return
     const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(PREVIEW_MIN_ZOOM, Number.isFinite(msg.zoom) ? msg.zoom : 1))
+    if (next === 1 && zoom !== 1) syncShape()
     const anchor = Number.isFinite(msg.anchor) ? Math.min(1, Math.max(0, msg.anchor)) : 0.5
     // The height under the anchor stays where it is: the same share of the view above the framing's centre, before and after.
     const above = (fit.centre - anchor) * fit.scale
@@ -1074,7 +1074,6 @@ export function registerAvatarPreview(ctx: Ctx): void {
   // Selecting an item in the Backpack previews it on the avatar without persisting (null reverts).
   ctx.on('previewAvatar', (msg) => {
     previewUrns = msg.urns
-    lastShapeKey = '' // force the next syncShape to apply the new (or reverted) set
     syncShape()
   })
 
@@ -1136,6 +1135,9 @@ function backpackOwnCamera(): boolean {
 // otherwise), the view kept inside the framing.
 function applyFraming(f: { range: number; centerY: number }, z: number = zoom, shift: number = zoomShift, within: { scale: number; centre: number } = fit): void {
   if (cameraEntity == null || stage !== 'backpack') return
+  // Keep the old look at its current size until the renderer swaps it. The target framing
+  // can still advance, and a later Fit or manual adjustment takes precedence.
+  if (region === 'avatarPreview' && shownLoaded && showLoad != null && z === 1 && !userView) return
   const cam = TextureCamera.getMutableOrNull(cameraEntity)
   const range = (f.range / z) * within.scale
   if (cam?.mode?.$case === 'orthographic') cam.mode.orthographic.verticalRange = range

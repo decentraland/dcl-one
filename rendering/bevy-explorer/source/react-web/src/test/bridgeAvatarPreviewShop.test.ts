@@ -138,6 +138,96 @@ const settle = (preview: { frame: (dt?: number) => void }): void => {
   for (let i = 0; i < 400; i++) preview.frame(1 / 60)
 }
 
+describe('camera timing when a wearable changes', () => {
+  async function dressed(stage: 'catalog' | null) {
+    const preview = await openShop(stage)
+    draft.look = { bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseMale', wearables: ['urn:shirt'], forceRender: [] }
+    const wear = (urn: string | null): void => preview.emit({ kind: 'previewAvatar', urns: urn ? [urn] : null } as PageToScene)
+    const zoom = (value: number): void => preview.emit({ kind: 'previewZoom', zoom: value, anchor: 0.5 } as PageToScene)
+    wear(null)
+    const avatar = [...ecs.stores.get('AvatarShape')!.keys()][0]
+    const report = (timestamp: number, currentState: number): void => {
+      ecs.stores.get('AssetLoadLoadingState')!.set(avatar, [{ timestamp, currentState }] as never)
+      preview.frame(1 / 60)
+    }
+    report(1, 4)
+    return { ...preview, wear, zoom, report }
+  }
+
+  it.each([null, 'catalog'] as const)('keeps the old size and position until the new look finishes (stage %s)', async (stage) => {
+    const page = await dressed(stage)
+    const initial = [page.camera(), page.height()]
+    page.zoom(PREVIEW_MIN_ZOOM)
+    const fitted = [page.camera(), page.height()]
+    expect(fitted).not.toEqual(initial)
+    page.wear('urn:sweater')
+    page.zoom(1)
+    page.frame()
+    expect([page.camera(), page.height()]).toEqual(fitted)
+    page.report(2, 1)
+    settle(page)
+    expect([page.camera(), page.height()]).toEqual(fitted)
+    page.report(3, 4)
+    expect([page.camera(), page.height()]).toEqual(initial)
+  })
+
+  it('sees a randomized look before the next periodic shape poll', async () => {
+    const page = await dressed(null)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    draft.look = { ...draft.look, wearables: ['urn:sweater'] }
+    page.zoom(1)
+    expect(page.camera()).toBeCloseTo(BODY / PREVIEW_MIN_ZOOM)
+    page.report(2, 4)
+    expect(page.camera()).toBeCloseTo(BODY)
+  })
+
+  it('keeps the latest framing across rapid changes and ignores an old load report', async () => {
+    const page = await dressed('catalog')
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.wear('urn:a')
+    page.zoom(1)
+    page.report(2, 1)
+    page.wear('urn:b')
+    page.report(1, 4)
+    expect(page.camera()).toBeCloseTo(SHOP_FRAMING.range / PREVIEW_MIN_ZOOM)
+    page.zoom(1.5)
+    page.report(3, 4)
+    expect(page.camera()).toBeCloseTo(SHOP_FRAMING.range / 1.5)
+  })
+
+  it('holds the panned view while the category resets and honors a later Fit', async () => {
+    const page = await dressed(null)
+    page.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+    settle(page)
+    page.emit({ kind: 'previewPan', dy: 40 } as PageToScene)
+    const panned = [page.camera(), page.height()]
+    page.wear('urn:hat')
+    page.emit({ kind: 'previewFocus', focus: 'body' } as PageToScene)
+    page.frame(1)
+    expect([page.camera(), page.height()]).toEqual(panned)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.report(2, 4)
+    expect(page.camera()).toBeCloseTo(BODY / PREVIEW_MIN_ZOOM)
+  })
+
+  it('does not wait for a second load when equipping the look already on display', async () => {
+    const page = await dressed(null)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.wear(null)
+    page.zoom(1)
+    expect(page.camera()).toBeCloseTo(BODY)
+  })
+
+  it('releases the camera if the renderer never reports a replacement', async () => {
+    const page = await dressed(null)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.wear('urn:missing')
+    page.zoom(1)
+    for (let i = 0; i < 600; i++) page.frame(1 / 60)
+    expect(page.camera()).toBeCloseTo(BODY)
+  })
+})
+
 describe("the Backpack's camera", () => {
   it('zooms in with the wheel, following it over the next frames, and stops at the tightest view', async () => {
     const backpack = await openShop(null)
