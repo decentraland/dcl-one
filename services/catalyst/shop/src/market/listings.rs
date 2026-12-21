@@ -316,7 +316,8 @@ impl TradeAssetInput {
 
 /// Settles in MANA: USD-pegged MANA always does, an ERC-20 only when it
 /// is the chain's MANA token (marketplace-server ae872a4a `isValidPriceAsset`).
-pub(super) fn is_mana_price(asset_type: i32, contract_address: &str, chain_id: i64) -> bool {
+/// The relay prices an accepted listing by the same rule (`evm::abi`).
+pub(crate) fn is_mana_price(asset_type: i32, contract_address: &str, chain_id: i64) -> bool {
     match asset_type {
         ASSET_TYPE_USD_PEGGED_MANA => true,
         ASSET_TYPE_ERC20 => mana_token(chain_id)

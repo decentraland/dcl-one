@@ -3,16 +3,17 @@
 // it is asked, what of its answer is taken, and when it is no longer asked.
 import "../../test-setup";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { recoverTypedDataAddress, type Hex } from "viem";
+import { getAddress, recoverTypedDataAddress, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { clearIdentity } from "@/data/lib/auth/session";
+import { WalletError } from "@/data/lib/auth/wallet";
 import { DeadlineError } from "./deadline";
 import { forgetMagicExcept, MAGIC_RPC, magicSigner, magicSignTypedData, resetMagicForTests, setMagicConnectForTests, signedBytes } from "./magic";
 import { signedExactly } from "./sender";
 import { fakeMagic, TEST_CHAIN } from "./testing";
-import type { SignableTransaction } from "./thirdweb";
+import { InAppSignerUnavailableError, SignInEndedError, type SignableTransaction } from "./thirdweb";
 
 const KEY = "pk_example_magic";
 const NOTHING = () => {};
@@ -124,6 +125,45 @@ describe("the Magic signer on Ethereum", () => {
       expect(magic.state.asked).not.toContain("eth_signTransaction");
     });
 
+    it("should tell a sign-in that ended from a Magic that failed", async () => {
+      magic.state.loggedIn = false;
+      await expect(magicSigner(magic.state.address, TEST_CHAIN, KEY)).rejects.toBeInstanceOf(SignInEndedError);
+      magic.state.loggedIn = true;
+      magic.state.accounts = [`0x${"d4".repeat(20)}`];
+      await expect(magicSigner(magic.state.address, TEST_CHAIN, KEY)).rejects.toBeInstanceOf(SignInEndedError);
+      magic.state.accounts = [magic.state.address];
+      // Another chain, or a login Magic couldn't be asked about, says nothing of the sign-in.
+      const chainId = magic.state.chainId;
+      magic.state.chainId = `0x${CHAIN.SEPOLIA.toString(16)}`;
+      const otherChain = await magicSigner(magic.state.address, TEST_CHAIN, KEY).catch((e: unknown) => e);
+      expect(otherChain).toBeInstanceOf(InAppSignerUnavailableError);
+      expect(otherChain).not.toBeInstanceOf(SignInEndedError);
+      magic.state.chainId = chainId;
+      magic.client.user.isLoggedIn = async () => Promise.reject(new Error("Magic is unreachable"));
+      const unreachable = await magicSigner(magic.state.address, TEST_CHAIN, KEY).catch((e: unknown) => e);
+      expect(unreachable).toBeInstanceOf(Error);
+      expect(unreachable).not.toBeInstanceOf(SignInEndedError);
+      expect(magic.state.asked).not.toContain("eth_signTransaction");
+    });
+
+    it.each<[string, (state: ReturnType<typeof fakeMagic>) => void]>([
+      ["no list of accounts", (m) => void (m.state.accounts = null as unknown as string[])],
+      ["an account that is no address", (m) => void (m.state.accounts = ["not-an-address"])],
+      [
+        "a refused read of the accounts, with the code of an ended sign-in",
+        (m) => {
+          const request = m.client.rpcProvider.request;
+          m.client.rpcProvider.request = async (args) => (args.method === "eth_accounts" ? Promise.reject(new WalletError("refused", 4100)) : request(args));
+        },
+      ],
+    ])("should not take %s for an ended sign-in, and ask for no signature", async (_, answer) => {
+      answer(magic);
+      const error = await magicSigner(magic.state.address, TEST_CHAIN, KEY).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(SignInEndedError);
+      expect(magic.state.asked).not.toContain("eth_signTransaction");
+    });
+
     it("should refuse, asking for no signature, when Magic logged out after the client was made", async () => {
       const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
       magic.state.loggedIn = false;
@@ -169,6 +209,31 @@ describe("the Magic signer on Ethereum", () => {
       expect(magic.state.asked).not.toContain("eth_signTransaction");
       // The next signer makes a client of its own.
       await magicSigner(magic.state.address, TEST_CHAIN, KEY);
+      expect(connects).toHaveLength(2);
+    });
+
+    it("should say the sign-in ended, asking for no signature, once the page let the client go", async () => {
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
+      forgetMagicExcept(null);
+      await expect(signer.signTransaction(tx(), NOTHING)).rejects.toBeInstanceOf(SignInEndedError);
+      expect(magic.state.asked).not.toContain("eth_signTransaction");
+    });
+
+    it("should keep the account it keeps whatever the case it is named in, and let another account's client go", async () => {
+      const other = fakeMagic();
+      const clients = [magic.client, other.client];
+      setMagicConnectForTests(async (key, chainId) => {
+        connects.push({ key, chainId });
+        return clients.shift()!;
+      });
+      const kept = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
+      const dropped = await magicSigner(other.state.address, TEST_CHAIN, KEY);
+      const checksummed = getAddress(magic.state.address);
+      expect(checksummed).not.toBe(magic.state.address);
+      forgetMagicExcept(checksummed);
+      expect(await signedExactly(await kept.signTransaction(tx(), NOTHING), tx(), magic.state.address)).toBe(true);
+      await expect(dropped.signTransaction(tx(), NOTHING)).rejects.toBeInstanceOf(SignInEndedError);
+      expect(other.state.asked).not.toContain("eth_signTransaction");
       expect(connects).toHaveLength(2);
     });
 

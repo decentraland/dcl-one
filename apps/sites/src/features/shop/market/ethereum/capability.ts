@@ -13,10 +13,8 @@
 import { REMOTE_FLAG, remoteFlag, useRemoteFlag } from "@dcl/one-ui/apps/shop/remote-flags";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 
-import { magicApiKey } from "@/data/lib/auth/magic-config";
-import { hasMagicSession } from "@/data/lib/auth/magic-session";
-import { signInKindFor } from "@/data/lib/auth/signin-kind";
-import { getThirdwebSession } from "@/data/lib/auth/thirdweb/session";
+import { magicSigningKeyFor } from "@/data/lib/auth/magic-session";
+import { getThirdwebSession, thirdwebSessionFingerprint } from "@/data/lib/auth/thirdweb/session";
 
 /** The wallet that signs an account's Ethereum steps here, and the sign-in it stands for. */
 export type EthereumWallet = { kind: "thirdweb"; session: string } | { kind: "magic"; key: string };
@@ -27,10 +25,9 @@ function walletHere(account: string, magicOn: boolean): EthereumWallet | null {
   const thirdweb = getThirdwebSession();
   if (thirdweb) {
     if (thirdweb.address.toLowerCase() !== self) return null;
-    return { kind: "thirdweb", session: `${thirdweb.token.length}:${thirdweb.token.slice(-8)}` };
+    return { kind: "thirdweb", session: thirdwebSessionFingerprint(thirdweb) };
   }
-  if (!magicOn || signInKindFor(self) !== "managed" || !hasMagicSession()) return null;
-  const key = magicApiKey();
+  const key = magicOn ? magicSigningKeyFor(self) : "";
   return key ? { kind: "magic", key } : null;
 }
 
