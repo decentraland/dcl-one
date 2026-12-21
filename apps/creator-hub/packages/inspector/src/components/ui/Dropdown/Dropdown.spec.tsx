@@ -402,3 +402,61 @@ describe('when the pointer enters an option label', () => {
     expect(hoverLabel(60, 80).title).toBe('');
   });
 });
+
+describe('when the list is drawn as a menu', () => {
+  const menuOptions = [
+    { header: 'Shapes' },
+    { value: 'a', label: 'Alpha' },
+    { value: 'b', label: 'Beta', disabled: true },
+    { value: 'c', label: 'Gamma' },
+  ];
+
+  function openMenu() {
+    const rendered = renderDropdown({ menu: true, searchable: true, options: menuOptions });
+    fireEvent.click(rendered.trigger);
+    return { ...rendered, search: screen.getByPlaceholderText('Search') };
+  }
+
+  it('should focus the search field and list the options under their section title', () => {
+    const { search } = openMenu();
+    expect(document.activeElement).toBe(search);
+    expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual([
+      'Alpha',
+      'Beta',
+      'Gamma',
+    ]);
+    expect(within(screen.getByRole('listbox')).getByText('Shapes')).toBeTruthy();
+  });
+
+  it('should mark a disabled option and the selected one', () => {
+    openMenu();
+    expect(screen.getByRole('option', { name: 'Beta' }).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('option', { name: 'Alpha' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+  });
+
+  it('should select the first match on Enter after typing', () => {
+    const { search, onChange } = openMenu();
+    fireEvent.change(search, { target: { value: 'gam' } });
+    expect(activeOption(search)?.textContent).toBe('Gamma');
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(onChange.mock.calls[0][0].target.value).toBe('c');
+  });
+
+  it('should show every option again when the search is cleared', () => {
+    const { search } = openMenu();
+    fireEvent.change(search, { target: { value: 'gam' } });
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(screen.getAllByRole('option')).toHaveLength(3);
+    expect(document.activeElement).toBe(search);
+    expect(screen.getByRole('listbox')).toBeTruthy();
+  });
+
+  it('should say when nothing matches the search', () => {
+    const { search } = openMenu();
+    fireEvent.change(search, { target: { value: 'zzz' } });
+    expect(screen.getByText('There are no results for this search.')).toBeTruthy();
+  });
+});

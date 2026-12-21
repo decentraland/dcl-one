@@ -39,6 +39,7 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
     label,
     options,
     searchable,
+    menu,
     value,
     multiple,
     trigger,
@@ -365,6 +366,7 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
                 }}
                 options={options}
                 searchable={searchable}
+                menu={menu}
                 selectedValue={selectedValue}
                 multiple={multiple}
                 onChange={onChange}

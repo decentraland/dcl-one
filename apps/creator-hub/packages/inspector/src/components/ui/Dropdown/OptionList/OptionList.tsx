@@ -3,6 +3,8 @@ import { VscSearch as SearchIcon } from 'react-icons/vsc';
 import { cx } from '../../../../lib/utils/cx';
 import { TextField } from '../../TextField';
 import { InfoTooltip } from '../../InfoTooltip';
+import { Menu, MenuItem } from '../../Menu';
+import { SearchField } from '../../SearchField';
 import type { Props as TooltipProps } from '../../InfoTooltip/types';
 import { Option } from '../Option';
 import type { Props as OptionProp } from '../Option/types';
@@ -31,6 +33,7 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
     multiple,
     options,
     searchable,
+    menu,
     selectedValue,
     isField,
     className,
@@ -116,22 +119,103 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
 
   const renderOption = useCallback(
     (index: number, optionProps: OptionProp) => {
+      const onMouseEnter = isNavigable(optionProps) ? () => onActiveChange(index) : undefined;
+      const onClick = optionProps.onClick ?? handleSelectOption;
+      if (menu) {
+        if (optionProps.header) {
+          return (
+            <MenuItem
+              key={index}
+              type="section-title"
+              label={optionProps.header}
+            />
+          );
+        }
+        const selected = isSelected(optionProps);
+        return (
+          <MenuItem
+            key={index}
+            id={optionId(id, index)}
+            role="option"
+            aria-selected={selected}
+            className={optionProps.className}
+            label={optionProps.label ?? optionProps.value}
+            icon={optionProps.leftIcon}
+            checked={isField ? selected : undefined}
+            trailing={optionProps.rightIcon}
+            active={index === activeIndex}
+            disabled={optionProps.disabled}
+            onMouseEnter={onMouseEnter}
+            onClick={e => onClick(e, optionProps)}
+          />
+        );
+      }
       return (
         <Option
           key={index}
           {...optionProps}
           id={optionId(id, index)}
           active={index === activeIndex}
-          onMouseEnter={isNavigable(optionProps) ? () => onActiveChange(index) : undefined}
-          onClick={optionProps.onClick ?? handleSelectOption}
+          onMouseEnter={onMouseEnter}
+          onClick={onClick}
           selected={isSelected(optionProps)}
           isField={isField}
           minWidth={minWidth}
         />
       );
     },
-    [id, activeIndex, minWidth, isField, isSelected, handleSelectOption, onActiveChange],
+    [id, activeIndex, minWidth, isField, menu, isSelected, handleSelectOption, onActiveChange],
   );
+
+  const renderOptions = () =>
+    filteredOptions.map(({ option, index }) =>
+      option.tooltip ? (
+        <InfoTooltip
+          key={index}
+          trigger={renderOption(index, option)}
+          position="left center"
+          {...(isTooltipText(option.tooltip) ? { text: option.tooltip } : option.tooltip)}
+        />
+      ) : (
+        renderOption(index, option)
+      ),
+    );
+
+  if (menu) {
+    return (
+      <Menu
+        ref={ref}
+        id={id}
+        role="listbox"
+        aria-multiselectable={multiple || undefined}
+        className={cx('OptionListMenu', className)}
+        style={style}
+        data-dropdown-scope={scope}
+        data-active-source={activeSource}
+        onMouseLeave={() => onActiveChange(-1)}
+        header={
+          searchable && options.length > 0 ? (
+            <SearchField
+              value={search}
+              onChange={onSearchChange}
+              onClick={handleSearchClick}
+              autoFocus
+              inputProps={searchInputProps}
+            />
+          ) : null
+        }
+      >
+        {filteredOptions.length > 0 ? (
+          renderOptions()
+        ) : (
+          <MenuItem
+            label={renderEmptyMessage()}
+            disabled
+          />
+        )}
+      </Menu>
+    );
+  }
 
   return (
     <div
@@ -158,18 +242,7 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
         />
       ) : null}
       {filteredOptions.length > 0 ? (
-        filteredOptions.map(({ option, index }) =>
-          option.tooltip ? (
-            <InfoTooltip
-              key={index}
-              trigger={renderOption(index, option)}
-              position="left center"
-              {...(isTooltipText(option.tooltip) ? { text: option.tooltip } : option.tooltip)}
-            />
-          ) : (
-            renderOption(index, option)
-          ),
-        )
+        renderOptions()
       ) : (
         <Option
           className="OptionListEmpty"

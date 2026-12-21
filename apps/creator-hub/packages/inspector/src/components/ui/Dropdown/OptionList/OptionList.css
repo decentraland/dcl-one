@@ -44,3 +44,11 @@
 .OptionList > .OptionListEmpty.OptionContainer > .OptionContent > .Option {
   text-wrap: pretty;
 }
+
+/* The list drawn as a Menu: the panel's look comes from Menu, only its place from here. */
+.OptionListMenu {
+  position: fixed;
+  z-index: 1000;
+  max-width: min(360px, calc(100vw - 16px));
+  cursor: initial;
+}
