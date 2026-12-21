@@ -4749,6 +4749,7 @@ mod emote_ownership_tests {
     use collectibles::{
         retain_collectibles,
         wearables::{Wearable, WearableCategory, WearableExtraData, WearableUrn},
+        Collectibles,
     };
     use dcl_component::proto_components::sdk::components::PbAvatarShape;
 
@@ -4826,7 +4827,8 @@ mod emote_ownership_tests {
         id
     }
 
-    /// `HAT` loaded for the test body shape, released like a fetched wearable.
+    /// `HAT` loaded for the test body shape as a releasable wearable: released through the same
+    /// sweep and lookup renewal as the emote.
     fn supply_hat(app: &mut App) {
         app.world_mut()
             .run_system_once(|mut wearables: CollectibleManager<Wearable>| {
@@ -4928,6 +4930,7 @@ mod emote_ownership_tests {
             ])));
 
         settle(&mut app);
+        assert!(owned(&app, avatar).contains(DANCE));
         assert!(loaded::<Emote>(&app, DANCE), "its avatar plays it");
         assert!(loaded::<Wearable>(&app, HAT), "its avatar wears it");
 
@@ -5003,6 +5006,7 @@ mod emote_ownership_tests {
         );
         assert!(world.resource::<Assets<Gltf>>().contains(dance));
         assert!(loaded::<Emote>(&app, CLAP), "the player has it equipped");
+        assert!(owned(&app, player).contains(CLAP));
         assert!(world.resource::<Assets<Gltf>>().contains(clap));
 
         app.world_mut().entity_mut(player).insert(shape(&[]));
@@ -5054,5 +5058,49 @@ mod emote_ownership_tests {
             owned(&app, avatar),
             HashSet::from_iter([DANCE.to_owned(), CLAP.to_owned()])
         );
+    }
+
+    /// The asset server's handle for `urn`'s content file `file` (hash `hash`), while one is held.
+    fn held(app: &App, hash: &str, file: String) -> bool {
+        use ipfs::ipfs_path::{IpfsPath, IpfsType};
+        let path = IpfsPath::new(IpfsType::new_content_file(hash.to_owned(), file));
+        app.world()
+            .resource::<AssetServer>()
+            .get_path_id(std::path::PathBuf::from(&path))
+            .is_some()
+    }
+
+    /// A fetched emote (a hash, its collectible and metadata loaded from content) is kept while
+    /// its avatar owns it. Once the avatar leaves, the collectible goes a few frames after its last
+    /// lookup and the metadata stays: readers nothing owns it for, such as the emote report queue,
+    /// find it on a replay.
+    #[test]
+    fn a_fetched_emote_goes_and_its_metadata_stays() {
+        let mut app = app();
+        app.world_mut()
+            .resource_mut::<Collectibles<Emote>>()
+            .insert_inline(urn(CLAP), "bafyclap".to_owned());
+        let avatar = spawn_avatar(&mut app, CLAP, &[]);
+        app.world_mut()
+            .run_system_once(|mut emotes: CollectibleManager<Emote>| {
+                let _ = emotes.get_representation(urn(CLAP), TEST_BODY_SHAPE);
+                let _ = emotes.get_data(urn(CLAP));
+            })
+            .unwrap();
+        let collectible = || format!("collectible.{}", Emote::extension());
+        let data = || format!("collectible.{}", Emote::data_extension());
+
+        settle(&mut app);
+        assert!(owned(&app, avatar).contains(CLAP));
+        assert!(held(&app, "bafyclap", collectible()), "its avatar plays it");
+        assert!(held(&app, "bafyclap", data()));
+
+        app.world_mut().despawn(avatar);
+        settle(&mut app);
+        assert!(
+            !held(&app, "bafyclap", collectible()),
+            "the collectible is released"
+        );
+        assert!(held(&app, "bafyclap", data()), "its metadata stays");
     }
 }

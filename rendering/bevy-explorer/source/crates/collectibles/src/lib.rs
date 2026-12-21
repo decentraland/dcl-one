@@ -244,11 +244,12 @@ impl<T: CollectibleType> Collectibles<T> {
         self.next_sweep = self.next_sweep.min(expiry.saturating_add(1));
     }
 
-    /// Drops what `keep` does not name and nothing asked for lately: the loaded collectibles and
-    /// their metadata `RETAIN_TICKS` frames after the last ask, the resolutions (pointer, alias)
-    /// of urns left with neither `POINTER_RETAIN_TICKS` frames after theirs. A pinned resolution
-    /// (built-in or inline) stays; a releasable built-in goes with its collectible. Dropping a collectible's handle frees it, and with it the models,
-    /// textures and sounds only it holds.
+    /// Drops what `keep` does not name and nothing asked for lately: the loaded collectibles
+    /// `RETAIN_TICKS` frames after the last ask, their metadata `POINTER_RETAIN_TICKS` frames
+    /// after its last ask, and the resolutions (pointer, alias) of urns left with neither
+    /// `POINTER_RETAIN_TICKS` frames after theirs. A pinned resolution (built-in or inline) stays;
+    /// a releasable built-in goes with its collectible. Dropping a collectible's handle frees it,
+    /// and with it the models, textures and sounds only it holds.
     pub fn retain(&mut self, frame: u32, keep: impl Fn(&CollectibleUrn<T>) -> bool) {
         let counts = (self.cache.len(), self.data_cache.len(), self.pointers.len());
         self.cache
@@ -346,12 +347,14 @@ pub enum CollectibleError {
     NoRepresentation,
 }
 
-/// Frames a collectible or its metadata stays after the last ask, unless a retain predicate keeps
-/// it (see [`Collectibles::retain`]).
+/// Frames a loaded collectible stays after the last ask, unless a retain predicate keeps it (see
+/// [`Collectibles::retain`]).
 const RETAIN_TICKS: u32 = 3;
 
 /// Frames a resolution (a urn's hash, or the content server's answer that it has none) stays
-/// after the last ask once its collectible is released. Counted in frames, like `RETAIN_TICKS`
+/// after the last ask once its collectible is released, and a collectible's metadata after its
+/// last ask: both small, and asked again soon by readers nothing owns them for (the emote report
+/// queue on a server without avatars). Counted in frames, like `RETAIN_TICKS`
 /// and every other expiry here, so its length in time follows the frame rate: five minutes at
 /// 60 fps, 75 s at 240 fps, ten minutes at 30 fps.
 const POINTER_RETAIN_TICKS: u32 = 18_000;
@@ -467,7 +470,7 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
                 let frame = self.frame.0;
                 let collectibles = &mut *self.collectibles;
                 if !collectibles.data_cache.contains_key(urn.as_ref()) {
-                    collectibles.expires_at(frame + RETAIN_TICKS);
+                    collectibles.expires_at(frame + POINTER_RETAIN_TICKS);
                 }
                 let (expiry, handle) = collectibles
                     .data_cache
@@ -486,7 +489,7 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
                         )
                     });
 
-                *expiry = self.frame.0 + RETAIN_TICKS;
+                *expiry = self.frame.0 + POINTER_RETAIN_TICKS;
 
                 if let Some(reps) = self.datas.get(handle.id()) {
                     Ok(reps)
