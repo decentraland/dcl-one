@@ -42,11 +42,11 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
 use super::casts::{self, RowCount};
-use super::chain_jobs::gate::{completed, optional, splittable};
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
 use super::collections_fold::IMAGE_BASE;
 use crate::chain_index::curations;
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, Rpc, RpcLog};
+use crate::chain_index::runtime::admission::{completed, optional, splittable};
 
 /// The collection factories on Polygon mainnet (`CollectionFactory` and
 /// `CollectionFactoryV3` under `matic` in `evm/addresses.json`) with the
@@ -990,7 +990,7 @@ struct PendingCalls<'a> {
 /// the target. A slower next response or a lock wait can still time out.
 fn flush_due(deadline: tokio::time::Instant, sent: tokio::time::Instant) -> bool {
     let now = tokio::time::Instant::now();
-    super::chain_jobs::gate::flush_deadline(deadline).saturating_duration_since(now)
+    crate::chain_index::runtime::admission::flush_deadline(deadline).saturating_duration_since(now)
         <= now.duration_since(sent)
 }
 
@@ -1682,7 +1682,7 @@ async fn block_hashes(
     let mut out = HashMap::new();
     // A shared walk must neither consume nor arm a solo retry.
     let shared = AtomicBool::new(false);
-    let single_first = if super::chain_jobs::gate::is_solo() {
+    let single_first = if crate::chain_index::runtime::admission::is_solo() {
         single_first
     } else {
         &shared
@@ -1872,13 +1872,10 @@ async fn pending_heights(
     .await
 }
 
-async fn revalidate_with_retry(
+async fn revalidation_state(
     pool: &PgPool,
-    rpc: &Rpc<'_>,
-    max_heights: usize,
-    single_first: &AtomicBool,
-) -> anyhow::Result<usize> {
-    let net = ChainNet::Matic;
+    net: ChainNet,
+) -> sqlx::Result<(ReadsToken, Option<i64>, Option<i64>)> {
     // Always return one row. Rotation can exist before the first cursor,
     // while a partial walk carries a token but cannot decide old hints.
     let (generation, epoch, walked, through): (Option<i64>, i64, Option<i64>, Option<i64>) =
@@ -1894,6 +1891,17 @@ async fn revalidate_with_retry(
         .fetch_one(pool)
         .await?;
     let token = generation.map(|g| (g, epoch));
+    Ok((token, walked, through))
+}
+
+async fn revalidate_with_retry(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    max_heights: usize,
+    single_first: &AtomicBool,
+) -> anyhow::Result<usize> {
+    let net = ChainNet::Matic;
+    let (token, walked, through) = revalidation_state(pool, net).await?;
     let mut turn = pending_heights(pool, walked, through, max_heights).await?;
     let pending = turn.len();
     turn.truncate(max_heights);
@@ -4768,6 +4776,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn revalidation_state_matches_the_write_fence_even_for_partial_history() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let net = ChainNet::Matic;
+        sqlx::query("INSERT INTO shop.collection_walk(network, epoch, checked_through) VALUES ('matic',7,42)")
+            .execute(&pool).await.unwrap();
+        assert_eq!(
+            revalidation_state(&pool, net).await.unwrap(),
+            (None, None, Some(42))
+        );
+        for full in [false, true] {
+            sqlx::query(
+                "INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,full_history)
+                VALUES ('collections','matic',0,100,$1) ON CONFLICT (indexer,network)
+                DO UPDATE SET full_history=EXCLUDED.full_history",
+            )
+            .bind(full)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let token = reads_token(&pool, net).await.unwrap();
+            assert_eq!(token.unwrap().1, 7);
+            assert_eq!(
+                revalidation_state(&pool, net).await.unwrap(),
+                (token, full.then_some(100), Some(42))
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn idle_checks_insert_then_preserve_the_walk_tuple_until_rotation_changes() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
@@ -4815,7 +4854,8 @@ mod tests {
              SELECT 'matic','f',n,n::text,n <> 208,n = 209,
                     CASE WHEN n <> 207 THEN n / 2 END,
                     CASE WHEN n NOT IN (206,207) THEN 'h' END
-             FROM generate_series(0,209) n",
+             FROM generate_series(0,209) n
+             UNION ALL SELECT 'ethereum','f',0,'other',true,false,103,'h'",
         )
         .execute(&pool)
         .await
@@ -4844,8 +4884,10 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "manual timings with an isolated PostgreSQL database"]
-    async fn benchmark_collection_checkpoints() {
-        let pool = crate::db::scratch::isolated_pool(2).await.unwrap();
+    async fn benchmark_collection_pending_pages() {
+        let pool = crate::db::scratch::isolated_pool(2)
+            .await
+            .expect("set CATALYST_TEST_DATABASE_URL");
         let http = crate::http::Outbound::for_tests();
         let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
         let rpc = Rpc::at(&http, &url);
@@ -6528,7 +6570,7 @@ mod tests {
         use std::time::Duration;
         let saved = on_replies(
             &[&due],
-            super::super::chain_jobs::gate::solo(Duration::from_secs(60), async {
+            crate::chain_index::runtime::admission::solo(Duration::from_secs(60), async {
                 optional(
                     Duration::from_secs(120),
                     Duration::from_secs(30),
@@ -6594,7 +6636,7 @@ mod tests {
         let rpc = Rpc::at(&http, &url);
         on_replies(&[&due], async {
             let start = tokio::time::Instant::now();
-            let verdict = super::super::chain_jobs::gate::solo(
+            let verdict = crate::chain_index::runtime::admission::solo(
                 std::time::Duration::from_secs(60),
                 gate(POLYGON, &pool, &rpc, None),
             )
@@ -6646,7 +6688,7 @@ mod tests {
         assert_eq!(standing(&pool).await.2, Some(97_700_000));
         on_replies(&[&due], async {
             let start = tokio::time::Instant::now();
-            let verdict = super::super::chain_jobs::gate::solo(
+            let verdict = crate::chain_index::runtime::admission::solo(
                 std::time::Duration::from_secs(60),
                 gate(POLYGON, &pool, &rpc, None),
             )
@@ -6721,7 +6763,7 @@ mod tests {
             let rpc = Rpc::at(&http, &url);
             let result = on_replies(
                 &[&due],
-                super::super::chain_jobs::gate::solo(Duration::from_secs(60), async {
+                crate::chain_index::runtime::admission::solo(Duration::from_secs(60), async {
                     Ok(optional(
                         Duration::from_secs(120),
                         Duration::from_secs(30),
@@ -7001,7 +7043,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn curation_runs_even_when_creation_reaches_the_idle_cutoff() {
         use std::time::Duration;
-        super::super::chain_jobs::gate::solo(Duration::from_secs(60), async {
+        crate::chain_index::runtime::admission::solo(Duration::from_secs(60), async {
             let start = tokio::time::Instant::now();
             let (seeds, repair) = optional_reads(std::future::pending::<()>(), async {
                 tokio::time::sleep(Duration::from_secs(15)).await;
@@ -7059,7 +7101,7 @@ mod tests {
                             advances.next().expect("unexpected extra header read"),
                         )
                     },
-                    super::super::chain_jobs::gate::solo(
+                    crate::chain_index::runtime::admission::solo(
                         Duration::from_secs(60),
                         gate_with_retry(POLYGON, &pool, &rpc, None, &single_first),
                     ),
@@ -7189,7 +7231,7 @@ mod tests {
                             31_003
                         })
                     },
-                    super::super::chain_jobs::gate::solo(
+                    crate::chain_index::runtime::admission::solo(
                         Duration::from_secs(60),
                         gate(POLYGON, &pool, &rpc, None),
                     ),
@@ -7251,7 +7293,7 @@ mod tests {
         let (result, elapsed) = held_clock(
             &mut rx,
             |_, _| Duration::from_millis(steps.next().unwrap()),
-            super::super::chain_jobs::gate::solo(Duration::from_secs(60), async {
+            crate::chain_index::runtime::admission::solo(Duration::from_secs(60), async {
                 optional(
                     Duration::from_secs(120),
                     Duration::from_secs(30),
@@ -7268,7 +7310,8 @@ mod tests {
 
     #[tokio::test]
     async fn validated_venue_reads_renew_solo_idle() {
-        use super::super::{chain_jobs::gate, sales_index};
+        use super::super::sales_index;
+        use crate::chain_index::runtime::admission;
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -7285,7 +7328,7 @@ mod tests {
         let rpc = Rpc::at(&http, &url);
         let checks = on_replies(
             &[&due],
-            gate::solo(
+            admission::solo(
                 std::time::Duration::from_secs(60),
                 sales_index::check_venues(&rpc, &pool, sales_index::POLYGON),
             ),
@@ -7349,7 +7392,7 @@ mod tests {
                 assert!(tokio::time::Instant::now() + step < at);
                 step
             },
-            super::super::chain_jobs::gate::solo(
+            crate::chain_index::runtime::admission::solo(
                 Duration::from_secs(60),
                 gate(POLYGON, &pool, &rpc, None),
             ),
@@ -7406,7 +7449,7 @@ mod tests {
                 let start = Instant::now();
                 let check = gate(POLYGON, &pool, &rpc, None);
                 let verdict = if progress {
-                    super::super::chain_jobs::gate::solo(idle, check).await
+                    crate::chain_index::runtime::admission::solo(idle, check).await
                 } else {
                     tokio::time::timeout(idle, check)
                         .await
@@ -7933,10 +7976,10 @@ mod tests {
         .await;
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        super::super::chain_jobs::gate::solo(std::time::Duration::from_secs(60), async {
+        crate::chain_index::runtime::admission::solo(std::time::Duration::from_secs(60), async {
             let results = eth_calls(&rpc, &[(to.to_owned(), nth(0))], &json!("latest")).await?;
             assert!(matches!(results.as_slice(), [Ok(Some(_))]));
-            assert_eq!(super::super::chain_jobs::gate::last_step(), "start");
+            assert_eq!(crate::chain_index::runtime::admission::last_step(), "start");
             Ok(())
         })
         .await
@@ -7956,7 +7999,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_fallback_headers_cannot_refresh_the_gate() {
-        use super::super::chain_jobs::gate;
+        use crate::chain_index::runtime::admission;
         let http = crate::http::Outbound::for_tests();
         for (batches, reply) in [
             (Batches::Refused, format!("0x65 0x{:064x}", 101)),
@@ -7971,13 +8014,13 @@ mod tests {
             )
             .await;
             let rpc = Rpc::at(&http, &url);
-            gate::solo(std::time::Duration::from_secs(60), async {
+            admission::solo(std::time::Duration::from_secs(60), async {
                 assert!(
                     block_hashes(&rpc, &[100], &AtomicBool::new(false))
                         .await
                         .is_err()
                 );
-                assert_eq!(gate::last_step(), "start");
+                assert_eq!(admission::last_step(), "start");
                 Ok(())
             })
             .await
@@ -8091,17 +8134,19 @@ mod tests {
         // Four size reads and two addresses succeed. The last request gets a 502.
         let url = fake_rpc(calls.clone(), Batches::FailSingleAfter(6), Arc::default()).await;
         let rpc = Rpc::at(&http, &url);
-        let error =
-            super::super::chain_jobs::gate::solo(std::time::Duration::from_secs(60), async {
+        let error = crate::chain_index::runtime::admission::solo(
+            std::time::Duration::from_secs(60),
+            async {
                 let result = refresh_hints(POLYGON, &pool, &rpc, &final_at(100)).await;
                 assert_eq!(
-                    super::super::chain_jobs::gate::last_step(),
+                    crate::chain_index::runtime::admission::last_step(),
                     "factory chunk commit"
                 );
                 result
-            })
-            .await
-            .unwrap_err();
+            },
+        )
+        .await
+        .unwrap_err();
         assert!(error.to_string().contains("eth_call"), "{error:#}");
         let saved: Vec<i32> =
             sqlx::query_scalar("SELECT idx FROM shop.collection_hint WHERE finalized ORDER BY idx")

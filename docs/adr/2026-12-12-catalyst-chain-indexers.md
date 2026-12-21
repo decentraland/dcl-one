@@ -133,7 +133,7 @@ A gate that never reports progress still times out after 60 seconds.
 Polygon Sales marks each decoded venue royalty response as progress.
 Collections marks completed prerequisites,
 validated headers, checked factory sizes and committed hints and seeds through
-`chain_jobs::gate::completed` inside the solo gate future. A send,
+`runtime::admission::completed` inside the solo gate future. A send,
 a refused batch or a retry cannot extend the deadline. The timestamp
 belongs to one invocation. Background tasks cannot refresh it. A gate
 timeout prevents the walk from starting. Neither timer limits the walk

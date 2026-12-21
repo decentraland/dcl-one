@@ -138,6 +138,8 @@ pub async fn read_window(
             .await?;
         Ok((!read.value.hash.eq_ignore_ascii_case(hash), read.requests))
     };
+    // Poll the prefix first for deterministic scripted header queues.
+    // Production correctness depends only on both lanes finishing before close.
     let ((times, reached), (diverged, checked)) = tokio::try_join!(biased; prefix, predecessor)?;
     requests += times.requests + checked;
     let reached = reached.map(|read| {
@@ -184,6 +186,8 @@ mod tests {
         reached: u64,
         headers: Mutex<VecDeque<BlockHeader>>,
         delayed: bool,
+        time_requests: usize,
+        fail_times: bool,
     }
 
     #[async_trait::async_trait]
@@ -227,11 +231,14 @@ mod tests {
         async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
             assert!(logs.is_empty());
             if self.delayed {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            if self.fail_times {
+                return Err(RpcError::Rpc("times unavailable".into()));
             }
             Ok(Read {
                 value: HashMap::new(),
-                requests: usize::from(self.delayed),
+                requests: self.time_requests,
             })
         }
     }
@@ -241,7 +248,9 @@ mod tests {
         let source = Source {
             reached: 9,
             delayed: true,
+            time_requests: 1,
             headers: Mutex::new([header(1, "previous"), header(9, "tip")].into()),
+            ..Default::default()
         };
         let start = tokio::time::Instant::now();
         let read = read_window(
@@ -255,10 +264,43 @@ mod tests {
         )
         .await
         .unwrap();
-        // Two concurrent 100 ms reads followed by a separate 100 ms close.
-        assert!((200..210).contains(&start.elapsed().as_millis()));
+        // The 200 ms timestamp lane overlaps the 100 ms predecessor, then close takes 100 ms.
+        assert!((300..310).contains(&start.elapsed().as_millis()));
         assert_eq!(read.requests, 6);
         assert!(!read.diverged);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shortened_window_closes_after_prefix_and_never_after_failed_times() {
+        for fail_times in [false, true] {
+            let source = Source {
+                reached: 6,
+                delayed: true,
+                time_requests: 1,
+                fail_times,
+                headers: Mutex::new(
+                    [header(1, "previous"), header(6, "prefix"), header(9, "tip")].into(),
+                ),
+            };
+            let start = tokio::time::Instant::now();
+            let result = read_window(
+                &source,
+                2,
+                9,
+                &[],
+                &mut 1,
+                &mut Some(header(9, "tip")),
+                Some((1, "previous")),
+            )
+            .await;
+            if fail_times {
+                assert!(result.is_err());
+                assert_eq!(source.headers.lock().unwrap().len(), 2);
+            } else {
+                assert_eq!(result.unwrap().requests, 7);
+                assert!((400..410).contains(&start.elapsed().as_millis()));
+            }
+        }
     }
 
     #[tokio::test]
@@ -271,8 +313,8 @@ mod tests {
     async fn matching_finalized_header_opens_once_but_still_requires_a_closing_read() {
         let source = Source {
             reached: 9,
-            delayed: false,
             headers: Mutex::new([header(9, "tip")].into()),
+            ..Default::default()
         };
         let mut finalized = Some(header(9, "tip"));
         let read = read_window(&source, 2, 9, &[], &mut 1, &mut finalized, None)
@@ -301,8 +343,8 @@ mod tests {
         // schema both enforce lowercase hashes for production checkpoints.
         let source = Source {
             reached: 9,
-            delayed: false,
             headers: Mutex::new([header(1, "0xAb"), header(9, "tip")].into()),
+            ..Default::default()
         };
         let read = read_window(
             &source,
@@ -322,7 +364,6 @@ mod tests {
     async fn shorter_prefix_uses_its_own_header_and_reports_a_changed_checkpoint() {
         let source = Source {
             reached: 6,
-            delayed: false,
             headers: Mutex::new(
                 [
                     header(9, "tip"),
@@ -332,6 +373,7 @@ mod tests {
                 ]
                 .into(),
             ),
+            ..Default::default()
         };
         let mut finalized = Some(header(10, "later"));
         let read = read_window(
@@ -355,8 +397,8 @@ mod tests {
     async fn changed_closing_header_rejects_the_entire_window() {
         let source = Source {
             reached: 9,
-            delayed: false,
             headers: Mutex::new([header(9, "old"), header(9, "new")].into()),
+            ..Default::default()
         };
         let result = read_window(&source, 2, 9, &[], &mut 1, &mut None, None).await;
         assert_eq!(
