@@ -11,9 +11,11 @@ let player: { userId: string; isGuest: boolean } | null = null
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => player }))
 
 const deployOutfits = vi.fn<(address: string, outfits: OutfitsData) => Promise<void>>()
+let previewing = false
 vi.mock('../../bridge-scene/src/bevy-api', () => ({
   BevyApi: {
-    deployOutfits: (address: string, outfits: OutfitsData) => deployOutfits(address, outfits)
+    deployOutfits: (address: string, outfits: OutfitsData) => deployOutfits(address, outfits),
+    getSelfPreview: async () => ({ active: previewing, builderCollections: [], wearables: previewing ? [] : null, emotes: null, skipped: [] })
   }
 }))
 
@@ -186,6 +188,16 @@ describe('the bridge outfits domain', () => {
       deployOutfits.mockRejectedValue(new Error('failed to deploy'))
     })
 
+    it("should pass on the engine's words only in a self-preview session", async () => {
+      previewing = true
+      onTestFinished(() => { previewing = false })
+      const { request, failures } = await bridge()
+      await request({ kind: 'saveOutfit', slot: 1 })
+      expect(failures()).toEqual([
+        { kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: failed to deploy', refusal: 'failed to deploy' }
+      ])
+    })
+
     describe('and the player was saving an outfit', () => {
       it('should show the outfits as they were and keep no picture', async () => {
         const { request, lastOutfits } = await bridge()
@@ -199,7 +211,7 @@ describe('the bridge outfits domain', () => {
         await request({ kind: 'saveOutfit', slot: 1 })
         expect(settled().slice(-2)).toEqual([
           { kind: 'outfits', metadata: shown(stored) },
-          { kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: failed to deploy', refusal: 'failed to deploy' }
+          { kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: failed to deploy' }
         ])
       })
     })
@@ -211,7 +223,7 @@ describe('the bridge outfits domain', () => {
         expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([0])
         expect(pictureWrites).toEqual([])
         expect(failures()).toEqual([
-          { kind: 'outfitSaveFailed', slot: 0, action: 'delete', message: 'Error: failed to deploy', refusal: 'failed to deploy' }
+          { kind: 'outfitSaveFailed', slot: 0, action: 'delete', message: 'Error: failed to deploy' }
         ])
       })
     })
@@ -330,7 +342,7 @@ describe('the bridge outfits domain', () => {
       expect(deployOutfits).not.toHaveBeenCalled()
       expect(settled().slice(-2)).toEqual([
         { kind: 'outfits', metadata: shown(stored) },
-        { kind: 'outfitSaveFailed', slot: 0, action: 'save', message: 'Error: slot 0 holds an outfit', refusal: 'slot 0 holds an outfit' }
+        { kind: 'outfitSaveFailed', slot: 0, action: 'save', message: 'Error: slot 0 holds an outfit' }
       ])
     })
   })
@@ -453,7 +465,7 @@ describe('the bridge outfits domain', () => {
       const { request, failures, lastOutfits } = await bridge()
       await request({ kind: 'deleteOutfit', slot: 6 })
       expect(failures()).toEqual([
-        { kind: 'outfitSaveFailed', action: 'delete', slot: 6, message: 'Error: failed to deploy', refusal: 'failed to deploy' }
+        { kind: 'outfitSaveFailed', action: 'delete', slot: 6, message: 'Error: failed to deploy' }
       ])
       expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([0, 6, 8])
       expect(pictureIn(6)).toBe(PICTURE)
@@ -951,7 +963,7 @@ describe('the bridge outfits domain', () => {
         const { request, sent } = await bridge()
         await request({ kind: 'saveOutfit', slot: 1 })
         expect(sent.slice(-2)).toEqual([
-          { kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: failed to deploy', refusal: 'failed to deploy' },
+          { kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: failed to deploy' },
           { kind: 'outfitBusy', slot: 1, action: 'save', busy: false }
         ])
       })

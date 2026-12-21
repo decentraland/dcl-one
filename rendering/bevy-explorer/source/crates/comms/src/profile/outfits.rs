@@ -240,7 +240,9 @@ mod tests {
         .init_resource::<Wallet>()
         .insert_resource(SelfPreview(system_bridge::SelfPreviewOptions {
             active: true,
-            wearables: vec!["urn:decentraland:off-chain:base-avatars:eyebrows_00".to_owned()],
+            wearables: Some(vec![
+                "urn:decentraland:off-chain:base-avatars:eyebrows_00".to_owned()
+            ]),
             ..Default::default()
         }));
         let (sender, mut reply) = RpcResultSender::channel();

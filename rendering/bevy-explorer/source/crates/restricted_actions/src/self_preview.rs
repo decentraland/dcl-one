@@ -147,8 +147,8 @@ fn self_preview_state(
         json!({
             "active": preview.active,
             "builderCollections": preview.builder_collections.len(),
-            "wearables": preview.wearables.len(),
-            "emotes": preview.emotes.len(),
+            "wearables": preview.wearables.as_ref().map_or(0, Vec::len),
+            "emotes": preview.emotes.as_ref().map_or(0, Vec::len),
             "skipped": preview.skipped.len(),
             "forceOpenBackpack": [force.is_some(), force.as_deref().is_some_and(|f| f.sent)],
             "localEdits": profile.local_edits,
@@ -187,11 +187,11 @@ mod tests {
         let options = answer(preview);
         assert!(options.active);
         assert_eq!(
-            options.wearables,
+            options.wearables.unwrap(),
             ["urn:decentraland:matic:collections-v2:0xabc:0"]
         );
         assert_eq!(
-            options.emotes,
+            options.emotes.unwrap(),
             ["urn:decentraland:off-chain:base-emotes:wave"]
         );
         assert_eq!(
@@ -212,7 +212,7 @@ mod tests {
             options.active,
             "the session saves nothing, so the HUD must say so"
         );
-        assert!(options.wearables.is_empty());
+        assert_eq!(options.wearables, Some(vec![]));
         assert_eq!(options.skipped.len(), 2);
     }
 
@@ -223,9 +223,9 @@ mod tests {
             Some("urn:decentraland:off-chain:base-avatars:eyebrows_00&x=1,urn:decentraland:matic:collections-v2:0xabc:0#frag"),
             Some("garbage,urn,urn:decentraland:off-chain:base-emotes:wave"),
         );
-        assert!(preview.wearables.is_empty());
+        assert_eq!(preview.wearables, Some(vec![]));
         assert_eq!(
-            preview.emotes,
+            preview.emotes.as_deref().unwrap(),
             ["urn:decentraland:off-chain:base-emotes:wave"]
         );
         assert_eq!(preview.skipped.len(), 4);

@@ -208,10 +208,11 @@ pub struct SelfPreviewOptions {
     pub active: bool,
     /// Builder collection ids, lowercase UUIDs, in launch order.
     pub builder_collections: Vec<String>,
-    /// The wearable list's valid item URNs; the check is of their form, not of their kind.
-    pub wearables: Vec<String>,
-    /// The emote list's valid item URNs, checked the same way.
-    pub emotes: Vec<String>,
+    /// The wearable list's valid item URNs, empty when every value was invalid; absent when the
+    /// launch named none. The check is of their form, not of their kind.
+    pub wearables: Option<Vec<String>>,
+    /// The emote list's valid item URNs, the same way.
+    pub emotes: Option<Vec<String>>,
     /// Launch values left out as invalid, each cut at 100 characters.
     pub skipped: Vec<String>,
 }

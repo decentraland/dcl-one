@@ -91,22 +91,21 @@ mod place {
         preview: &SelfPreview,
     ) -> Result<Destination, String> {
         let place = platform::deeplink::parse_place_link(link).map_err(|e| e.to_string())?;
-        let named = place.self_preview_builder_collections.is_some()
-            || place.self_preview_wearables.is_some()
-            || place.self_preview_emotes.is_some();
-        if named {
-            let (linked, _) = restricted_actions::self_preview::from_launch(
-                place.self_preview_builder_collections.as_deref(),
-                place.self_preview_wearables.as_deref(),
-                place.self_preview_emotes.as_deref(),
+        let (linked, _) = restricted_actions::self_preview::from_launch(
+            place.self_preview_builder_collections.as_deref(),
+            place.self_preview_wearables.as_deref(),
+            place.self_preview_emotes.as_deref(),
+        );
+        if (linked.wearables.is_some() && linked.wearables != preview.wearables)
+            || (linked.emotes.is_some() && linked.emotes != preview.emotes)
+            || (!linked.builder_collections.is_empty()
+                && linked.builder_collections != preview.builder_collections)
+        {
+            return Err(
+                "the link names other self-preview items than this client runs \
+                 (fixed when the client starts)"
+                    .to_owned(),
             );
-            if linked != *preview {
-                return Err(
-                    "the link names other self-preview items than this client runs \
-                     (fixed when the client starts)"
-                        .to_owned(),
-                );
-            }
         }
         if let Some(raw) = &place.gateway {
             // a link may name only the latched gateway
@@ -358,6 +357,14 @@ mod place {
             )
             .unwrap_err();
             assert!(other.contains("fixed when the client starts"), "{other}");
+            // a list the link does not name is not compared
+            let both = restricted_actions::self_preview::from_launch(
+                None,
+                Some(&format!("{A},{B}")),
+                Some("urn:decentraland:off-chain:base-emotes:wave"),
+            )
+            .0;
+            assert!(destination(same, ORG, &both).is_ok());
             // a preview link to a normal session, and a link without one to a preview session
             assert!(destination(same, ORG, &SelfPreview::default()).is_err());
             // only an invalid value: at launch that still starts a session that saves nothing

@@ -20,7 +20,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: [], emotes: [], skipped: [] }
+const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [] }
 const def = (id: string, name: string, category: string) => ({ id, name, rarity: 'epic', data: { category } })
 const page = { page: 0, pageSize: 2 }
 
@@ -124,13 +124,20 @@ describe('self-preview wearables', () => {
     expect(await wearables.fetchWearablesPage('0xme', page)).toMatchObject({ total: 2, failed: false })
   })
 
-  it('lists no owned item when the launch values were left out as invalid', async () => {
-    const { wearables, emotes } = await load({ ...NONE, active: true, skipped: ['x'] })
+  it('lists no owned item for a list whose values were all invalid', async () => {
+    const { wearables, emotes } = await load({ ...NONE, active: true, wearables: [], emotes: [], skipped: ['x'] })
     expect(await wearables.fetchWearablesPage('0xme', page)).toEqual({ items: [], total: 0, failed: false })
     const { sent, ask } = ctxFor(emotes.registerEmotes)
     await ask('getEmotes')
     expect(sent.flatMap((m) => (m.kind === 'emotes' ? m.emotes : [])).every((e) => e.rarity === 'base')).toBe(true)
     expect(getJson).not.toHaveBeenCalled()
+  })
+
+  it('keeps the owned items of a list the launch did not name, whatever was skipped elsewhere', async () => {
+    const { emotes } = await load({ ...NONE, active: true, wearables: ['urn:a'], skipped: ['not-a-uuid'] })
+    getJson.mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+    await ctxFor(emotes.registerEmotes).ask('getEmotes')
+    expect(getJson.mock.calls[0][0]).toContain('/explorer/0xme/emotes?')
   })
 
   it('keeps the owned wearables in a session that names emotes alone', async () => {
@@ -146,7 +153,8 @@ describe('self-preview wearables', () => {
     api.BevyApi.getSelfPreview = async () => { throw new Error('engine busy') }
     await expect(wearables.fetchWearablesPage('0xme', page)).rejects.toThrow('engine busy')
     const { sent, ask } = ctxFor(emotes.registerEmotes)
-    await ask('getEmotes')
+    // the base emotes show, and the rejection lets the page ask again
+    await expect(ask('getEmotes')).rejects.toThrow('engine busy')
     const message = sent.find((m) => m.kind === 'emotes')
     expect(message?.kind === 'emotes' && message.emotes.length > 0 && message.emotes.every((e) => e.rarity === 'base')).toBe(true)
     expect(getJson).not.toHaveBeenCalled()
@@ -179,6 +187,18 @@ describe('self-preview emotes', () => {
     const message = sent.find((m) => m.kind === 'emotes')
     expect(message?.kind === 'emotes' && message.emotes.at(-1)).toMatchObject({ urn: 'urn:emote:x', name: 'Dance', rarity: 'rare' })
     expect(message?.kind === 'emotes' && message.emotes.slice(0, -1).every((e) => e.rarity === 'base')).toBe(true)
+  })
+
+  it('fails the request when an emote could not be looked up, and lists it on the next one', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { emotes } = await load({ ...NONE, active: true, emotes: ['urn:emote:x'] })
+    const { sent, ask } = ctxFor(emotes.registerEmotes)
+    getJson.mockRejectedValueOnce(new Error('lambdas down'))
+    await expect(ask('getEmotes')).rejects.toThrow('no answer for 1 preview emotes')
+    getJson.mockResolvedValueOnce({ emotes: [{ id: 'urn:emote:x', name: 'Dance', rarity: 'rare' }] })
+    await ask('getEmotes')
+    const message = sent.at(-1)
+    expect(message?.kind === 'emotes' && message.emotes.at(-1)?.urn).toBe('urn:emote:x')
   })
 
   it('reads the owned catalog outside a self-preview session', async () => {
@@ -219,7 +239,7 @@ describe('self-preview session message', () => {
       return { ...NONE, active: true }
     }
     const { sent, ask } = ctxFor(selfPreview.registerSelfPreview)
-    await ask('hello')
+    await expect(ask('getSelfPreview')).rejects.toThrow('engine busy')
     expect(sent).toEqual([])
     await ask('getSelfPreview')
     expect(sent).toEqual([{ kind: 'selfPreview', active: true, failures: [] }])

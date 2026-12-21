@@ -26,15 +26,13 @@ pub fn parse(
     wearable: Check,
     emote: Check,
 ) -> (SelfPreview, Vec<String>) {
-    let active = [wearables, emotes]
-        .into_iter()
-        .flatten()
-        .any(|raw| raw.split(',').any(|value| !value.trim().is_empty()));
+    let named = |raw: &&str| raw.split(',').any(|value| !value.trim().is_empty());
+    let (wearables, emotes) = (wearables.filter(named), emotes.filter(named));
     let mut warnings = Vec::new();
     let mut skipped = Vec::new();
-    let mut split = |option: &str, raw: Option<&str>, check: &dyn Fn(&str) -> Option<String>| {
+    let mut split = |option: &str, raw: &str, check: Check| {
         let mut kept: Vec<String> = Vec::new();
-        let values = raw.unwrap_or_default().split(',').map(str::trim);
+        let values = raw.split(',').map(str::trim);
         for (i, value) in values.filter(|value| !value.is_empty()).enumerate() {
             if i == MAX_ENTRIES {
                 warnings.push(format!(
@@ -59,12 +57,16 @@ pub fn parse(
             .ok()
             .map(|id| id.hyphenated().to_string())
     };
-    let builder_collections = split("--self-preview-builder-collections", collections, &uuid);
-    let wearables = split("--self-preview-wearables", wearables, wearable);
-    let emotes = split("--self-preview-emotes", emotes, emote);
+    let builder_collections = split(
+        "--self-preview-builder-collections",
+        collections.unwrap_or_default(),
+        &uuid,
+    );
+    let wearables = wearables.map(|raw| split("--self-preview-wearables", raw, wearable));
+    let emotes = emotes.map(|raw| split("--self-preview-emotes", raw, emote));
     (
         SelfPreview(SelfPreviewOptions {
-            active,
+            active: wearables.is_some() || emotes.is_some(),
             builder_collections,
             wearables,
             emotes,
@@ -97,8 +99,8 @@ mod tests {
     #[test]
     fn values_are_trimmed_ordered_and_empties_dropped() {
         let (preview, warnings) = lists(None, Some(" urn:b , ,urn:a,,urn:b"), Some(""));
-        assert_eq!(preview.wearables, ["urn:b", "urn:a"]);
-        assert!(preview.emotes.is_empty());
+        assert_eq!(preview.wearables.as_deref().unwrap(), ["urn:b", "urn:a"]);
+        assert_eq!(preview.emotes, None);
         assert!(warnings.is_empty());
         assert!(preview.active);
         assert!(!lists(None, None, Some(" , ")).0.active);
@@ -116,7 +118,9 @@ mod tests {
     fn a_session_of_invalid_values_alone_is_still_active() {
         let (preview, warnings) = lists(Some("not-a-uuid"), Some("x,URN:"), None);
         assert!(preview.active);
-        assert!(preview.builder_collections.is_empty() && preview.wearables.is_empty());
+        assert!(preview.builder_collections.is_empty());
+        assert_eq!(preview.wearables, Some(vec![]));
+        assert_eq!(preview.emotes, None);
         assert_eq!(preview.skipped, ["not-a-uuid", "x", "URN:"]);
         assert_eq!(warnings.len(), 3);
     }
@@ -144,8 +148,9 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         let (preview, warnings) = lists(None, None, Some(&many));
-        assert_eq!(preview.emotes.len(), MAX_ENTRIES);
-        assert_eq!(preview.emotes[0], "urn:0");
+        let emotes = preview.emotes.as_deref().unwrap();
+        assert_eq!(emotes.len(), MAX_ENTRIES);
+        assert_eq!(emotes[0], "urn:0");
         assert!(preview.skipped.is_empty());
         assert_eq!(warnings.len(), 1);
     }

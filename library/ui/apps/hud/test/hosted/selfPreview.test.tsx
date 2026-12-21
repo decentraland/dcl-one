@@ -57,6 +57,27 @@ describe('self preview domain', () => {
     expect(screen.getByText(SELF_PREVIEW_NOTICE)).toBeInTheDocument()
   })
 
+  it('asks again for the session after a failed read, on the grid Retry and the next Backpack open', async () => {
+    expectConsoleOutput('error', [
+      ['[bridge] getSelfPreview failed:', 'engine busy'],
+      ['[bridge] getSelfPreview failed:', 'engine busy']
+    ])
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().backpack.toggle())
+    expect(h.driver.sentOf('getSelfPreview')).toHaveLength(1)
+    act(() => h.driver.emit({ kind: 'requestFailed', request: 'getSelfPreview', error: 'engine busy' }))
+    act(() => h.session().backpack.query({ page: 0, pageSize: 20 }))
+    act(() => h.session().backpack.retry())
+    expect(h.driver.sentOf('getSelfPreview')).toHaveLength(2)
+    act(() => h.driver.emit({ kind: 'requestFailed', request: 'getSelfPreview', error: 'engine busy' }))
+    act(() => h.session().backpack.toggle())
+    act(() => h.session().backpack.toggle())
+    expect(h.driver.sentOf('getSelfPreview')).toHaveLength(3)
+    previewing(h, true)
+    expect(h.session().backpack.selfPreview.active).toBe(true)
+  })
+
   it("an outfit save refused in a self-preview session shows the engine's reason", async () => {
     expectConsoleOutput('error', [
       ['[outfits] save of slot 1 failed:', 'Error: Not saved.'],

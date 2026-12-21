@@ -2856,7 +2856,7 @@ export interface OutfitSaveFailedMessage {
   slot: number
   action: 'save' | 'delete'
   message: string
-  /** Why the change itself was refused, in the engine's words; absent when the saved outfits could not be read. */
+  /** Why the engine did not deploy the change, in its words; absent when the change never reached it. */
   refusal?: string
 }
 

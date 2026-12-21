@@ -5060,8 +5060,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     driverRef.current?.send({ kind: 'catalogQuery', catalog: 'wearables', requestId: catalogReqId.current, ...q })
   }, [])
   const retryCatalog = useCallback(() => {
+    ensure('getSelfPreview') // an engine that did not answer the grid may not have answered this either
     if (lastCatalogQuery.current != null) queryCatalog(lastCatalogQuery.current)
-  }, [queryCatalog])
+  }, [ensure, queryCatalog])
   // A page the bridge never answers (or no engine) reads as a failed one.
   const queryGifting = useCallback(
     async (q: GiftingQuery): Promise<GiftingPageMessage> =>

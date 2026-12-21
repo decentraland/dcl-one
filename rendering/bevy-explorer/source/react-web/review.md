@@ -558,13 +558,13 @@ does not own and saves nothing; `selfPreviewBuilderCollections` alone starts no 
   the category and search and paged locally; smart-only shows none. With an emotes list the Emotes
   tab lists the base emotes and those URNs. Neither runs an owned fetch; only the randomizer still
   reads the owned and base catalogs (`ownedOnly`). While the engine can't answer `getSelfPreview`,
-  the grid fails with Retry and the Emotes tab lists the base emotes alone. It fails with Retry too
-  when a URN could not be looked up. When a launch value was left out as invalid, a list without
-  URNs shows no owned item.
+  the grid fails with Retry and the Emotes tab lists the base emotes and asks again when reopened;
+  a URN that could not be looked up does the same. A list whose values were all invalid shows no
+  owned item.
 - **Notices**: a sticky, dismissible toast on landing (once per session), and a `status` notice
   named `Preview session` in the Backpack's card, never cut off in a 16:9 window.
 - **Outfits**: a save the engine refuses while previewing shows the engine's reason
-  (`outfitSaveFailed`'s `refusal`); a failed read of the saved outfits keeps the generic error.
+  (`outfitSaveFailed`'s `refusal`); any other failure keeps the generic error.
 - Mock: `?mock=1&mockSelfPreview=on` (`failed` adds a failure). Tests:
   `src/test/bridgeSelfPreview.test.ts`, `library/ui/apps/hud/test/hosted/selfPreview.test.tsx`.
 - Not yet baselined: the toast and the Backpack's notice.

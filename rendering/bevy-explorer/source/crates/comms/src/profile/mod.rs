@@ -1324,6 +1324,13 @@ impl CurrentUserProfile {
             return;
         }
         if self.saves.local_only || self.saves.active.is_some() || !self.saves.queued.is_empty() {
+            if self.saves.local_only {
+                // readers drop an own profile older than the version comms announces
+                if let Some(shown) = self.profile.as_mut() {
+                    shown.version = shown.version.max(profile.version);
+                }
+                self.bump_version();
+            }
             self.saves.base = Some(profile);
             self.saves.base_published = true;
             if self.saves.active.is_none() && !self.saves.local_only {
@@ -3285,7 +3292,9 @@ mod tests {
     fn previewing() -> SelfPreview {
         SelfPreview(system_bridge::SelfPreviewOptions {
             active: true,
-            wearables: vec!["urn:decentraland:off-chain:base-avatars:eyebrows_00".to_owned()],
+            wearables: Some(vec![
+                "urn:decentraland:off-chain:base-avatars:eyebrows_00".to_owned()
+            ]),
             ..Default::default()
         })
     }
@@ -3347,6 +3356,13 @@ mod tests {
         let own = current.own_view().unwrap();
         assert_eq!(own.content.avatar.body_shape.as_deref(), Some("body:b"));
         assert_eq!(own.content.name, "before");
+        // a reader that heard the new base announced takes the local look and the edits after it
+        assert_eq!(own.version, 10);
+        assert_eq!(own.content.version, 10);
+        let _reply = saves.edit(patch("", "body:c"));
+        saves.0.update();
+        assert_eq!(saves.current().own_view().unwrap().version, 11);
+        assert_eq!(saves.current().peer_profile().unwrap().version, 9);
     }
 
     #[test]
