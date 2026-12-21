@@ -590,8 +590,7 @@ async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result
     Ok(())
 }
 
-pub(super) fn register_compaction(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    let pool = state.pool.clone();
+pub(super) fn register_compaction(pool: sqlx::PgPool, jobs: &crate::jobs::Jobs) {
     let cadence = crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5));
     let compact = move |ctx: crate::jobs::JobContext| {
         let pool = pool.clone();

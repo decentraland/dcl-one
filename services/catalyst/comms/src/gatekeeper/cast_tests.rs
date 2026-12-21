@@ -5713,7 +5713,7 @@ async fn legacy_join_requires_established_binding_and_leave_keeps_exact_binding(
 
 #[tokio::test]
 async fn room_recovery_on_readers_registers_each_handler_once_with_and_without_leases() {
-    use crate::gatekeeper::{WEBHOOK_COMPACTION_JOB, room_metadata, standby_cleanup_jobs};
+    use crate::gatekeeper::{WEBHOOK_COMPACTION_JOB, standby_cleanup_jobs};
     use crate::jobs::{Jobs, LeaseSettings};
     use std::time::Duration;
 
@@ -5738,7 +5738,7 @@ async fn room_recovery_on_readers_registers_each_handler_once_with_and_without_l
             .with_fleet_jobs(false)
             .with_standby_jobs(standby_cleanup_jobs(false))
             .with_first_pass_now(true);
-            room_metadata::spawn_recovery(&h.state, &jobs);
+            h.state.spawn_presence_recovery(&jobs);
             jobs.start_expiry_dispatcher();
 
             let tasks = || {
@@ -5746,25 +5746,36 @@ async fn room_recovery_on_readers_registers_each_handler_once_with_and_without_l
                     .into_iter()
                     .filter(|job| job.name != "job-leases")
             };
-            let expected = match (livekit, leased) {
-                (false, false) => [WEBHOOK_COMPACTION_JOB, "comms-webhook-recovery"],
-                (false, true) => ["comms-webhook-recovery", "expiry-dispatch"],
-                (true, false) => [WEBHOOK_COMPACTION_JOB, "comms-room-recovery"],
-                (true, true) => ["comms-room-recovery", "expiry-dispatch"],
-            };
-            assert_eq!(tasks().map(|job| job.name).collect::<Vec<_>>(), expected);
+            let mut expected = [
+                "comms-occupancy-recovery",
+                if livekit {
+                    "comms-room-recovery"
+                } else {
+                    "comms-webhook-recovery"
+                },
+                if leased {
+                    "expiry-dispatch"
+                } else {
+                    WEBHOOK_COMPACTION_JOB
+                },
+            ];
+            let mut names = tasks().map(|job| job.name).collect::<Vec<_>>();
+            names.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(names, expected);
             assert!(tasks().all(|job| !job.fleet_wide));
-            let handlers = jobs.group_reports();
+            let mut handlers = jobs.group_reports();
             if livekit {
+                handlers.sort_unstable_by(|a, b| a.name.cmp(&b.name));
                 assert_eq!(
                     handlers
                         .iter()
                         .map(|job| job.name.as_str())
                         .collect::<Vec<_>>(),
                     [
-                        "comms-webhook-recovery",
                         "comms-room-inventory",
-                        "comms-room-metadata"
+                        "comms-room-metadata",
+                        "comms-webhook-recovery"
                     ]
                 );
                 assert!(handlers.iter().all(|job| !job.fleet_wide));
@@ -5796,17 +5807,22 @@ async fn room_recovery_on_readers_registers_each_handler_once_with_and_without_l
             for op in reports() {
                 assert!(op.progress.is_some(), "{op:?}");
                 assert!(op.last_error.is_none(), "{op:?}");
-                // Only operations record periodic passes. Dispatchers report aggregate progress.
+                // Dispatchers and the occupancy loop have no periodic worker metric.
                 let worker = format!("worker=\"{}\"", op.name);
                 assert_eq!(
                     metrics.contains(&worker),
-                    !matches!(op.name.as_str(), "comms-room-recovery" | "expiry-dispatch"),
+                    !matches!(
+                        op.name.as_str(),
+                        "comms-occupancy-recovery" | "comms-room-recovery" | "expiry-dispatch"
+                    ),
                     "{op:?}"
                 );
             }
+            // Occupancy lists rooms before and after the roster scan. Only
+            // configured replicas also run the room metadata inventory.
             assert_eq!(
                 h.livekit.full_inventory_calls.swap(0, Ordering::SeqCst),
-                usize::from(livekit)
+                2 + usize::from(livekit)
             );
             assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         }
@@ -7353,6 +7369,7 @@ async fn complete_inventory_absence_parks_then_rediscovery_repairs_but_errors_ne
     let jobs = crate::jobs::Jobs::new()
         .with_fleet_jobs(false)
         .with_first_pass_now(true);
+    crate::gatekeeper::webhook::register_compaction(pool.clone(), &jobs);
     metadata::spawn_recovery(&h.state, &jobs);
     let operations = || {
         jobs.local_group_reports().into_iter().chain(

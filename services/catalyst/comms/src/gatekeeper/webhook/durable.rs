@@ -3014,7 +3014,7 @@ mod tests {
 
     #[tokio::test]
     async fn webhook_compaction_has_one_owner_and_survives_with_only_a_reader() {
-        use crate::gatekeeper::{WEBHOOK_COMPACTION_JOB, room_metadata, standby_cleanup_jobs};
+        use crate::gatekeeper::{WEBHOOK_COMPACTION_JOB, standby_cleanup_jobs, webhook};
         use crate::jobs::{JobState, Jobs, LeaseSettings};
         use std::time::Duration;
 
@@ -3047,7 +3047,7 @@ mod tests {
         }
 
         let writer = jobs(true);
-        room_metadata::spawn_recovery(&state, &writer);
+        webhook::register_compaction(pool.clone(), &writer);
         writer.start_expiry_dispatcher();
         assert!(
             !writer
@@ -3057,12 +3057,12 @@ mod tests {
         );
         wait_for(|| ran(writer.expiry_reports(), WEBHOOK_COMPACTION_JOB)).await;
         let reader = jobs(false);
-        room_metadata::spawn_recovery(&state, &reader);
+        state.spawn_presence_recovery(&reader);
         reader.start_expiry_dispatcher();
         wait_for(|| {
             reader.expiry_reports().iter().any(|r| {
                 r.name == WEBHOOK_COMPACTION_JOB && r.state == JobState::Standby && r.passes == 0
-            }) && ran(reader.report(), "comms-webhook-recovery")
+            }) && ran(reader.report(), webhook::RECOVERY)
         })
         .await;
         assert!(writer.shutdown(Duration::from_secs(5)).await.is_empty());
@@ -3086,10 +3086,10 @@ mod tests {
             .await
             .unwrap();
         let unleased = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
-        room_metadata::spawn_recovery(&state, &unleased);
+        state.spawn_presence_recovery(&unleased);
         wait_for(|| {
             ran(unleased.report(), WEBHOOK_COMPACTION_JOB)
-                && ran(unleased.report(), "comms-webhook-recovery")
+                && ran(unleased.report(), webhook::RECOVERY)
         })
         .await;
         assert!(claim(&pool, &finish.id).await.unwrap().unwrap().completed);

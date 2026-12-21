@@ -722,8 +722,6 @@ async fn project_inner(
 }
 
 pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    super::webhook::register_compaction(state, jobs);
-
     // Receipts admitted before a role change still need replay without LiveKit.
     let webhooks = state.clone();
     let replay = move |_| super::webhook::recover(webhooks.clone());
