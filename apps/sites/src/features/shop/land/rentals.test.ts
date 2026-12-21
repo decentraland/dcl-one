@@ -342,6 +342,35 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       expect(stages).toEqual(["checking", "clearing", "awaiting-approval", "approving", "awaiting-confirmation", "confirming", "indexing"]);
     });
 
+    it.each([
+      ["its lessor removed it", ["0", "0", "1"]],
+      ["its lessor cancelled every listing they signed", ["0", "1", "0"]],
+      ["the Rentals contract no longer takes listings signed before", ["1", "0", "0"]],
+    ])("asks the wallet for nothing when %s", async (_why, nonces) => {
+      const { wallet, done } = rent({ nonces: () => nonces }, 0n);
+      const failed = await done.catch((e: unknown) => e);
+      expect(failed).toBeInstanceOf(RentalUnavailableError);
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing isn't valid any more, so it can't be rented. Nothing was sent." });
+      expect(wallet.sent).toEqual([]);
+    });
+
+    it("sends no rental when its lessor removes it while the approval is on its way", async () => {
+      let nonces = ["0", "0", "0"];
+      const { wallet, done } = rent({ nonces: () => nonces }, 0n, (s) => void (s === "approving" && (nonces = ["0", "0", "1"])));
+      const failed = await done.catch((e: unknown) => e);
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing isn't valid any more, so it can't be rented. The rental wasn't sent, and your MANA authorization stays." });
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+    });
+
+    it("asks for no new approval when its owner takes the permission back once the allowance was cleared", async () => {
+      let every = true;
+      const { wallet, done } = rent({ every: () => every }, 3n * 10n ** 18n, (s) => void (s === "awaiting-approval" && (every = false)));
+      const failed = await done.catch((e: unknown) => e);
+      expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
+      expect(failed).toMatchObject({ name: "AllowanceClearedError", cause: expect.any(RentalUnavailableError) });
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: true, text: "Your earlier MANA authorization was cleared, and the new one didn't go through. Nothing else was sent." });
+    });
+
     it("says that the allowance was cleared when the wallet then declines the new one", async () => {
       const { wallet, done } = rent({}, 3n * 10n ** 18n, (s, w) => void (s === "awaiting-approval" && w.reject.add("eth_sendTransaction")));
       const failed = await done.catch((e: unknown) => e);
@@ -384,11 +413,164 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       expect(wallet.sent).toEqual([]);
     });
 
-    it("sends no rental when they change while the approval is on its way", async () => {
+    it("asks for no approval when they change before its prompt", async () => {
       readEstateAsShown.mockResolvedValueOnce({ fingerprint: FP, asShown: true }).mockResolvedValue({ fingerprint: FP, asShown: false });
+      const { wallet, done } = rent(0n, PARCELS);
+      await expect(done).rejects.toThrow("This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. Nothing was sent.");
+      expect(wallet.sent).toEqual([]);
+    });
+
+    it("sends no rental when they change while the approval is on its way", async () => {
+      // As shown before the allowance is asked for and right before its prompt, then changed.
+      const shown = { fingerprint: FP, asShown: true };
+      readEstateAsShown.mockResolvedValueOnce(shown).mockResolvedValueOnce(shown).mockResolvedValue({ fingerprint: FP, asShown: false });
       const { wallet, done } = rent(0n, PARCELS);
       await expect(done).rejects.toThrow("The rental wasn't sent, and your MANA authorization stays.");
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+    });
+  });
+
+  it("asks the wallet for nothing more once the listing expired while it waited behind another approval", async () => {
+    let allowed = 0n;
+    let clock = 1_000;
+    const rental = listing({ expiration: 2_000 });
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowed }, ...rentableReads(rental)], writes: [erc20Abi, rentalsAbi] });
+    let release = () => {};
+    const receiptHeld = new Promise<void>((resolve) => (release = resolve));
+    const request = wallet.request.bind(wallet);
+    wallet.request = async (args) => {
+      // The first approval's receipt comes late; by then the second listing has expired.
+      if (args.method === "eth_getTransactionReceipt" && wallet.sent.length === 1) await receiptHeld;
+      const answer = await request(args);
+      if (args.method === "eth_sendTransaction") allowed = 7n * 10n ** 18n;
+      return answer;
+    };
+    const first = ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 7n * 10n ** 18n, review: reviewAttempt(), wait });
+    const asset = { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" };
+    const second = acceptRentalListing({ review: reviewAttempt(), provider: wallet, account: TENANT, asset, rental, periodIndex: 0, operator: TENANT, agreedWei: 14n * 10n ** 18n, reader: readerOf(wallet), client: stubClient({}), poll, wait, now: () => clock });
+    await vi.waitFor(() => expect(wallet.sent).toHaveLength(1));
+    clock = 3_000;
+    release();
+    await first;
+    const failed = await second.catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(RentalUnavailableError);
+    expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing expired, so it can't be rented any more. Nothing was sent." });
+    // Only the first rental's approval: no clearing, no new approval and no rental for the expired one.
+    expect(wallet.sent.map((t) => [t.fn, t.args[1]])).toEqual([["approve", 7n * 10n ** 18n]]);
+  });
+
+  it("asks the wallet for nothing once its owner took the permission back while it waited behind another approval", async () => {
+    let allowed = 0n;
+    let permitted = true;
+    let checks = 0;
+    const rental = listing();
+    const every = () => {
+      checks++;
+      return permitted;
+    };
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowed }, ...rentableReads(rental, { every })], writes: [erc20Abi, rentalsAbi] });
+    let release = () => {};
+    const receiptHeld = new Promise<void>((resolve) => (release = resolve));
+    const request = wallet.request.bind(wallet);
+    wallet.request = async (args) => {
+      // The first approval's receipt comes late; by then the lessor took the permission back.
+      if (args.method === "eth_getTransactionReceipt" && wallet.sent.length === 1) await receiptHeld;
+      const answer = await request(args);
+      if (args.method === "eth_sendTransaction") allowed = 7n * 10n ** 18n;
+      return answer;
+    };
+    const first = ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 7n * 10n ** 18n, review: reviewAttempt(), wait });
+    const asset = { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" };
+    const second = acceptRentalListing({ review: reviewAttempt(), provider: wallet, account: TENANT, asset, rental, periodIndex: 0, operator: TENANT, agreedWei: 14n * 10n ** 18n, reader: readerOf(wallet), client: stubClient({}), poll, wait });
+    // The second rental found the LAND rentable and waits for its turn.
+    await vi.waitFor(() => expect([wallet.sent.length, checks]).toEqual([1, 1]));
+    permitted = false;
+    release();
+    await first;
+    const failed = await second.catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(RentalUnavailableError);
+    expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "The Rentals contract can't take this LAND from its owner, so it can't be rented right now. Nothing was sent." });
+    // Only the first rental's approval: neither the clearing of its 7 MANA nor the 14 the second one would need.
+    expect(wallet.sent.map((t) => [t.fn, t.args[1]])).toEqual([["approve", 7n * 10n ** 18n]]);
+  });
+
+  it("asks the wallet for nothing once its lessor cancelled it while it waited behind another approval", async () => {
+    let allowed = 0n;
+    let nonces: readonly string[] = ["0", "0", "0"];
+    let reads = 0;
+    const rental = listing();
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowed }, ...rentableReads(rental, { nonces: () => (reads++, nonces) })], writes: [erc20Abi, rentalsAbi] });
+    let release = () => {};
+    const receiptHeld = new Promise<void>((resolve) => (release = resolve));
+    const request = wallet.request.bind(wallet);
+    wallet.request = async (args) => {
+      // The first approval's receipt comes late; by then the lessor removed the listing, which bumps its LAND's index.
+      if (args.method === "eth_getTransactionReceipt" && wallet.sent.length === 1) await receiptHeld;
+      const answer = await request(args);
+      if (args.method === "eth_sendTransaction") allowed = 7n * 10n ** 18n;
+      return answer;
+    };
+    const first = ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 7n * 10n ** 18n, review: reviewAttempt(), wait });
+    const asset = { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" };
+    const second = acceptRentalListing({ review: reviewAttempt(), provider: wallet, account: TENANT, asset, rental, periodIndex: 0, operator: TENANT, agreedWei: 14n * 10n ** 18n, reader: readerOf(wallet), client: stubClient({}), poll, wait });
+    // The second rental read the listing's three nonces as signed and waits for its turn.
+    await vi.waitFor(() => expect([wallet.sent.length, reads]).toEqual([1, 3]));
+    nonces = ["0", "0", "1"];
+    release();
+    await first;
+    const failed = await second.catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(RentalUnavailableError);
+    expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing isn't valid any more, so it can't be rented. Nothing was sent." });
+    // Only the first rental's approval: no clearing, no new approval and no rental with the cancelled listing.
+    expect(wallet.sent.map((t) => [t.fn, t.args[1]])).toEqual([["approve", 7n * 10n ** 18n]]);
+  });
+
+  describe("of a listing that expires on the way", () => {
+    const asset = { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" };
+    const rental = listing({ expiration: 2_000 });
+    const rent = (wallet: ReturnType<typeof fakeWallet>, now: () => number, review = reviewAttempt()) =>
+      acceptRentalListing({ review, provider: wallet, account: TENANT, asset, rental, periodIndex: 0, operator: TENANT, agreedWei: 14n * 10n ** 18n, reader: readerOf(wallet), client: stubClient({}), poll, wait, now }).catch((e: unknown) => e);
+
+    it("says the approval stays when it expires after the approval landed, and sends no rental", async () => {
+      let clock = 1_000;
+      let allowed = 0n;
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowed }, ...rentableReads(rental)], writes: [erc20Abi, rentalsAbi] });
+      const request = wallet.request.bind(wallet);
+      wallet.request = async (args) => {
+        const answer = await request(args);
+        if (args.method === "eth_sendTransaction") {
+          allowed = 10n ** 30n;
+          clock = 3_000;
+        }
+        return answer;
+      };
+      const failed = await rent(wallet, () => clock);
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA authorization stays." });
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+    });
+
+    it("sends nothing at the very millisecond it expires", async () => {
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }, ...rentableReads(rental)], writes: [erc20Abi, rentalsAbi] });
+      const failed = await rent(wallet, () => 2_000);
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing expired, so it can't be rented any more. The rental wasn't sent." });
+      expect(wallet.sent).toEqual([]);
+    });
+
+    it("stays the review's own end when the user's review ended too, not the expiry", async () => {
+      let clock = 1_000;
+      let open = true;
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(rental)], writes: [erc20Abi, rentalsAbi] });
+      const request = wallet.request.bind(wallet);
+      wallet.request = async (args) => {
+        if (args.method === "eth_call") {
+          clock = 3_000;
+          open = false;
+        }
+        return request(args);
+      };
+      const failed = await rent(wallet, () => clock, { live: () => open, revoke: () => {} });
+      expect(failed).toMatchObject({ name: "ReviewEndedError" });
+      expect(wallet.sent).toEqual([]);
     });
   });
 
@@ -550,6 +732,70 @@ describe("ensureAllowance with a set but short allowance", () => {
       await expect(pays(2n)).rejects.toMatchObject({ name: "TxPendingError", txHash: FIRST, clears: true });
       expect(approved(wallet)).toEqual([0n]);
     });
+  });
+
+  it("sends one approval for two decisions at once: the second waits for the first, then reads its own allowance", async () => {
+    let allowed = 0n;
+    const wallet = fakeWallet({ account: TENANT, chainId: CHAIN.ETHEREUM, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowed }], writes: [erc20Abi] });
+    const request = wallet.request.bind(wallet);
+    wallet.request = async (args) => {
+      const answer = await request(args);
+      if (args.method === "eth_sendTransaction") allowed = 14n;
+      return answer;
+    };
+    const pays = () => ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 14n, review: reviewAttempt(), wait: pollCountedWait(2) });
+    const [first, second] = await Promise.all([pays(), pays()]);
+    expect(first).toBe(`0x${"1".padStart(64, "0")}`);
+    expect(second).toBeNull();
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("gives up unsent behind a decision that doesn't end, and sends nothing for it", async () => {
+    const wallet = fakeWallet({ account: TENANT, chainId: CHAIN.ETHEREUM, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }], writes: [erc20Abi] });
+    let answer = (_: unknown) => {};
+    const request = wallet.request.bind(wallet);
+    wallet.request = (args) => (args.method === "eth_sendTransaction" ? new Promise((resolve) => (answer = resolve)) : request(args));
+    const pays = (queueTimeoutMs?: number) => ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 14n, review: reviewAttempt(), wait: pollCountedWait(2), queueTimeoutMs });
+    const held = pays();
+    await expect(pays(20)).rejects.toMatchObject({ name: "ApprovalBusyError" });
+    answer(`0x${"1".padStart(64, "0")}`);
+    await held.catch(() => {});
+  });
+
+  it.each([
+    ["its allowance", "eth_call"],
+    ["the account before the wallet is asked", "eth_accounts"],
+  ])("ends a decision whose read of %s never answers, unsent, and lets the next one through", async (_read, method) => {
+    const wallet = fakeWallet({ account: TENANT, chainId: CHAIN.ETHEREUM, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }], writes: [erc20Abi] });
+    const request = wallet.request.bind(wallet);
+    let asked = 0;
+    // A wallet that went to sleep: the first such read never answers.
+    wallet.request = (args) => (args.method === method && asked++ === 0 ? new Promise(() => {}) : request(args));
+    const pays = () => ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 14n, review: reviewAttempt(), wait: pollCountedWait(2), readTimeoutMs: 20, queueTimeoutMs: 2_000 });
+    const stalled = pays();
+    const next = pays();
+    await expect(stalled).rejects.toMatchObject({ name: "ReadTimeoutError" });
+    await expect(next).resolves.toBe(`0x${"1".padStart(64, "0")}`);
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("ends a decision whose check before the prompt never answers, unsent, and lets the next one through", async () => {
+    const wallet = fakeWallet({ account: TENANT, chainId: CHAIN.ETHEREUM, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }], writes: [erc20Abi] });
+    const pays = (beforePrompt?: () => Promise<void>) => ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 14n, review: reviewAttempt(), wait: pollCountedWait(2), beforePrompt, readTimeoutMs: 20, queueTimeoutMs: 2_000 });
+    const stalled = pays(() => new Promise(() => {}));
+    const next = pays();
+    await expect(stalled).rejects.toMatchObject({ name: "ReadTimeoutError" });
+    await expect(next).resolves.toBe(`0x${"1".padStart(64, "0")}`);
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("ends the wait for an approval whose receipt read never answers as still pending, at its deadline", async () => {
+    const wallet = fakeWallet({ account: TENANT, chainId: CHAIN.ETHEREUM, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }], writes: [erc20Abi] });
+    const request = wallet.request.bind(wallet);
+    wallet.request = (args) => (args.method === "eth_getTransactionReceipt" ? new Promise(() => {}) : request(args));
+    const pays = () => ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 14n, review: reviewAttempt(), wait: pollCountedWait(2), readTimeoutMs: 20 });
+    await expect(pays()).rejects.toMatchObject({ name: "TxPendingError", txHash: `0x${"1".padStart(64, "0")}` });
+    expect(wallet.sent).toHaveLength(1);
   });
 
   it("tells a new one still confirming by its own hash, and not as a cleared allowance", async () => {
