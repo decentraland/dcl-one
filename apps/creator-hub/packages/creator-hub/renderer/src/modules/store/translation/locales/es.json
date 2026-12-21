@@ -1307,7 +1307,7 @@
     "back": "Volver"
   },
   "land_detail": {
-    "title": "Gestionar - {name}",
+    "title": "{name}",
     "role": "Rol",
     "owner": "Propietario",
     "tabs": {

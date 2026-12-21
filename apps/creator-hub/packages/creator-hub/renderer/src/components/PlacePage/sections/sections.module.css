@@ -256,3 +256,25 @@
   gap: 8px;
   font-size: 0.875rem;
 }
+
+.copy {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.copy:hover {
+  background: var(--palette-whiteTransparent-soft, rgba(255, 255, 255, 0.08));
+}
+
+.copy:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}

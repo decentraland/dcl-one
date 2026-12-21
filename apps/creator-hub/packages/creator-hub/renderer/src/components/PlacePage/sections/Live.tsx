@@ -41,6 +41,7 @@ function CopyField({ label, value, secret }: { label: string; value: string; sec
           </Button>
         )}
         <CopyToClipboard
+          className={styles.copy}
           text={value}
           label={t('place.live.copy', { label })}
           showPopup

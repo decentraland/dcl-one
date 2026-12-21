@@ -1307,7 +1307,7 @@
     "back": "Back"
   },
   "land_detail": {
-    "title": "Manage - {name}",
+    "title": "{name}",
     "role": "Role",
     "owner": "Owner",
     "tabs": {

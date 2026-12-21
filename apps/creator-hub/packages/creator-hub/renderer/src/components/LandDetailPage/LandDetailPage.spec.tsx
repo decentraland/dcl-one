@@ -104,7 +104,7 @@ describe('LandDetailPage', () => {
     });
 
     it('should title the page after the LAND, with all four tabs and no role row', () => {
-      expect(screen.getByRole('heading', { level: 1, name: 'Manage - Land Name' })).toBeTruthy();
+      expect(screen.getByRole('heading', { level: 1, name: 'Land Name' })).toBeTruthy();
       expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual([
         'Details',
         'Scenes',
@@ -148,7 +148,7 @@ describe('LandDetailPage', () => {
 
       expect(refetch).toHaveBeenCalledTimes(1);
       expect(store.getState().management.lands.status).toBe('loading');
-      expect(screen.getByRole('heading', { level: 1, name: 'Manage - Land Name' })).toBeTruthy();
+      expect(screen.getByRole('heading', { level: 1, name: 'Land Name' })).toBeTruthy();
     });
   });
 

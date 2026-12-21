@@ -206,136 +206,138 @@ export function PlacesPage() {
     <main className={styles.page}>
       <Navbar active={NavbarItem.PLACES} />
       <Container>
-        <header className={styles.header}>
-          <div>
-            <Text
-              variant="h4"
-              as="h1"
-            >
-              {t('places.title')}
-            </Text>
-            <Text
-              variant="body1"
-              tone="secondary"
-            >
-              {t('places.description')}
-            </Text>
-          </div>
-          <div className={styles.headerActions}>
-            <Button
-              variant="outline"
-              tone="neutral"
-              onClick={() => navigate('/scenes')}
-            >
-              {t('places.actions.publish')}
-            </Button>
-          </div>
-        </header>
-        {!isSignedIn && !isSigningIn ? (
-          <SignInCard
-            onClickSignIn={signIn}
-            title={t('places.sign_in')}
-          />
-        ) : status === 'idle' || status === 'loading' ? (
-          <Loader size={70} />
-        ) : status === 'failed' ? (
-          <div className={styles.empty}>
-            <Text variant="h5">{t('places.error')}</Text>
-            <Text variant="body1">{error}</Text>
-            <Button onClick={() => dispatch(placesActions.fetchPlaces())}>
-              {t('places.actions.retry')}
-            </Button>
-          </div>
-        ) : rows.length === 0 ? (
-          <div className={styles.empty}>
-            <Text variant="h5">{t('places.empty.title')}</Text>
-            <Text variant="body1">{t('places.empty.description')}</Text>
-          </div>
-        ) : (
-          <>
-            <Totals
-              rows={rows}
-              analytics={analytics}
-            />
-            {(filter === 'all' || filter === 'worlds') &&
-              rows.some(row => row.place.kind === 'world') && <SpaceUsed />}
-            <div className={styles.toolbar}>
-              <Tabs
-                value={filter}
-                onChange={value => dispatch(placesActions.setFilter(value as PlaceFilter))}
+        <div className={styles.column}>
+          <header className={styles.header}>
+            <div>
+              <Text
+                variant="h4"
+                as="h1"
               >
-                {FILTERS.map(value => (
-                  <Tab
-                    key={value}
-                    value={value}
-                    label={`${t(`places.filters.${value}`)} ${countFor(rows, value)}`}
-                  />
-                ))}
-              </Tabs>
-              <div className={styles.toolbarEnd}>
-                <Search
-                  placeholder={t('places.search')}
-                  defaultValue={searchQuery}
-                  onChange={handleSearch}
-                  inputProps={{ 'aria-label': t('places.search') }}
-                />
-                <Select
-                  aria-label={t('places.sort.label')}
-                  value={sorts.includes(sortBy) ? sortBy : 'attention'}
-                  onChange={value => dispatch(placesActions.setSortBy(value as PlaceSort))}
+                {t('places.title')}
+              </Text>
+              <Text
+                variant="body1"
+                tone="secondary"
+              >
+                {t('places.description')}
+              </Text>
+            </div>
+            <div className={styles.headerActions}>
+              <Button
+                variant="outline"
+                tone="neutral"
+                onClick={() => navigate('/scenes')}
+              >
+                {t('places.actions.publish')}
+              </Button>
+            </div>
+          </header>
+          {!isSignedIn && !isSigningIn ? (
+            <SignInCard
+              onClickSignIn={signIn}
+              title={t('places.sign_in')}
+            />
+          ) : status === 'idle' || status === 'loading' ? (
+            <Loader size={70} />
+          ) : status === 'failed' ? (
+            <div className={styles.empty}>
+              <Text variant="h5">{t('places.error')}</Text>
+              <Text variant="body1">{error}</Text>
+              <Button onClick={() => dispatch(placesActions.fetchPlaces())}>
+                {t('places.actions.retry')}
+              </Button>
+            </div>
+          ) : rows.length === 0 ? (
+            <div className={styles.empty}>
+              <Text variant="h5">{t('places.empty.title')}</Text>
+              <Text variant="body1">{t('places.empty.description')}</Text>
+            </div>
+          ) : (
+            <>
+              <Totals
+                rows={rows}
+                analytics={analytics}
+              />
+              {(filter === 'all' || filter === 'worlds') &&
+                rows.some(row => row.place.kind === 'world') && <SpaceUsed />}
+              <div className={styles.toolbar}>
+                <Tabs
+                  value={filter}
+                  onChange={value => dispatch(placesActions.setFilter(value as PlaceFilter))}
                 >
-                  {sorts.map(value => (
-                    <SelectOption
+                  {FILTERS.map(value => (
+                    <Tab
                       key={value}
                       value={value}
-                    >
-                      {t(`places.sort.${value}`)}
-                    </SelectOption>
+                      label={`${t(`places.filters.${value}`)} ${countFor(rows, value)}`}
+                    />
                   ))}
-                </Select>
-              </div>
-            </div>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th scope="col">{t('places.columns.place')}</th>
-                  <th scope="col">{t('places.columns.role')}</th>
-                  {analytics && <th scope="col">{t('places.columns.visitors')}</th>}
-                  <th scope="col">{t('places.columns.now')}</th>
-                  <th scope="col">{t('places.columns.fund')}</th>
-                  <th scope="col">{t('places.columns.needs')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map(row => (
-                  <Row
-                    key={row.place.key}
-                    row={row}
-                    analytics={analytics}
+                </Tabs>
+                <div className={styles.toolbarEnd}>
+                  <Search
+                    placeholder={t('places.search')}
+                    defaultValue={searchQuery}
+                    onChange={handleSearch}
+                    inputProps={{ 'aria-label': t('places.search') }}
                   />
-                ))}
-              </tbody>
-            </table>
-            {visible.length === 0 && (
+                  <Select
+                    aria-label={t('places.sort.label')}
+                    value={sorts.includes(sortBy) ? sortBy : 'attention'}
+                    onChange={value => dispatch(placesActions.setSortBy(value as PlaceSort))}
+                  >
+                    {sorts.map(value => (
+                      <SelectOption
+                        key={value}
+                        value={value}
+                      >
+                        {t(`places.sort.${value}`)}
+                      </SelectOption>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th scope="col">{t('places.columns.place')}</th>
+                    <th scope="col">{t('places.columns.role')}</th>
+                    {analytics && <th scope="col">{t('places.columns.visitors')}</th>}
+                    <th scope="col">{t('places.columns.now')}</th>
+                    <th scope="col">{t('places.columns.fund')}</th>
+                    <th scope="col">{t('places.columns.needs')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map(row => (
+                    <Row
+                      key={row.place.key}
+                      row={row}
+                      analytics={analytics}
+                    />
+                  ))}
+                </tbody>
+              </table>
+              {visible.length === 0 && (
+                <Text
+                  variant="body2"
+                  tone="secondary"
+                  className={styles.noMatch}
+                >
+                  {t('places.list.no_match')}
+                </Text>
+              )}
               <Text
                 variant="body2"
                 tone="secondary"
-                className={styles.noMatch}
+                className={styles.freshness}
               >
-                {t('places.list.no_match')}
+                {analytics && exportedAt
+                  ? t('places.freshness.with_export', { date: formatExportDate(exportedAt) })
+                  : t('places.freshness.live_only')}
               </Text>
-            )}
-            <Text
-              variant="body2"
-              tone="secondary"
-              className={styles.freshness}
-            >
-              {analytics && exportedAt
-                ? t('places.freshness.with_export', { date: formatExportDate(exportedAt) })
-                : t('places.freshness.live_only')}
-            </Text>
-          </>
-        )}
+            </>
+          )}
+        </div>
       </Container>
     </main>
   );

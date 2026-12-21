@@ -222,40 +222,42 @@ export function PlacePage() {
     <main className={styles.page}>
       <Navbar active={NavbarItem.PLACES} />
       <Container>
-        <header className={styles.header}>
-          <Link
-            to="/places"
-            className={styles.back}
-          >
-            ← {t('place.back')}
-          </Link>
-          {place && (
-            <div className={styles.titleRow}>
-              {place.thumbnail && (
-                <img
-                  className={styles.thumbnail}
-                  src={place.thumbnail}
-                  alt=""
-                />
-              )}
-              <div>
-                <Text
-                  variant="h4"
-                  as="h1"
-                >
-                  {place.name}
-                </Text>
-                <Text
-                  variant="body2"
-                  tone="secondary"
-                >
-                  {placeWhere(place)} · {roleLabel(place)}
-                </Text>
+        <div className={styles.column}>
+          <header className={styles.header}>
+            <Link
+              to="/places"
+              className={styles.back}
+            >
+              ← {t('place.back')}
+            </Link>
+            {place && (
+              <div className={styles.titleRow}>
+                {place.thumbnail && (
+                  <img
+                    className={styles.thumbnail}
+                    src={place.thumbnail}
+                    alt=""
+                  />
+                )}
+                <div>
+                  <Text
+                    variant="h4"
+                    as="h1"
+                  >
+                    {place.name}
+                  </Text>
+                  <Text
+                    variant="body2"
+                    tone="secondary"
+                  >
+                    {placeWhere(place)} · {roleLabel(place)}
+                  </Text>
+                </div>
               </div>
-            </div>
-          )}
-        </header>
-        {body}
+            )}
+          </header>
+          {body}
+        </div>
       </Container>
     </main>
   );

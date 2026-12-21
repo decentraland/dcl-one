@@ -2,6 +2,14 @@
   min-height: 100vh;
 }
 
+/* Container lays its children out in a row. */
+.column {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .header {
   display: flex;
   flex-direction: column;

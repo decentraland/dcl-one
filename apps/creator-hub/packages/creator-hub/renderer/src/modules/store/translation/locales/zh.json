@@ -1307,7 +1307,7 @@
     "back": "返回"
   },
   "land_detail": {
-    "title": "管理 - {name}",
+    "title": "{name}",
     "role": "角色",
     "owner": "所有者",
     "tabs": {

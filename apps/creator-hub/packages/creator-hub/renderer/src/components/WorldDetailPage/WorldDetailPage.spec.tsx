@@ -186,9 +186,7 @@ describe('WorldDetailPage', () => {
     it('should title it by its World Name, with the four tabs in order and Details open', async () => {
       renderPage('/places/world/plaza.dcl.eth/details');
 
-      expect(
-        screen.getByRole('heading', { level: 1, name: 'Manage - Fixture Plaza' }),
-      ).toBeTruthy();
+      expect(screen.getByRole('heading', { level: 1, name: 'Fixture Plaza' })).toBeTruthy();
       expect(tabs()).toEqual(['Details', 'Scenes', 'Settings', 'Collaborators']);
       expect(selectedTab()).toBe('Details');
       expect(
@@ -213,7 +211,7 @@ describe('WorldDetailPage', () => {
     it('should fall back to the domain when the World has no name', () => {
       renderPage('/places/world/bare.dcl.eth/details');
 
-      expect(screen.getByRole('heading', { level: 1, name: 'Manage - bare.dcl.eth' })).toBeTruthy();
+      expect(screen.getByRole('heading', { level: 1, name: 'bare.dcl.eth' })).toBeTruthy();
     });
 
     it('should stay mounted when a list refresh removes this World from page zero', async () => {
@@ -224,9 +222,7 @@ describe('WorldDetailPage', () => {
         store.dispatch(fetchWorlds.fulfilled({ worlds: [], total: 1 }, 'r2', { address: '' }));
       });
 
-      expect(
-        screen.getByRole('heading', { level: 1, name: 'Manage - Fixture Plaza' }),
-      ).toBeTruthy();
+      expect(screen.getByRole('heading', { level: 1, name: 'Fixture Plaza' })).toBeTruthy();
       expect(screen.getByRole('textbox', { name: 'World Name' })).toBe(input);
     });
   });
@@ -304,9 +300,7 @@ describe('WorldDetailPage', () => {
     it('should resolve it by name instead of showing not-found', async () => {
       renderPage('/places/world/deep.dcl.eth/details');
 
-      expect(
-        await screen.findByRole('heading', { level: 1, name: 'Manage - Deep World' }),
-      ).toBeTruthy();
+      expect(await screen.findByRole('heading', { level: 1, name: 'Deep World' })).toBeTruthy();
       expect(tabs()).toEqual(['Details', 'Scenes', 'Settings', 'Collaborators']);
     });
 
@@ -337,12 +331,10 @@ describe('WorldDetailPage', () => {
       await screen.findByRole('heading', { name: 'This World is no longer in your list.' });
 
       fireEvent.click(screen.getByRole('link', { name: 'Go to plaza' }));
-      await screen.findByRole('heading', { level: 1, name: 'Manage - Fixture Plaza' });
+      await screen.findByRole('heading', { level: 1, name: 'Fixture Plaza' });
       fireEvent.click(screen.getByRole('link', { name: 'Go to deep' }));
 
-      expect(
-        await screen.findByRole('heading', { level: 1, name: 'Manage - Deep World' }),
-      ).toBeTruthy();
+      expect(await screen.findByRole('heading', { level: 1, name: 'Deep World' })).toBeTruthy();
     });
   });
 
