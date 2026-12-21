@@ -14130,7 +14130,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "3216db91f808db621f7f8b08c4a537e2971f2b86b7c7ded5634438008ddafa7b"
+      "sha256": "bd9aa20976769291d10ab1a6151eeea6ce2b7f9735fa58ab70bd75f5a0522700"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14434,7 +14434,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeResolveWearables.test.ts",
-      "sha256": "fe1f29659fc88b0f783965913b9c0b0e5349b4a448d8360e9b1c54bd144957b7"
+      "sha256": "70caa60f1c31d47f9d9ae43a9f785dc2426d89757d91c0c27c8d22cdc1e24c2b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSceneBan.test.ts",
@@ -18642,7 +18642,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "be85af509512dd21abbf06d57d4a23f83cbea12633c3a556b51ea589a1eb9702"
+      "sha256": "dceb19651c5cc9512b1cb1ea7dfc68dbb095903e6a1d2c7f20b66cd32a4d302a"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19742,7 +19742,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
-      "sha256": "f2e6e65e913708e75a565a893a4117cc49261f495d83fbf179fb8930990e98c3"
+      "sha256": "3bf5d7d5e7cfcf20381104172720595877104c3e54e88f7ba42600d7a7a15e0b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
@@ -67185,6 +67185,51 @@
     {
       "from": "library/ui/apps/hud/test/hosted/walletSignIn.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "kind": "test:runtime"
     },
     {
