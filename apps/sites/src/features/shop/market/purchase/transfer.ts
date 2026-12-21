@@ -6,7 +6,7 @@ import type { ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, isAddress } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import { parseEvmAddress, sameAddress } from "@shop/model/address";
+import { isBurnAddress, parseEvmAddress, sameAddress } from "@shop/model/address";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { collectionV2, ERC721_ABI } from "@shop/market/lib/contracts";
 import { sendMetaTransaction } from "../lib/metaTx";
@@ -14,10 +14,9 @@ import { sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, typ
 import { OutcomeUnknownError, relayRefused, watchSends } from "./outcome";
 import { readRecipient } from "./recipient";
 
-const ZERO = "0x0000000000000000000000000000000000000000";
-
 /** `mistyped`: its capitals say that one of its characters isn't the one it was written with. */
-export type TransferProblem = "invalidAddress" | "sameAddress" | "zeroAddress" | "mistyped";
+/** `lost`: nobody holds a key for it (`isBurnAddress`), so what is sent there stays there. */
+export type TransferProblem = "invalidAddress" | "sameAddress" | "lost" | "mistyped";
 
 /** What is at the address can't receive this token. Nothing was signed or sent. */
 export class RecipientRefusesError extends Error {
@@ -36,8 +35,8 @@ function mistyped(address: string): boolean {
 export function transferProblem(to: string, from: string | null): TransferProblem | null {
   const address = parseEvmAddress(to.trim());
   if (!address) return "invalidAddress";
-  if ((address as string) === ZERO) return "zeroAddress";
   if (from && sameAddress(address, from)) return "sameAddress";
+  if (isBurnAddress(address)) return "lost";
   return mistyped(to.trim()) ? "mistyped" : null;
 }
 
@@ -71,7 +70,7 @@ export async function transferItem(opts: {
   const to = opts.to.trim().toLowerCase() as `0x${string}`;
   const args = [from as `0x${string}`, to, BigInt(opts.tokenId)] as const;
   // Without an answer it goes on: the token's contract asks the recipient again.
-  const recipient = await readRecipient({ chainId: opts.chainId, contractAddress: opts.contractAddress, tokenId: opts.tokenId, from, to });
+  const recipient = await readRecipient({ chainId: opts.chainId, contractAddress: opts.contractAddress, tokenId: opts.tokenId, from, to }, { otherChain: false });
   if (recipient.refuses === true) throw new RecipientRefusesError();
   const confirmed = (hash: string) => {
     opts.onSubmitted?.(hash);

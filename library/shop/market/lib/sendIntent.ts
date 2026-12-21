@@ -31,6 +31,7 @@
 
 import { encodeFunctionData, type Hex } from "viem";
 
+import { isBurnAddress } from "../../model/address";
 import { CHAIN } from "../../model/chain";
 import { createShopContracts } from "../../checkout/chain/contracts";
 import { LAND_NETWORKS, landNetwork } from "../../land/contracts";
@@ -262,9 +263,6 @@ function checkCancel(venue: Extract<EthereumVenue, { kind: "cancel" }>, chainId:
   if (!gives || more.length > 0 || gives.assetType !== ASSET_TYPE.ERC20 || !sameAddress(gives.contractAddress, manaToken(chainId).address)) mismatch("sent");
   if (trade.received.length !== 1 || trade.received[0]!.assetType !== ASSET_TYPE.ERC721) mismatch("received");
 }
-
-/** Where a token is lost though nothing refuses it: the precompiles and other low addresses (`0x…01`, `0x…dEaD`), and `0xdead…`. */
-const isBurnAddress = (address: string) => BigInt(address) < 65_536n || address === "0xdead000000000000000000000000000000000000";
 
 const { chainContracts } = createShopContracts(() => null);
 

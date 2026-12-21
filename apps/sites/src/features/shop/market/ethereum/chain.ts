@@ -6,7 +6,6 @@ import { decodeFunctionResult, encodeFunctionData, type Abi, type ContractFuncti
 
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { MAX_PRIORITY_FEE_PER_GAS } from "@shop/market/lib/sendIntent";
-import { CHAIN } from "@shop/model/chain";
 import { rpc as ask, RpcError } from "../lib/rpc";
 import { withDeadline } from "./deadline";
 
@@ -93,19 +92,6 @@ export async function codeAt(chainId: EthereumChainId, address: string, block: b
   const code = await rpc(chainId, "eth_getCode", [address, blockTag(block)]);
   if (typeof code !== "string" || !/^0x([0-9a-fA-F]{2})*$/.test(code)) throw new RpcError("RPC eth_getCode answered no code", null);
   return code.toLowerCase();
-}
-
-/** Whether that code makes the address a contract: an account that only borrows some (EIP-7702) still has its own key. */
-export const isContractCode = (code: string): boolean => code !== "0x" && !code.startsWith("0xef0100");
-
-/** How long a review waits to know whether an address is a contract on Polygon. */
-const POLYGON_DEADLINE_MS = 5_000;
-
-/** Whether a contract lives at `address` on the Polygon that goes with `chainId`. False too when nobody answers: it is only told. */
-export async function isContractOnPolygon(chainId: EthereumChainId, address: string): Promise<boolean> {
-  const polygon = chainId === CHAIN.SEPOLIA ? CHAIN.AMOY : CHAIN.POLYGON;
-  const code = await withDeadline(POLYGON_DEADLINE_MS, (signal) => ask<unknown>(polygon, "eth_getCode", [address, "latest"], signal)).catch(() => null);
-  return typeof code === "string" && /^0x[0-9a-fA-F]+$/.test(code) && isContractCode(code.toLowerCase());
 }
 
 export async function balanceAt(chainId: EthereumChainId, account: string, block: bigint): Promise<bigint> {

@@ -25,7 +25,9 @@ import {
   type SendStep,
 } from "@shop/market/lib/sendIntent";
 import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
-import { balanceAt, callAt, codeAt, estimateGasAt, headAtLeast, isContractCode, isContractOnPolygon, onceBlockIsThere, pendingNonce, quoteFeeTerms, receiptOf, type FeeTerms, type Sleep } from "./chain";
+import { balanceAt, callAt, codeAt, estimateGasAt, headAtLeast, onceBlockIsThere, pendingNonce, quoteFeeTerms, receiptOf, type FeeTerms, type Sleep } from "./chain";
+import { isContractCode } from "@shop/model/address";
+import { isContractOnOtherChain } from "../purchase/recipient";
 import { SendLockUnavailableError, TurnTakenError, type SendLock, type Turn } from "./lock";
 import { dismissRecords, feeFloor, minedFloor, notePrice, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
 import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, standingOf } from "./resolve";
@@ -537,7 +539,7 @@ export class EthereumPurchaseStore {
       this.feeTerms().catch(() => null),
       venueState(asked, account, chainId, block, sleep),
       asked.kind === "transfer" ? onceBlockIsThere(() => codeAt(chainId, asked.to, block), sleep).catch(() => null) : "0x",
-      asked.kind === "transfer" ? isContractOnPolygon(chainId, asked.to) : false,
+      asked.kind === "transfer" ? isContractOnOtherChain(chainId, asked.to) : false,
     ]);
     // A NAME's record that its recipient already has takes no step: an earlier try may have handed it over.
     const venue = handsRecord(asked) && state.kind === "live" && state.given ? { ...asked, record: false } : asked;

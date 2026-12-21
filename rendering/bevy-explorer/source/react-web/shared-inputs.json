@@ -15698,7 +15698,7 @@
     },
     {
       "path": "library/shop/model/address.ts",
-      "sha256": "2d873a19f1226f471779795e901a1e2593a4f3db4777bdeb17799d3aae027133"
+      "sha256": "55f1ecf72cce0ea5e82511cc7f2c213b877886fa83d3f4a6afc6f71c956b7787"
     },
     {
       "path": "library/shop/model/chain.ts",
