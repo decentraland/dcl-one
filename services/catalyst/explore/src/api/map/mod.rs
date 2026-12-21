@@ -1701,7 +1701,7 @@ impl Default for Watcher {
 impl Watcher {
     // Nothing can be published while the floor holds. The pass at its
     // deadline re-reads every input, including changes during the hold.
-    pub(super) fn hold_wait(&self, now: Instant) -> Option<Duration> {
+    fn hold_wait(&self, now: Instant) -> Option<Duration> {
         if self.failing || self.unmarked {
             return None;
         }
@@ -1710,6 +1710,20 @@ impl Watcher {
             .min(self.due?)
             .saturating_duration_since(now);
         Some(remaining.clamp(WATCH_INTERVAL, CHECK_RECORD_INTERVAL))
+    }
+
+    pub(super) async fn wait(
+        &self,
+        ctx: &JobContext,
+        signal: Option<&tokio::sync::Notify>,
+        tick: Tick,
+        now: Instant,
+    ) -> bool {
+        let (delay, wake) = match self.hold_wait(now) {
+            Some(delay) => (delay, None),
+            None => (self.next_check(tick, now), signal),
+        };
+        crate::jobs::wait_for_wake(&ctx.cancel, delay, wake, WATCH_INTERVAL).await
     }
 
     // A build reads a separate snapshot. Recheck at the original cadence
@@ -1857,12 +1871,7 @@ pub async fn watch(
     let mut watcher = Watcher::default();
     loop {
         let tick = watcher.tick(state, ctx, Instant::now()).await;
-        let now = Instant::now();
-        let (delay, wake) = match watcher.hold_wait(now) {
-            Some(delay) => (delay, None),
-            None => (watcher.next_check(tick, now), signal),
-        };
-        if !crate::jobs::wait_for_wake(&ctx.cancel, delay, wake, WATCH_INTERVAL).await {
+        if !watcher.wait(ctx, signal, tick, Instant::now()).await {
             return Ok(());
         }
     }
@@ -1900,6 +1909,30 @@ pub fn routes() -> Router<Shared> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_deadlines_respect_the_build_floor_and_retry_state() {
+        let now = Instant::now();
+        let due = Duration::from_secs(25);
+        let mut watcher = Watcher {
+            current: Some(Current {
+                stamp: 1,
+                etag: None,
+            }),
+            last_checked: Some(now),
+            due: Some(now + due),
+            can_idle: true,
+            ..Watcher::default()
+        };
+        assert_eq!(watcher.next_check(Tick::Idle, now), due);
+        assert_eq!(watcher.next_check(Tick::Built, now), WATCH_INTERVAL);
+        watcher.held_until = Some(now + CHECK_RECORD_INTERVAL);
+        assert_eq!(watcher.hold_wait(now), Some(due));
+        assert_eq!(watcher.hold_wait(now + due), Some(WATCH_INTERVAL));
+        watcher.failing = true;
+        assert_eq!(watcher.hold_wait(now), None);
+        assert_eq!(watcher.next_check(Tick::Idle, now), WATCH_INTERVAL);
+    }
 
     #[test]
     fn only_the_installed_grid_can_receive_a_new_check_time() {

@@ -13930,11 +13930,13 @@ builds it from its own indexes.
 - **Job:** `explorer-map-grid` (`explore/src/api/map/mod.rs`, `watch`),
   leased, started once the land-authz index and Shop's reader are attached,
   whatever `EXPLORER_MIRRORS_ENABLED` says. The shared job listener wakes
-  the lease holder for LAND folds and `explorer-map-inputs`. The latter
-  covers changed LAND listings, rental writes, and Ethereum NFT, trade or
-  rental passes that publish written rows, rewind or rebuild. Polygon and
-  empty publication renewals do not wake the grid. A write published on a
-  later empty pass is covered by the freshness deadline.
+  the lease holder on every `land_fold` publication, even an empty one
+  (normally every 120 seconds). The separate `explorer-map-inputs` topic
+  covers changed LAND listings, rental writes including individual listing
+  refreshes, and Ethereum NFT, trade or rental passes that publish written
+  rows, rewind or rebuild. Polygon and empty marketplace renewals do not
+  emit this hint. The freshness deadline covers a write published on a
+  later empty pass.
   Signals coalesce with a 5 s minimum gap. Steady marks are checked by the
   next one-minute `checked_at` deadline even after a dropped hint or a
   write from an older binary. The 5 s cadence remains during recovery,
