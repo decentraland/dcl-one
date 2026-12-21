@@ -87,6 +87,9 @@ across workers:
   2D material changed in the same frame as its image binds the new texture.
 - A re-prepared `GpuImage` reuses the previous texture view only when it reuses the texture;
   a texture without `COPY_DST` is re-created even at an unchanged size.
+- Bloom shares one texture view per mip between its bind groups and render passes.
+  Each camera reserves its texture from the pool every frame. It rebuilds the
+  views when the texture ID changes.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets
@@ -409,6 +412,8 @@ across workers:
   compares the previous render entities with the two batches it builds. Removing
   `ExtractedPointLight` releases the shadow views through `extracted_light_removed` and
   stops `prepare_lights` reserving shadow layers for that light.
+  Drop this patch on a Bevy release that includes #26480. On 0.19 or 0.20, cherry-pick
+  #26480 to release the shadow views when the extracted light is removed.
 - Fixes with no API surface: unicode asset paths, skin buffer growth, missing cascades panic,
   bad vertices for a frame on second mesh load, sparse index warning, `embedded_asset!` paths
   from a Windows build host (`file!()` backslashes on a non-Windows target such as wasm).

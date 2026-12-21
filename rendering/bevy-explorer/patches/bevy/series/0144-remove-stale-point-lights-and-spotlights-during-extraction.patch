@@ -1,10 +1,10 @@
 From 0000000000000000000000000000000000000000
 Subject: Remove stale point lights and spotlights during extraction
-Date: 2026-12-21T03:08:08+00:00
+Date: 2026-12-21T13:27:11+00:00
 
 ---
 diff --git a/crates/bevy_pbr/src/render/light.rs b/crates/bevy_pbr/src/render/light.rs
-index 41739a980c42ff202d69404a7cbca0ac6512d1f2..b0f8d7d61949d02d461b8f8498023e0c3e603060 100644
+index 41739a980c42ff202d69404a7cbca0ac6512d1f2..a675eedd26cbb132e7f5f7e20f1441dfffd0987b 100644
 --- a/crates/bevy_pbr/src/render/light.rs
 +++ b/crates/bevy_pbr/src/render/light.rs
 @@ -222,17 +222,8 @@ pub fn extract_lights(
@@ -45,8 +45,8 @@ index 41739a980c42ff202d69404a7cbca0ac6512d1f2..b0f8d7d61949d02d461b8f8498023e0c
 -            .map(|render_entity| (render_entity, RenderVisibleMeshEntities::default()))
 -            .collect::<Vec<_>>(),
 -    );
-+    // prepare_lights counts every extracted light, including lights that left the
-+    // clusterable set. Keep only the render entities extracted again this frame.
++    // Drop lights skipped by both extraction batches so prepare_lights only
++    // reserves shadow layers for lights extracted this frame.
 +    stale_lights.extend(previous_lights.iter());
  
      // This is the point light shadow map texel size for one face of the cube as a distance of 1.0

@@ -130,6 +130,7 @@ pub(crate) fn profile_images_raw(
         godot_extra_args: config.social.profile_images_godot_extra_args.clone(),
         render_timeout_seconds: config.social.profile_images_render_timeout_seconds,
         render_batch: config.social.profile_images_render_batch,
+        render_jobs_per_process: config.social.profile_images_render_jobs_per_process,
         render_workdir: config.social.profile_images_render_workdir.clone(),
         content_public_url,
     }
