@@ -190,7 +190,7 @@ pub struct PassReport {
 
 // Keep pass history for rollback without exposing a retired job's last
 // failure or growing age on either status endpoint.
-const RETIRED: &[&str] = &["satellite"];
+const RETIRED: &[&str] = &["satellite", "world-manifest"];
 
 /// The admin console expects whole rows with their original column names.
 pub async fn admin_rows(pool: &PgPool) -> sqlx::Result<Vec<Value>> {

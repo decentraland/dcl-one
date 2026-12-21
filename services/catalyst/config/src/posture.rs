@@ -988,12 +988,32 @@ pub const RETIRED_SATELLITE_SETTINGS: &[&str] = &[
 /// Require operators to acknowledge every retired option, even an interval
 /// or private-source setting that could never start a download on its own.
 pub fn refuse_satellite_mirror(env: &Lookup) -> anyhow::Result<()> {
-    for &name in RETIRED_SATELLITE_SETTINGS {
+    refuse_retired_settings(
+        env,
+        RETIRED_SATELLITE_SETTINGS,
+        "Satellite region downloads are retired. /satellite renders only stored regions and the local parcel grid",
+    )
+}
+
+/// A configured copy source gave a different job ownership of the row.
+/// Refuse an implicit handover, including when the mirrors are disabled.
+pub fn refuse_manifest_copy(env: &Lookup) -> anyhow::Result<()> {
+    refuse_retired_settings(
+        env,
+        &[
+            "WORLD_MANIFEST_UPSTREAM_URL",
+            "WORLD_MANIFEST_MIRROR_INTERVAL_SECS",
+        ],
+        "Stop all manifest copy jobs and remove the copy settings from every replica before starting the native publisher",
+    )
+}
+
+fn refuse_retired_settings(env: &Lookup, names: &[&str], reason: &str) -> anyhow::Result<()> {
+    for &name in names {
         for key in [name.to_owned(), format!("{name}_FILE")] {
             anyhow::ensure!(
                 set(env, &key).is_none(),
-                "remove {key} before starting serve. Satellite region downloads are retired. \
-                 /satellite renders only stored regions and the local parcel grid"
+                "remove retired setting {key} before starting serve. {reason}"
             );
         }
     }
@@ -1113,25 +1133,6 @@ pub fn unscored_votes(config: &Config) -> anyhow::Result<Option<&'static str>> {
         );
     }
     Ok(Some(UNSCORED_VOTES))
-}
-
-/// A configured copy source gave a different job ownership of the row.
-/// Refuse an implicit handover, including when the mirrors are disabled.
-pub fn refuse_manifest_copy(env: &Lookup) -> anyhow::Result<()> {
-    for key in [
-        "WORLD_MANIFEST_UPSTREAM_URL",
-        "WORLD_MANIFEST_MIRROR_INTERVAL_SECS",
-        "WORLD_MANIFEST_UPSTREAM_URL_FILE",
-        "WORLD_MANIFEST_MIRROR_INTERVAL_SECS_FILE",
-    ] {
-        if set(env, key).is_some() {
-            anyhow::bail!(
-                "{key} is retired. Stop all manifest copy jobs and remove the copy settings \
-                 from every replica before starting the native publisher"
-            );
-        }
-    }
-    Ok(())
 }
 
 /// Wearable and emote ownership is read from the nft index alone, which a

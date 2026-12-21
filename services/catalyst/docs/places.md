@@ -289,8 +289,10 @@ New reports have `mode` set to `serve`. Check `state` for `published`,
 `current`, `heldBack` (the one-minute minimum), `shrinkHeld`, `withdrawn`,
 `empty`, `waiting` or `overtaken` (another process wrote the row first).
 On failure the marker's `lastError` records the error and the last
-successful report remains visible. Historical markers can remain in the
-database after an upgrade.
+successful publisher report remains visible. The public and admin reports
+omit the retired `world-manifest` copy job. Its pass row stays in the database
+for rollback. If the native marker still holds a comparison from before
+the upgrade, `worldManifestNative` is null until a publisher records a pass.
 
 Each committed change wakes the replicas, which also check the row every
 five seconds. `Cache-Control: no-cache` asks the client to revalidate on
@@ -314,7 +316,8 @@ can overwrite each other's work.
    starting a native writer. Remove `WORLD_MANIFEST_UPSTREAM_URL`,
    `WORLD_MANIFEST_MIRROR_INTERVAL_SECS`, their `_FILE` variants and the
    corresponding CLI flags. `serve` rejects nonblank values even with the
-   mirrors disabled. Empty environment entries are harmless.
+   mirrors disabled. Empty environment entries are harmless. The retired
+   CLI flags fail argument parsing on every subcommand.
 3. Start the native publishers. Keep the stored row and blob. The same
    readiness and shrink checks apply to a previous copy. Clients may keep
    an earlier `max-age=86400` response for a day. Check `GET /mirrors` and
@@ -322,4 +325,6 @@ can overwrite each other's work.
 
 To roll back to a copy, first stop and drain all native publishers and
 standbys. Restore the previous binary and settings together, then verify
-the next successful download. No schema changes are needed.
+the next successful download. The nullable `etag` and `last_modified`
+columns remain available to the previous writer. Native publication
+clears those validators. No schema changes are needed.

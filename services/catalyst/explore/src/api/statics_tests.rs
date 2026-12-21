@@ -1400,7 +1400,13 @@ async fn the_computed_world_manifest_follows_deploys_overwrites_and_unpublishes(
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["source"], "world-manifest");
     assert!(v.get("configure").is_none(), "{v}");
-    assert!(v["message"].as_str().unwrap().contains("computed"), "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("active Genesis scenes"),
+        "{v}"
+    );
 
     // A deployment: its parcels are occupied, out of `empty`.
     deploy_scene(&db.pool, "bafy-a", &["0,0", "0,1"]).await;
@@ -1492,7 +1498,15 @@ async fn the_computed_world_manifest_follows_deploys_overwrites_and_unpublishes(
     let report = watcher.tick(&node, &ctx, now).await.unwrap();
     assert_eq!(report.state, Outcome::Published);
 
-    // Every process reads the pass from the marker.
+    // An old copy failure stays in the database for rollback. Both reports
+    // expose the publisher alongside other active jobs only.
+    sqlx::query(
+        "INSERT INTO explore_api.mirror_passes (mirror, passes, last_error)
+         VALUES ('world-manifest', 4, 'retired upstream')",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
     let (status, _, body) = call(&app, "/mirrors", &[]).await;
     assert_eq!(status, StatusCode::OK);
     let v: Value = serde_json::from_slice(&body).unwrap();
@@ -1505,6 +1519,15 @@ async fn the_computed_world_manifest_follows_deploys_overwrites_and_unpublishes(
         })
     );
     assert_eq!(v["worldManifest"]["blob"], cid);
+    let admin = mirror::admin_rows(&db.pool).await.unwrap();
+    for rows in [v["mirrors"].as_array().unwrap(), &admin] {
+        assert!(
+            rows.iter()
+                .any(|row| row["mirror"] == "world-manifest-native")
+        );
+        assert!(rows.iter().all(|row| row["mirror"] != "world-manifest"));
+    }
+    assert_eq!(pass_row(&db.pool, "world-manifest").await.0, 4);
 
     // A restarted node serves it before its first pass, and a pass brings
     // back bytes the store lost.
@@ -1555,6 +1578,13 @@ async fn world_manifest_read_through_waits_and_a_native_publisher_takes_over_a_h
     assert_eq!(headers["retry-after"], "60");
     let error: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(error["source"], "world-manifest");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot publish one with sync disabled"),
+        "{error}"
+    );
     assert!(error.get("configure").is_none());
 
     // An upgrade may inherit a document with validators from the previous writer.

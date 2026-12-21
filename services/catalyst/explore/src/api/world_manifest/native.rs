@@ -58,6 +58,7 @@ use crate::jobs::JobContext;
 
 /// The pass marker in `explore_api.mirror_passes` (`GET /mirrors`).
 pub const MIRROR: &str = "world-manifest-native";
+const REPORT_MODE: &str = "serve";
 /// The leased job that computes the manifest.
 pub const JOB: &str = "explorer-world-manifest";
 /// How often the job passes (a pass over unchanged inputs repeats the last
@@ -394,7 +395,7 @@ impl Watcher {
             self.shrink_since = None;
             self.steady = None;
             return Ok(Report {
-                mode: "serve",
+                mode: REPORT_MODE,
                 state: Outcome::Waiting,
                 detail: Some(why),
                 native: None,
@@ -479,7 +480,7 @@ impl Watcher {
     ) -> anyhow::Result<Report> {
         let storage = &state.content.storage;
         let report = |outcome, detail: Option<String>| Report {
-            mode: "serve",
+            mode: REPORT_MODE,
             state: outcome,
             detail,
             native: Some(native.clone()),
@@ -720,10 +721,12 @@ async fn record_failure(pool: &PgPool, ctx: &JobContext, error: &str) -> anyhow:
     mirror::commit(tx, ctx).await
 }
 
-/// The last pass any process recorded, for `GET /mirrors`.
+/// The last publisher report for `GET /mirrors`. An upgraded node may
+/// still hold a comparison from a previous writer until its first pass.
 pub fn recorded_report(cursor: Option<&str>) -> Value {
     cursor
-        .and_then(|cursor| serde_json::from_str(cursor).ok())
+        .and_then(|cursor| serde_json::from_str::<Value>(cursor).ok())
+        .filter(|report| report["mode"] == REPORT_MODE)
         .unwrap_or(Value::Null)
 }
 
@@ -859,7 +862,7 @@ mod tests {
     #[test]
     fn a_report_is_the_marker_cursor_and_reads_back() {
         let report = Report {
-            mode: "serve",
+            mode: REPORT_MODE,
             state: Outcome::Current,
             detail: None,
             native: Some(Computed {
@@ -879,5 +882,9 @@ mod tests {
         );
         assert_eq!(recorded_report(None), Value::Null);
         assert_eq!(recorded_report(Some("not a report")), Value::Null);
+        assert_eq!(
+            recorded_report(Some(r#"{"mode":"compare","state":"compared"}"#)),
+            Value::Null
+        );
     }
 }

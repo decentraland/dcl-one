@@ -120,12 +120,13 @@ fn http_date(t: chrono::DateTime<chrono::Utc>) -> String {
 /// soon as the process loads the publication.
 pub async fn get(State(state): State<Shared>, headers: HeaderMap) -> Response {
     let Some(held) = state.world_manifest.snapshot() else {
-        return super::unavailable(
-            "world-manifest",
-            None,
-            "the world manifest has not been computed yet: this node computes it from its active Genesis \
-             scenes once it holds them all, and holds none while no Genesis scene is active",
-        );
+        let message = if state.settings.content_read_through && !state.settings.content_sync_enabled
+        {
+            "No stored world manifest is available. This read-through node cannot publish one with sync disabled."
+        } else {
+            "No world manifest is available. Publication requires active Genesis scenes and, when enabled, a ready scene sync."
+        };
+        return super::unavailable("world-manifest", None, message);
     };
     let etag = format!("\"{}\"", held.cid);
     // Compared weakly: a CDN that compresses on the fly weakens the tag, and
