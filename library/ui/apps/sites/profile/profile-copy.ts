@@ -38,6 +38,9 @@ export type ProfileCopy = {
   equippedCount: (count: number) => string
   tryAgain: string
   view: string
+  transfer: string
+  viewItem: (name: string) => string
+  transferItem: (name: string) => string
   moreActions: string
   shareProfile: string
   profileLinkCopied: string
@@ -79,6 +82,26 @@ export type ProfileCopy = {
   communityRole: Record<'owner' | 'moderator', string>
   referrals: ReferralsCopy
   friends: FriendsCopy
+  collectibles: CollectiblesCopy
+}
+
+export type CollectiblesCopy = {
+  /** `noun` is the list's own, in the same language: "items", "photos". */
+  loadingMore: (noun: string) => string
+  moreFailed: (noun: string) => string
+  loadMore: string
+  unisex: string
+  forMale: string
+  forFemale: string
+  smartWearable: string
+  creditsUnavailable: string
+  notForSale: string
+  buy: string
+  buyItem: (name: string) => string
+  viewInShop: string
+  viewInShopItem: (name: string) => string
+  /** Wearable slot names by the catalogue's key; a slot not listed keeps its derived English name. */
+  categories: Record<string, string>
 }
 
 export type FriendsCopy = {
@@ -192,6 +215,9 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     equippedCount: (count) => (count === 1 ? '1 equipped item' : `${count} equipped items`),
     tryAgain: 'Try again',
     view: 'View',
+    transfer: 'Transfer',
+    viewItem: (name) => `View ${name}`,
+    transferItem: (name) => `Transfer ${name}`,
     moreActions: 'More actions',
     shareProfile: 'Share profile',
     profileLinkCopied: 'Profile link copied',
@@ -340,6 +366,41 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         blockFailed: (name) => `${name} could not be blocked. Try again.`,
         unblockFailed: (name) => `${name} could not be unblocked. Try again.`
       }
+    },
+    collectibles: {
+      loadingMore: (noun) => `Loading more ${noun}`,
+      moreFailed: (noun) => `More ${noun} could not be loaded.`,
+      loadMore: 'Load more',
+      unisex: 'Unisex',
+      forMale: 'For male',
+      forFemale: 'For female',
+      smartWearable: 'Smart wearable',
+      creditsUnavailable: 'Credits price unavailable',
+      notForSale: 'Not for sale',
+      buy: 'Buy',
+      buyItem: (name) => `Buy ${name}`,
+      viewInShop: 'View in Shop',
+      viewInShopItem: (name) => `View in Shop: ${name}`,
+      categories: {
+        body_shape: 'Body Shape',
+        earring: 'Earring',
+        eyebrows: 'Eyebrows',
+        eyes: 'Eyes',
+        eyewear: 'Eyewear',
+        facial_hair: 'Facial Hair',
+        feet: 'Feet',
+        hair: 'Hair',
+        hands_wear: 'Hands Wear',
+        hat: 'Hat',
+        helmet: 'Helmet',
+        lower_body: 'Lower Body',
+        mask: 'Mask',
+        mouth: 'Mouth',
+        skin: 'Skin',
+        tiara: 'Tiara',
+        top_head: 'Top Head',
+        upper_body: 'Upper Body'
+      }
     }
   },
   es: {
@@ -368,6 +429,9 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     equippedCount: (count) => (count === 1 ? '1 objeto equipado' : `${count} objetos equipados`),
     tryAgain: 'Reintentar',
     view: 'Ver',
+    transfer: 'Transferir',
+    viewItem: (name) => `Ver ${name}`,
+    transferItem: (name) => `Transferir ${name}`,
     moreActions: 'Más acciones',
     shareProfile: 'Compartir perfil',
     profileLinkCopied: 'Enlace del perfil copiado',
@@ -522,6 +586,41 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         blockFailed: (name) => `No se pudo bloquear a ${name}. Inténtalo de nuevo.`,
         unblockFailed: (name) => `No se pudo desbloquear a ${name}. Inténtalo de nuevo.`
       }
+    },
+    collectibles: {
+      loadingMore: (noun) => `Cargando más ${noun}`,
+      moreFailed: (noun) => `No se pudieron cargar más ${noun}.`,
+      loadMore: 'Cargar más',
+      unisex: 'Unisex',
+      forMale: 'Para cuerpo masculino',
+      forFemale: 'Para cuerpo femenino',
+      smartWearable: 'Smart wearable',
+      creditsUnavailable: 'Precio en créditos no disponible',
+      notForSale: 'No está a la venta',
+      buy: 'Comprar',
+      buyItem: (name) => `Comprar ${name}`,
+      viewInShop: 'Ver en la tienda',
+      viewInShopItem: (name) => `Ver en la tienda: ${name}`,
+      categories: {
+        body_shape: 'Forma del cuerpo',
+        earring: 'Aretes',
+        eyebrows: 'Cejas',
+        eyes: 'Ojos',
+        eyewear: 'Gafas',
+        facial_hair: 'Vello facial',
+        feet: 'Calzado',
+        hair: 'Cabello',
+        hands_wear: 'Guantes',
+        hat: 'Sombrero',
+        helmet: 'Casco',
+        lower_body: 'Parte inferior',
+        mask: 'Máscara',
+        mouth: 'Boca',
+        skin: 'Piel',
+        tiara: 'Tiara',
+        top_head: 'Cabeza',
+        upper_body: 'Parte superior'
+      }
     }
   },
   fr: {
@@ -550,6 +649,9 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     equippedCount: (count) => (count === 1 ? '1 objet équipé' : `${count} objets équipés`),
     tryAgain: 'Réessayer',
     view: 'Voir',
+    transfer: 'Transférer',
+    viewItem: (name) => `Voir ${name}`,
+    transferItem: (name) => `Transférer ${name}`,
     moreActions: "Plus d'actions",
     shareProfile: 'Partager le profil',
     profileLinkCopied: 'Lien du profil copié',
@@ -706,6 +808,41 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         blockFailed: (name) => `${name} n'a pas pu être bloqué. Réessayez.`,
         unblockFailed: (name) => `${name} n'a pas pu être débloqué. Réessayez.`
       }
+    },
+    collectibles: {
+      loadingMore: (noun) => `Chargement d'autres ${noun}`,
+      moreFailed: (noun) => `D'autres ${noun} n'ont pas pu être chargés.`,
+      loadMore: 'Charger plus',
+      unisex: 'Unisexe',
+      forMale: 'Pour corps masculin',
+      forFemale: 'Pour corps féminin',
+      smartWearable: 'Smart wearable',
+      creditsUnavailable: 'Prix en crédits indisponible',
+      notForSale: 'Pas à vendre',
+      buy: 'Acheter',
+      buyItem: (name) => `Acheter ${name}`,
+      viewInShop: 'Voir dans la boutique',
+      viewInShopItem: (name) => `Voir dans la boutique : ${name}`,
+      categories: {
+        body_shape: 'Morphologie',
+        earring: 'Boucles d’oreilles',
+        eyebrows: 'Sourcils',
+        eyes: 'Yeux',
+        eyewear: 'Lunettes',
+        facial_hair: 'Pilosité faciale',
+        feet: 'Chaussures',
+        hair: 'Cheveux',
+        hands_wear: 'Gants',
+        hat: 'Chapeau',
+        helmet: 'Casque',
+        lower_body: 'Bas du corps',
+        mask: 'Masque',
+        mouth: 'Bouche',
+        skin: 'Peau',
+        tiara: 'Tiare',
+        top_head: 'Tête',
+        upper_body: 'Haut du corps'
+      }
     }
   },
   zh: {
@@ -734,6 +871,9 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     equippedCount: (count) => `${count} 件已装备的物品`,
     tryAgain: '重试',
     view: '查看',
+    transfer: '转移',
+    viewItem: (name) => `查看 ${name}`,
+    transferItem: (name) => `转移 ${name}`,
     moreActions: '更多操作',
     shareProfile: '分享个人资料',
     profileLinkCopied: '已复制个人资料链接',
@@ -874,6 +1014,41 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         blockFailed: (name) => `无法屏蔽 ${name}，请重试。`,
         unblockFailed: (name) => `无法取消屏蔽 ${name}，请重试。`
       }
+    },
+    collectibles: {
+      loadingMore: (noun) => `正在加载更多${noun}`,
+      moreFailed: (noun) => `无法加载更多${noun}。`,
+      loadMore: '加载更多',
+      unisex: '男女通用',
+      forMale: '男性体型',
+      forFemale: '女性体型',
+      smartWearable: '智能穿戴',
+      creditsUnavailable: '积分价格不可用',
+      notForSale: '非卖品',
+      buy: '购买',
+      buyItem: (name) => `购买 ${name}`,
+      viewInShop: '在商店中查看',
+      viewInShopItem: (name) => `在商店中查看：${name}`,
+      categories: {
+        body_shape: '体型',
+        earring: '耳饰',
+        eyebrows: '眉毛',
+        eyes: '眼睛',
+        eyewear: '眼镜',
+        facial_hair: '胡须',
+        feet: '鞋子',
+        hair: '发型',
+        hands_wear: '手套',
+        hat: '帽子',
+        helmet: '头盔',
+        lower_body: '下装',
+        mask: '面具',
+        mouth: '嘴巴',
+        skin: '皮肤',
+        tiara: '头冠',
+        top_head: '头部',
+        upper_body: '上装'
+      }
     }
   },
   ko: {
@@ -902,6 +1077,9 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     equippedCount: (count) => `착용한 아이템 ${count}개`,
     tryAgain: '다시 시도',
     view: '보기',
+    transfer: '전송',
+    viewItem: (name) => `${name} 보기`,
+    transferItem: (name) => `${name} 전송`,
     moreActions: '더 보기',
     shareProfile: '프로필 공유',
     profileLinkCopied: '프로필 링크를 복사했습니다',
@@ -1044,6 +1222,41 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         blockFailed: (name) => `${name}님을 차단할 수 없습니다. 다시 시도하세요.`,
         unblockFailed: (name) => `${name}님의 차단을 해제할 수 없습니다. 다시 시도하세요.`
       }
+    },
+    collectibles: {
+      loadingMore: (noun) => `${noun} 더 불러오는 중`,
+      moreFailed: (noun) => `${noun}을(를) 더 불러올 수 없습니다.`,
+      loadMore: '더 불러오기',
+      unisex: '남녀 공용',
+      forMale: '남성 체형용',
+      forFemale: '여성 체형용',
+      smartWearable: '스마트 웨어러블',
+      creditsUnavailable: '크레딧 가격을 확인할 수 없음',
+      notForSale: '판매하지 않음',
+      buy: '구매',
+      buyItem: (name) => `${name} 구매`,
+      viewInShop: '상점에서 보기',
+      viewInShopItem: (name) => `상점에서 보기: ${name}`,
+      categories: {
+        body_shape: '체형',
+        earring: '귀걸이',
+        eyebrows: '눈썹',
+        eyes: '눈',
+        eyewear: '안경',
+        facial_hair: '수염',
+        feet: '신발',
+        hair: '헤어',
+        hands_wear: '장갑',
+        hat: '모자',
+        helmet: '헬멧',
+        lower_body: '하의',
+        mask: '마스크',
+        mouth: '입',
+        skin: '피부',
+        tiara: '티아라',
+        top_head: '머리',
+        upper_body: '상의'
+      }
     }
   },
   ja: {
@@ -1072,6 +1285,9 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     equippedCount: (count) => `装備中のアイテム ${count} 個`,
     tryAgain: '再試行',
     view: '表示',
+    transfer: '転送',
+    viewItem: (name) => `${name}を表示`,
+    transferItem: (name) => `${name}を転送`,
     moreActions: 'その他の操作',
     shareProfile: 'プロフィールを共有',
     profileLinkCopied: 'プロフィールのリンクをコピーしました',
@@ -1214,6 +1430,41 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         blockFailed: (name) => `${name} さんをブロックできませんでした。もう一度お試しください。`,
         unblockFailed: (name) =>
           `${name} さんのブロックを解除できませんでした。もう一度お試しください。`
+      }
+    },
+    collectibles: {
+      loadingMore: (noun) => `さらに${noun}を読み込み中`,
+      moreFailed: (noun) => `これ以上${noun}を読み込めませんでした。`,
+      loadMore: 'さらに読み込む',
+      unisex: 'ユニセックス',
+      forMale: '男性体型用',
+      forFemale: '女性体型用',
+      smartWearable: 'スマートウェアラブル',
+      creditsUnavailable: 'クレジット価格を取得できません',
+      notForSale: '非売品',
+      buy: '購入',
+      buyItem: (name) => `${name}を購入`,
+      viewInShop: 'ショップで見る',
+      viewInShopItem: (name) => `ショップで見る: ${name}`,
+      categories: {
+        body_shape: '体型',
+        earring: 'イヤリング',
+        eyebrows: '眉',
+        eyes: '目',
+        eyewear: 'アイウェア',
+        facial_hair: 'ひげ',
+        feet: '靴',
+        hair: '髪',
+        hands_wear: '手袋',
+        hat: '帽子',
+        helmet: 'ヘルメット',
+        lower_body: 'ボトムス',
+        mask: 'マスク',
+        mouth: '口',
+        skin: '肌',
+        tiara: 'ティアラ',
+        top_head: '頭',
+        upper_body: 'トップス'
       }
     }
   }

@@ -10065,6 +10065,10 @@
           "kind": "regular"
         },
         {
+          "name": "collectibles.locale.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "collectibles.module.css",
           "kind": "regular"
         },
@@ -21758,7 +21762,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "d84a26ed5d6c81a4cd64c6ceea584aed9f65cef56d6f1e4028628f1c2d81e7e7"
+      "sha256": "aace6ae94aeb20c7013d4b1a1e1a59f3a29f7ba064cc7ad41f468b96a3c52356"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -21910,7 +21914,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileAssetCard.tsx",
-      "sha256": "18caa62c9009a18aa839cbf2dbad9a155fff1ab91c3c309403bf8f4768dce31e"
+      "sha256": "6d1a563055e42567cbd2e56bd20afaff566057062005e7e6adf87cfcd8dcb915"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileBadges.module.css",
@@ -21998,11 +22002,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "114ed086d51a75e4cba63b7749b2601276e0a434837648f4062a243df9818708"
+      "sha256": "5084434c22b0e7e77e37d0de1f2760f10da529d0f0c3dfa59295f9da1b6632ee"
     },
     {
       "path": "library/ui/apps/sites/profile/profile-copy.ts",
-      "sha256": "aa4a72e5cf651d47abd4a3dc7442fd6d290abb82d984cc481d3f4625e8db41a6"
+      "sha256": "a517ea2647927d9a528b01fc56b06efdde56f92852be8757f387a096505e788b"
     },
     {
       "path": "library/ui/apps/sites/profile/profileGradient.ts",
@@ -84901,6 +84905,21 @@
     },
     {
       "from": "library/ui/apps/sites/profile/ProfileAssetCard.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileAssetCard.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileAssetCard.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileAssetCard.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -86022,6 +86041,21 @@
     {
       "from": "library/ui/apps/sites/profile/collectibles.tsx",
       "to": "library/ui/apps/sites/profile/collectibles.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/collectibles.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/collectibles.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/collectibles.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
       "kind": "test:runtime"
     },
     {

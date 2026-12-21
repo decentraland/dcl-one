@@ -171,6 +171,7 @@ export { ProfileFrame, ProfileMenuAction, type ProfileShellTab } from './profile
 export {
   profileCopy,
   useProfileCopy,
+  type CollectiblesCopy,
   type FriendsCopy,
   type ProfileCopy,
   type ProfileTabCopy,
