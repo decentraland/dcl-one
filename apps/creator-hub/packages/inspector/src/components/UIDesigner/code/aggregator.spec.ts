@@ -6,6 +6,7 @@ import {
   generateRootComponent,
   generateUiIndex,
   readRootInsets,
+  isGeneratedUiIndex,
 } from './aggregator';
 import { codeToUINodes } from './parse-adapter';
 
@@ -168,5 +169,34 @@ describe('when generating the aggregator for a scene that keeps its own src/ui.t
 
   it("should keep the roots' insets readable", () => {
     expect(readRootInsets(src)).toEqual({ Hud: 'interactable' });
+  });
+});
+
+describe('when telling a generated aggregator from a hand-written src/ui/index.tsx', () => {
+  const roots = [
+    { component: 'MainUI', from: './MainUI' },
+    { component: 'Shop', from: './Shop', screenInset: 'interactable' as const },
+    { component: 'Overlay', from: './Overlay', screenInset: 'none' as const },
+  ];
+
+  it('should recognise both forms it generates, with or without roots', () => {
+    expect(isGeneratedUiIndex(generateUiIndex([]))).toBe(true);
+    expect(isGeneratedUiIndex(generateUiIndex(roots))).toBe(true);
+    expect(isGeneratedUiIndex(generateUiIndex(roots, { besideSceneUi: true }))).toBe(true);
+    expect(isGeneratedUiIndex(generateUiIndex([roots[2]]))).toBe(true);
+  });
+
+  it('should recognise a blank file and Windows line endings', () => {
+    expect(isGeneratedUiIndex('')).toBe(true);
+    expect(isGeneratedUiIndex(generateUiIndex(roots).replace(/\n/g, '\r\n'))).toBe(true);
+  });
+
+  it('should not take an edited aggregator or other code for its own', () => {
+    expect(isGeneratedUiIndex(`${generateUiIndex(roots)}\nexport const extra = 1\n`)).toBe(false);
+    expect(
+      isGeneratedUiIndex(
+        `import ReactEcs, { ReactEcsRenderer, UiEntity } from '@dcl/sdk/react-ecs'\n\nexport function setupUi() {\n  ReactEcsRenderer.setUiRenderer(() => <UiEntity />)\n}\n`,
+      ),
+    ).toBe(false);
   });
 });

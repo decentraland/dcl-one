@@ -14,6 +14,7 @@ import {
   DEFAULT_SCREEN_INSET,
   generateRootComponent,
   generateUiIndex,
+  isGeneratedUiIndex,
   readRootInsets,
   SETUP_GUIS,
   type UiScreenInset,
@@ -33,7 +34,7 @@ import { hasComponentMarker } from './component-marker';
 import { applyEdits, type Edit } from './emit-adapter';
 import { formatUiSource } from './formatting';
 import { codeToUINodes, findComponentIdSpan } from './parse-adapter';
-import { toComponentName, uniqueName } from './root-naming';
+import { toComponentName, uniqueFileName } from './root-naming';
 import type { CodeUINode, ParsedUI } from './types';
 import { discoverUiFiles, type UiFile, uiFilesKey } from './ui-files';
 
@@ -57,6 +58,8 @@ export interface CodeState {
   roots: CodeRoot[];
   /** react-ecs files outside the managed `src/ui/<Name>.tsx` roots; see `ui-files.ts`. */
   uiFiles: UiFile[];
+  /** The scene has more `.tsx` files than a scan reads, so `uiFiles` may miss some. */
+  uiFilesTruncated: boolean;
   componentTrees: Record<string, ResolvedComponent | null>;
   bindingSurface: BindingSurface;
   actions: CodeAction[];
@@ -74,6 +77,7 @@ export let state: CodeState = {
   parsed: null,
   roots: [],
   uiFiles: [],
+  uiFilesTruncated: false,
   componentTrees: {},
   bindingSurface: { variables: [], actions: [] },
   actions: [],
@@ -110,9 +114,7 @@ export function useCodeState(): CodeState {
 export const UI_DIR = 'src/ui';
 export const UI_INDEX = 'src/ui/index.tsx';
 export const UI_INTERACTION = 'src/ui/interaction.tsx';
-export const UI_INTERACTION_IMPORT = './interaction';
 export const UI_PLATFORM = 'src/ui/platform.tsx';
-export const UI_PLATFORM_IMPORT = './platform';
 export const UI_HELPERS = new Set([UI_INTERACTION, UI_PLATFORM]);
 export const SCENE_ENTRY = 'src/index.ts';
 export const LEGACY_UI_FILE = 'src/ui.tsx';
@@ -589,28 +591,44 @@ export async function refreshRoots(): Promise<CodeRoot[]> {
   return roots;
 }
 
-const EMPTY_UI_INDEXES = new Set([
-  generateUiIndex([]),
-  generateUiIndex([], { besideSceneUi: true }),
-]);
+export const UI_INDEX_BACKUP = `${UI_INDEX}.bak`;
 
 /** List the react-ecs files the editor doesn't manage. Call after `refreshRoots`, which says which ones it does. */
 export async function refreshUiFiles(): Promise<UiFile[]> {
   const storage = getStorage();
   if (!storage) {
-    if (state.uiFiles.length) set({ uiFiles: [] });
+    if (state.uiFiles.length || state.uiFilesTruncated) {
+      set({ uiFiles: [], uiFilesTruncated: false });
+    }
     return [];
   }
-  const managed = new Set(state.roots.map(r => r.filename));
-  const ownsIndex = managed.size > 0;
-  const uiFiles = await discoverUiFiles(storage, (filename, source) => {
-    if (managed.has(filename) || UI_HELPERS.has(filename)) return true;
-    return filename === UI_INDEX && (ownsIndex || EMPTY_UI_INDEXES.has(source));
+  const { files, truncated } = await discoverUiFiles(storage, (filename, source) => {
+    if (UI_HELPERS.has(filename)) return true;
+    return filename === UI_INDEX && isGeneratedUiIndex(source);
   });
-  const current = new Set(state.roots.map(r => r.filename));
-  const next = uiFiles.filter(f => !current.has(f.filename));
-  if (uiFilesKey(next) !== uiFilesKey(state.uiFiles)) set({ uiFiles: next });
+  // Read after the scan: a root made while it ran must not also be listed as a file.
+  const managed = new Set(state.roots.map(r => r.filename));
+  const next = files.filter(
+    f => !managed.has(f.filename) && !(f.filename === UI_INDEX && managed.size > 0),
+  );
+  if (uiFilesKey(next) !== uiFilesKey(state.uiFiles) || truncated !== state.uiFilesTruncated) {
+    set({ uiFiles: next, uiFilesTruncated: truncated });
+  }
   return next;
+}
+
+/** The base names (no extension) of everything in `src/ui/` except `exceptFilename`: what a new root's file must not collide with. */
+async function takenUiNames(exceptFilename?: string): Promise<string[]> {
+  const names = state.roots.filter(r => r.filename !== exceptFilename).map(r => r.name);
+  try {
+    for (const e of (await getStorage()?.list(UI_DIR)) ?? []) {
+      if (e.isDirectory || `${UI_DIR}/${e.name}` === exceptFilename) continue;
+      names.push(e.name.replace(/\.[^.]*$/, ''));
+    }
+  } catch {
+    return names;
+  }
+  return names;
 }
 
 /** Whether the scene has a `src/ui.tsx` of its own, which holds the `./ui` module path and usually the main UI renderer. */
@@ -634,7 +652,17 @@ export async function regenerateAggregator(roots: CodeRoot[]): Promise<void> {
     top.map(r => ({ component: r.name, from: `./${r.name}`, screenInset: r.screenInset })),
     { besideSceneUi },
   );
-  await writeToDisk(UI_INDEX, src);
+  const existing = await readFromDisk(UI_INDEX);
+  if (existing !== src) {
+    if (!isGeneratedUiIndex(existing)) {
+      // Someone wrote this `src/ui/index.tsx`; the aggregator needs its path, so their code is kept beside it.
+      console.warn(
+        `[code-mode] ${UI_INDEX} was written by hand; kept a copy at ${UI_INDEX_BACKUP}`,
+      );
+      await writeToDisk(UI_INDEX_BACKUP, existing);
+    }
+    await writeToDisk(UI_INDEX, src);
+  }
   if (!besideSceneUi) await removeBlankSceneUiModule();
 }
 
@@ -645,7 +673,33 @@ const SETUP_GUIS_IMPORT_LINE = new RegExp(
 const SETUP_GUIS_CALL = new RegExp(`\\b${SETUP_GUIS}\\s*\\(\\s*\\)`);
 const SETUP_GUIS_CALL_LINE = new RegExp(`(^|\\n)[ \\t]*${SETUP_GUIS}\\s*\\(\\s*\\)[^\\n]*`);
 const SETUP_UI_CALL_LINE = /(^|\n)([ \t]*)setupUi\s*\(\s*\)[^\n]*/;
-const MAIN_OPEN = /export\s+(?:async\s+)?function\s+main\s*\([^)]*\)\s*\{/;
+const MAIN_OPEN =
+  /export\s+(?:async\s+)?function\s+main\s*\([^)]*\)\s*\{|export\s+const\s+main\s*=\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{/;
+const SETUP_UI_IMPORT = /import\s*\{([^}]*)\}\s*from\s*['"]\.\/ui['"][^\n]*\n?/;
+const EXPORTS_SETUP_UI =
+  /export\s+(?:async\s+)?function\s+setupUi\b|export\s+(?:const|let|var)\s+setupUi\b|export\s*\{[^}]*\bsetupUi\b[^}]*\}/;
+
+/**
+ * The entry's `setupUi` import and call that the editor wired while the aggregator was `./ui`.
+ * A `src/ui.tsx` that now holds that path without exporting `setupUi` leaves them unresolved, so
+ * the import is dropped and the call becomes the `setupGuis()` call.
+ */
+export function retargetStaleSetupUi(source: string): string {
+  const imported = SETUP_UI_IMPORT.exec(source);
+  if (!imported) return source;
+  const names = imported[1]
+    .split(',')
+    .map(n => n.trim())
+    .filter(Boolean);
+  if (!names.includes('setupUi')) return source;
+  const rest = names.filter(n => n !== 'setupUi');
+  const line = rest.length ? `import { ${rest.join(', ')} } from './ui'\n` : '';
+  const next =
+    source.slice(0, imported.index) + line + source.slice(imported.index + imported[0].length);
+  return SETUP_GUIS_CALL.test(next)
+    ? next.replace(SETUP_UI_CALL_LINE, '')
+    : next.replace(/\bsetupUi\s*\(\s*\)/, `${SETUP_GUIS}()`);
+}
 
 /** Call `setupGuis()` from the scene entry: after the scene's own `setupUi()` call, else first thing in `main`. The scene's `./ui` import and calls are left alone. */
 export function wireSetupGuis(source: string): string {
@@ -681,7 +735,16 @@ export async function ensureMainWired(): Promise<void> {
   const source = await readFromDisk(SCENE_ENTRY);
   if (!source) return;
   if (await hasSceneUiModule()) {
-    const wired = wireSetupGuis(source);
+    const sceneUi = await readFromDisk(LEGACY_UI_FILE);
+    const wired = wireSetupGuis(
+      EXPORTS_SETUP_UI.test(sceneUi) ? source : retargetStaleSetupUi(source),
+    );
+    if (!SETUP_GUIS_CALL.test(wired)) {
+      console.warn(
+        `[code-mode] no \`main\` found in ${SCENE_ENTRY}; call ${SETUP_GUIS}() from './ui/index' there to show the editor's GUIs`,
+      );
+      return;
+    }
     if (wired !== source) await writeToDisk(SCENE_ENTRY, wired);
     return;
   }
@@ -735,10 +798,7 @@ export async function restoreOrphanedUiImport(): Promise<void> {
 }
 
 export async function createRootUnlocked(desiredName?: string): Promise<string> {
-  const name = uniqueName(
-    toComponentName(desiredName ?? 'MainUI'),
-    state.roots.map(r => r.name),
-  );
+  const name = uniqueFileName(toComponentName(desiredName ?? 'MainUI'), await takenUiNames());
   const filename = `${UI_DIR}/${name}${TSX}`;
   const source = generateRootComponent(name);
   await writeToDisk(filename, source);
@@ -816,10 +876,7 @@ export async function removeRootUnlocked(filename: string): Promise<string[] | n
 export async function renameRootUnlocked(filename: string, desiredName: string): Promise<void> {
   const root = state.roots.find(r => r.filename === filename);
   if (!root) return;
-  const newName = uniqueName(
-    toComponentName(desiredName),
-    state.roots.filter(r => r.filename !== filename).map(r => r.name),
-  );
+  const newName = uniqueFileName(toComponentName(desiredName), await takenUiNames(filename));
   if (newName === root.name) return;
 
   const source = filename === state.filename ? state.source : await readFromDisk(filename);
@@ -869,10 +926,7 @@ export async function duplicateRootUnlocked(filename: string): Promise<void> {
     root.name,
   );
   if (!idSpan) return;
-  const newName = uniqueName(
-    toComponentName(root.name),
-    state.roots.map(r => r.name),
-  );
+  const newName = uniqueFileName(toComponentName(root.name), await takenUiNames());
   const copied = source.slice(0, idSpan.start) + newName + source.slice(idSpan.end);
   const newFilename = `${UI_DIR}/${newName}${TSX}`;
   await writeToDisk(newFilename, copied);
@@ -940,7 +994,8 @@ export function bootstrapCodeMode(): void {
     }
     const uiFiles = await refreshUiFiles();
     const first = uiFiles.find(f => f.editable);
-    if (roots.length === 0 && first) await selectRootFile(first.filename);
+    // The scan takes a while: a GUI made or picked meanwhile keeps the canvas.
+    if (first && state.roots.length === 0 && !state.filename) await selectRootFile(first.filename);
     startWatching();
   })();
 }

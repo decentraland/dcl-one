@@ -44,3 +44,19 @@ export function resolveModuleCandidates(activeFilename: string, spec: string): s
   if (EXT.test(base)) return [base];
   return [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`];
 }
+
+/** The relative import specifier that reaches the scene file `to` from the scene file `from`, without its extension: the inverse of `resolveModuleCandidates`. */
+export function relativeImport(from: string, to: string): string {
+  const fromDir = from.split('/').slice(0, -1);
+  const target = to.replace(EXT, '').split('/');
+  let shared = 0;
+  while (
+    shared < fromDir.length &&
+    shared < target.length - 1 &&
+    fromDir[shared] === target[shared]
+  )
+    shared++;
+  const up = fromDir.length - shared;
+  const down = target.slice(shared).join('/');
+  return up === 0 ? `./${down}` : `${'../'.repeat(up)}${down}`;
+}

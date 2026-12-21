@@ -196,15 +196,12 @@ const UiFileRow: React.FC<{ file: UiFile; active: boolean; onSelect: () => void 
     />
     <span className="ui-designer-code-root-name">{file.label}</span>
     {file.editable ? null : (
-      <span
-        className="ui-designer-ui-file-warning"
-        role="img"
-        aria-label={file.reason}
-      >
+      <span className="ui-designer-ui-file-warning">
         <GeneralWarning
           size={14}
           aria-hidden
         />
+        <span className="ui-designer-visually-hidden">{file.reason}</span>
       </span>
     )}
   </div>
@@ -212,7 +209,7 @@ const UiFileRow: React.FC<{ file: UiFile; active: boolean; onSelect: () => void 
 
 /** Code-mode GUIs list: the managed roots under src/ui/, then every other react-ecs file under src/. Selecting an entry loads its file as the active source the canvas edits. */
 export const CodeRootsList: React.FC<{ filter?: string }> = ({ filter = '' }) => {
-  const { roots, uiFiles, filename, parsed, error } = useCodeState();
+  const { roots, uiFiles, uiFilesTruncated, filename, parsed, error } = useCodeState();
   const dispatch = useAppDispatch();
   const mobileHudSelected = useAppSelector(getMobileHudSelected);
 
@@ -300,6 +297,12 @@ export const CodeRootsList: React.FC<{ filter?: string }> = ({ filter = '' }) =>
             onSelect={() => handleSelect(file)}
           />
         ))}
+        {uiFilesTruncated ? (
+          <p className="ui-designer-ui-files-note">
+            This scene has more .tsx files than the 2D editor checks, so some UI files may be
+            missing from this list.
+          </p>
+        ) : null}
       </div>
     </div>
   );

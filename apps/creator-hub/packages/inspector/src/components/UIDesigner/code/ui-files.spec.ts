@@ -7,13 +7,18 @@ import {
   discoverUiFiles,
   importsReactEcs,
   listTsxFiles,
+  MAX_DEPTH,
+  MAX_FILES,
   REASON_NO_COMPONENT,
   REASON_SYNTAX,
 } from './ui-files';
 
+const parser = vi.hoisted(() => ({ down: false }));
+
 vi.mock('../../../lib/logic/code-parser', () => ({
   getCodeParser: () => ({
     parse: async (filename: string, source: string) => {
+      if (parser.down) throw new Error('parser unreachable');
       const { program, comments, errors } = parseSync(filename, source);
       return { program, comments, errors };
     },
@@ -51,6 +56,7 @@ const seed = async (files: Record<string, string>) => {
 
 beforeEach(() => {
   storage = createInMemoryStorage();
+  parser.down = false;
 });
 
 describe('importsReactEcs', () => {
@@ -73,11 +79,48 @@ describe('listTsxFiles', () => {
       'assets/Scripts/Panel.tsx': COMPONENT,
     });
 
-    expect(await listTsxFiles(storage)).toEqual(['src/client/ui/Hud.tsx', 'src/ui.tsx']);
+    expect(await listTsxFiles(storage)).toEqual({
+      paths: ['src/client/ui/Hud.tsx', 'src/ui.tsx'],
+      truncated: false,
+    });
   });
 
   it('should list nothing when the scene has no src folder', async () => {
-    expect(await listTsxFiles(storage)).toEqual([]);
+    expect(await listTsxFiles(storage)).toEqual({ paths: [], truncated: false });
+  });
+
+  it('should skip dot folders and node_modules', async () => {
+    await seed({
+      'src/.cache/Hud.tsx': COMPONENT,
+      'src/node_modules/pkg/Hud.tsx': COMPONENT,
+      'src/Hud.tsx': COMPONENT,
+    });
+
+    expect((await listTsxFiles(storage)).paths).toEqual(['src/Hud.tsx']);
+  });
+
+  it('should not go deeper than the depth limit', async () => {
+    const folders = (count: number) => Array.from({ length: count }, (_, i) => `d${i}`).join('/');
+    await seed({
+      [`src/${folders(MAX_DEPTH)}/In.tsx`]: COMPONENT,
+      [`src/${folders(MAX_DEPTH + 1)}/Out.tsx`]: COMPONENT,
+    });
+
+    expect((await listTsxFiles(storage)).paths).toEqual([`src/${folders(MAX_DEPTH)}/In.tsx`]);
+  });
+
+  it('should keep the first files by path and say so when the scene has more than a scan reads', async () => {
+    const name = (i: number) => `src/many/F${String(i).padStart(4, '0')}.tsx`;
+    const files: Record<string, string> = {};
+    for (let i = MAX_FILES + 4; i >= 0; i--) files[name(i)] = '';
+    await seed(files);
+
+    const { paths, truncated } = await listTsxFiles(storage);
+
+    expect(truncated).toBe(true);
+    expect(paths).toHaveLength(MAX_FILES);
+    expect(paths[0]).toBe(name(0));
+    expect(paths[MAX_FILES - 1]).toBe(name(MAX_FILES - 1));
   });
 });
 
@@ -89,8 +132,9 @@ describe('discoverUiFiles', () => {
       'src/plain.tsx': NOT_UI,
     });
 
-    const files = await discoverUiFiles(storage, () => false);
+    const { files, truncated } = await discoverUiFiles(storage, () => false);
 
+    expect(truncated).toBe(false);
     expect(files).toEqual([
       { filename: 'src/client/ui/Hud.tsx', label: 'client/ui/Hud.tsx', editable: true },
       { filename: 'src/ui.tsx', label: 'ui.tsx', editable: true },
@@ -100,7 +144,7 @@ describe('discoverUiFiles', () => {
   it('should leave out the files the caller skips', async () => {
     await seed({ 'src/ui/MainUI.tsx': COMPONENT, 'src/ui.tsx': COMPONENT });
 
-    const files = await discoverUiFiles(storage, filename => filename === 'src/ui/MainUI.tsx');
+    const { files } = await discoverUiFiles(storage, filename => filename === 'src/ui/MainUI.tsx');
 
     expect(files.map(f => f.filename)).toEqual(['src/ui.tsx']);
   });
@@ -108,7 +152,7 @@ describe('discoverUiFiles', () => {
   it('should mark a file with no component returning UI as not editable', async () => {
     await seed({ 'src/ui.tsx': RENDERER_ONLY });
 
-    const [file] = await discoverUiFiles(storage, () => false);
+    const [file] = (await discoverUiFiles(storage, () => false)).files;
 
     expect(file).toMatchObject({ editable: false, reason: REASON_NO_COMPONENT });
   });
@@ -116,7 +160,7 @@ describe('discoverUiFiles', () => {
   it('should mark a file with a syntax error as not editable', async () => {
     await seed({ 'src/ui/broken.tsx': BROKEN });
 
-    const [file] = await discoverUiFiles(storage, () => false);
+    const [file] = (await discoverUiFiles(storage, () => false)).files;
 
     expect(file).toMatchObject({ editable: false, reason: REASON_SYNTAX });
   });
@@ -126,8 +170,30 @@ describe('discoverUiFiles', () => {
     await discoverUiFiles(storage, () => false);
     await seed({ 'src/ui.tsx': COMPONENT });
 
-    const [file] = await discoverUiFiles(storage, () => false);
+    const [file] = (await discoverUiFiles(storage, () => false)).files;
 
     expect(file.editable).toBe(true);
+  });
+
+  it('should not hold a parser failure against the file once the parser answers again', async () => {
+    await seed({ 'src/ui.tsx': COMPONENT });
+    parser.down = true;
+    const [during] = (await discoverUiFiles(storage, () => false)).files;
+    parser.down = false;
+
+    const [after] = (await discoverUiFiles(storage, () => false)).files;
+
+    expect(during).toMatchObject({ editable: true });
+    expect(after).toEqual({ filename: 'src/ui.tsx', label: 'ui.tsx', editable: true });
+  });
+
+  it('should keep the last answer for a file while the parser fails', async () => {
+    await seed({ 'src/ui.tsx': RENDERER_ONLY });
+    await discoverUiFiles(storage, () => false);
+    parser.down = true;
+
+    const [file] = (await discoverUiFiles(storage, () => false)).files;
+
+    expect(file).toMatchObject({ editable: false, reason: REASON_NO_COMPONENT });
   });
 });

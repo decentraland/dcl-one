@@ -35,6 +35,7 @@ import {
   uiTransformPatchFields,
 } from './transform-patch';
 import { findComponentFn, UI_BUTTON } from './parse-adapter';
+import { relativeImport } from './imports';
 import { uniqueName } from './root-naming';
 import {
   applySourceEdits,
@@ -46,6 +47,8 @@ import {
   regenerateAggregator,
   set,
   state,
+  TSX,
+  UI_DIR,
   writeToDisk,
 } from './store-core';
 import {
@@ -350,7 +353,11 @@ export async function spliceInsertComponentUnlocked(
   const childJsx = componentWrapperJsx(componentName, parentIsFree(parent), pos);
   const edits = [
     ...insertChild(ast, state.source, childJsx),
-    ...ensureNamedImport(state.program as any, componentName, `./${componentName}`),
+    ...ensureNamedImport(
+      state.program as any,
+      componentName,
+      relativeImport(state.filename, `${UI_DIR}/${componentName}${TSX}`),
+    ),
   ];
   await applySourceEdits(edits);
 }

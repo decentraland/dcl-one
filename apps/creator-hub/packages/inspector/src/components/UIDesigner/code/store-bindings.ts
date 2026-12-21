@@ -55,6 +55,7 @@ import {
 } from './platform-convention';
 import { pbBackgroundPatchToErgoFields, pbToErgonomicText } from './ecs-shape';
 import { boundTransformKeys, uiTransformPatchFields } from './transform-patch';
+import { relativeImport } from './imports';
 import { findComponentFn, isLayerableProp } from './parse-adapter';
 import { coalesceRequiredAttr } from './required-attrs';
 import type { CodeUINode } from './types';
@@ -65,9 +66,7 @@ import {
   readFromDisk,
   state,
   UI_INTERACTION,
-  UI_INTERACTION_IMPORT,
   UI_PLATFORM,
-  UI_PLATFORM_IMPORT,
   writeToDisk,
 } from './store-core';
 import { astNodeFor, findCodeNode, guardElementWrite } from './store-nodes';
@@ -269,7 +268,8 @@ export async function addInteractionStatesUnlocked(entityId: number): Promise<vo
 
   const el = astNodeFor(entityId) as Record<string, any> | undefined;
   const fn = findComponentFn(state.program as Parameters<typeof findComponentFn>[0], componentName);
-  if (!el || !fn) return;
+  const filename = state.filename;
+  if (!el || !fn || !filename) return;
 
   await applySourceEdits(
     wrapInInteractionEdits({
@@ -281,7 +281,7 @@ export async function addInteractionStatesUnlocked(entityId: number): Promise<vo
         `${node.type.charAt(0).toLowerCase()}${node.type.slice(1)}Styles`,
         state.source,
       ),
-      importFrom: UI_INTERACTION_IMPORT,
+      importFrom: relativeImport(filename, UI_INTERACTION),
       isLayerable: attrName => isLayerableProp(node.type, attrName),
     }),
   );
@@ -426,7 +426,8 @@ export async function addPlatformVariantUnlocked(entityId: number): Promise<void
 
   const el = astNodeFor(entityId) as Record<string, any> | undefined;
   const fn = findComponentFn(state.program as Parameters<typeof findComponentFn>[0], componentName);
-  if (!el || !fn) return;
+  const filename = state.filename;
+  if (!el || !fn || !filename) return;
   const existing = findPlatformConst(platformStatements());
 
   await applySourceEdits([
@@ -437,7 +438,7 @@ export async function addPlatformVariantUnlocked(entityId: number): Promise<void
       source: state.source,
       varName: existing?.name ?? uniqueLocalName('platform', state.source),
       declare: !existing,
-      importFrom: UI_PLATFORM_IMPORT,
+      importFrom: relativeImport(filename, UI_PLATFORM),
       seedJsx: widgetJsx('UiEntity'),
       braced: entityId !== (state.parsed?.root.entity as unknown as number),
     }),

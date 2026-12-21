@@ -25,6 +25,9 @@ const TSX = '.tsx';
 // A scan reads every file it lists, over the storage bridge: bound it.
 export const MAX_DEPTH = 8;
 export const MAX_FILES = 300;
+// Listing is cheap next to reading, so far more paths are listed than read: which files a scan
+// drops then depends on their sorted paths, not on the order the storage lists them in.
+export const MAX_LISTED = 5000;
 
 export const REASON_SYNTAX = 'This file has a syntax error, so the 2D editor can’t open it.';
 export const REASON_NO_COMPONENT =
@@ -40,8 +43,10 @@ export function uiFileLabel(filename: string): string {
   return filename.startsWith(`${SOURCE_DIR}/`) ? filename.slice(SOURCE_DIR.length + 1) : filename;
 }
 
-/** Every `.tsx` path under `src/`, sorted; a folder that can't be listed counts as empty. */
-export async function listTsxFiles(storage: Storage): Promise<string[]> {
+/** The `.tsx` paths under `src/` a scan reads, sorted, and whether the scene has more than that; a folder that can't be listed counts as empty. */
+export async function listTsxFiles(
+  storage: Storage,
+): Promise<{ paths: string[]; truncated: boolean }> {
   const out: string[] = [];
   const walk = async (dir: string, depth: number): Promise<void> => {
     let entries: { name: string; isDirectory: boolean }[];
@@ -51,7 +56,7 @@ export async function listTsxFiles(storage: Storage): Promise<string[]> {
       return;
     }
     for (const e of entries) {
-      if (out.length >= MAX_FILES) return;
+      if (out.length >= MAX_LISTED) return;
       if (e.name.startsWith('.') || e.name === 'node_modules') continue;
       const path = `${dir}/${e.name}`;
       if (e.isDirectory) {
@@ -62,7 +67,8 @@ export async function listTsxFiles(storage: Storage): Promise<string[]> {
     }
   };
   await walk(SOURCE_DIR, 0);
-  return out.sort((a, b) => a.localeCompare(b));
+  out.sort((a, b) => a.localeCompare(b));
+  return { paths: out.slice(0, MAX_FILES), truncated: out.length > MAX_FILES };
 }
 
 const classified = new Map<string, { content: string; file: UiFile }>();
@@ -86,20 +92,22 @@ async function classify(filename: string, source: string): Promise<UiFile> {
         : { ...base, editable: false, reason: REASON_NO_COMPONENT };
     }
   } catch {
-    file = { ...base, editable: false, reason: REASON_SYNTAX };
+    // The parser failed, not the file: keep the last answer and ask again on the next scan.
+    return cached?.file ?? { ...base, editable: true };
   }
   classified.set(filename, { content: source, file });
   return file;
 }
 
-/** The react-ecs files under `src/`, minus `skip`; each says whether the editor can open it. */
+/** The react-ecs files under `src/`, minus `skip`; each says whether the editor can open it. `truncated` says the scene has more `.tsx` files than were read. */
 export async function discoverUiFiles(
   storage: Storage,
   skip: (filename: string, source: string) => boolean,
-): Promise<UiFile[]> {
+): Promise<{ files: UiFile[]; truncated: boolean }> {
   const files: UiFile[] = [];
   const seen = new Set<string>();
-  for (const filename of await listTsxFiles(storage)) {
+  const { paths, truncated } = await listTsxFiles(storage);
+  for (const filename of paths) {
     let source: string;
     try {
       source = new TextDecoder().decode(
@@ -113,7 +121,7 @@ export async function discoverUiFiles(
     files.push(await classify(filename, source));
   }
   for (const filename of classified.keys()) if (!seen.has(filename)) classified.delete(filename);
-  return files;
+  return { files, truncated };
 }
 
 export const uiFilesKey = (files: readonly UiFile[]): string =>

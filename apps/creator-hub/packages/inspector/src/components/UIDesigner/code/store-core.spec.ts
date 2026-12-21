@@ -1,18 +1,23 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { setStorage } from '../../../lib/data-layer/client/storage';
 import { createInMemoryStorage } from '../../../lib/logic/storage/in-memory';
 import type { Storage } from '../../../lib/logic/storage/types';
 import { generateUiIndex } from './aggregator';
 import {
+  createRootUnlocked,
   ensureMainWired,
   LEGACY_UI_FILE,
+  pollDisk,
   refreshRoots,
   refreshUiFiles,
   regenerateAggregator,
   restoreOrphanedUiImport,
   SCENE_ENTRY,
+  state,
+  UI_FILES_SCAN_EVERY,
   UI_INDEX,
+  UI_INDEX_BACKUP,
   UI_INTERACTION,
 } from './store-core';
 
@@ -147,6 +152,49 @@ describe('code-mode legacy single-file handling', () => {
     });
   });
 
+  describe('ensureMainWired, when src/ui.tsx appears after the editor wired setupUi', () => {
+    const SCENE_UI_NO_SETUP = `import ReactEcs, { UiEntity } from '@dcl/sdk/react-ecs'\n\nexport const Hud = () => <UiEntity />\n`;
+    const wired = async (entry: string, sceneUi: string) => {
+      const storage = new MemStorage({ [SCENE_ENTRY]: entry, [LEGACY_UI_FILE]: sceneUi });
+      setStorage(storage);
+      await ensureMainWired();
+      return storage.files.get(SCENE_ENTRY);
+    };
+
+    it('replaces the setupUi import and call, which src/ui.tsx does not export', async () => {
+      const entry = `import { setupUi } from './ui'\n\nexport function main() {\n  setupUi()\n}\n`;
+
+      expect(await wired(entry, SCENE_UI_NO_SETUP)).toBe(
+        `import { setupGuis } from './ui/index'\n\nexport function main() {\n  setupGuis()\n}\n`,
+      );
+    });
+
+    it("keeps the other names the entry imports from './ui'", async () => {
+      const entry = `import { Hud, setupUi } from './ui'\n\nexport function main() {\n  setupUi()\n}\n`;
+
+      expect(await wired(entry, SCENE_UI_NO_SETUP)).toBe(
+        `import { setupGuis } from './ui/index'\nimport { Hud } from './ui'\n\nexport function main() {\n  setupGuis()\n}\n`,
+      );
+    });
+
+    it('wires a main written as an arrow function', async () => {
+      const entry = `export const main = async () => {\n  start()\n}\n`;
+
+      expect(await wired(entry, STOCK_UI)).toBe(
+        `import { setupGuis } from './ui/index'\nexport const main = async () => {\n  setupGuis()\n  start()\n}\n`,
+      );
+    });
+
+    it('leaves the entry alone and warns when it finds no main to call setupGuis from', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const entry = `engine.addSystem(update)\n`;
+
+      expect(await wired(entry, STOCK_UI)).toBe(entry);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('setupGuis()'));
+      warn.mockRestore();
+    });
+  });
+
   describe('restoreOrphanedUiImport', () => {
     it('restores the legacy file from its backup when ./ui no longer resolves', async () => {
       const storage = new MemStorage({
@@ -229,5 +277,101 @@ describe('code-mode UI file discovery', () => {
 
   it('leaves out the empty aggregator it wrote itself', async () => {
     expect(await seeded({ [UI_INDEX]: generateUiIndex([]) })).toEqual([]);
+  });
+
+  it('leaves out an aggregator it wrote for roots that are gone since', async () => {
+    const index = generateUiIndex([{ component: 'MainUI', from: './MainUI' }]);
+
+    expect(await seeded({ [UI_INDEX]: index })).toEqual([]);
+  });
+});
+
+describe('a hand-written src/ui/index.tsx', () => {
+  afterEach(() => setStorage(undefined as unknown as Storage));
+
+  const scene = async (files: Record<string, string>) => {
+    const storage = createInMemoryStorage();
+    for (const [path, text] of Object.entries(files)) {
+      await storage.writeFile(path, new TextEncoder().encode(text) as unknown as Buffer);
+    }
+    setStorage(storage);
+    await refreshRoots();
+    const read = async (path: string) =>
+      (await storage.exists(path))
+        ? new TextDecoder().decode((await storage.readFile(path)) as unknown as Uint8Array)
+        : undefined;
+    return { storage, read };
+  };
+
+  it('is kept as a backup when a new GUI makes the aggregator take its path', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { read } = await scene({ [UI_INDEX]: STOCK_UI });
+
+    await createRootUnlocked('MainUI');
+
+    expect(await read(UI_INDEX_BACKUP)).toBe(STOCK_UI);
+    expect(await read(UI_INDEX)).toBe(generateUiIndex([{ component: 'MainUI', from: './MainUI' }]));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(UI_INDEX_BACKUP));
+    warn.mockRestore();
+  });
+
+  it('is not backed up when the editor generated it', async () => {
+    const { read } = await scene({
+      'src/ui/MainUI.tsx': STOCK_UI,
+      [UI_INDEX]: generateUiIndex([{ component: 'Old', from: './Old', screenInset: 'none' }]),
+    });
+
+    await regenerateAggregator(state.roots);
+
+    expect(await read(UI_INDEX_BACKUP)).toBeUndefined();
+  });
+});
+
+describe('naming a root', () => {
+  afterEach(() => setStorage(undefined as unknown as Storage));
+
+  it('avoids a file in src/ui whose name differs only by case', async () => {
+    const storage = createInMemoryStorage();
+    await storage.writeFile(
+      'src/ui/hud.tsx',
+      new TextEncoder().encode(STOCK_UI) as unknown as Buffer,
+    );
+    setStorage(storage);
+    await refreshRoots();
+
+    expect(await createRootUnlocked('Hud')).toBe('Hud1');
+    expect(await storage.exists('src/ui/Hud1.tsx')).toBe(true);
+  });
+});
+
+describe('polling the disk', () => {
+  afterEach(() => setStorage(undefined as unknown as Storage));
+
+  const scan = async () => {
+    for (let i = 0; i < UI_FILES_SCAN_EVERY; i++) await pollDisk();
+  };
+
+  it('switches the aggregator and its wiring when src/ui.tsx appears, and back when it goes', async () => {
+    const storage = createInMemoryStorage();
+    const write = (path: string, text: string) =>
+      storage.writeFile(path, new TextEncoder().encode(text) as unknown as Buffer);
+    const read = async (path: string) =>
+      new TextDecoder().decode((await storage.readFile(path)) as unknown as Uint8Array);
+    await write(SCENE_ENTRY, `export function main() {\n}\n`);
+    setStorage(storage);
+    await createRootUnlocked('MainUI');
+    expect(await read(UI_INDEX)).toContain('export function setupUi()');
+
+    await write(LEGACY_UI_FILE, STOCK_UI);
+    await scan();
+
+    expect(await read(UI_INDEX)).toContain('export function setupGuis()');
+    expect(await read(SCENE_ENTRY)).toContain('setupGuis()');
+
+    await storage.delete(LEGACY_UI_FILE);
+    await scan();
+
+    expect(await read(UI_INDEX)).toContain('export function setupUi()');
+    expect(await read(SCENE_ENTRY)).not.toContain('setupGuis');
   });
 });
