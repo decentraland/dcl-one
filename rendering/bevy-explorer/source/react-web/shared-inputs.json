@@ -10053,6 +10053,10 @@
           "kind": "regular"
         },
         {
+          "name": "nameRow.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "profileEmpty.test.tsx",
           "kind": "regular"
         },
@@ -21494,7 +21498,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.module.css",
-      "sha256": "0c988bcc934bb77d8cdea7479af6e7226ca5ce041857910dceb72b2695b1a8ea"
+      "sha256": "a19d37decd01f9cc1dc844e50ed0b5ebc4ad34d7a60e1ed41bd24cbfb8519ba0"
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.tsx",
@@ -21966,7 +21970,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "de1fc140e8074ef5b0593926f23075ae157a8ced13715415f9ea40253ca44a22"
+      "sha256": "13ade8dd1f8ff122dc7e6ab2a902e8c6e1fe5a27643b6e63979a04cc4018bad0"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
@@ -22474,7 +22478,7 @@
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
-      "sha256": "170b23d74769df10389484fbb81347cbf60e7bae520027039c21edc8f49748c0"
+      "sha256": "f64267b83d36cc1bd669b0d7365ce53e6c452b232e29dd6432449482000be6dc"
     },
     {
       "path": "library/ui/components/DclLogo/DclLogo.tsx",

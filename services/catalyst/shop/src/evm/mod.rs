@@ -42,7 +42,8 @@
 //!   before any broadcast) + chain, behind the admin bearer
 //!   (`CATALYRST_ECONOMY_ADMIN_TOKEN`; the old loopback exemption is gone
 //!   with the per-service listener) and the write gate.
-//! - `broker-reconcile` job: the two NAME ledgers' unsettled rows -> receipts.
+//! - `broker-reconcile` in `transaction-reconciliation` checks receipts
+//!   for the two NAME ledgers.
 //! - `relayer-accounts` job (every process): the OZ relayer's account list,
 //!   which `POST /v1/transactions` refuses as the user.
 //!
@@ -487,19 +488,21 @@ pub fn spawn_jobs(state: &SharedState, jobs: &crate::jobs::Jobs) {
     // Recovery can finish a provider-confirmed result even after the relay
     // is disabled. It never submits a transaction or reads a signing key.
     let recovery = state.clone();
+    let catch_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
     jobs.register_claimed_delivery(
         "approval-settlement-recovery",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(15)),
         move |ctx| {
             let state = recovery.clone();
-            async move { handlers::transactions::recover_approvals(&state, &ctx).await }
+            let catch_up = catch_up.clone();
+            async move { handlers::transactions::recover_approvals(&state, &ctx, &catch_up).await }
         },
     );
     if !state.transaction.has_oz_relayer() {
         return;
     }
     let state = state.clone();
-    jobs.spawn_periodic(
+    jobs.spawn_periodic_with_delay(
         "relayer-accounts",
         crate::jobs::PeriodicCfg::every(relayer::ACCOUNTS_RETRY),
         move |_ctx| {

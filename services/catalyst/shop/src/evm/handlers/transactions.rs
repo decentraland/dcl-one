@@ -1,3 +1,6 @@
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::Extension;
 use axum::Json;
 use axum::body::Bytes;
@@ -7,7 +10,6 @@ use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use crate::evm::SharedState;
 use crate::evm::errors::ApiError;
 use crate::evm::replay::{Admission, Previous, SignedCall};
 use crate::evm::transaction::{
@@ -16,6 +18,7 @@ use crate::evm::transaction::{
     reservation_disposition,
 };
 use crate::evm::upstream::UpstreamForwarder;
+use crate::evm::{SharedState, metrics};
 use crate::shared::auth_relays::recovery::{self, ClaimRef, Evidence};
 use crate::shared::auth_relays::{
     self, Claim, Lookup, Refusal, RelayClaim, RelayState, RelayedCall, Settled,
@@ -732,17 +735,121 @@ async fn try_settle_named_sent(
     Ok(())
 }
 
-/// Resume only the database side of a named relay. Two owners can observe
-/// the same provider response, but only the original token can commit it.
+#[derive(sqlx::FromRow)]
+struct DueQueues {
+    named: bool,
+    unnamed: bool,
+    replay: bool,
+}
+
+impl DueQueues {
+    const ALL: Self = Self {
+        named: true,
+        unnamed: true,
+        replay: true,
+    };
+}
+
+#[derive(Clone, Copy)]
+enum Probe {
+    All,
+    AfterNamed,
+}
+
+impl Probe {
+    async fn read(
+        self,
+        state: &SharedState,
+        ctx: &crate::jobs::JobContext,
+    ) -> anyhow::Result<DueQueues> {
+        // Include checkout in the budget. The fallback must still be able
+        // to use the pool when the worker has only a single connection.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+        let poll = async {
+            // A checkout timeout also consumes the poll budget and triggers fallback.
+            metrics::recovery_check(match self {
+                Self::All => "probe",
+                Self::AfterNamed => "remaining",
+            });
+            let conn = tokio::time::timeout_at(deadline, state.pool.acquire())
+                .await
+                .map_err(|_| sqlx::Error::PoolTimedOut)??;
+            self.query(conn, deadline).await
+        };
+        Ok(ctx.interruptible(poll).await?.unwrap_or_else(|error| {
+            tracing::warn!(%error, "relay queue poll failed, checking remaining queues");
+            DueQueues::ALL
+        }))
+    }
+
+    async fn query(
+        self,
+        mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
+        deadline: tokio::time::Instant,
+    ) -> sqlx::Result<DueQueues> {
+        // Send the local limits and the read in one simple-query message.
+        // PostgreSQL rolls both settings back at the end of this implicit
+        // transaction, even if the client disconnects during a migration.
+        static SQL: LazyLock<[String; 2]> = LazyLock::new(|| {
+            [recovery::DUE_SQL, "false"].map(|named| {
+                format!(
+                    "SET LOCAL lock_timeout = '400ms';
+                 SET LOCAL statement_timeout = '450ms';
+                 SELECT {named} AS named,
+                    EXISTS (SELECT 1 FROM economy.relay_recovery
+                            WHERE next_attempt <= timezone('UTC', now())) AS unnamed,
+                    EXISTS (SELECT 1 FROM economy.relay_requests
+                            WHERE expires_at <= timezone('UTC', now())) AS replay",
+                )
+            })
+        });
+        let statement = match self {
+            Self::All => &SQL[0],
+            Self::AfterNamed => &SQL[1],
+        };
+        let poll = sqlx::raw_sql(statement.as_str()).fetch_all(&mut *conn);
+        match tokio::time::timeout_at(deadline, poll).await {
+            Ok(result) => {
+                let row = result?.pop().ok_or(sqlx::Error::RowNotFound)?;
+                sqlx::FromRow::from_row(&row)
+            }
+            Err(_) => {
+                conn.close_on_drop();
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "relay queue poll exceeded its client deadline",
+                )
+                .into())
+            }
+        }
+    }
+}
+
+/// Resume only the database side of a relay. A full page goes straight
+/// back to the claims on the next pass, bypassing the idle poll.
 pub(crate) async fn recover_approvals(
     state: &SharedState,
     ctx: &crate::jobs::JobContext,
+    catch_up: &AtomicBool,
 ) -> anyhow::Result<std::time::Duration> {
     use std::time::Duration;
-    let providers = state
-        .transaction
-        .recovery_providers(state.settings.collections_chain_id);
-    let pending = recovery::take_due(&state.pool, providers).await?;
+    let due = if catch_up.swap(false, Ordering::Relaxed) {
+        DueQueues::ALL
+    } else {
+        Probe::All.read(state, ctx).await?
+    };
+    let pending = if due.named {
+        let providers = state
+            .transaction
+            .recovery_providers(state.settings.collections_chain_id);
+        metrics::recovery_check("named");
+        recovery::take_due(&state.pool, providers).await?
+    } else {
+        Vec::new()
+    };
+    for item in &pending {
+        metrics::recovery_claim("named", item.claimed_at);
+    }
     let mut unresolved = 0;
     let mut oldest = 0;
     for item in &pending {
@@ -781,19 +888,35 @@ pub(crate) async fn recover_approvals(
             }
         }
     }
-    let extra = super::super::recovery::recover(state, ctx).await?;
-    let sweep_full = super::super::replay::sweep(&state.pool).await?;
+    // Work can become due during provider reads. Refresh both negative
+    // hints together after a sparse named claim. Busy passes and failed
+    // probes keep checking the remaining queues directly.
+    let remaining = if pending.is_empty() {
+        due
+    } else if pending.len() < recovery::LIMIT && !due.unnamed && !due.replay {
+        Probe::AfterNamed.read(state, ctx).await?
+    } else {
+        DueQueues::ALL
+    };
+    let extra = if remaining.unnamed {
+        metrics::recovery_check("unnamed");
+        super::super::recovery::recover(state, ctx).await?
+    } else {
+        0
+    };
+    let sweep_full = if remaining.replay || extra > 0 {
+        metrics::recovery_check("sweep");
+        super::super::replay::sweep(&state.pool).await?
+    } else {
+        false
+    };
     ctx.progress(format!(
         "checked {}, unresolved {unresolved}, oldest unresolved {oldest}s, unnamed claimed {extra}",
         pending.len()
     ));
-    Ok(Duration::from_secs(
-        if pending.len() == recovery::LIMIT || extra == recovery::LIMIT || sweep_full {
-            1
-        } else {
-            15
-        },
-    ))
+    let full = pending.len() == recovery::LIMIT || extra == recovery::LIMIT || sweep_full;
+    catch_up.store(full, Ordering::Relaxed);
+    Ok(Duration::from_secs(if full { 1 } else { 15 }))
 }
 
 /// Transient settlement failures a test injects, per approval request.
@@ -1029,7 +1152,72 @@ pub async fn get_user_transactions(
 
 #[cfg(test)]
 mod tests {
-    use super::refunds_quota_slot;
+    use super::{Probe, refunds_quota_slot};
+    use tokio::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn queue_poll_times_out_on_the_server_and_restores_the_worker_session() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut migration = pool.begin().await.unwrap();
+        let session = || {
+            sqlx::query_as::<_, (i32, String, String)>(
+            "SELECT pg_backend_pid(), current_setting('lock_timeout'), current_setting('statement_timeout')",
+        ).fetch_one(&pool)
+        };
+        let before = session().await.unwrap();
+        let probe = || async {
+            Probe::All
+                .query(
+                    pool.acquire().await.unwrap(),
+                    Instant::now() + Duration::from_secs(10),
+                )
+                .await
+        };
+        probe().await.unwrap();
+        assert_eq!(session().await.unwrap(), before);
+        sqlx::query("LOCK TABLE economy.relay_requests IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *migration)
+            .await
+            .unwrap();
+        let error = probe().await.err().expect("lock timeout");
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("55P03")
+        );
+        assert_eq!(session().await.unwrap(), before);
+        migration.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_client_timeout_discards_the_connection_with_an_unfinished_queue_poll() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut migration = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE economy.relay_requests IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *migration)
+            .await
+            .unwrap();
+        let mut worker = pool.acquire().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *worker)
+            .await
+            .unwrap();
+        let error = Probe::AfterNamed
+            .query(worker, Instant::now())
+            .await
+            .err()
+            .expect("client deadline");
+        assert!(matches!(error, sqlx::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut));
+        let next: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_ne!(pid, next);
+        migration.rollback().await.unwrap();
+    }
 
     #[test]
     fn a_4xx_upstream_status_refunds_the_quota_slot_except_a_timeout_or_a_dropped_request() {
