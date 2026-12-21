@@ -5,8 +5,9 @@ import { page } from "@/core/lib/telemetry/track";
 import { referralUrl } from "./referral-url";
 
 // The sign-in an invite opens carries the inviter's wallet twice (`referrer`, and inside `redirectTo`), and the invite
-// page it comes from has it in its path. The auth source must send none of it: only the signed-in visitor's own wallet
-// (as `userId`) and the section the sign-in returns to (`/download/`) go.
+// page it comes from has it in its path. The auth source sends it only as the `referrer_address` property the referral
+// funnel reads, never in a reported URL; the signed-in visitor's own wallet goes as `userId` and the section the sign-in
+// returns to (`/download/`) as the search.
 const INVITER = "0x9f2c4a2502fdf71e93ed8ed6ca9ddbd891d6f2aa";
 const VISITOR = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 
@@ -46,7 +47,7 @@ const PAGE = {
 };
 
 describe("the auth source on an invite's sign-in", () => {
-  it("sends the route, the anonymous id and the visitor's wallet as its user, and never the inviter's wallet", () => {
+  it("sends the route, the anonymous id, the visitor's wallet as its user and the inviter's only as referrer_address", () => {
     const signIn = referralUrl(INVITER);
     expect(signIn).toContain(INVITER);
     at(signIn, `https://decentraland.example/invite/${INVITER}`);
@@ -54,7 +55,9 @@ describe("the auth source on an invite's sign-in", () => {
     expect(bodies).toHaveLength(1);
     const [body] = bodies;
     const raw = JSON.stringify(body).toLowerCase();
-    expect(raw).not.toContain(INVITER.slice(2));
+    // The inviter's wallet is the `referrer_address` property alone.
+    expect(raw.split(INVITER.slice(2)).length).toBe(2);
+    expect(body.properties.referrer_address).toBe(INVITER);
     // The visitor's wallet is the `userId` alone.
     expect(raw.split(VISITOR.slice(2)).length).toBe(2);
     expect(raw).not.toContain("referrer=");
