@@ -9,7 +9,7 @@ import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?
 import { CHAIN } from "@shop/model/chain";
 import { formatMana } from "@shop/model/money";
 import { bidPrice } from "@/features/shop/market/purchase/bids";
-import { resetCancelledOffersForTests } from "@/features/shop/market/store/cancelledOffers";
+import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "@/features/shop/market/store/cancelledOffers";
 import { BOOK, RATE } from "@shop/payment/fixtures";
 import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
 import { resetArchivedBidsForTests } from "@/features/shop/market/store/archivedBids";
@@ -1838,6 +1838,43 @@ describe("Accept a bid", () => {
     expect(within(still).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.reseller);
     fireEvent.change(within(still).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: "5" } });
     expect(within(still).getByRole("button", { name: "Accept offer" })).toBeEnabled();
+  });
+
+  it.each([
+    ["opens the linked bid once an acceptance lock on its token is released", "release"],
+    ["never opens the linked bid while that lock lasts", "lasting"],
+    ["keeps the bid picked by hand once the lock is released", "picked"],
+  ] as const)("%s", async (_, how) => {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const all = [0, 1].map((i) => ({ ...RECEIVED_BIDS[0]!, id: `b${i}`, seller: wallet.address, bidder: i === 1 ? BOOK.creator : BOOK.reseller, price: String(5n * 10n ** 18n) }));
+    const bids: FakeRoute = { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: all, total: 2 } } }) };
+    // An acceptance on this token is on its way from this page when the link is opened.
+    const hold = reserveOfferAccept(tokenKey({ chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, tokenId: "105312" }))!;
+    mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids?bid=b1`, who: "web3", wallet, routes: [nfts([token]), bids] });
+    await screen.findAllByTestId("shop-token-bid");
+    await act(async () => {});
+    expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+    if (how === "lasting") {
+      await act(async () => hold.sent());
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+      return;
+    }
+    if (how === "picked") {
+      await act(async () => hold.release());
+      // The link opened its bid; the owner goes back and picks the other one, which keeps the review.
+      const linked = await screen.findByTestId("shop-accept-confirm");
+      expect(within(linked).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.creator);
+      fireEvent.click(within(linked).getByRole("button", { name: "Cancel" }));
+      const first = screen.getAllByTestId("shop-token-bid")[0]!.closest("tr")!;
+      fireEvent.click(within(first).getByRole("button", { name: "Accept" }));
+      await act(async () => {});
+      expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.reseller);
+      return;
+    }
+    await act(async () => hold.release());
+    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.creator);
   });
 
   it("keeps who offers and how much on a phone", async () => {

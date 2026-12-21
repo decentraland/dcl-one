@@ -119,8 +119,10 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
       if (!isFetching && !isFetchNextPageError) void fetchNextPage();
       return;
     }
+    // While an acceptance on this token may go out, the link waits: it opens once that lock is released, and never while it lasts.
+    if (bid && accepted) return;
     opened.current = true;
-    if (bid && !accepted && !isBidExpired(bid) && acceptablePrice(bid) !== null) setReviewing(bid);
+    if (bid && !isBidExpired(bid) && acceptablePrice(bid) !== null) setReviewing(bid);
   }, [owner, accepted, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   // A bid picked by hand settles the link too: its bid, found later, never takes the place of this one or opens after it.
   const review = (bid: Bid) => {
