@@ -6962,7 +6962,10 @@ or operator unblock so replaying an acknowledged decision cannot undo a
 later one. Distinct keys convey no ordering. Coordinate commands per wallet
 as described in [Wallet flag decisions](infra/containers/README.md#wallet-flag-decisions).
 
-The shared listener counts stray messages without applying them. Setting
+The shared listener counts stray messages without applying them. A release
+with a notification writer trusts every role that can connect to the
+database. PostgreSQL has no per-channel permission for `NOTIFY`. Keep
+receipts and pause HTTP retries before restoring such a writer. Setting
 `CREDITS_WALLET_FLAGS_API_ONLY=true` requires the admin bearer on writers.
 With the setting off, a writer without a bearer warns at startup and
 cannot accept wallet flag changes through the admin API.

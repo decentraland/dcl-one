@@ -1,15 +1,18 @@
 groups:
   - name: catalyst-wallet-decisions
+    interval: 1m
     rules:
-      # The counter may first appear with a positive value. Check that
-      # initial sample as well as increments in an established series.
+      # A message can arrive before the first scrape even when the counter
+      # starts at zero. Look back one extra window for a baseline when
+      # scrapes are missing at the 15-minute boundary.
       - alert: CatalystWalletDecisionIgnored
         expr: |
           max by (cluster, job) (
             (increase(credits_wallet_flags_ignored_total{job="catalyst-serve"}[15m]) > 0)
             or
             (credits_wallet_flags_ignored_total{job="catalyst-serve"} > 0
-             unless credits_wallet_flags_ignored_total{job="catalyst-serve"} offset 15m)
+             unless (credits_wallet_flags_ignored_total{job="catalyst-serve"}
+                     == last_over_time(credits_wallet_flags_ignored_total{job="catalyst-serve"}[15m] offset 15m)))
           )
         labels: {team: operators, severity: critical}
         annotations:

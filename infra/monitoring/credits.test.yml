@@ -23,6 +23,23 @@ tests:
       - eval_time: 34m
         alertname: CatalystWalletDecisionIgnored
         exp_alerts: []
+  - name: a gap in the previous window cannot turn an unchanged counter into a new decision
+    interval: 1m
+    input_series:
+      - series: 'credits_wallet_flags_ignored_total{job="catalyst-serve",cluster="one",instance="loopback",replica="a"}'
+        values: '3x6 _x8 3x20'
+      - series: 'credits_wallet_flags_ignored_total{job="catalyst-serve",cluster="one",instance="loopback",replica="b"}'
+        values: '0x30 1x10'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: CatalystWalletDecisionIgnored
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: CatalystWalletDecisionIgnored
+        exp_alerts:
+          - exp_labels: {team: operators, severity: critical, job: catalyst-serve, cluster: one}
+            exp_annotations:
+              summary: 'Catalyst ignored a wallet flag decision. Check producers and reconcile decisions through the credits admin API.'
   - name: the first observed counter value already includes a decision
     interval: 1m
     input_series:
@@ -36,5 +53,20 @@ tests:
             exp_annotations:
               summary: 'Catalyst ignored a wallet flag decision. Check producers and reconcile decisions through the credits admin API.'
       - eval_time: 16m
+        alertname: CatalystWalletDecisionIgnored
+        exp_alerts: []
+  - name: a decision during a long scrape gap differs from the last known counter
+    interval: 1m
+    input_series:
+      - series: 'credits_wallet_flags_ignored_total{job="catalyst-serve",instance="a"}'
+        values: '1x4 _x17 2x20'
+    alert_rule_test:
+      - eval_time: 23m
+        alertname: CatalystWalletDecisionIgnored
+        exp_alerts:
+          - exp_labels: {team: operators, severity: critical, job: catalyst-serve}
+            exp_annotations:
+              summary: 'Catalyst ignored a wallet flag decision. Check producers and reconcile decisions through the credits admin API.'
+      - eval_time: 39m
         alertname: CatalystWalletDecisionIgnored
         exp_alerts: []

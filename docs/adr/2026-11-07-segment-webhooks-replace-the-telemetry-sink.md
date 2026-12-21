@@ -103,7 +103,9 @@ consumers the notifier fed over SNS read it next.
   and retains the receipt so a delayed HTTP retry cannot restore the flag.
   Producers follow the [admin API requirements](../../infra/containers/README.md#wallet-flag-decisions).
   The shared listener observes
-  `credits.wallet_flags` without applying messages. The separate
+  `credits.wallet_flags` without applying messages. Restoring a notification
+  writer lets any connected database role send wallet decisions. A rollback
+  requires trusted roles, retained receipts and paused HTTP retries. The separate
   `social.client_events` stream still requires trusted database roles
   because connected listeners can receive the identity columns.
   No event is refused for its anonymous id, and `/forward-web` answers

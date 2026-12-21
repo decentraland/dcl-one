@@ -50,7 +50,15 @@ pub(super) fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64
 fn wallet_flags_count_each_ignored_message() {
     let (recorder, handle) = recorder();
     let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    metrics::register_series();
+    assert!(
+        handle
+            .render()
+            .lines()
+            .any(|line| line == "credits_wallet_flags_ignored_total 0")
+    );
     super::wallet_flags::observe_stray();
+    metrics::register_series();
     super::wallet_flags::observe_stray();
     assert_eq!(value(&handle, "credits_wallet_flags_ignored_total"), 2.0);
 }

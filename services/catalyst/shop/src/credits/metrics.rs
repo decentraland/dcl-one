@@ -53,6 +53,11 @@ const STRAY_WALLET_FLAGS: CounterFamily<0> = CounterFamily::new(
     &[],
 );
 
+/// Publish a baseline on every serving replica, including read-only nodes.
+pub fn register_series() {
+    STRAY_WALLET_FLAGS.handle([]).increment(0);
+}
+
 pub(super) fn stray_wallet_flag() {
     STRAY_WALLET_FLAGS.handle([]).increment(1);
 }

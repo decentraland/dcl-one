@@ -546,13 +546,21 @@ Load [the wallet alert](../monitoring/credits.rules.yml) before the cutover.
 Use the ignored counter for producer monitoring. Remove the received-counter
 panel when the last listener that applies decisions leaves the fleet.
 
-Before deployment, confirm that every producer uses the keyed API or has
-stopped. To roll back to notification delivery, pause producers, restore a
-release that has the leased wallet writer and set
-`CREDITS_WALLET_FLAGS_API_ONLY=false` on that release. Confirm the writer
-holds its lease and is listening. Reconcile missed decisions against the
-detector and admin audit before resuming delivery. PostgreSQL does not
-replay notifications.
+Verify the admin token on each writer before switching producers. Keep the
+leased notification writer running until every producer uses the keyed API
+or has stopped and all prior decisions have been reconciled. Then set
+`CREDITS_WALLET_FLAGS_API_ONLY=true` across the serving fleet and confirm
+the old writer has released its lease before deploying this release.
+
+To roll back to notification delivery, pause producers and disable automated
+HTTP retries before restoring a release with the leased wallet writer.
+Retain the receipt table and reconcile outstanding commands. A release that
+ignores `Idempotency-Key` can apply a retried decision twice. Set
+`CREDITS_WALLET_FLAGS_API_ONLY=false` on the restored release. Confirm the
+writer holds its lease and is listening. Restrict database access to trusted
+roles because any connected role can send flag or unflag notifications to
+that writer. Reconcile missed decisions against the detector and admin audit
+before resuming delivery. PostgreSQL does not replay notifications.
 
 ## Magic account deletion
 
