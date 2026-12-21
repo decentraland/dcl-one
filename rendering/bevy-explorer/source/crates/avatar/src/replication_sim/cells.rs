@@ -47,7 +47,7 @@ use super::{
     current::CurrentReceiver,
     metrics::{measure_from, Metrics, Playhead},
     perception::{self, Perception},
-    rig::{run, Frames, SOURCE_WALLET},
+    rig::{run, run_stamped_on_arrival, Frames, SOURCE_WALLET},
     source::{Scenario, SourceFrame, SOURCE_FRAME},
     Arrival, Net, Receiver, RemotePose,
 };
@@ -822,9 +822,10 @@ const DRIFTING_SENDER: Net = Net {
     ..Net::N0
 };
 
-/// N6's 150 ± 30 ms on the sender's Pulse hop alone and N0's 5 ms on the observer's: the Pulse
-/// server stamps each state on its arrival, so the uplink's jitter misplaces the states in time
-/// against their velocities.
+/// N6's 150 ± 30 ms on the sender's Pulse hop alone and N0's 5 ms on the observer's. The Pulse
+/// server places each state at the time its sender sampled it, so the uplink's jitter no longer
+/// misplaces the states in time against their velocities, as it does for a sender that sends no
+/// sample time ([`the_senders_time_takes_the_uplink_jitter_out_of_the_drawn_velocity`]).
 const UPLINK_JITTER: Net = Net {
     name: "N6 uplink: 150±30 ms on the sender's hop, 5 ms on the observer's",
     sender_pulse: Some(LinkSpec {
@@ -861,6 +862,49 @@ fn print_looped(name: &str, scenario: Scenario, net: Net) {
         EdgeMode::default(),
         &RUNS,
     );
+}
+
+/// Jitter on the sender's hop alone, through a sender that sends the time it sampled each state
+/// and through one that sends none, as a client older than those times does, whose states the
+/// server stamps on their arrival: placed at the sender's time, the walk and the jog of the
+/// uplink-jitter cells change the drawn velocity far less, their Δv 99th percentile on smooth
+/// motion (M1) under half of what stamping on arrival draws.
+#[test]
+fn the_senders_time_takes_the_uplink_jitter_out_of_the_drawn_velocity() {
+    for scenario in [Scenario::walk(), Scenario::jog_start_stop(false)] {
+        let p99 = |on_arrival: bool| {
+            RUNS.iter()
+                .map(|(seed, frames)| {
+                    let mut receiver =
+                        CurrentReceiver::new(SOURCE_WALLET).with_edges(EdgeMode::default());
+                    let recording = if on_arrival {
+                        run_stamped_on_arrival(
+                            &scenario,
+                            &UPLINK_JITTER,
+                            *frames,
+                            *seed,
+                            &mut receiver,
+                        )
+                    } else {
+                        run(&scenario, &UPLINK_JITTER, *frames, *seed, &mut receiver)
+                    };
+                    let m = measure_from(&recording, scenario.warm_up);
+                    m.perception.get("m1_smooth_p99")
+                })
+                .fold(0.0, f64::max)
+        };
+        let (sampled, on_arrival) = (p99(false), p99(true));
+        println!(
+            "{}: Δv smooth P99 {sampled:.2} m/s at the sender's time, {on_arrival:.2} m/s on \
+             arrival",
+            scenario.name
+        );
+        assert!(
+            sampled < on_arrival / 2.0,
+            "{}: {sampled} m/s at the sender's time, {on_arrival} m/s on arrival",
+            scenario.name
+        );
+    }
 }
 
 /// Each cell is a test that holds it, and under `looped` an ignored test of the same name that

@@ -116,7 +116,7 @@
     },
     {
       "name": "u150-up",
-      "about": "150 ± 30 ms on the sender's uplink alone: the server stamps each state on arrival",
+      "about": "150 ± 30 ms on the sender's uplink alone: the server places each state at the sender's sample time",
       "up": { "delay_ms": 150, "jitter_ms": 30 },
       "down": {},
       "livekit": {},

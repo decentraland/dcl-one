@@ -7,7 +7,9 @@
 //!
 //! The subject's first input stands for its handshake's initial state, and a refused subject is
 //! cleaned up as its disconnection cleans it up; what that cleanup sends the observer is listed
-//! with the tick after it, as the model sends it.
+//! with the tick after it, as the model sends it. Every input carries the time the subject sampled
+//! it (`sample_ms`, on a clock of its own that wraps during each case); the handshake's carries
+//! none to the server, as a handshake's initial state does not.
 
 use serde_json::{Value, json};
 
@@ -32,6 +34,13 @@ const PROFILE_VERSION: i32 = 1;
 const START: u32 = 1_000_000;
 /// The server's first tick counts 1.
 const FIRST_TICK: u32 = 1;
+/// The subject's clock when the case starts, milliseconds: it wraps at 2^16 1.5 s in.
+const SENDER_CLOCK: u32 = 64_000;
+
+/// The subject's clock, as an input's `sample_ms` reads it, `sent` ms into the case.
+fn sampled(sent: u32) -> u32 {
+    (SENDER_CLOCK + sent) & 0xFFFF
+}
 
 enum Step {
     /// The observer stands at `local` (x, z) metres in parcel `parcel` (x, z).
@@ -42,6 +51,7 @@ enum Step {
     Input {
         now: u32,
         state: PlayerState,
+        sample_ms: u32,
     },
     Teleport {
         now: u32,
@@ -92,14 +102,18 @@ fn running(x: f32, speed: f32) -> PlayerState {
     }
 }
 
-/// The inputs of a subject running east across parcel (0, 0), ten a second from `from` ms on
-/// for `count`, each a little late by the uplink.
+/// The inputs of a subject running east across parcel (0, 0), sampled ten a second from `from` ms
+/// on for `count`, each a little late by the uplink.
 fn run_east(from: u32, count: u16) -> Vec<Step> {
     const LATE: [u32; 8] = [0, 7, 23, 3, 41, 12, 0, 30];
     (0..count)
-        .map(|step| Step::Input {
-            now: START + from + u32::from(step) * 100 + LATE[usize::from(step) % LATE.len()],
-            state: running(1.0 + 0.6 * f32::from(step % 24), 6.0),
+        .map(|step| {
+            let sent = from + u32::from(step) * 100;
+            Step::Input {
+                now: START + sent + LATE[usize::from(step) % LATE.len()],
+                state: running(1.0 + 0.6 * f32::from(step % 24), 6.0),
+                sample_ms: sampled(sent),
+            }
         })
         .collect()
 }
@@ -130,12 +144,14 @@ fn near() -> Vec<Step> {
     steps.push(Step::Input {
         now: START + 1_020,
         state: running(1.0 + 0.6 * 10.0, 6.0),
+        sample_ms: sampled(1_010),
     });
     // standing, said again and again
     for step in 0..5 {
         steps.push(Step::Input {
             now: START + 2_000 + step * 100,
             state: running(13.0, 0.0),
+            sample_ms: sampled(2_000 + step * 100),
         });
     }
     steps.push(Step::Resync { now: START + 1_510 });
@@ -153,13 +169,14 @@ fn near() -> Vec<Step> {
     steps.push(Step::Input {
         now: START + 2_620,
         state: running(3.5, 6.0),
+        sample_ms: sampled(2_620),
     });
     steps.extend(ticks(25, 3_000));
     in_order(steps)
 }
 
-/// The observer walks away through the mid and far tiers, back near while the subject stands,
-/// out of sight long enough to be swept, and back.
+/// The observer walks away through the mid and far tiers, the subject stopping while it is far,
+/// back near while the subject stands, out of sight long enough to be swept, and back.
 fn tiers() -> Vec<Step> {
     let observer = |at: u32, parcel_z: i32| {
         (
@@ -174,6 +191,7 @@ fn tiers() -> Vec<Step> {
     steps.extend((0..8).map(|step| Step::Input {
         now: START + 3_000 + step * 100,
         state: running(13.0, 0.0),
+        sample_ms: sampled(3_000 + step * 100),
     }));
     steps.extend(run_east(3_800, 20));
     steps.extend(ticks(20, 9_000));
@@ -194,7 +212,8 @@ fn tiers() -> Vec<Step> {
     timed.into_iter().map(|(_, step)| step).collect()
 }
 
-/// A stalled uplink that delivers two seconds of inputs at once, past the input budget.
+/// A stalled uplink that delivers two seconds of inputs at once, past the input budget, each
+/// placed at most the window before its arrival and after the one before.
 fn burst() -> Vec<Step> {
     let mut steps = vec![Step::Observer {
         parcel: (0, 1),
@@ -205,6 +224,7 @@ fn burst() -> Vec<Step> {
         steps.push(Step::Input {
             now: START + 3_000,
             state: running(2.0 + 0.5 * f32::from(step), 6.0),
+            sample_ms: sampled(1_000 + u32::from(step) * 100),
         });
     }
     steps.extend(run_east(3_100, 5));
@@ -259,10 +279,15 @@ fn play(steps: &[Step]) -> Vec<Value> {
                     "z": f64::from(at.z),
                 }));
             }
-            Step::Input { now, state } => {
+            Step::Input {
+                now,
+                state,
+                sample_ms,
+            } => {
                 out.push(json!({
                     "kind": "input",
                     "now": now,
+                    "sample_ms": sample_ms,
                     "state": hex::encode(state.encode_to_vec()),
                 }));
                 if gone {
@@ -275,6 +300,7 @@ fn play(steps: &[Step]) -> Vec<Value> {
                 }
                 let input = client_msg(client_message::Message::Input(PlayerStateInput {
                     state: Some(state.clone()),
+                    sample_ms: Some(*sample_ms),
                 }));
                 let action = srv.dispatch(SUBJECT, channel::UNRELIABLE_SEQUENCED, &input, 0, *now);
                 if matches!(action, Action::Reject { .. }) {
@@ -362,15 +388,34 @@ fn the_server_sends_what_the_model_is_held_to() {
         &std::fs::read_to_string(FIXTURE).expect("the fixture is kept beside this test"),
     )
     .expect("json");
-    assert!(
-        kept == played,
+    if kept == played {
+        return;
+    }
+    // the first step that differs, to read without a local rewrite
+    let cases = played["cases"].as_array().map_or(0, Vec::len);
+    let first = (0..cases).find_map(|case| {
+        let (was, now) = (
+            &kept["cases"][case]["steps"],
+            &played["cases"][case]["steps"],
+        );
+        let len = |steps: &Value| steps.as_array().map_or(0, Vec::len);
+        (0..len(was).max(len(now)))
+            .find(|&at| was[at] != now[at])
+            .map(|at| {
+                let name = played["cases"][case]["name"].clone();
+                (name, at, was[at].clone(), now[at].clone())
+            })
+    });
+    panic!(
         "the server no longer sends what model_conformance.json holds: rewrite it with \
-         PULSE_MODEL_CONFORMANCE_WRITE=1 and change the explorer's model to match"
+         PULSE_MODEL_CONFORMANCE_WRITE=1 and change the explorer's model to match; first \
+         difference (case, step, kept, played): {first:?}"
     );
 }
 
 /// the cases reach what they are for: a delta dropped for a repeat, a resync and a teleport
-/// answered, every tier, the full state on a nearer tier, a sweep and a refused sender
+/// answered, every tier, the full state on a nearer tier, a sweep, a refused sender, a velocity
+/// sent at the far tier and a late input sent at its sample time
 #[test]
 fn the_cases_reach_what_they_are_for() {
     let kinds = |steps: &[Step]| -> Vec<String> {
@@ -405,4 +450,40 @@ fn the_cases_reach_what_they_are_for() {
     assert_eq!(count(&tiers, "full"), 1, "{tiers:?}");
     let burst = kinds(&burst());
     assert_eq!(burst.last().map(String::as_str), Some("left"), "{burst:?}");
+
+    // each delta a case sends: the tick that sends it, its time and whether it carries a velocity
+    let deltas = |steps: &[Step]| -> Vec<(u32, u32, bool)> {
+        play(steps)
+            .iter()
+            .filter(|step| step["kind"] == "tick")
+            .flat_map(|step| {
+                let now = u32::try_from(step["now"].as_u64().expect("a time")).expect("a tick");
+                let sent = step["sent"].as_array().cloned().unwrap_or_default();
+                sent.into_iter().map(move |sent| (now, sent))
+            })
+            .filter_map(|(now, sent)| {
+                let bytes = hex::decode(sent["message"].as_str().expect("hex")).expect("hex");
+                match ServerMessage::decode(&*bytes).expect("a message").message {
+                    Some(server_message::Message::PlayerStateDelta(delta)) => {
+                        Some((now, delta.server_tick, delta.velocity_x.is_some()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    };
+    // the subject stops while the observer is far: the far tier sends the new velocity
+    let far = START + 2_000..START + 3_200;
+    assert!(
+        deltas(&tiers())
+            .iter()
+            .any(|(now, _, velocity)| far.contains(now) && *velocity),
+        "no far delta with a velocity"
+    );
+    // the input sampled 1.2 s in came 41 ms late, and goes out at its sample time
+    let times: Vec<u32> = deltas(&near()).iter().map(|delta| delta.1).collect();
+    assert!(
+        times.contains(&(START + 1_200)) && !times.contains(&(START + 1_241)),
+        "{times:?}"
+    );
 }

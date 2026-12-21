@@ -1,15 +1,16 @@
 //! The Pulse server as one observer sees one subject, after `services/catalyst/comms`'s peer
-//! simulation: each input that changes the subject's state becomes its newest, stamped with the
-//! time it arrived, and an input the newest state already matches is dropped, as the server's
-//! `matches_player_state` drops it, so a player standing still goes silent; on each tick the
-//! observer is sent what changed since the state last sent to it, as a delta against that state,
-//! unreliable and sequenced. The first state goes out as the join, a resync is answered with the
-//! full state and a teleport goes out as one, all reliable. Several inputs between two ticks leave
-//! only the last. It serves the subject at the observer's [`Tier`]: the one the observer's
-//! distance picks when the caller places the observer ([`Server::observe_from`]), the caller's
-//! fixed one otherwise (the near tier by default): every [`TICK_SECS`] with every field of a delta
-//! near, every second or fourth tick with fewer further out, nothing past the far tier's radius.
-//! The sender's inputs are held to the server's budget ([`InputBudget`]).
+//! simulation: each input that changes the subject's state becomes its newest, placed at the time
+//! the sender sampled it ([`SenderClock`]), and an input the newest state already matches is
+//! dropped, as the server's `matches_player_state` drops it, so a player standing still goes
+//! silent; on each tick the observer is sent what changed since the state last sent to it, as a
+//! delta against that state, unreliable and sequenced. The first state goes out as the join, a
+//! resync is answered with the full state and a teleport goes out as one, all reliable. Several
+//! inputs between two ticks leave only the last. It serves the subject at the observer's [`Tier`]:
+//! the one the observer's distance picks when the caller places the observer
+//! ([`Server::observe_from`]), the caller's fixed one otherwise (the near tier by default): every
+//! [`TICK_SECS`] with every field of a delta near, every second or fourth tick with fewer further
+//! out, nothing past the far tier's radius. The sender's inputs are held to the server's budget
+//! ([`InputBudget`]).
 //!
 //! The server lives in another workspace, so this model restates what it needs of it. Its test
 //! `model_conformance` (`services/catalyst/comms/src/pulse/server/tests/model_conformance.rs`)
@@ -22,6 +23,12 @@
 //!   `PlayerState::point_at_raw` in `services/catalyst/comms/src/pulse/messages.rs`: the teleport
 //!   test and the fields that `matches_player_state` below compares, the state [`Server::teleport`]
 //!   leaves, the pointing target a state keeps ([`kept`]) and the first sequence (0);
+//! - `services/catalyst/comms/src/pulse/sender_clock.rs`, with `SnapshotBoard::observe_sample` and
+//!   `sample_tick` and the input arm of `apply_gameplay` in
+//!   `services/catalyst/comms/src/pulse/server/mod.rs`: [`SenderClock`], which every admitted input
+//!   but the handshake's times, a repeat included, and which places every state the subject
+//!   publishes, a teleport's included, at the time the observer is sent. The server's own logic,
+//!   the input budget here, stays on arrival time;
 //! - `services/catalyst/comms/src/pulse/server/mod.rs`, `DEFAULT_SIMULATION_STEPS`, with the tier
 //!   pacing of `process_visible_subjects` and the fields of `create_delta_message` in
 //!   `services/catalyst/comms/src/pulse/simulation/mod.rs`: [`TICK_SECS`] is the first step and
@@ -45,7 +52,7 @@
 //!   the server batches deltas, with a sample age per subject, only for an observer whose
 //!   handshake asks for a batch feature. This client asks only for the scene-driven animation
 //!   (`HandshakeRequest.protocol_features` in `comms::pulse::plugin`), so it is sent one
-//!   `PlayerStateDeltaTier0` per subject a tick, stamped with the server time of the state, as
+//!   `PlayerStateDeltaTier0` per subject a tick, stamped with the time the state is placed at, as
 //!   here;
 //! - `services/catalyst/comms/src/pulse/snapshot.rs`, `SceneContentRegistry` and
 //!   `SceneAnimationState::after_input`: the scene files the subject registered and the clip an
@@ -57,10 +64,11 @@
 //!   an input that names a file before its registration arrives ([`Awaited`]). Emotes are not
 //!   modelled;
 //! - `services/catalyst/comms/src/pulse/simulation/mod.rs`, `scene_animation_changes`,
-//!   `scene_animation_delta`, `scene_animation_full` and `ContentTold`: the clip a full state
-//!   carries, the changes a delta lists, each with its age and pose, and the keys that go ahead of
-//!   them. The observer here reads the animation, keeps every key, and a delta's changes are held
-//!   to their count ([`MAX_ANIMATION_CHANGES`]) and not to their bytes.
+//!   `scene_animation_delta`, `scene_animation_full`, `age_on_subject_clock` and `ContentTold`: the
+//!   clip a full state carries, the changes a delta lists, each with its age on the subject's time
+//!   and pose, and the keys that go ahead of them. The observer here reads the animation, keeps
+//!   every key, and a delta's changes are held to their count ([`MAX_ANIMATION_CHANGES`]) and not
+//!   to their bytes.
 
 use std::collections::{HashMap, HashSet};
 
@@ -68,6 +76,8 @@ use alloy_core::primitives::Address;
 use bevy::math::{Vec2, Vec3};
 use comms::pulse::PulseParcelGrid;
 use dcl_component::proto_components::pulse;
+
+use super::sender_clock::SenderClock;
 
 /// The subject's id on the observer's connection.
 const SUBJECT: u32 = 7;
@@ -110,7 +120,8 @@ pub enum Tier {
     Near,
     /// Every second tick, without the slide blend or the head's turn.
     Mid,
-    /// Every fourth tick, also without the velocity or the movement blend.
+    /// Every fourth tick, with the mid tier's fields: the velocity and the movement blend go out
+    /// at every tier.
     Far,
 }
 
@@ -247,19 +258,23 @@ struct Animation {
 #[derive(Clone)]
 struct Snapshot {
     seq: u32,
+    /// Where the state is placed on the sender's time ([`SenderClock::place`]): the time the
+    /// observer is sent.
     tick: u32,
     /// Without its animation, which `animation` holds.
     state: pulse::PlayerState,
     animation: Animation,
-    /// The tick and state at which the subject made the animation change this state brings, when
+    /// The time and state at which the subject made the animation change this state brings, when
     /// they are not this state's own: the change waited for the registration of a file it names.
+    /// The time is placed on the sender's time, as the input that asked for the change was.
     made: Option<(u32, pulse::PlayerState)>,
     /// The state is a teleport's, which the next input always replaces.
     teleport: bool,
 }
 
 /// The animation of an input that named a file, its clip or a sound, by an index the subject had
-/// not registered yet: what the input asked to play, and the tick and state it arrived with.
+/// not registered yet: what the input asked to play, and the state it arrived with and the time
+/// that state was placed at.
 struct Awaited {
     /// The highest of those indices, whose registration is the last the input waits for.
     index: u32,
@@ -281,6 +296,8 @@ pub struct Server {
     seen: u32,
     budget: InputBudget,
     bucket: Bucket,
+    /// The sender's clock, as the server reads it from the sample times of its inputs.
+    clock: SenderClock,
     /// The sender was refused or disconnected, and whether the observer is still to be told.
     gone: Option<bool>,
     /// The server's count of its ticks: the observer is sent the subject on each tick it counts
@@ -316,6 +333,7 @@ impl Server {
             seen: 0,
             budget: InputBudget::default(),
             bucket: Bucket::default(),
+            clock: SenderClock::default(),
             gone: None,
             ticks: 0,
             latest: None,
@@ -377,8 +395,8 @@ impl Server {
 
     /// A scene file the subject registered, which arrived at `at_ms`, for its inputs to name by
     /// `index`. An animation that waited for it plays from now, as a change the subject made when
-    /// its input first asked for it; a teleport is left to its first input. Returns the server
-    /// time of the state that makes the newest, seconds, if it makes one.
+    /// its input first asked for it; a teleport is left to its first input. Returns the time of the
+    /// state that makes the newest, seconds on the server's clock, if it makes one.
     pub fn register(
         &mut self,
         at_ms: f64,
@@ -415,16 +433,23 @@ impl Server {
         Some(self.publish(at_ms, state, animation, made, false))
     }
 
-    /// An input from the subject that arrived at `at_ms`. Returns the server time of the state it
-    /// makes the newest, seconds, or `None` when the newest state already matches it, or the
-    /// budget drops it or refuses the sender ([`InputBudget`]). The first state stands for the
-    /// handshake's, which the budget does not charge.
-    pub fn input(&mut self, at_ms: f64, state: pulse::PlayerState) -> Option<f64> {
+    /// An input from the subject that arrived at `at_ms`, which the sender sampled at `sample_ms`
+    /// on its own clock (`PlayerStateInput.sample_ms`). Returns the time of the state it makes the
+    /// newest, seconds on the server's clock, or `None` when the newest state already matches it,
+    /// or the budget drops it or refuses the sender ([`InputBudget`]). The first state stands for
+    /// the handshake's, which the budget does not charge and which carries no sample time.
+    pub fn input(
+        &mut self,
+        at_ms: f64,
+        state: pulse::PlayerState,
+        sample_ms: Option<u32>,
+    ) -> Option<f64> {
         if self.gone.is_some() {
             return None;
         }
+        let arrival = tick_at(at_ms);
         if self.latest.is_some() {
-            match self.bucket.admit(self.budget, tick_at(at_ms)) {
+            match self.bucket.admit(self.budget, arrival) {
                 Some(true) => {}
                 Some(false) => return None,
                 None => {
@@ -433,8 +458,10 @@ impl Server {
                     return None;
                 }
             }
+            // before the repeat check: a repeat of the state still times the sender's clock
+            self.clock.observe(arrival, sample_ms);
         }
-        self.note_input(at_ms, &state);
+        self.note_input(self.place(arrival), &state);
         let mut state = kept(state);
         let held = self.latest.as_ref().map(|latest| &latest.animation);
         let input = state.scene_animation.take();
@@ -461,10 +488,10 @@ impl Server {
         Some(self.publish(at_ms, state, animation, None, false))
     }
 
-    /// Take in the animation of an input that arrived at `at_ms`. One that names a file by an
-    /// index a registration may still bring waits for the highest such index. The wait lasts
+    /// Take in the animation of an input whose state is placed at `tick`. One that names a file by
+    /// an index a registration may still bring waits for the highest such index. The wait lasts
     /// while the inputs name the same clip. Any other input ends it.
-    fn note_input(&mut self, at_ms: f64, state: &pulse::PlayerState) {
+    fn note_input(&mut self, tick: u32, state: &pulse::PlayerState) {
         let Some(animation) = state.scene_animation.as_ref() else {
             self.awaited = None;
             return;
@@ -475,7 +502,7 @@ impl Server {
         self.awaited = awaited_index(&self.registered, animation).map(|index| Awaited {
             index,
             animation: animation.clone(),
-            tick: tick_at(at_ms),
+            tick,
             state: pulse::PlayerState {
                 scene_animation: None,
                 ..state.clone()
@@ -493,8 +520,9 @@ impl Server {
 
     /// A teleport from the subject that arrived at `at_ms`, as the server's `publish_teleport`
     /// takes it: the new position, standing and still, facing, looking and pointing as before.
-    /// Returns the server time of the state it makes the newest, seconds, or `None` once the
-    /// sender is gone.
+    /// Returns the time of the state it makes the newest, seconds on the server's clock, or `None`
+    /// once the sender is gone. A teleport keeps the sender's clock: its state is placed as the
+    /// latest input was.
     pub fn teleport(&mut self, at_ms: f64, request: pulse::TeleportRequest) -> Option<f64> {
         if self.gone.is_some() {
             return None;
@@ -541,7 +569,7 @@ impl Server {
             .latest
             .as_ref()
             .map_or(0, |latest| latest.seq.wrapping_add(1));
-        let tick = tick_at(at_ms);
+        let tick = self.place(tick_at(at_ms));
         let held = self.latest.as_ref().map(|latest| &latest.animation);
         if held.is_some_and(|held| *held != animation) {
             self.moments.push(Snapshot {
@@ -562,6 +590,13 @@ impl Server {
             teleport,
         });
         f64::from(tick) / 1000.0
+    }
+
+    /// Where a state taken in at server time `arrival` lies on the sender's time, after the
+    /// subject's newest state.
+    fn place(&self, arrival: u32) -> u32 {
+        self.clock
+            .place(arrival, self.latest.as_ref().map(|latest| latest.tick))
     }
 
     /// Whether the next tick sends the observer the delta that stops the subject: from a moving
@@ -743,7 +778,7 @@ fn left() -> Outgoing {
     )
 }
 
-/// The server tick of an arrival at `at_ms`.
+/// The server time of an arrival at `at_ms`, milliseconds.
 fn tick_at(at_ms: f64) -> u32 {
     (CLOCK_START_MS + at_ms).round() as u32
 }
@@ -858,9 +893,10 @@ fn animation_delta(from: &Animation, to: &Animation) -> Option<pulse::SceneAnima
 }
 
 /// `moments` as the changes a delta to `to` lists, oldest first: each states what differs from the
-/// one before it (from `from`, for the first), how long before `to` the server took it in and the
-/// subject's pose then. A moment that is `to` itself carries no pose: the delta states it. A change
-/// that waited for a registration carries the time and pose its input asked for it at.
+/// one before it (from `from`, for the first), how long before `to` the subject made it, on the
+/// subject's time, and the subject's pose then. A moment that is `to` itself carries no pose: the
+/// delta states it. A change that waited for a registration carries the time and pose its input
+/// asked for it at.
 fn animation_changes(
     from: &Animation,
     moments: &[Snapshot],
@@ -878,8 +914,11 @@ fn animation_changes(
             Some((tick, state)) => Some((*tick, state)),
             None => (moment.seq != to.seq).then_some((moment.tick, &moment.state)),
         };
+        // on the subject's time; a change made on an input placed after `to`, which a later and
+        // slower input came before, is 0 old
+        let age = to.tick.wrapping_sub(made.map_or(to.tick, |(tick, _)| tick));
         let mut change = pulse::SceneAnimationChange {
-            age_ms: to.tick.wrapping_sub(made.map_or(to.tick, |(tick, _)| tick)),
+            age_ms: if (age as i32) < 0 { 0 } else { age },
             animation: Some(animation),
             ..Default::default()
         };
@@ -991,20 +1030,11 @@ fn delta(
     };
     match tier {
         Tier::Near => delta,
-        Tier::Mid => pulse::PlayerStateDeltaTier0 {
+        // the velocity and the movement blend go out at every tier
+        Tier::Mid | Tier::Far => pulse::PlayerStateDeltaTier0 {
             slide_blend: None,
             head_yaw: None,
             head_pitch: None,
-            ..delta
-        },
-        Tier::Far => pulse::PlayerStateDeltaTier0 {
-            slide_blend: None,
-            head_yaw: None,
-            head_pitch: None,
-            velocity_x: None,
-            velocity_y: None,
-            velocity_z: None,
-            movement_blend: None,
             ..delta
         },
     }
@@ -1072,10 +1102,10 @@ mod tests {
         let pointing = grounded | pulse::PlayerAnimationFlags::PointingAt as u32;
 
         let mut server = Server::new(WALLET);
-        server.input(0.0, target(grounded));
+        server.input(0.0, target(grounded), None);
         assert_eq!(sent_target(&server.tick()), (None, None, None, grounded));
 
-        server.input(50.0, target(pointing));
+        server.input(50.0, target(pointing), None);
         let delta = delta_of(&server.tick()).expect("a delta").clone();
         assert_eq!(
             (delta.point_at_x, delta.point_at_y, delta.point_at_z),
@@ -1107,8 +1137,8 @@ mod tests {
             ..moving(10)
         };
         let mut server = Server::new(WALLET);
-        assert!(server.input(0.0, pointing(Some(2))).is_some());
-        assert_eq!(server.input(10.0, pointing(None)), None);
+        assert!(server.input(0.0, pointing(Some(2)), None).is_some());
+        assert_eq!(server.input(10.0, pointing(None), None), None);
     }
 
     /// the first input after a teleport gets through even when it states what the teleport left, as
@@ -1116,7 +1146,7 @@ mod tests {
     #[test]
     fn the_first_input_after_a_teleport_always_gets_through() {
         let mut server = Server::new(WALLET);
-        server.input(0.0, moving(10));
+        server.input(0.0, moving(10), None);
         server.teleport(
             10.0,
             pulse::TeleportRequest {
@@ -1125,8 +1155,8 @@ mod tests {
             },
         );
         let left = server.latest.as_ref().expect("a state").state.clone();
-        assert!(server.input(20.0, left.clone()).is_some());
-        assert_eq!(server.input(30.0, left), None);
+        assert!(server.input(20.0, left.clone(), None).is_some());
+        assert_eq!(server.input(30.0, left, None), None);
     }
 
     /// each tier sends the subject on its own share of the ticks, and answers a resync at the next
@@ -1137,7 +1167,7 @@ mod tests {
             let mut server = Server::new(WALLET).at_tier(tier, 0);
             let mut sent = Vec::new();
             for tick in 0..16u32 {
-                server.input(f64::from(tick) * 50.0, moving(tick + 1));
+                server.input(f64::from(tick) * 50.0, moving(tick + 1), None);
                 sent.push(!server.tick().is_empty());
             }
             let expected: Vec<bool> = (0..16).map(|tick| tick % every == 0).collect();
@@ -1145,7 +1175,7 @@ mod tests {
 
             // tick 16, on every tier's share, sends the change; the resync is answered at tick
             // 17, off the mid and far tiers' share
-            server.input(800.0, moving(100));
+            server.input(800.0, moving(100), None);
             assert!(delta_of(&server.tick()).is_some(), "{tier:?}");
             server.resync(pulse::ResyncRequest::default());
             let answer = server.tick();
@@ -1159,18 +1189,18 @@ mod tests {
         }
     }
 
-    /// the mid tier's deltas leave out the slide blend and the head's turn; the far tier's also
-    /// the velocity and the movement blend
+    /// the mid and far tiers' deltas leave out the slide blend and the head's turn, and carry the
+    /// velocity and the movement blend as the near tier's do
     #[test]
     fn a_further_tier_leaves_fields_out_of_its_deltas() {
         let delta_at = |tier| {
             let mut server = Server::new(WALLET).at_tier(tier, 0);
-            server.input(0.0, moving(1));
+            server.input(0.0, moving(1), None);
             server.tick();
             for _ in 1..4 {
                 server.tick();
             }
-            server.input(200.0, moving(2));
+            server.input(200.0, moving(2), None);
             delta_of(&server.tick()).expect("a delta").clone()
         };
         let near = delta_at(Tier::Near);
@@ -1181,8 +1211,54 @@ mod tests {
         assert!(mid.velocity_x.is_some() && mid.movement_blend.is_some());
         let far = delta_at(Tier::Far);
         assert!(far.slide_blend.is_none() && far.head_yaw.is_none());
-        assert!(far.velocity_x.is_none() && far.movement_blend.is_none());
+        assert_eq!(far.velocity_x, Some(302));
+        assert_eq!(far.movement_blend, Some(2));
         assert_eq!(far.position_x, Some(2));
+    }
+
+    /// The server time of the state `sent` brings, milliseconds from the model's clock start.
+    fn stamp_of(sent: &[Outgoing]) -> Option<u32> {
+        let tick = sent
+            .iter()
+            .find_map(|(message, _)| match &message.message {
+                Some(Message::PlayerStateDelta(delta)) => Some(delta.server_tick),
+                Some(Message::PlayerJoined(joined)) => Some(joined.state.as_ref()?.server_tick),
+                Some(Message::Teleported(teleported)) => Some(teleported.server_tick),
+                _ => None,
+            })?;
+        Some(tick - CLOCK_START_MS as u32)
+    }
+
+    /// each state goes out at the time its sender sampled it, as the server places it: the
+    /// uplink's lateness comes off, up to 250 ms, never past the state before; a teleport keeps
+    /// the sender's clock; a sender that sends no sample time is stamped on arrival
+    #[test]
+    fn a_state_goes_out_at_its_sample_time() {
+        let mut server = Server::new(WALLET);
+        // the handshake's state, then inputs sampled every 100 ms that come 10, 40 and 400 ms
+        // late, on a clock of the sender's own
+        let sample = |at: u32| Some(at.wrapping_sub(5_000) & 0xFFFF);
+        server.input(0.0, moving(1), None);
+        assert_eq!(stamp_of(&server.tick()), Some(0));
+        let mut stamps = Vec::new();
+        for (step, late) in [(1u32, 10u32), (2, 40), (3, 10), (4, 400)] {
+            let at = step * 100;
+            server.input(f64::from(at + late), moving(step + 1), sample(at));
+            stamps.push(stamp_of(&server.tick()));
+        }
+        // 10 ms late is the fastest; 30 ms slower goes 30 ms early, 390 ms slower the window's
+        // 250 ms
+        assert_eq!(stamps, [Some(110), Some(210), Some(310), Some(550)]);
+        server.teleport(
+            900.0,
+            pulse::TeleportRequest {
+                position_x: 50,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stamp_of(&server.tick()), Some(900 - 250));
+        server.input(1_000.0, moving(60), None);
+        assert_eq!(stamp_of(&server.tick()), Some(1_000));
     }
 
     /// What `model_conformance` in the Pulse server's tests plays through the server, and what the
@@ -1206,8 +1282,9 @@ mod tests {
     /// the model sends the observer what the Pulse server sends it, message for message and byte
     /// for byte, on the inputs the server's own test plays: moving, repeating itself and
     /// standing, a resync, a teleport with an input behind it, an observer that walks away
-    /// through the tiers and back, out of sight and back, and an uplink that delivers more than
-    /// the input budget at once
+    /// through the tiers, the far one while the subject stops, and back, out of sight and back,
+    /// and an uplink that delivers more than the input budget at once; each input late by the
+    /// uplink and placed at its sample time
     #[test]
     fn the_model_sends_what_the_pulse_server_sends() {
         use prost::Message as _;
@@ -1243,7 +1320,10 @@ mod tests {
                     }
                     "input" => {
                         let state = pulse::PlayerState::decode(&*message("state")).expect("state");
-                        server.input(now(), state);
+                        let sample_ms = step["sample_ms"]
+                            .as_u64()
+                            .map(|sample| u32::try_from(sample).expect("16 bits"));
+                        server.input(now(), state, sample_ms);
                     }
                     "teleport" => {
                         let request =
@@ -1293,12 +1373,12 @@ mod tests {
             let mut server = Server::new(WALLET).with_input_budget(budget);
             // ten inputs a second for a second, each sent on
             for step in 0..10u32 {
-                server.input(f64::from(step) * 100.0, moving(step + 1));
+                server.input(f64::from(step) * 100.0, moving(step + 1), None);
                 server.tick();
             }
             // the uplink stalls for two seconds and then delivers its twenty inputs at once
             let published = (0..20u32)
-                .filter(|step| server.input(3000.0, moving(100 + step)).is_some())
+                .filter(|step| server.input(3000.0, moving(100 + step), None).is_some())
                 .count();
             assert_eq!(published, 16, "{budget:?}");
             let sent = server.tick();
@@ -1307,7 +1387,7 @@ mod tests {
             });
             assert_eq!(left, budget == InputBudget::Refuse, "{budget:?}: {sent:?}");
             assert_eq!(delta_of(&sent).is_some(), budget == InputBudget::Drop);
-            let after = server.input(3100.0, moving(200));
+            let after = server.input(3100.0, moving(200), None);
             assert_eq!(after.is_some(), budget == InputBudget::Drop, "{budget:?}");
             assert_eq!(server.tick().is_empty(), budget == InputBudget::Refuse);
         }
@@ -1322,7 +1402,7 @@ mod tests {
         // forty inputs a second, twice the budget
         for step in 0..400u32 {
             let at = f64::from(step) * 25.0;
-            server.input(at, moving(step + 1));
+            server.input(at, moving(step + 1), None);
             let left = server
                 .tick()
                 .iter()

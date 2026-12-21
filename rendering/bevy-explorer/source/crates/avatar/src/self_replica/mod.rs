@@ -30,6 +30,7 @@ pub(crate) mod server;
 mod gizmos;
 mod impair;
 mod record;
+mod sender_clock;
 mod view;
 
 use std::{collections::VecDeque, time::Duration};
