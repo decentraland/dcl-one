@@ -164,6 +164,7 @@ impl Plugin for CommsPlugin {
         ));
         // Pulse movement transport. Inert until a `pulse::plugin::PulseConfig` resource is
         // inserted; the driver (native ENet thread / wasm no-op) is selected at compile time.
+        app.add_plugins(diagnostics::DiagnosticsPlugin);
         app.add_plugins(pulse::plugin::PulsePlugin);
 
         app.add_systems(

@@ -318,6 +318,29 @@ shows the cause once. Expand the reading count to see which fields it affects.
 Numeric groups show a separate cell for each value. Development-only mutations
 require preview mode. To add a section, follow the [plugin recipe](recipes.md#a-plugin-section-in-the-runtime-debug-panel).
 
+### Multiplayer diagnostics
+
+The **Multiplayer diagnostics** section and two console commands show what the multiplayer
+layer is doing, in every build.
+
+- The black box always records lifecycle events: Pulse session, handshake, reconnect and
+  disconnect events, plus the switch and your marks. It keeps the newest 512, in memory only;
+  a restart or reload empties it.
+- `/multiplayer_diagnostics on` starts recording detail events as well, in a larger ring of
+  20 000 events; `off` stops. While it is off, detail costs nothing: recording one is a single
+  atomic check, with no lock and no allocation.
+- `/multiplayer_diagnostics status` replies with JSON:
+  `{enabled, latestSeq, blackBoxEvents, mainEvents, dropped}`. `dropped` counts events lost on
+  the web because the lock was busy.
+- `/multiplayer_diagnostics mark <note>` records a note (cut to 200 characters), to line up
+  what you saw with the stream.
+- `/multiplayer_events [--since N] [--wallet 0x...] [--layer pulse|diagnostics] [--limit N]`
+  replies with JSON: `{latestSeq, truncated, events}`. Events come oldest first, each with
+  `seq`, `atMs`, `unixMs`, `tier`, `layer`, an optional lowercase `wallet`, and `kind` with
+  that kind's fields. The default limit is 500 and the most is 5 000. Pass the `latestSeq` of
+  one read as `--since` to get only newer events. `truncated: true` means events after
+  `--since` have already been dropped, so the history is partial.
+
 ![Entity Requests in the Windows development build, with separate minimum, mean and maximum values for scene and avatar batches](runtime-debug-panel.png)
 
 ## Test commands

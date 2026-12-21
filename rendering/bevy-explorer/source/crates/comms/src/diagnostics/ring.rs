@@ -100,6 +100,11 @@ impl Rings {
         }
     }
 
+    /// The seq of the newest kept event, 0 when nothing has been kept.
+    pub(crate) fn latest_seq(&self) -> u64 {
+        self.next_seq
+    }
+
     /// The number of events held: (black box, main).
     pub(crate) fn len(&self) -> (usize, usize) {
         (self.black_box.len(), self.main.len())
