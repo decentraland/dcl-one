@@ -15002,7 +15002,7 @@
     },
     {
       "path": "library/explorer-core/features/editorHost/host/host.ts",
-      "sha256": "f06bc3f922b3f4e89da6b51fb9856056d1a337be29aa1161f1f28cd61637ae81"
+      "sha256": "2b2c7f6d1bd7cd80446c15b62686714a020f44ba2646a00340aad8fb87234ee5"
     },
     {
       "path": "library/explorer-core/features/editorHost/host/sign.ts",
@@ -17778,7 +17778,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/EditorHost.tsx",
-      "sha256": "31dbea3282c353ab7b9e4e4615acb9a77f65f59646de320bd302b1aa26a04e4c"
+      "sha256": "152a42c4e7905282f52f916a537665991e903678a8db8f9ed1c165f05c7328df"
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/EditorOffered.ts",
@@ -19394,7 +19394,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/editorHostShellSigning.test.tsx",
-      "sha256": "9667f77e1b0babc5775cc3df3287dbb8c38a36dcc3459edac57c42cad42a31de"
+      "sha256": "407f4f8e774768fedb52759fc43e41a8348796bd243d92f7dd18cf77cd0b9de0"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emailSession.test.tsx",
