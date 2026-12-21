@@ -151,8 +151,11 @@ the GPU.
   two overlap from then until the stand-in goes. Imposters skip the parcels of a stand-in whose
   visuals show.
 - **Walking away.** A shown scene leaving live range inside the near start ring can
-  take several frames to rebuild as a stand-in. Keep its visible, unskinned scene
-  meshes at their last positions, sharing their mesh and material handles. The
+  take several frames to rebuild as a stand-in. Keep the visible static scene
+  meshes at their last positions, sharing their mesh and material handles.
+  Skip skinned meshes and primitives with morph weights. A scene wholly
+  behind the camera gets no copy, and turning away releases an existing one
+  because the stand-in scheduler will not start visuals there. The
   original hierarchy, scripts and colliders still unload together. Imposters skip
   the covered parcels until the near models, a far mesh covering the whole scene
   or returning live content takes over. A partial far mesh cannot replace the

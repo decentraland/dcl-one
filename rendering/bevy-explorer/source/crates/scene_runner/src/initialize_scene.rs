@@ -2362,11 +2362,8 @@ pub fn process_scene_lifecycle(
                 true
             }
             None => {
-                // The LOD system needs the hierarchy until recursive despawn.
-                if range.stand_ins
-                    && !is_super
-                    && maybe_ctx.is_some_and(|ctx| !ctx.is_portable && ctx.content_shown())
-                {
+                // Read the departing hierarchy before the queued recursive despawn.
+                if range.stand_ins && maybe_ctx.is_some() {
                     commands.run_system_cached_with(crate::scene_lod::keep_scene_draws, entity);
                 }
                 if let Ok(mut commands) = commands.get_entity(entity) {
