@@ -3,6 +3,24 @@ use super::AppState;
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily};
 use serde::Serialize;
 
+pub(super) const LEGACY_FENCED_SOCKETS: GaugeFamily<0> = GaugeFamily::new(
+    "dcl_connector_legacy_fenced_sockets",
+    "Legacy registrations eligible for realm ownership checks on this replica.",
+    None,
+    &[],
+);
+pub(super) const LEGACY_ASSIGNMENT_READS: CounterFamily<0> = CounterFamily::new(
+    "dcl_connector_legacy_assignment_reads_total",
+    "Successful legacy ownership SQL reads, including queries returning no matching assignment.",
+    None,
+    &[],
+);
+pub(super) const LEGACY_ASSIGNMENT_ATTEMPTS: CounterFamily<0> = CounterFamily::new(
+    "dcl_connector_legacy_assignment_attempts_total",
+    "Legacy ownership SQL read attempts, including failures and timeouts.",
+    None,
+    &[],
+);
 const START_TIME_SECONDS: GaugeFamily<0> = GaugeFamily::new(
     "dcl_connector_start_time_seconds",
     "Unix timestamp when the connector started.",
@@ -95,6 +113,9 @@ const ISLAND_CHANGED_DROPPED_CLOSE: CounterFamily<0> = CounterFamily::new(
 );
 
 pub const FAMILIES: &[Descriptor] = &[
+    LEGACY_FENCED_SOCKETS.descriptor,
+    LEGACY_ASSIGNMENT_READS.descriptor,
+    LEGACY_ASSIGNMENT_ATTEMPTS.descriptor,
     START_TIME_SECONDS.descriptor,
     UPTIME_SECONDS.descriptor,
     ISLANDS.descriptor,

@@ -144,6 +144,130 @@ describe('AnimatedBackground', () => {
     })
   })
 
+  describe('when its visibility changes', () => {
+    let intersect: (isIntersecting: boolean) => void
+    let resized: () => void
+    let disconnects: Mock
+    let observed: Element[]
+
+    beforeEach(() => {
+      reducedMotion(false)
+      disconnects = vi.fn()
+      observed = []
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+            intersect = isIntersecting => callback([{ isIntersecting }])
+          }
+          observe(target: Element) {
+            observed.push(target)
+          }
+          disconnect = disconnects
+        }
+      )
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resized = callback
+          }
+          observe(target: Element) {
+            observed.push(target)
+          }
+          disconnect = disconnects
+        }
+      )
+    })
+
+    const hideTab = (hidden: boolean) => {
+      vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden)
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+
+    it('should stop drawing off screen and start again when scrolled back', () => {
+      render(<AnimatedBackground />)
+      intersect(false)
+      expect(frames.size).toBe(0)
+      intersect(true)
+      expect(frames.size).toBe(1)
+      runFrame()
+      expect(gl!.drawArrays).toHaveBeenCalledTimes(1)
+    })
+
+    it('should watch the background for visibility and the canvas for size', () => {
+      const { container } = render(<AnimatedBackground />)
+      expect(observed).toEqual([container.querySelector('canvas'), container.firstElementChild])
+    })
+
+    it('should not request a second loop when it is reported on screen twice', () => {
+      render(<AnimatedBackground />)
+      intersect(true)
+      intersect(true)
+      expect(requestFrame).toHaveBeenCalledTimes(1)
+      expect(frames.size).toBe(1)
+    })
+
+    it('should stop drawing in a hidden tab and start again when it is shown', () => {
+      render(<AnimatedBackground />)
+      hideTab(true)
+      expect(frames.size).toBe(0)
+      hideTab(false)
+      expect(frames.size).toBe(1)
+    })
+
+    it('should stay stopped when the tab is shown while it is off screen', () => {
+      render(<AnimatedBackground />)
+      intersect(false)
+      hideTab(true)
+      hideTab(false)
+      expect(frames.size).toBe(0)
+    })
+
+    it('should stop watching and not restart after the context is lost', () => {
+      const removeListener = vi.spyOn(document, 'removeEventListener')
+      const { container } = render(<AnimatedBackground />)
+      container.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost'))
+      expect(disconnects).toHaveBeenCalledTimes(2)
+      expect(removeListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
+      intersect(false)
+      intersect(true)
+      expect(frames.size).toBe(0)
+    })
+
+    it('should not restart after unmount and should disconnect its observers', () => {
+      const removeListener = vi.spyOn(document, 'removeEventListener')
+      const { unmount } = render(<AnimatedBackground />)
+      unmount()
+      expect(removeListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
+      intersect(true)
+      hideTab(false)
+      expect(frames.size).toBe(0)
+      expect(disconnects).toHaveBeenCalledTimes(2)
+    })
+
+    it('should measure the canvas once, then only after it is resized', () => {
+      const { container } = render(<AnimatedBackground />)
+      const width = vi.spyOn(container.querySelector('canvas')!, 'clientWidth', 'get').mockReturnValue(300)
+      runFrame()
+      runFrame()
+      expect(width).toHaveBeenCalledTimes(1)
+      resized()
+      runFrame()
+      expect(width).toHaveBeenCalledTimes(2)
+    })
+
+    it('should measure the canvas again when the pixel ratio changes without a resize', () => {
+      const { container } = render(<AnimatedBackground />)
+      const canvas = container.querySelector('canvas')!
+      vi.spyOn(canvas, 'clientWidth', 'get').mockReturnValue(300)
+      runFrame()
+      vi.stubGlobal('devicePixelRatio', 2)
+      runFrame()
+      expect(canvas.width).toBe(600)
+    })
+  })
+
   describe('when the browser has no WebGL', () => {
     beforeEach(() => {
       reducedMotion(false)

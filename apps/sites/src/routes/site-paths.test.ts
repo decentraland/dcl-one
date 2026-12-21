@@ -22,6 +22,19 @@ const served = (path: string) => matchRoutes(routes, path)?.at(-1)?.route.id ?? 
 
 describe("Sites paths", () => {
   describe("when scanning files alongside event authoring routes", () => {
+    it.each(["submit", "create", "new", "new-hangout"])("should serve the creation alias /events/%s", (alias) => {
+      expect(served(`/events/${alias}`)).toBe(`routes/events_.${alias}.tsx`);
+    });
+
+    it("should serve the legacy edit link only with an event id", () => {
+      expect(served("/events/edit-hangout/ev-1")).toBe("routes/events_.edit-hangout.$id.tsx");
+      expect(served("/events/edit-hangout")).toBeNull();
+    });
+
+    it("should leave unknown event paths unmatched", () => {
+      expect(served("/events/unknown")).toBeNull();
+    });
+
     it("should exclude the browser-only editor fixture", () => {
       expect(served("/events/new-event/editor-actions/browser")).toBeNull();
     });
@@ -57,6 +70,14 @@ describe("Sites paths", () => {
         expect(served(path)).toBe("routes/communities.$.tsx");
       },
     );
+  });
+
+  describe("when a visitor opens the communities directory", () => {
+    it("should prefer the directory over a place or world named communities", () => {
+      expect(served("/places/communities")).toBe("routes/places_.communities.tsx");
+      expect(served("/places/world/communities")).toBe("routes/places_.world.$name.tsx");
+      expect(served("/places/another-world")).toBe("routes/places_.$id.tsx");
+    });
   });
 
   describe("when a visitor opens a community by id outside /social", () => {

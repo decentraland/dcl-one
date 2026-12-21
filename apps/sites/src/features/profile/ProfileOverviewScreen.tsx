@@ -59,7 +59,7 @@ function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean
                 </Button>
               ),
             }
-          : { kind: "loading", label: "Loading equipped items" }
+          : { kind: "loading", label: "Loading equipped items", cards: 4, showCount: false }
         : items.length === 0
           ? { kind: "empty-note", message: NO_WORN_ITEMS }
           : {

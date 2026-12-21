@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ProfileMoreActions } from './ProfileMoreActions'
+import { ProfileMoreActions, ProfileShareMenu } from './ProfileMoreActions'
 
 // The @dcl/one-ui entry re-exports this module, so loading the entry from it would be a circular import.
 const entry = vi.hoisted(() => ({ loaded: false }))
@@ -157,5 +157,49 @@ describe('ProfileMoreActions', () => {
 
   it('should not load the @dcl/one-ui entry, which re-exports it', () => {
     expect(entry.loaded).toBe(false)
+  })
+})
+
+describe('ProfileShareMenu', () => {
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  afterEach(() => {
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+    else Reflect.deleteProperty(navigator, 'clipboard')
+  })
+
+  it("leads the owner's and another member's menus with the same Share profile item", async () => {
+    const user = userEvent.setup()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const order: string[] = []
+    const block = vi.fn()
+    render(
+      <ProfileShareMenu
+        href="https://example.org/profile/0xabc"
+        onShare={() => order.push('notice dismissed')}
+        more={[{ label: 'Block user', icon: null, danger: true, onSelect: block }]}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: 'More actions' }))
+    const items = screen.getAllByRole('menuitem').map((item) => item.textContent)
+    expect(items).toEqual(['Share profile', 'Block user'])
+
+    writeText.mockImplementation(async () => {
+      order.push('copied')
+    })
+    await user.click(screen.getByRole('menuitem', { name: 'Share profile' }))
+    expect(writeText).toHaveBeenCalledWith('https://example.org/profile/0xabc')
+    expect(order).toEqual(['notice dismissed', 'copied'])
+    expect(block).not.toHaveBeenCalled()
+  })
+
+  it("shows only Share profile on the owner's menu", async () => {
+    const user = userEvent.setup()
+    render(<ProfileShareMenu href="https://example.org/profile/0xabc" />)
+    await user.click(screen.getByRole('button', { name: 'More actions' }))
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'Share profile'
+    ])
   })
 })

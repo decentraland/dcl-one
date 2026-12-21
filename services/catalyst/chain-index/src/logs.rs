@@ -179,6 +179,10 @@ impl<'a> RpcSource<'a> {
 
 #[async_trait::async_trait]
 impl LogSource for RpcSource<'_> {
+    fn accepted(&self, read: &crate::portal::compare::AcceptedView<'_>) {
+        crate::observe::accepted(&self.rpc, read);
+    }
+
     async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
         let v = self.rpc.call("eth_chainId", json!([])).await?;
         let chain = v
@@ -367,9 +371,75 @@ pub(crate) async fn fetch_window(
     }
     out.requests = sent.load(Ordering::SeqCst) - before;
     out.charge = out.requests;
-    out.logs.sort_by_key(log_position);
-    out.logs.dedup_by(|a, b| log_position(a) == log_position(b));
+    normalize_logs(&mut out.logs)?;
     Ok(out)
+}
+
+/// A missing observation contributes no evidence. Retain any supplied value
+/// so an intervening omission cannot mask a later contradiction.
+fn merge_optional(
+    kept: &mut Option<String>,
+    incoming: &mut Option<String>,
+    agrees: impl FnOnce(&str, &str) -> bool,
+) -> bool {
+    match (kept.as_deref(), incoming.as_deref()) {
+        (Some(a), Some(b)) => agrees(a, b),
+        (None, Some(_)) => {
+            *kept = incoming.take();
+            true
+        }
+        _ => true,
+    }
+}
+
+/// Positions are already equal numerically. Only quantities admit padding.
+/// Addresses, topics, data and hashes must still agree byte for byte.
+fn merge_repeat(kept: &mut RpcLog, incoming: &mut RpcLog) -> bool {
+    kept.address.eq_ignore_ascii_case(&incoming.address)
+        && kept.data.eq_ignore_ascii_case(&incoming.data)
+        && kept.topics.len() == incoming.topics.len()
+        && kept
+            .topics
+            .iter()
+            .zip(&incoming.topics)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        && merge_optional(
+            &mut kept.block_timestamp,
+            &mut incoming.block_timestamp,
+            |a, b| a == b || matches!((hex_to_i64(a), hex_to_i64(b)), (Some(x), Some(y)) if x == y),
+        )
+        && merge_optional(
+            &mut kept.block_hash,
+            &mut incoming.block_hash,
+            str::eq_ignore_ascii_case,
+        )
+        && merge_optional(
+            &mut kept.transaction_hash,
+            &mut incoming.transaction_hash,
+            str::eq_ignore_ascii_case,
+        )
+}
+
+/// Overlapping requests may return the same log with different optional
+/// metadata. Compare each repeat with the accumulated evidence at its position.
+fn normalize_logs(logs: &mut Vec<RpcLog>) -> Result<(), RpcError> {
+    use crate::normalization::{REJECT, REPEAT, advance};
+    logs.sort_by_key(log_position);
+    let mut conflict = None;
+    logs.dedup_by(|next, previous| {
+        let at = log_position(next);
+        let same = at == log_position(previous);
+        let compatible = same && merge_repeat(previous, next);
+        let state = advance(conflict.is_some(), same, compatible);
+        if state == REJECT {
+            conflict.get_or_insert(at);
+        }
+        state == REPEAT
+    });
+    if let Some((block, index)) = conflict {
+        return Err(crate::rpc::log_conflict(block, index));
+    }
+    Ok(())
 }
 
 /// The block time of every log: the endpoint's `blockTimestamp` when it sent
@@ -412,6 +482,139 @@ pub(crate) async fn block_times(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalization_matches_a_position_map_for_short_histories() {
+        use std::collections::BTreeMap;
+        // One repeated position with two conflicting payloads, a later log
+        // in the same block and a log in the following block.
+        let events =
+            [(1, 0, "a"), (1, 0, "b"), (1, 1, "c"), (2, 0, "d")].map(|(block, index, data)| {
+                RpcLog {
+                    address: String::new(),
+                    topics: vec![],
+                    data: data.into(),
+                    block_number: format!("0x{block:x}"),
+                    log_index: format!("0x{index:x}"),
+                    block_timestamp: None,
+                    block_hash: None,
+                    transaction_hash: None,
+                }
+            });
+        for len in 0..=6 {
+            for mut code in 0..4usize.pow(len) {
+                let mut logs = Vec::new();
+                let mut seen = BTreeMap::new();
+                let mut conflict = false;
+                for _ in 0..len {
+                    let event = &events[code % 4];
+                    code /= 4;
+                    if let Some(old) = seen.insert(log_position(event), event) {
+                        conflict |= old != event;
+                    }
+                    logs.push(event.clone());
+                }
+                let result = normalize_logs(&mut logs);
+                assert_eq!(result.is_err(), conflict);
+                if !conflict {
+                    assert!(logs.iter().eq(seen.into_values()));
+                }
+            }
+        }
+    }
+
+    fn observed_log() -> RpcLog {
+        RpcLog {
+            address: "0xaa".into(),
+            topics: vec!["0xbb".into(), "0xcc".into()],
+            data: "0xdd".into(),
+            block_number: "0x9".into(),
+            log_index: "0x1".into(),
+            block_timestamp: Some("0x1a".into()),
+            block_hash: Some("0xee".into()),
+            transaction_hash: Some("0xff".into()),
+        }
+    }
+
+    #[test]
+    fn normalization_accepts_equivalent_hex_and_keeps_all_observed_metadata() {
+        let first = observed_log();
+        let mut other = RpcLog {
+            address: "0xAA".into(),
+            topics: vec!["0xBB".into(), "0xCc".into()],
+            data: "0xDD".into(),
+            block_number: "0x09".into(),
+            log_index: "0x01".into(),
+            block_timestamp: Some("0x01A".into()),
+            block_hash: Some("0xEE".into()),
+            transaction_hash: Some("0xFf".into()),
+        };
+        let mut next = first.clone();
+        next.block_number = "0xa".into();
+        let mut logs = vec![next.clone(), first.clone(), other.clone(), next.clone()];
+        normalize_logs(&mut logs).unwrap();
+        assert_eq!(logs, [first.clone(), next]);
+
+        other.block_timestamp = None;
+        other.transaction_hash = None;
+        let mut partial = first.clone();
+        partial.block_hash = None;
+        for mut pair in [vec![other.clone(), partial.clone()], vec![partial, other]] {
+            normalize_logs(&mut pair).unwrap();
+            assert_eq!(pair.len(), 1);
+            assert_eq!(pair[0].block_timestamp, first.block_timestamp);
+            assert_eq!(pair[0].transaction_hash, first.transaction_hash);
+            assert_eq!(pair[0].block_hash.as_deref(), Some("0xEE"));
+        }
+    }
+
+    #[test]
+    fn normalization_rejects_inconsistent_evidence_even_across_omissions() {
+        let recorder = dcl_metrics::Registry::new(&[crate::rpc::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let first = observed_log();
+        let mut missing = first.clone();
+        missing.block_timestamp = None;
+        missing.block_hash = None;
+        missing.transaction_hash = None;
+        for field in 0..8 {
+            let mut other = first.clone();
+            match field {
+                0 => other.data = "0x00dd".into(),
+                1 => other.address.clear(),
+                2 => other.topics.swap(0, 1),
+                3 => other.block_timestamp = Some("0x1b".into()),
+                4 => other.block_hash = Some("0x12".into()),
+                5 => other.transaction_hash = Some("0x34".into()),
+                6 => other.topics.clear(),
+                _ => other.block_timestamp = Some("bad-time".into()),
+            }
+            let mut logs = vec![first.clone(), missing.clone(), other];
+            for _ in 0..2 {
+                assert!(matches!(normalize_logs(&mut logs.clone()),
+                    Err(RpcError::Rpc(message)) if message.contains("block 9, index 1")));
+                logs.reverse();
+            }
+        }
+        // Two contradictions in a single window must add just one refusal.
+        let mut second = first.clone();
+        second.data.clear();
+        let mut third = first.clone();
+        third.address.clear();
+        assert!(normalize_logs(&mut vec![first, second, third]).is_err());
+        let scrape = handle.render();
+        assert!(
+            scrape.lines().any(
+                |line| line == r#"catalyst_chain_rpc_refusals_total{reason="log_conflict"} 17"#
+            ),
+            "{scrape}"
+        );
+    }
 
     #[tokio::test]
     async fn block_times_refuses_a_negative_log_block() {

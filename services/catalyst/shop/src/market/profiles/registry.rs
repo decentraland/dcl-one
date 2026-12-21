@@ -9,8 +9,9 @@
 //! As the Registry, the number of ids is not capped (the body limit bounds
 //! it, `captures/abr/AB-3-1001-ids.json`) and a failed lookup layer answers
 //! `200` with what was found (`profile-retriever.ts:50-53`, `:69-72`): only ids
-//! that can name a profile are looked up, 1000 per entity read, and a failed
-//! read or ownership pass leaves out its chunk only, counted in
+//! that can name a profile are looked up, 1000 per entity read, and the first
+//! failed ownership pass gets one retry. A failed entity read or an unresolved
+//! ownership failure leaves out its chunk only, counted in
 //! `profiles_lookup_failures_total`.
 
 use crate::shared::routing::post;
@@ -196,16 +197,22 @@ fn sort_by_request(entities: &mut [Value], pointers: &[String]) {
 /// The processed profiles in `entities` order, each serialized in the
 /// Registry's key order. A malformed entity (no id, pointer, avatar or
 /// timestamp) is left out with a warning. The ownership pass runs per
-/// [`OWNERSHIP_CHUNK`] entities; a chunk whose pass fails is left out with a
-/// warning, never served unvalidated.
+/// [`OWNERSHIP_CHUNK`] entities. One retry per request bounds extra work
+/// during an outage. Only a successful pass can supply a response.
 async fn project_profiles(
     state: &MarketplaceState,
     entities: &[Value],
     compact: bool,
 ) -> Vec<Box<RawValue>> {
     let mut out = Vec::with_capacity(entities.len());
+    let mut retry_available = true;
     for chunk in entities.chunks(OWNERSHIP_CHUNK) {
-        let processed = match process_profiles_positional(state, chunk).await {
+        let mut result = process_profiles_positional(state, chunk).await;
+        if result.is_err() && retry_available {
+            retry_available = false;
+            result = process_profiles_positional(state, chunk).await;
+        }
+        let processed = match result {
             Ok(processed) => processed,
             Err(error) => {
                 tracing::warn!(
@@ -589,12 +596,21 @@ mod tests {
         let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let failed = format!("0x{:040x}", OWNERSHIP_CHUNK);
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // The middle chunk fails persistently until the test schedules recovery.
+        let failures_left = std::sync::Arc::new(AtomicUsize::new(usize::MAX));
+        let calls = failures_left.clone();
         let graph = Router::new().route(
             "/",
             post(move |Json(body): Json<Value>| {
+                let calls = calls.clone();
                 let failed = failed.clone();
                 async move {
-                    if body["variables"]["owner"] == failed {
+                    if body["variables"]["owner"] == failed
+                        && calls
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                            .is_ok()
+                    {
                         (
                             StatusCode::BAD_REQUEST,
                             Json(json!({"error":"reader unavailable"})),
@@ -655,6 +671,7 @@ mod tests {
                 assert_eq!(claimed, &json!(false));
             }
         }
+        assert_eq!(usize::MAX - failures_left.load(Ordering::Relaxed), 4);
         let rendered = recorder.handle().render();
         assert!(
             rendered
@@ -684,7 +701,63 @@ mod tests {
             state.profile_cache.is_empty(),
             "a failed later chunk must not cache any partial result"
         );
+        // A transient failure on the next request recovers in place.
+        failures_left.store(1, Ordering::Relaxed);
+        let recovered = values(project_profiles(&state, &entities, true).await);
+        assert_eq!(recovered.len(), entities.len());
+        assert_eq!(
+            recovered[OWNERSHIP_CHUNK]["pointer"],
+            entities[OWNERSHIP_CHUNK]["pointers"][0]
+        );
+        assert_eq!(failures_left.load(Ordering::Relaxed), 0);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn registry_without_subgraphs_checks_names_and_wearables_when_walking() {
+        use crate::market::{
+            MarketplaceState, Settings, chain_walk::ChainNet, owned_items::test_support,
+        };
+        let Some(db) = OwnDb::create("registry_names").await else {
+            return;
+        };
+        let address = "0x00000000000000000000000000000000000000ab";
+        let mut profile = entity();
+        profile["pointers"] = json!([address]);
+        profile["metadata"]["avatars"][0]["name"] = json!("alice");
+        profile["metadata"]["avatars"][0]["avatar"]["wearables"][1] = json!(
+            "urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000c1:1"
+        );
+        let profiles = [profile];
+        let settings = Settings::for_tests();
+        assert!(settings.marketplace_subgraph_url.is_none());
+        let reader = MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings.clone(),
+        );
+        let walking = MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            test_support::walking(settings),
+        );
+        test_support::publish(&db.pool, &ChainNet::ALL, false, std::time::Duration::ZERO).await;
+        sqlx::query("INSERT INTO shop.nft (network, contract_address, token_id, owner, ens_subdomain, minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+                     VALUES ('ethereum', $1, 77, $2, 'alice', 1, 1, 1, 0, 1)")
+            .bind(crate::market::nft_index::DCL_REGISTRAR).bind(address).execute(&db.pool).await.unwrap();
+        for (state, claimed, wearables) in [(&reader, false, 2), (&walking, true, 1)] {
+            let full = values(project_profiles(state, &profiles, false).await);
+            let compact = values(project_profiles(state, &profiles, true).await);
+            let avatar = &full[0]["avatars"][0];
+            assert_eq!(avatar["hasClaimedName"], claimed, "{full:?}");
+            assert_eq!(compact[0]["hasClaimedName"], claimed);
+            assert_eq!(
+                avatar["avatar"]["wearables"].as_array().unwrap().len(),
+                wearables,
+                "{full:?}"
+            );
+        }
+        db.drop().await;
     }
 
     #[tokio::test]

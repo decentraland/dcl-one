@@ -37,14 +37,20 @@ fn warn_retired_metrics_settings() {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ServeSamples {
+    pub(super) comms: std::sync::OnceLock<comms::metrics::ServeSample>,
+    pub(super) social: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
 pub(super) fn install_metrics(
     raw: &str,
     sync: Arc<crate::content::SyncStatus>,
-) -> anyhow::Result<Arc<std::sync::OnceLock<comms::metrics::ServeSample>>> {
+) -> anyhow::Result<Arc<ServeSamples>> {
     warn_retired_metrics_settings();
     let bind = comms::metrics::serve_metrics_bind(raw)?;
     let registry = registry()?;
-    let samples = Arc::new(std::sync::OnceLock::<comms::metrics::ServeSample>::new());
+    let samples = Arc::new(ServeSamples::default());
     let reader = samples.clone();
     registry.listen_with_scrape_hook(
         dcl_metrics::PrometheusBuilder::new(),
@@ -54,7 +60,10 @@ pub(super) fn install_metrics(
             let sync = sync.clone();
             let reader = reader.clone();
             async move {
-                if let Some(sample) = reader.get() {
+                if let Some(report) = reader.social.get() {
+                    report();
+                }
+                if let Some(sample) = reader.comms.get() {
                     tokio::join!(sync.refresh(), sample.refresh());
                 } else {
                     sync.refresh().await;
@@ -151,6 +160,7 @@ async fn wait_for_shutdown(
 
 pub(super) async fn run_http(
     addr: String,
+    delay: Duration,
     app: axum::Router,
     connector_lifecycle: comms::archipelago::AppState,
     jobs: &Arc<jobs::Jobs>,
@@ -176,6 +186,15 @@ pub(super) async fn run_http(
     )
     .with_graceful_shutdown(async move {
         wait_for_shutdown(shutdown, catalog.badges.warn_ahead_of_code()).await;
+        // Withdraw from discovery while continuing to serve requests from
+        // gateways whose membership has not converged yet.
+        connector_lifecycle
+            .started
+            .store(false, std::sync::atomic::Ordering::Release);
+        if !delay.is_zero() {
+            tracing::info!(?delay, "readiness withdrawn; waiting for traffic to move");
+            tokio::time::sleep(delay).await;
+        }
         comms::archipelago::shutdown(&connector_lifecycle).await;
         let (aborted, credits) = tokio::join!(
             shutdown_jobs.shutdown(JOBS_SHUTDOWN_TIMEOUT),

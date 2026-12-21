@@ -87,8 +87,134 @@
     font-size: var(--dcl-font-size-body-sm);
   }
 
+  /* appearance="cards": no frame; each row a Black 40 card, 12px corners, 8px apart, Black 60 on hover; the header
+     row plain, in label/xs-caps text/secondary over the cards' columns. */
+  .frame[data-appearance='cards'] {
+    overflow: visible;
+    border-radius: 0;
+    background: none;
+  }
+
+  .frame[data-appearance='cards'] .scroller {
+    overflow: visible;
+    container-type: inline-size;
+  }
+
+  .frame[data-appearance='cards'] .table {
+    border-collapse: separate;
+    border-spacing: 0 var(--dcl-space-8);
+    margin-block: calc(var(--dcl-space-8) * -1);
+    table-layout: fixed;
+  }
+
+  .frame[data-appearance='cards'] .table th,
+  .frame[data-appearance='cards'] .table td {
+    padding: var(--dcl-space-12) var(--dcl-space-8);
+    border-bottom: 0;
+  }
+
+  .frame[data-appearance='cards'] .table thead th {
+    padding-block: 0;
+    background: none;
+    color: var(--dcl-text-secondary);
+    font-size: var(--dcl-font-size-label-xs-caps);
+  }
+
+  .frame[data-appearance='cards'] .row,
+  .frame[data-appearance='cards'] .row:nth-child(n) {
+    background: none;
+  }
+
+  .frame[data-appearance='cards'] .row > * {
+    background: var(--dcl-transparencies-black-40);
+    transition: background-color 150ms ease;
+  }
+
+  .frame[data-appearance='cards'] tr > :first-child {
+    padding-inline-start: var(--dcl-space-16);
+    border-start-start-radius: var(--dcl-radius-md);
+    border-end-start-radius: var(--dcl-radius-md);
+  }
+
+  .frame[data-appearance='cards'] tr > :last-child {
+    padding-inline-end: var(--dcl-space-16);
+    border-start-end-radius: var(--dcl-radius-md);
+    border-end-end-radius: var(--dcl-radius-md);
+  }
+
+  @media (hover: hover) {
+    .frame[data-appearance='cards'] .row:hover > * {
+      background: var(--dcl-transparencies-black-60);
+    }
+  }
+
+  /* stacked: under 640px each card lays its cells on the caller's grid; the header row stays for assistive
+     technology only. */
+  @container (max-width: 639.98px) {
+    .frame[data-appearance='cards'][data-stacks] .table,
+    .frame[data-appearance='cards'][data-stacks] tbody {
+      display: block;
+    }
+
+    .frame[data-appearance='cards'][data-stacks] .table {
+      margin-block: 0;
+    }
+
+    .frame[data-appearance='cards'][data-stacks] thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .frame[data-appearance='cards'][data-stacks] tbody {
+      display: flex;
+      flex-direction: column;
+      gap: var(--dcl-space-8);
+    }
+
+    .frame[data-appearance='cards'][data-stacks] .table .row,
+    .frame[data-appearance='cards'][data-stacks] .table .row:nth-child(n) {
+      display: grid;
+      grid-template-areas: var(--dcl-table-stack-areas);
+      grid-template-columns: var(--dcl-table-stack-columns);
+      align-items: center;
+      gap: var(--dcl-space-12);
+      padding: var(--dcl-space-12);
+      border-radius: var(--dcl-radius-md);
+      background: var(--dcl-transparencies-black-40);
+      transition: background-color 150ms ease;
+    }
+
+    .frame[data-appearance='cards'][data-stacks] .table .row > *,
+    .frame[data-appearance='cards'][data-stacks] .table tr > :first-child,
+    .frame[data-appearance='cards'][data-stacks] .table tr > :last-child {
+      display: block;
+      min-width: 0;
+      padding: 0;
+      border-radius: 0;
+      background: none;
+    }
+
+    @media (hover: hover) {
+      .frame[data-appearance='cards'][data-stacks] .table .row:hover {
+        background: var(--dcl-transparencies-black-60);
+      }
+
+      .frame[data-appearance='cards'][data-stacks] .table .row:hover > * {
+        background: none;
+      }
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .row {
+      transition: none;
+    }
+
+    .frame[data-appearance='cards'] .row > * {
       transition: none;
     }
   }
