@@ -4,7 +4,7 @@
 import { MaskIcon } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { DEFAULT_REALM, serviceUrl } from '@hud-host'
-import { isGenesisRealm } from '@explorer-core/features/map/atlas'
+import { drawsGenesisImagery, isGenesisRealm } from '@explorer-core/features/map/atlas'
 import { homeOf, isPlacePanelHome, placeHomeTarget } from '@explorer-core/features/map/home'
 import { isRoad, isWorldPlace, type PlacePhoto } from '@explorer-core/features/map/mapApi'
 import type { DiscoverPlace } from '@explorer-core/features/places/placesApi'
@@ -47,6 +47,11 @@ import styles from './MapPage.module.css'
 // Dismissing the worlds warning holds for the session.
 let worldWarningClosed = false
 
+/** Shows the worlds warning again, as a new session would; for tests. */
+export function resetWorldWarningForTests(): void {
+  worldWarningClosed = false
+}
+
 const ARRIVAL_CHECK_MS = 250
 
 export function MapPage({
@@ -79,7 +84,9 @@ export function MapPage({
   const [warning, setWarning] = useState(false)
   const [photo, setPhoto] = useState<{ photos: PlacePhoto[]; index: number } | null>(null)
 
+  // Genesis City decides the warning and the route; its imagery is drawn only where the realm advertises a map too.
   const genesis = isGenesisRealm(minimap)
+  const imagery = drawsGenesisImagery(minimap)
   const address = profile.data?.address
   const { pose } = minimap
   const data = useMapLayerData(open, layers, address)
@@ -228,7 +235,7 @@ export function MapPage({
           camera={camera}
           open={open}
           layers={layers}
-          genesis={genesis}
+          hasPlace={imagery}
           pose={pose}
           liveEvents={data.liveEvents}
           pois={data.pois}
@@ -246,7 +253,7 @@ export function MapPage({
           onEvent={onEvent}
           onPlace={onPlace}
           onHome={showHome}
-          satelliteDetail={open && genesis}
+          satelliteDetail={open && imagery}
         >
           <RouteLayer destination={destination} pose={pose} active={open} />
         </MapCanvas>

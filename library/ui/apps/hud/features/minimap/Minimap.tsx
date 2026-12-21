@@ -20,7 +20,7 @@ import tipIcon from '../../assets/donate/tip.png'
 import { useDonate } from '../donate/useDonate'
 import { EngineViewport } from '../engine/EngineViewport'
 import { forgetPlaceVotes } from '../places/PlaceActions'
-import { PARCEL_METERS, atlasPx, chunksInRect, isGenesisRealm, parcelTileFor, type Chunk } from '@explorer-core/features/map/atlas'
+import { PARCEL_METERS, atlasPx, chunksInRect, drawsGenesisImagery, parcelTileFor, type Chunk } from '@explorer-core/features/map/atlas'
 import { MARKER_ART, PANEL_ART } from '../map/mapArt'
 import { useMapLayerData } from '../map/useMapLayerData'
 import { mapLayers } from '@explorer-core/features/map/mapLayersStore'
@@ -103,9 +103,10 @@ export const Minimap = memo(function Minimap({
   online?: number
   setEngineViewport: (region: EngineViewportRegion, rect: { x: number; y: number; width: number; height: number } | null) => void
 }): React.JSX.Element {
-  // The kind of realm the engine reports tells Genesis City from a World or a local scene.
-  const inGenesis = isGenesisRealm(minimap)
-  const [open, setOpen] = useState(() => loadOpen(inGenesis))
+  // Genesis City's imagery is drawn for a Genesis City realm that advertises a satellite map; a World, a local scene and
+  // a node that advertises none show only the engine's own view.
+  const imagery = drawsGenesisImagery(minimap)
+  const [open, setOpen] = useState(() => loadOpen(imagery))
   // How the open menu was opened: from the keyboard, its first row takes the focus.
   const settings = useMenuOpener()
   const settingsOpen = settings.openedWith != null
@@ -144,9 +145,9 @@ export const Minimap = memo(function Minimap({
   // The running ease's next frame. A new step cancels it, so one ease at a time writes the zoom.
   const easeRaf = useRef(0)
 
-  // Outside Genesis City (a World, a local scene) there are no satellite/parcel tiles, so only
-  // the engine-rendered style can show anything. Matches the SDK7 HUD's forceImposters.
-  const effectiveStyle: MinimapStyle = inGenesis ? style : 'imposters'
+  // Without that imagery there are no satellite/parcel tiles, so only the engine-rendered style can show anything.
+  // Matches the SDK7 HUD's forceImposters.
+  const effectiveStyle: MinimapStyle = imagery ? style : 'imposters'
 
   // The detail view lasts while the satellite map shows: shown again (reopened, switched back to,
   // back in Genesis City) it starts from none, so it loads no tiles around where it was before.
@@ -160,8 +161,8 @@ export const Minimap = memo(function Minimap({
   // Crossing between Genesis City and anywhere else swaps to that realm type's own open/closed
   // preference, so a World opens collapsed without discarding a manual collapse in Genesis.
   useEffect(() => {
-    setOpen(loadOpen(inGenesis))
-  }, [inGenesis])
+    setOpen(loadOpen(imagery))
+  }, [imagery])
 
   const { pose, setConfig, cameraReady } = minimap
 
@@ -173,7 +174,7 @@ export const Minimap = memo(function Minimap({
 
   // The full map's marker layers. A World's scenes aren't on the Genesis City grid, so there is
   // nothing to mark there; the data is read only while the map is shown in Genesis City.
-  const layerData = useMapLayerData(open && inGenesis, layers, referrer)
+  const layerData = useMapLayerData(open && imagery, layers, referrer)
 
   useEffect(() => {
     const surface = surfaceRef.current
@@ -331,8 +332,8 @@ export const Minimap = memo(function Minimap({
   // Every preference persists the moment it changes — the menu has no confirm step.
   const toggleOpen = useCallback(() => {
     setOpen(!open)
-    saveOpen(inGenesis, !open)
-  }, [open, inGenesis])
+    saveOpen(imagery, !open)
+  }, [open, imagery])
   const pickStyle = useCallback((s: MinimapStyle) => {
     setStyle(s)
     saveStyle(s)
@@ -521,7 +522,7 @@ export const Minimap = memo(function Minimap({
                 onRotation={pickRotation}
                 style={style}
                 onStyle={pickStyle}
-                hideStyle={!inGenesis}
+                hideStyle={!imagery}
                 home={linkRealm != null && map.canPinHome ? { on: homeHere, onSet: setHomeHere, onClear: clearHome } : undefined}
                 onCopyLink={linkRealm != null ? copyLink : undefined}
                 onReloadScene={reload}
@@ -561,35 +562,35 @@ export const Minimap = memo(function Minimap({
             <div className={styles.rotor}>
               <div className={styles.layer}>
                 {tiles}
-                {inGenesis && layers.has('people') &&
+                {imagery && layers.has('people') &&
                   layerData.people.map((pos, i) => <span key={i} className={styles.person} style={atlasPxOf(pos)} />)}
-                {inGenesis && layers.has('pois') &&
+                {imagery && layers.has('pois') &&
                   layerData.pois.map((m) => (
                     <span key={m.id} className={styles.poi} style={atlasPxAt(m.key)}>
                       <img className={styles.poiPin} src={MARKER_ART.poi} alt="" draggable={false} />
                       <span className={styles.poiLabel}>{m.title}</span>
                     </span>
                   ))}
-                {inGenesis && layers.has('pins') &&
+                {imagery && layers.has('pins') &&
                   layerData.pins.map((m) => (
                     <span key={m.id} className={styles.poi} style={atlasPxAt(m.key)} data-marker="pins">
                       <img className={styles.questPin} src={MARKER_ART.quest} alt="" draggable={false} />
                     </span>
                   ))}
-                {inGenesis && layers.has('liveEvents') &&
+                {imagery && layers.has('liveEvents') &&
                   layerData.liveEvents.map((m) => (
                     <span key={m.id} className={styles.poi} style={atlasPxAt(m.key)}>
                       <img className={styles.poiPin} src={MARKER_ART.live} alt="" draggable={false} />
                     </span>
                   ))}
-                {inGenesis && destination != null && (
+                {imagery && destination != null && (
                   <span className={styles.poi} style={atlasPxAt(destination.parcel)} data-marker="destination">
                     <span ref={routeRef} className={styles.route} />
                     <img className={styles.poiPin} src={MARKER_ART.destination} alt="" draggable={false} />
                   </span>
                 )}
                 {/* The home pin, as on the full map. */}
-                {inGenesis && home.parcel != null && (
+                {imagery && home.parcel != null && (
                   <span className={styles.poi} data-marker="home" style={atlasPxAt(home.parcel)}>
                     <img className={styles.poiPin} src={MARKER_ART.home} alt="" draggable={false} />
                   </span>
@@ -607,7 +608,7 @@ export const Minimap = memo(function Minimap({
             )}
             {/* The route's destination on the edge while it is far: outside the rotor, it is placed
                 along the turned map by the frame loop. */}
-            {inGenesis && destination != null && (
+            {imagery && destination != null && (
               <span ref={edgePinRef} className={styles.edgePin} data-marker="destination-edge" hidden>
                 <img src={MARKER_ART.destination} alt="" draggable={false} />
               </span>

@@ -11,7 +11,7 @@ import { mapPins } from '@explorer-core/features/map/mapPins'
 import { navigation } from '@explorer-core/features/map/navigation'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { eventOf, placeOf } from '@explorer-core/test/mapFixtures'
-import { MapPage } from '../../features/map/MapPage'
+import { MapPage, resetWorldWarningForTests } from '../../features/map/MapPage'
 import { MARKER_ART } from '../../features/map/mapArt'
 import chromeStyles from '../../features/map/MapChrome.module.css'
 import type { MapState, MinimapState, TravelOutcome } from '../../features/session/useEngineSession'
@@ -119,6 +119,7 @@ async function search(text: string): Promise<void> {
 
 beforeEach(() => {
   fixMapPublicReads({ pois: [], peers: [] })
+  resetWorldWarningForTests()
 })
 
 afterEach(() => {
@@ -182,10 +183,16 @@ describe('map page controls', () => {
     vi.useRealTimers()
   })
 
-  // these two come before the test that dismisses the warning, which is shown once per page
-  it('makes a city that advertises no satellite map Genesis City: the player, no warning', async () => {
+  it('takes a city that advertises no satellite map for Genesis City, so it warns of no world, and draws no player on imagery it does not have', async () => {
     serve()
     await act(async () => { renderMap({}, false, undefined, { realmKind: 'genesisCity' }) })
+    expect(screen.queryByText(/This is the Genesis City map/)).not.toBeInTheDocument()
+    expect(within(view()).queryByRole('img', { name: 'You are here' })).not.toBeInTheDocument()
+  })
+
+  it('draws the player in a city that advertises a satellite map, by the kind the engine reports', async () => {
+    serve()
+    await act(async () => { renderMap({}, true, undefined, { realmKind: 'genesisCity' }) })
     expect(within(view()).getByRole('img', { name: 'You are here' })).toBeInTheDocument()
     expect(screen.queryByText(/This is the Genesis City map/)).not.toBeInTheDocument()
   })

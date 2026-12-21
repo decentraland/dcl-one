@@ -18,7 +18,7 @@ use common::{
     inputs::{BindingsData, HudPanel, InputIdentifier, SystemActionEvent},
     profile::SerializedProfile,
     rpc::{RpcResultSender, RpcStreamSender},
-    structs::{CurrentRealm, MicState, PermissionUsed},
+    structs::{CurrentRealm, MicState, PermissionUsed, PreviewMode},
 };
 use serde::{Deserialize, Serialize};
 use settings::SettingBridgePlugin;
@@ -395,10 +395,22 @@ fn handle_satellite_view(mut ev: EventReader<SystemApi>, realm: Res<CurrentRealm
     }
 }
 
-fn handle_realm_kind(mut ev: EventReader<SystemApi>, realm: Res<CurrentRealm>) {
+fn handle_realm_kind(
+    mut ev: EventReader<SystemApi>,
+    realm: Res<CurrentRealm>,
+    preview: Res<PreviewMode>,
+) {
     for ev in ev.read() {
         if let SystemApi::GetRealmKind(rpc_result_sender) = ev {
-            rpc_result_sender.send(realm.kind());
+            // a preview session develops a project, whatever its server's `about` lists
+            let kind = realm.kind().map(|kind| {
+                if preview.is_preview {
+                    RealmKind::Local
+                } else {
+                    kind
+                }
+            });
+            rpc_result_sender.send(kind);
         }
     }
 }

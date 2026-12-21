@@ -97,7 +97,7 @@ describe("the bridge's scene report", () => {
     expect(logged.mock.calls).toEqual([[realmLine(GENESIS)], [realmLine(WORLD)]])
   })
 
-  // dcl-one-infra#239 left dcl.dev's /about without a satellite map, and the page read it as a World
+  // a city's /about may advertise no satellite map: the kind decides
   it('reports a city as Genesis City by the kind the engine gives, with no satellite map advertised', async () => {
     BevyApi.getRealmKind = vi.fn().mockResolvedValue('genesisCity')
     const b = bridge()
@@ -119,13 +119,33 @@ describe("the bridge's scene report", () => {
     expect(sceneReports(b.sent).at(-1)).toMatchObject({ genesis: false })
   })
 
-  it('reports no Genesis City and a null kind until the engine has set a realm', async () => {
-    BevyApi.getRealmKind = vi.fn().mockResolvedValue(undefined)
+  // the native runtime answers null until a realm is set, the wasm one undefined
+  it.each([null, undefined])('reports no Genesis City and a null kind until the engine has set a realm (%s)', async (answer) => {
+    BevyApi.getRealmKind = vi.fn().mockResolvedValue(answer)
     BevyApi.getSatelliteView.mockResolvedValue(GENESIS_MAP)
     const b = bridge()
     await b.tick(0.3)
     await b.tick(0.3)
     expect(realmReports(b.sent).at(-1)?.realmKind).toBeNull()
+    expect(sceneReports(b.sent).at(-1)).toMatchObject({ genesis: false })
+  })
+
+  it('still reports the realm and the scene when the engine fails to answer the kind', async () => {
+    BevyApi.getRealmKind = vi.fn().mockRejectedValue(new Error('no kind'))
+    BevyApi.getSatelliteView.mockResolvedValue(GENESIS_MAP)
+    const b = bridge()
+    await b.tick(0.3)
+    await b.tick(0.3)
+    expect(realmReports(b.sent).at(-1)).toMatchObject({ realm: 'main' })
+    expect(realmReports(b.sent).at(-1)?.realmKind).toBeUndefined()
+    expect(sceneReports(b.sent).at(-1)).toMatchObject({ realm: 'main', genesis: true })
+  })
+
+  it('reads Genesis City from the advertised map on an engine that reports no kind, as the page does: by its url', async () => {
+    BevyApi.getSatelliteView.mockResolvedValue({ ...GENESIS_MAP, baseUrl: 'https://tiles.example/map' })
+    const b = bridge()
+    await b.tick(0.3)
+    await b.tick(0.3)
     expect(sceneReports(b.sent).at(-1)).toMatchObject({ genesis: false })
   })
 

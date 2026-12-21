@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import type { DiscoverPlace } from '../features/places/placesApi'
-import { GENESIS_SATELLITE_VIEW, PARCELS_PER_TILE, isGenesisRealm, isGenesisSatelliteView, tileRect } from '../features/map/atlas'
+import { GENESIS_SATELLITE_VIEW, PARCELS_PER_TILE, drawsGenesisImagery, isGenesisRealm, isGenesisSatelliteView, tileRect } from '../features/map/atlas'
 import {
   DEFAULT_VISIBLE_METERS,
   MAX_VISIBLE_METERS,
@@ -81,7 +81,7 @@ describe('genesis satellite view', () => {
 
 describe('genesis realm', () => {
   it('is the realm the engine reports as a city, whether or not it advertises a satellite map', () => {
-    // dcl.dev advertised none after dcl-one-infra#239 and was read as a World
+    // a node that advertises none is still a city
     expect(isGenesisRealm({ realmKind: 'genesisCity', satelliteView: null })).toBe(true)
     expect(isGenesisRealm({ realmKind: 'genesisCity', satelliteView: GENESIS_SATELLITE_VIEW })).toBe(true)
   })
@@ -100,6 +100,29 @@ describe('genesis realm', () => {
     expect(isGenesisRealm({ satelliteView: GENESIS_SATELLITE_VIEW })).toBe(true)
     expect(isGenesisRealm({ realmKind: undefined, satelliteView: null })).toBe(false)
     expect(isGenesisRealm({ satelliteView: { ...GENESIS_SATELLITE_VIEW, baseUrl: 'https://example.com/map' } })).toBe(false)
+  })
+})
+
+describe('genesis imagery', () => {
+  it('is drawn for a city that advertises a satellite map, whatever its url', () => {
+    expect(drawsGenesisImagery({ realmKind: 'genesisCity', satelliteView: GENESIS_SATELLITE_VIEW })).toBe(true)
+    expect(drawsGenesisImagery({ realmKind: 'genesisCity', satelliteView: { ...GENESIS_SATELLITE_VIEW, baseUrl: 'https://tiles.example/map' } })).toBe(true)
+  })
+
+  it('is not drawn for a city that advertises none, as the island and journey postures do', () => {
+    expect(drawsGenesisImagery({ realmKind: 'genesisCity', satelliteView: null })).toBe(false)
+  })
+
+  it('is not drawn for a world, a project or an unset realm, whatever map they advertise', () => {
+    for (const realmKind of ['world', 'local', null] as const) {
+      expect(drawsGenesisImagery({ realmKind, satelliteView: GENESIS_SATELLITE_VIEW })).toBe(false)
+    }
+  })
+
+  it('goes by the url of the advertised map where the engine reports no kind', () => {
+    expect(drawsGenesisImagery({ satelliteView: GENESIS_SATELLITE_VIEW })).toBe(true)
+    expect(drawsGenesisImagery({ satelliteView: { ...GENESIS_SATELLITE_VIEW, baseUrl: 'https://tiles.example/map' } })).toBe(false)
+    expect(drawsGenesisImagery({ satelliteView: null })).toBe(false)
   })
 })
 

@@ -676,13 +676,13 @@ export interface MinimapState {
    *  animates it from a RAF loop, and routing 20 updates/s through React state would
    *  re-render the whole HUD tree for a transform the DOM can apply directly. */
   pose: { current: PlayerPose }
-  /** The satellite map the realm advertises, null when it has none. A deployment may advertise
-   *  none (the PoC's did not), so it is only what an engine that reports no `realmKind` reads
-   *  Genesis City from. */
+  /** The satellite map the realm advertises, null when it has none. Genesis City's imagery is
+   *  drawn only where one is advertised (see `drawsGenesisImagery`); an engine that reports no
+   *  `realmKind` also reads Genesis City from it. */
   satelliteView: SatelliteView | null
-  /** The kind of realm the engine reports. Only Genesis City gets the satellite and parcel
-   *  styles; anywhere else (Worlds, local scenes) the minimap forces the engine-rendered Camera
-   *  style and hides the style picker. Null until a realm is set, undefined from an engine that
+  /** The kind of realm the engine reports. Without Genesis City's imagery (a World, a local
+   *  scene, a node that advertises no map) the minimap forces the engine-rendered Camera style
+   *  and hides the style picker. Null until a realm is set, undefined from an engine that
    *  reports none (see `isGenesisRealm`). */
   realmKind?: RealmKind | null
   /** Title of the scene the player is standing in, for the header. Empty on an undeployed

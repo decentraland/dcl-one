@@ -9,6 +9,7 @@ import { getPlayer } from '@dcl/sdk/players'
 import { teleportTo } from '~system/RestrictedActions'
 import { getRealm } from '~system/Runtime'
 import type { RealmKind } from '@explorer-core/engine/generated'
+import { isGenesisRealm } from '@explorer-core/engine/realmKind'
 import { BevyApi } from '../bevy-api'
 import type { Ctx } from '../bridge'
 import { createSceneLookup } from '../sceneLookup'
@@ -44,7 +45,12 @@ const teleport = (request: TeleportRequest): Promise<unknown> => teleportTo(requ
  */
 async function readRealmKind(): Promise<RealmKind | null | undefined> {
   if (BevyApi.getRealmKind == null) return undefined
-  return (await BevyApi.getRealmKind()) ?? null
+  try {
+    return (await BevyApi.getRealmKind()) ?? null
+  } catch {
+    // a failing read leaves the kind unknown, as on an engine that reports none, and holds back no realm report
+    return undefined
+  }
 }
 
 export function registerWorld(ctx: Ctx): void {
@@ -279,7 +285,7 @@ export function registerWorld(ctx: Ctx): void {
           parcel: { x: px, y: py },
           scene: current?.hash,
           realm: realmInfo.realmName,
-          genesis: realmKind === undefined ? satelliteView != null : realmKind === 'genesisCity',
+          genesis: isGenesisRealm({ realmKind, satelliteView: satelliteView ?? null }),
           preview: realmInfo.isPreview
         })
       })

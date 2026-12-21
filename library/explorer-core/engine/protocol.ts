@@ -1130,17 +1130,17 @@ export interface PlayerPoseMessage {
   camYaw: number
 }
 
-/** Which realm we're in. `realmKind` is what its own `/about` makes it, by the rule unity-explorer
- *  keeps: a realm that lists no scenes is Genesis City, one that lists them a World; anywhere
- *  else (Worlds, local scenes) the minimap forces the engine-rendered Camera style. Pushed on
- *  change. */
+/** Which realm we're in. `realmKind` is what its own `/about` makes it: a realm that lists no
+ *  scenes is Genesis City, one that lists them a World, a project being developed is local.
+ *  Pushed on change. */
 export interface RealmInfoMessage {
   kind: 'realmInfo'
   realm: string
   /** The realm's address, which names a world even where its realm goes by another name. */
   baseUrl?: string
-  /** The satellite map the realm advertises in its `/about`, null when it advertises none. A
-   *  deployment may leave it out (the PoC did), so it names no realm kind; `realmKind` does. */
+  /** The satellite map the realm advertises in its `/about`, null when it advertises none.
+   *  Genesis City's imagery is drawn only where one is advertised; the realm's kind is
+   *  `realmKind`, never this. */
   satelliteView: SatelliteView | null
   /** The kind of realm; null until the engine has set one. Absent from an engine that does not
    *  report it, where the HUD reads Genesis City from `satelliteView` instead. */

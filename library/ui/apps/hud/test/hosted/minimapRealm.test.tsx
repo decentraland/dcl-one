@@ -28,7 +28,7 @@ describe("the minimap's realm", () => {
   it('is Genesis City by the kind of realm the engine reports, whether or not it advertises a map', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    // a node that leaves the satellite map out of its /about, as dcl.dev did after dcl-one-infra#239
+    // a node whose /about leaves the satellite map out
     act(() => h.driver.emit({ kind: 'realmInfo', realm: 'dcl-one-poc', baseUrl: 'https://dcl.dev/content/', satelliteView: null, realmKind: 'genesisCity', preview: false }))
     expect(linkRealm(h)).toBe(DEFAULT_REALM)
     expect(h.session().minimap.realmKind).toBe('genesisCity')

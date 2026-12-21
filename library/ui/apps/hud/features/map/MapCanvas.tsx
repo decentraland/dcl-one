@@ -273,8 +273,8 @@ export interface MapCanvasProps {
   camera: MapCamera
   open: boolean
   layers: ReadonlySet<MapLayer>
-  /** The player is in Genesis City, so they have a place on this map. */
-  genesis: boolean
+  /** The player has a place on this map: the realm draws Genesis City's imagery. */
+  hasPlace: boolean
   pose: { current: PlayerPose }
   liveEvents: readonly EventMarker[]
   pois: readonly PlaceMarker[]
@@ -302,7 +302,7 @@ export interface MapCanvasProps {
 }
 
 export function MapCanvas(props: MapCanvasProps): React.JSX.Element {
-  const { camera, open, layers, genesis, pose, selected } = props
+  const { camera, open, layers, hasPlace, pose, selected } = props
   const [highlight, setHighlight] = useState<Vec2 | null>(null)
   const press = useRef<{ x: number; y: number; dragging: boolean } | null>(null)
   const dragged = useRef(false)
@@ -439,7 +439,7 @@ export function MapCanvas(props: MapCanvasProps): React.JSX.Element {
           onCluster={zoomIn}
         />
       )}
-      {genesis && <PlayerMarker pose={pose} active={open} />}
+      {hasPlace && <PlayerMarker pose={pose} active={open} />}
       {layers.has('pois') && (
         <PinLayer
           markers={props.pois}

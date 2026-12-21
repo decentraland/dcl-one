@@ -44,7 +44,7 @@ describe('world domain', () => {
   it('teleporting to a place stays in a city that advertises no satellite map', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    // a node that leaves the advertised map out (dcl.dev after dcl-one-infra#239) is still a city
+    // a node that advertises no satellite map is still a city
     act(() => h.driver.emit({ kind: 'realmInfo', realm: 'dcl-one-poc', satelliteView: null, realmKind: 'genesisCity' }))
     act(() => h.session().map.teleportToPlace(5, -3))
     expect(h.driver.last('teleport')).toEqual({ kind: 'teleport', x: 5, y: -3, travelId: -1 })
