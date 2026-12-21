@@ -830,10 +830,38 @@ describe("a decorative frame", () => {
     expect(document.activeElement).toBe(screen.getByTestId("menu"));
   });
 
+  test("watches the preview's page from its load as well, for a press that comes with no blur of this page first", () => {
+    render(
+      <div tabIndex={-1} data-testid="menu">
+        <PreviewFrame options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative />
+      </div>,
+    );
+    let page = new EventTarget();
+    const proxy = {
+      addEventListener: (...a: Parameters<EventTarget["addEventListener"]>) => page.addEventListener(...a),
+      removeEventListener: (...a: Parameters<EventTarget["removeEventListener"]>) => page.removeEventListener(...a),
+    };
+    Object.defineProperty(frame(), "contentWindow", { configurable: true, get: () => proxy });
+    // The window blurs while the blank page is up (the visitor switched apps); the preview's page loads meanwhile.
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    page = new EventTarget();
+    act(() => {
+      frame().dispatchEvent(new Event("load"));
+    });
+    // Back by clicking the avatar directly: the frame takes focus with no blur of this page.
+    act(() => {
+      frame().focus();
+      page.dispatchEvent(new Event("pointerup"));
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("menu"));
+  });
+
   test("a concealed decorative frame takes no pointer, so a press on the picture under it does nothing; a concealed Shop frame keeps it", () => {
     // jsdom applies no CSS modules: the rule is read from the stylesheet
     const css = readFileSync(join(__dirname, "PreviewFrame.module.css"), "utf8");
-    expect(css).toMatch(/\.frame\[data-concealed\]\[aria-hidden=['"]true['"]\]\s*\{[^}]*pointer-events:\s*none\b/);
+    expect(css).toMatch(/\.frame\[data-concealed\]\[data-decorative\]\s*\{[^}]*pointer-events:\s*none\b/);
     expect(/\.frame\[data-concealed\]\s*\{([^}]*)\}/.exec(css)?.[1]).not.toMatch(/pointer-events/);
   });
 
@@ -855,9 +883,9 @@ describe("a decorative frame", () => {
       view.rerender(host(false));
       expect(frame()).toBe(first);
       expect(first.parentElement).toBe(parent);
-      expect([first.hasAttribute("tabindex"), first.hasAttribute("aria-hidden")]).toEqual([false, false]);
+      expect([first.hasAttribute("tabindex"), first.hasAttribute("aria-hidden"), first.hasAttribute("data-decorative")]).toEqual([false, false, false]);
       view.rerender(host(true));
-      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden")]).toEqual(["-1", "true"]);
+      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden"), first.hasAttribute("data-decorative")]).toEqual(["-1", "true", true]);
       expect(posted).not.toHaveBeenCalled();
     } finally {
       if (original) Object.defineProperty(Element.prototype, "moveBefore", original);
@@ -883,16 +911,16 @@ describe("a decorative frame", () => {
         fromPreview({ type: "load", payload: { renderer: "bevy" } }, BEVY());
       };
       draws();
-      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden")]).toEqual(["-1", "true"]);
+      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden"), first.hasAttribute("data-decorative")]).toEqual(["-1", "true", true]);
       view.rerender(host(null));
       view.rerender(host(false));
       expect(frame()).toBe(first);
-      expect([first.hasAttribute("tabindex"), first.hasAttribute("aria-hidden")]).toEqual([false, false]);
+      expect([first.hasAttribute("tabindex"), first.hasAttribute("aria-hidden"), first.hasAttribute("data-decorative")]).toEqual([false, false, false]);
       fromPreview({ type: "load", payload: { renderer: "bevy" } }, BEVY());
       view.rerender(host(null));
       view.rerender(host(true));
       expect(frame()).toBe(first);
-      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden")]).toEqual(["-1", "true"]);
+      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden"), first.hasAttribute("data-decorative")]).toEqual(["-1", "true", true]);
     } finally {
       if (original) Object.defineProperty(Element.prototype, "moveBefore", original);
       else Reflect.deleteProperty(Element.prototype, "moveBefore");

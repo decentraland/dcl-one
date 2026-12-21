@@ -442,9 +442,11 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
     if (decorative) {
       node.tabIndex = -1;
       node.setAttribute("aria-hidden", "true");
+      node.setAttribute("data-decorative", "");
     } else {
       node.removeAttribute("tabindex");
       node.removeAttribute("aria-hidden");
+      node.removeAttribute("data-decorative");
     }
   }, [handoff, mount, detailAccount, decorative]);
 
@@ -563,9 +565,10 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       if (box) box.focus({ preventScroll: true });
       else node.blur();
     };
-    const onBlur = () => {
-      // Every time: `contentWindow` stays the same object across the pages the frame loads, but a listener lives on the
-      // page shown when it was added (the blank one, before the preview's page loads), and adding it again is a no-op.
+    // Every time this page blurs and every time the frame loads a page: `contentWindow` stays the same object across
+    // the pages the frame loads, but a listener lives on the page shown when it was added (the blank one, before the
+    // preview's page loads), and adding it again is a no-op.
+    const watch = () => {
       const inner = frame.current?.contentWindow ?? null;
       if (!inner) return;
       try {
@@ -575,9 +578,15 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       }
       watched = inner;
     };
-    window.addEventListener("blur", onBlur);
+    // `load` does not bubble: it reaches the document in the capture phase.
+    const onLoad = (event: Event) => {
+      if (event.target === frame.current) watch();
+    };
+    window.addEventListener("blur", watch);
+    document.addEventListener("load", onLoad, true);
     return () => {
-      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("blur", watch);
+      document.removeEventListener("load", onLoad, true);
       try {
         watched?.removeEventListener("pointerup", handBack);
       } catch {
@@ -613,6 +622,7 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       data-concealed={concealed || undefined}
       tabIndex={decorative ? -1 : undefined}
       aria-hidden={decorative || undefined}
+      data-decorative={decorative || undefined}
     />
   );
 }

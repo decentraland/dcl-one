@@ -87,6 +87,8 @@ function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean
  * Bevy; under the Unity fallback the same value travels in the mount URL and may frame the avatar differently. Unity's
  * frame is on another origin, so two things hold for Bevy only: the wheel and vertical swipes over the avatar scroll the
  * page (`lockRadius`, read by this site's preview page), and focus returns to the page after a drag (`decorative`).
+ * The stage follows the Shop's rule, as on the Invite page: unlike the NAMEs hero and the menu portrait, Data Saver and
+ * a slow connection do not keep the body picture here.
  */
 const PROFILE_AVATAR_VIEW = {
   urns: [],

@@ -18,7 +18,7 @@
 }
 
 /* A decorative frame not shown yet takes no pointer: a press on the picture under it would turn an unseen avatar. */
-.frame[data-concealed][aria-hidden='true'] {
+.frame[data-concealed][data-decorative] {
   pointer-events: none;
 }
 
