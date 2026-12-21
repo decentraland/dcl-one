@@ -40,7 +40,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
@@ -895,7 +895,14 @@ fn record_poi_candidate(tagged: &mut Option<Vec<String>>, id: &str) {
 }
 
 // A busy writer defers POI sync while the catalogue pass still completes.
-type FullPass = Result<(PassSummary, Result<Option<super::poi::SyncSummary>>)>;
+type Published = (PassSummary, Result<Option<super::poi::SyncSummary>>);
+type FullPass = Result<Published>;
+
+// Only a scene wake can defer publication. A full walk must complete before
+// the job acknowledges a rebuild or advances its reconciliation deadline.
+fn require_pass<T>(pass: Option<T>) -> Result<T> {
+    pass.context("full catalogue walk deferred unexpectedly")
+}
 
 fn needs_poi_repair(previous: Option<&FullPass>) -> bool {
     !matches!(previous, Some(Ok((_, Ok(Some(_))))))
@@ -941,6 +948,7 @@ async fn run_full_pass(
         poi_writer,
     )
     .await
+    .and_then(require_pass)
 }
 
 struct Repair<'a> {
@@ -973,9 +981,9 @@ async fn reconcile(
     notices: Option<&Notices>,
     repair: Repair<'_>,
     poi_writer: &tokio::sync::Mutex<()>,
-) -> FullPass {
+) -> Result<Option<Published>> {
     let mut tagged = (!repair.poi).then(Vec::new);
-    let pass = derive_catalogue(
+    let Some(pass) = derive_catalogue(
         pool,
         scope,
         content_public_url,
@@ -984,16 +992,19 @@ async fn reconcile(
         &mut tagged,
         repair,
     )
-    .await?;
-    let Ok(_writer) = poi_writer.try_lock() else {
-        return Ok((pass, Ok(None)));
+    .await?
+    else {
+        return Ok(None);
     };
-    Ok((
+    let Ok(_writer) = poi_writer.try_lock() else {
+        return Ok(Some((pass, Ok(None))));
+    };
+    Ok(Some((
         pass,
         super::poi::sync_after_derive(pool, tagged.as_deref())
             .await
             .map(Some),
-    ))
+    )))
 }
 
 async fn run_once_with_storage(
@@ -1013,8 +1024,10 @@ async fn run_once_with_storage(
         Repair::full(true),
     )
     .await
+    .and_then(require_pass)
 }
 
+/// A deferred wake returns `Ok(None)` with no catalogue or notice writes.
 async fn derive_catalogue(
     pool: &PgPool,
     scope: DeriveScope,
@@ -1023,7 +1036,7 @@ async fn derive_catalogue(
     notices: Option<&Notices>,
     tagged: &mut Option<Vec<String>>,
     mut repair: Repair<'_>,
-) -> Result<PassSummary> {
+) -> Result<Option<PassSummary>> {
     let mut kept = Vec::new();
     let mut scanned = changes::Index::default();
     let started: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
@@ -1033,13 +1046,22 @@ async fn derive_catalogue(
     let mut last_id = BEFORE_FIRST_SCENE;
     let mut derived = 0usize;
     loop {
-        let rows = match &repair.delta {
+        // Bound lock waits on both wake reads, releasing the transaction
+        // before storage I/O. Full walks keep their ordinary pooled reads.
+        let mut read = if repair.delta.is_some() {
+            Some(changes::begin(pool).await?)
+        } else {
+            None
+        };
+        let query = match &repair.delta {
             Some(delta) => sqlx::query(CHANGED_SCENES).bind(PAGE).bind(&delta.added),
             None => sqlx::query(SELECT_SCENES).bind(PAGE).bind(last_id),
         }
-        .bind(scope == DeriveScope::Local)
-        .fetch_all(pool)
-        .await?;
+        .bind(scope == DeriveScope::Local);
+        let rows = match &mut read {
+            Some(tx) => query.fetch_all(&mut **tx).await?,
+            None => query.fetch_all(pool).await?,
+        };
         let fetched = crate::casts::len_i64(rows.len());
         let mut candidates = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -1097,7 +1119,7 @@ async fn derive_catalogue(
         // UPSERT retains non-null curation keys, but a missing or null
         // value can be filled by a durable overlay. Inherited curation
         // can leave those holes on an otherwise unchanged deployment.
-        let previous: Vec<StoredScene> = sqlx::query_as(
+        let previous = sqlx::query_as::<_, StoredScene>(
             "SELECT p.id, p.raw, p.categories, p.deployed_at,
                 (p.base_position IS NOT DISTINCT FROM p.raw->>'base_position'
                  AND p.title IS NOT DISTINCT FROM p.raw->>'title'
@@ -1117,9 +1139,15 @@ async fn derive_catalogue(
              LEFT JOIN explore.place_moderation m ON m.place_id = p.id
              WHERE p.id = ANY($1) AND p.raw->>'source' = 'content'",
         )
-        .bind(&ids)
-        .fetch_all(pool)
-        .await?;
+        .bind(&ids);
+        let previous = match read {
+            Some(mut tx) => {
+                let rows = previous.fetch_all(&mut *tx).await?;
+                tx.commit().await?;
+                rows
+            }
+            None => previous.fetch_all(pool).await?,
+        };
         let mut cached = HashMap::with_capacity(previous.len());
         for stored in previous {
             if stored.categories.iter().any(|category| category == "poi") {
@@ -1189,9 +1217,13 @@ async fn derive_catalogue(
             // One bounded transaction for the entire change. Never run the
             // whole-catalogue prune or acknowledge a rebuild on a wake.
             let Some(remove) = delta.removals().filter(|_| failed.is_empty()) else {
-                anyhow::bail!("scene changes need a complete reconciliation");
+                tracing::debug!(
+                    failed_reads = failed.len(),
+                    "scene changes need a complete reconciliation"
+                );
+                return Ok(None);
             };
-            let mut tx = pool.begin().await?;
+            let mut tx = changes::begin(pool).await?;
             write_page(&mut tx, page, pass.as_mut()).await?;
             let deleted: Vec<Pruned> = sqlx::query_as(PRUNE_DEPARTED)
                 .bind(started)
@@ -1203,19 +1235,20 @@ async fn derive_catalogue(
                 pass.pruned(&mut tx, deleted).await?;
                 pass.finish(&mut tx).await?;
             }
-            anyhow::ensure!(
-                delta.current(&mut tx).await?,
-                "active scenes changed during refresh"
-            );
+            if !delta.current(&mut tx).await? {
+                tx.rollback().await?;
+                tracing::debug!("active scenes changed during refresh, waiting for reconciliation");
+                return Ok(None);
+            }
             crate::jobs::check_fence(repair.fence, &mut tx).await?;
             commit_with_notices(pool, tx, pass.as_mut()).await?;
             if let Some(index) = repair.index {
                 *index = Some(delta.next);
             }
-            return Ok(PassSummary {
+            return Ok(Some(PassSummary {
                 derived,
                 pruned: pruned as u64,
-            });
+            }));
         }
         if !repair.rewrite && kept.len() < MAX_KEPT {
             // Last duplicate in a page wins. Never skip its write if an
@@ -1297,7 +1330,7 @@ async fn derive_catalogue(
     if let Some(index) = repair.index {
         *index = scanned.valid().then_some(scanned);
     }
-    Ok(PassSummary { derived, pruned })
+    Ok(Some(PassSummary { derived, pruned }))
 }
 
 fn positions_of(p: &DerivedPlace) -> Vec<String> {
@@ -1653,6 +1686,23 @@ fn poi_progress(
     }
 }
 
+// A normal deferral leaves the POI schedule alone. Keep a pending repair
+// even when a subsequent wake succeeds. A database error can leave the
+// commit outcome uncertain, so retain the conservative repair on failure.
+fn finish_wake(
+    wakes: &mut changes::Wakes,
+    next: &tokio::sync::watch::Sender<Instant>,
+    full_poi_repair: &mut bool,
+    change: Result<Option<Published>>,
+) -> Result<Option<Published>> {
+    let Some(change) = change.transpose() else {
+        wakes.index = None;
+        return Ok(None);
+    };
+    *full_poi_repair |= update_repair_deadline(next, false, 0, &change);
+    change.map(Some)
+}
+
 /// Registers the periodic derive job (`places-derive`).
 pub fn spawn_job(
     jobs: &Jobs,
@@ -1718,7 +1768,7 @@ pub fn spawn_job(
                                 delta: None,
                                 fence: ctx.fence(),
                             };
-                            let result = reconcile(&pool, scope, &url, storage.as_deref(), notices.as_ref(), repair, &poi_writer).await;
+                            let result = reconcile(&pool, scope, &url, storage.as_deref(), notices.as_ref(), repair, &poi_writer).await.and_then(require_pass);
                             full_poi_repair = update_repair_deadline(&next_repair, full_poi_repair, failures, &result);
                             let wait = match result {
                                 Ok((out, poi)) => {
@@ -1763,8 +1813,7 @@ pub fn spawn_job(
                                     fence: ctx.fence(),
                                 };
                                 let change = reconcile(&pool, scope, &url, storage.as_deref(), notices.as_ref(), repair, &poi_writer).await;
-                                full_poi_repair |= update_repair_deadline(&next_repair, false, failures, &change);
-                                change.map(Some)
+                                finish_wake(&mut wakes, &next_repair, &mut full_poi_repair, change)
                             }.await;
                             wakes.probed(result.is_ok());
                             match result {
@@ -3277,6 +3326,7 @@ mod tests {
             },
         )
         .await
+        .and_then(require_pass)
     }
 
     async fn delta(pool: &PgPool, index: &Option<changes::Index>) -> changes::Changes {
@@ -3287,6 +3337,85 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    async fn assert_deferred_wake(
+        pool: &PgPool,
+        delta: changes::Changes,
+        storage: Option<&crate::storage::Storage>,
+    ) {
+        let mut wakes = changes::Wakes::default();
+        wakes.index = Some(changes::Index::default());
+        let cfg = notices();
+        let change = reconcile(
+            pool,
+            DeriveScope::All,
+            "/content",
+            storage,
+            Some(&cfg),
+            Repair {
+                poi: false,
+                rewrite: false,
+                index: Some(&mut wakes.index),
+                delta: Some(delta),
+                fence: None,
+            },
+            &tokio::sync::Mutex::new(()),
+        )
+        .await;
+        let (next, updates) = tokio::sync::watch::channel(Instant::now());
+        let mut repair = false;
+        let outcome = finish_wake(&mut wakes, &next, &mut repair, change).unwrap();
+        assert!(outcome.is_none());
+        assert!(wakes.index.is_none());
+        assert!(!repair);
+        assert!(!updates.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn scene_wake_lock_timeouts_surface_as_database_errors_before_publication() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let mut index = Some(changes::Index::default());
+        scene(&pool, "blocked", "1,1", &["1,1"], None).await;
+        for lock in [
+            "LOCK TABLE content.content_files IN ACCESS EXCLUSIVE MODE",
+            // Readers can proceed. The first upsert must time out.
+            "LOCK TABLE explore.place IN SHARE MODE",
+        ] {
+            let changes = delta(&pool, &index).await;
+            let mut held = pool.begin().await.unwrap();
+            sqlx::query(lock).execute(&mut *held).await.unwrap();
+            let error = tokio::time::timeout(
+                Duration::from_secs(8),
+                walk(&pool, &mut index, Some(changes), false),
+            )
+            .await
+            .expect("the wake must stop waiting for the lock")
+            .unwrap_err();
+            assert_eq!(
+                error
+                    .downcast_ref::<sqlx::Error>()
+                    .unwrap()
+                    .as_database_error()
+                    .unwrap()
+                    .code()
+                    .as_deref(),
+                Some("55P03")
+            );
+            held.rollback().await.unwrap();
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM explore.place")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap(),
+                0
+            );
+        }
+        let changes = delta(&pool, &index).await;
+        let summary = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!(summary.derived, 1);
     }
 
     #[test]
@@ -3428,7 +3557,7 @@ mod tests {
         )
         .await;
         drop(busy);
-        assert!(matches!(result, Ok((_, Ok(None)))));
+        assert!(matches!(result, Ok(Some((_, Ok(None))))));
         let id = super::super::parcel_place_id("1,1");
         assert_eq!(queued(&pool).await, [("new".into(), id)]);
         let row = || {
@@ -3455,6 +3584,7 @@ mod tests {
             &writer,
         )
         .await
+        .unwrap()
         .unwrap()
         .1
         .unwrap();
@@ -3627,7 +3757,8 @@ mod tests {
             .unwrap();
         let changes = delta(&pool, &index).await;
         scene(&pool, "race", "3,3", &["3,3"], None).await;
-        assert!(walk(&pool, &mut index, Some(changes), false).await.is_err());
+        assert_deferred_wake(&pool, changes, None).await;
+        assert!(queued(&pool).await.is_empty());
         assert_eq!(count().await.unwrap(), 2);
         let changes = delta(&pool, &index).await;
         let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
@@ -3697,7 +3828,8 @@ mod tests {
         // reconciliation to choose the winner.
         scene(&pool, "duplicate", "2,1", &["2,1"], None).await;
         let changes = delta(&pool, &index).await;
-        assert!(walk(&pool, &mut index, Some(changes), false).await.is_err());
+        assert_deferred_wake(&pool, changes, None).await;
+        assert!(queued(&pool).await.is_empty());
         walk(&pool, &mut index, None, false).await.unwrap();
         assert!(index.is_none());
         let winner: String = sqlx::query_scalar(
@@ -4939,6 +5071,8 @@ mod tests {
         let storage = crate::storage::Storage::from_config(&root).await.unwrap();
         scene(&pool, "bafyfine", "3,3", &["3,3"], None).await;
         pass(&pool, Some(&cfg)).await;
+        let mut index = None;
+        walk(&pool, &mut index, None, false).await.unwrap();
         let broken = scene(&pool, "bafybroken", "4,4", &["4,4"], None).await;
         let bytes = bytes::Bytes::from_static(br#"{"runtimeVersion":"7"}"#);
         let hash = crate::auth::hash_bytes(&bytes);
@@ -4948,6 +5082,8 @@ mod tests {
         let path = storage.file_path(&hash).await.unwrap().unwrap();
         tokio::fs::remove_file(&path).await.unwrap();
         tokio::fs::create_dir(&path).await.unwrap();
+        assert_deferred_wake(&pool, delta(&pool, &index).await, Some(&storage)).await;
+        assert_eq!(queued(&pool).await.len(), 1);
         for _ in 0..2 {
             run_once_with_storage(
                 &pool,

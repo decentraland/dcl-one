@@ -76,9 +76,11 @@ Both keep unchanged local world listings at their last write time.
 A busy or failed POI sync requires a category repair only.
 
 After a successful walk the job can process small scene changes on a
-deployment signal, at most once every 30 s. A missed signal, a failed
-refresh or a large batch waits for the regular walk. Committed world
-edits normally reach the catalogue within two seconds.
+deployment signal, at most once every 30 s. A missed signal, a large batch,
+an ambiguous change or an unreadable scene file can wait for the regular
+walk. These deferrals leave the job's last error and POI repair schedule
+unchanged. Database and lease errors still appear in the job report.
+Committed world edits normally reach the catalogue within two seconds.
 
 `GET /api/status` reports the newest stamp of an upstream-origin place
 or world in `catalogue.places_fetched_at`. This includes derived scenes

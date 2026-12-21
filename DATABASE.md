@@ -2398,9 +2398,17 @@ small edit forward. The worker compares the eligible IDs, reads metadata
 for additions and removes only departed content places with no surviving
 deployment. A replacement at the same base keeps its row. One transaction
 writes the changed rows and their notices, rechecks eligibility and the
-lease, and commits. Duplicate bases, failed reads or more than 128 added
-and removed IDs defer to normal reconciliation. A wake can never complete
-an operator request, postpone reconciliation or prune the whole catalogue.
+lease, and commits. Each lock wait in the probe, metadata reads and
+publication is limited to one second. The active ID scans in the probe and
+pre-commit check each have a two-second statement timeout. The worker
+releases its read transaction before reading scene files.
+
+Duplicate bases, unreadable scene files, changes to the active set during
+refresh and batches over 128 added and removed IDs can wait for normal
+reconciliation. A deferred wake publishes nothing, leaves the job error
+and POI repair schedule unchanged, and never completes an operator request.
+Database errors, lock timeouts and failed lease checks still reach the job
+report. A wake cannot postpone reconciliation or prune the whole catalogue.
 The source tables recover missed hints, in-place corrections and changes
 that send no hint. No extra database connection is reserved per handler.
 

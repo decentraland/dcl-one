@@ -77,7 +77,7 @@ impl Index {
         scope: DeriveScope,
     ) -> sqlx::Result<Option<Changes>> {
         // Only validated indexes survive a committed pass.
-        let mut tx = pool.begin().await?;
+        let mut tx = begin(pool).await?;
         let active = active(&mut tx, scope).await?;
         tx.commit().await?;
         Ok(self.diff(active, scope))
@@ -153,9 +153,16 @@ impl Changes {
     }
 }
 
+/// Limit each lock wait from the start of the probe, reads and publication.
+pub(super) async fn begin(
+    pool: &PgPool,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    pool.begin_with("BEGIN; SET LOCAL lock_timeout = '1s'")
+        .await
+}
+
 async fn active(conn: &mut PgConnection, scope: DeriveScope) -> sqlx::Result<Vec<i32>> {
-    // An optional wake must not occupy the worker indefinitely. Callers
-    // always use a transaction, including the pre-commit recheck.
+    // Bound the active-ID scan in both the probe and pre-commit recheck.
     sqlx::query("SET LOCAL statement_timeout='2s'")
         .execute(&mut *conn)
         .await?;
