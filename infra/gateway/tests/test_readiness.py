@@ -181,6 +181,17 @@ class ReadinessTest(unittest.TestCase):
         self.assertNotIn("/_gateway/ready", default)
         self.assertIn("server a:1 resolve", default)
 
+    def test_rollout_status_requires_active_headless_mode_and_starts_pending(self):
+        for cfg in (config(), config(GATEWAY_ACTIVE_READINESS="false")):
+            self.assertNotIn("/_gateway/rollout", gateway.render(TABLE, cfg, "/mime"))
+        cfg = config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                     GATEWAY_CONNECTOR_UPSTREAMS="pods:5210")
+        initial = gateway.render(TABLE, cfg, "/mime")
+        self.assertEqual(initial.count("location = /_gateway/rollout-status {"), 2)
+        self.assertIn('{"complete": false, "commitHash": null, "replicas": 0}', initial)
+        with self.assertRaisesRegex(ValueError, "invalid rollout revision"):
+            gateway.render(TABLE, cfg, "/mime", {"apis": [A], "rollout": ["invalid"]})
+
     def test_only_buffered_ordinary_api_writes_use_the_dispatch_socket(self):
         text = gateway.render({**TABLE, "deploy": ["/entities"]}, config(), "/mime")
         self.assertIn("upstream buffered_apis { server unix:/tmp/gateway/dispatch.sock; }", text)
@@ -313,6 +324,79 @@ class ReadinessTest(unittest.TestCase):
         late.set_result(False)
         self.assertEqual(samples.collect([role], health.probe, 1), {role: False})
         executor.submit.assert_called_once()
+
+    def test_handoff_confirms_only_the_successor_in_one_round_even_after_a_gap(self):
+        cfg = config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1")
+        for gap in (0, 3):
+            membership = health.Membership(cfg)
+            owner = A
+            calls = []
+
+            def check(peer, path):
+                calls.append((peer, path))
+                return peer == owner if path == health.CONNECTOR else peer == A or owner == B
+
+            with self.subTest(gap=gap), ThreadPoolExecutor(max_workers=8) as executor, \
+                    patch.object(health, "resolve", side_effect={"a:1": A, "b:1": B}.__getitem__), \
+                    patch.object(health, "probe", side_effect=check):
+                samples = health.Samples(executor)
+                self.assertEqual(membership.sample(samples)["connector"], [])
+                self.assertEqual(membership.sample(samples)["connector"], [A])
+                owner = None
+                for _ in range(gap):
+                    self.assertEqual(membership.sample(samples)["connector"], [])
+                owner = B
+                calls.clear()
+                self.assertEqual(membership.sample(samples), {"apis": [A], "primary": [A], "connector": [B]})
+                regular = [(peer, path) for peer in (A, B) for path in (health.READY, health.REPORT, health.CONNECTOR)]
+                self.assertCountEqual(calls, [*regular, (B, health.CONNECTOR)])
+                calls.clear()
+                self.assertEqual(membership.sample(samples)["apis"], [A, B])
+                self.assertCountEqual(calls, regular)
+
+    def test_handoff_confirmation_respects_deadline_ambiguity_and_owner_timeout(self):
+        old, new = (A, health.CONNECTOR), (B, health.CONNECTOR)
+        membership = health.Membership(config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1"))
+        membership.previous = {old: True, new: False}
+        membership.admitted.add(old)
+        samples = Mock()
+        with patch.object(health.time, "monotonic", return_value=1):
+            for first, deadline in ((True, 2), (None, 2), (False, 1)):
+                membership.confirm_handoff(samples, {old, new}, {old: first, new: True}, deadline)
+            samples.collect.assert_not_called()
+            results = {old: False, new: True}
+            samples.collect.return_value = {new: False}
+            membership.confirm_handoff(samples, {old, new}, results, 1.125)
+            samples.collect.assert_called_once_with([new], health.probe, 0.125, partial=True)
+            self.assertEqual(results[new], False)
+            self.assertEqual(membership.select({"a:1": A, "b:1": B}, results)["connector"], [])
+
+    def test_late_confirmation_preserves_other_refusals_and_allows_normal_admission(self):
+        old, new, api = (A, health.CONNECTOR), (B, health.CONNECTOR), (A, health.READY)
+        membership = health.Membership(config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1"))
+        membership.previous = {old: True, new: False, api: True}
+        membership.admitted = {old, api}
+        late, refusal, fresh = Future(), Future(), Future()
+        executor = Mock()
+        executor.submit.side_effect = [refusal, late, fresh]
+        samples = health.Samples(executor)
+        self.assertEqual(samples.collect([api], health.probe, 0), {})
+        refusal.set_result(False)
+        results = {old: False, new: True}
+        with patch.object(health, "CONNECTOR_CONFIRM_TIMEOUT", 0.001):
+            membership.confirm_handoff(samples, {old, new}, results, health.time.monotonic() + 1)
+        self.assertEqual(membership.select({"a:1": A, "b:1": B}, results)["connector"], [])
+        late.set_result(True)
+        fresh.set_result(True)
+        next_round = samples.collect([new, api], health.probe, 1)
+        self.assertEqual(next_round, {new: True, api: False})
+        # A peer that can meet only the regular deadline must still get
+        # two full rounds. Retrying the short check would starve it.
+        membership.confirm_handoff(samples, {old, new}, next_round, health.time.monotonic() + 1)
+        self.assertEqual(executor.submit.call_args_list, [call(health.probe, *key) for key in (api, new, new)])
+        self.assertEqual(membership.select({"a:1": A, "b:1": B}, next_round),
+                         {"apis": [], "primary": [], "connector": []})
+        self.assertEqual(membership.select({"a:1": A, "b:1": B}, {new: True})["connector"], [B])
 
     def test_prefer_good_diagnostics_but_never_reinstate_a_refused_replica(self):
         membership = health.Membership(config())

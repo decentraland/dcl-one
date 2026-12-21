@@ -152,12 +152,19 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   Two consecutive passes end that preference. If every ready replica has
   failing diagnostics, all HTTP-ready processes remain eligible. Cast stays
   on its single primary. These probes never trigger process restarts.
-- Sampling starts at most once per second. Each round waits up to one second
-  for DNS and 2.5 seconds for concurrent HTTP checks. The supervisor applies
-  the latest membership through graceful nginx reloads at least two seconds
-  apart. When the only change adds peers to pools that can still serve
-  traffic, it waits at least ten seconds after the last reload. Sampling
-  continues during both intervals.
+- Sampling rounds start at most once per second. Each round waits up to
+  one second for DNS and 2.5 seconds for HTTP checks. During handoff, if the
+  old owner is gone and exactly one candidate passes for the first time,
+  the gateway checks that candidate's `/health/connector` again. It waits
+  up to 250 ms within the same HTTP budget. Two fresh passes can switch
+  owners in one reload, even when the API pool is still changing. If that
+  extra check fails or times out, the candidate must qualify with two
+  regular probes. Late replies cannot qualify a candidate. API, Cast and
+  diagnostic checks keep their usual cadence.
+- The supervisor applies the latest membership through graceful nginx reloads
+  at least two seconds apart. When the only change adds peers to pools that
+  can still serve traffic, it waits at least ten seconds after the last
+  reload. Sampling continues during both intervals.
 - Buffered POST, PUT, PATCH and DELETE requests to the ordinary API pool
   select a replica after the gateway has received the entire body. The
   receiving worker applies the public route, limits and trusted headers.
@@ -269,6 +276,13 @@ that count matches the pool size and one connector is admitted. The
 response reflects the last applied nginx configuration. Compare with the
 expected image revision and deployment size. An unpublished revision
 prevents verification. This check covers the API pool only.
+
+Poll `GET /_gateway/rollout-status` to observe progress without counting
+an expected wait as a load balancer error. It returns HTTP 200 and JSON
+from the same nginx configuration. While the check is pending, `complete`
+is `false`, `commitHash` is `null` and `replicas` counts the admitted API
+addresses. Require `complete: true` and compare both the commit and replica
+count before accepting a release. Both endpoints set `Cache-Control: no-store`.
 
 ### Connector handoff
 
