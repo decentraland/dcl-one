@@ -229,6 +229,12 @@ impl SceneLoadFailures {
         }
     }
 
+    /// Whether a failure of a scene, one that may pass ([`SceneLoadMayPass`]) or not, is one the
+    /// lifecycle loads again: it does so once the wait is over, while the scene is required.
+    pub(crate) fn loads_again(&self, may_pass: bool) -> bool {
+        self.retry && may_pass
+    }
+
     /// Counts a failure in a row of the scene `hash`, whose attempt spawned at `spawned_at`, and
     /// gives the wait before it loads again.
     fn record(&mut self, hash: &str, spawned_at: Option<web_time::Instant>) -> (u32, Duration) {
@@ -2489,7 +2495,7 @@ pub fn process_scene_lifecycle(
         // and spawned again below, as a new scene
         let mut retry = false;
         let kept_hash = keep_entities.get(&entity).map(|(hash, _)| *hash);
-        let retries = failed && may_pass && load_failures.retry;
+        let retries = failed && load_failures.loads_again(may_pass);
         if let Some(hash) = kept_hash.filter(|_| retries) {
             match retry_at {
                 None => {
@@ -2663,17 +2669,15 @@ pub fn process_scene_lifecycle(
     let exempt = exempt.into_iter().map(|scene| (scene, false));
     let wave = wave.into_iter().map(|scene| (scene, true));
     for (((required_scene_hash, maybe_urn), super_user), takes_slot) in exempt.chain(wave) {
+        // a scene loading again counts its load time from its first attempt
+        let first_spawned = load_failures.first_spawned(required_scene_hash);
         let mut scene = commands.spawn((
             SceneHash(required_scene_hash.clone()),
             SceneLoading::SceneSpawned,
-            crate::load_timing::SpawnedAt(web_time::Instant::now()),
+            crate::load_timing::SpawnedAt(first_spawned.unwrap_or_else(web_time::Instant::now)),
         ));
-        // a scene loading again counts its load time from its first attempt
-        if let Some(first_spawned) = load_failures.first_spawned(required_scene_hash) {
-            scene.insert((
-                crate::load_timing::SpawnedAt(first_spawned),
-                SceneLoadRetried,
-            ));
+        if first_spawned.is_some() {
+            scene.insert(SceneLoadRetried);
         }
         if takes_slot {
             scene.insert(WaveSlotSince(time.elapsed()));

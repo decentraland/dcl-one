@@ -63,8 +63,12 @@ the spawn order was left to this decision.
   load, since it may keep failing; one that is not exempt still takes a wave slot. It does not
   hold the player either, as `/reload --current` does. A scene reports one failed load, its
   first attempt's, as before; loaded again, it reports only a success, its load time counted
-  from the first attempt. A portable spawned on request is not loaded again: the request is
-  answered with the failure. A failed or reloading scene shows no content, so a stand-in it has within its band stays
+  from the first attempt; it starts no new arrival for the first ring's timing when it is the
+  arrival's own scene. A portable spawned on request that fails before the request is answered
+  is not loaded again: the request is answered with the failure and the portable dropped. Once
+  answered (its renderer context exists), its main js failing is loaded again like any scene's.
+  A settling wait (`/teleport --wait`, `/reload --wait`) still ends on the failed entity and says
+  that the scene loads again. A failed or reloading scene shows no content, so a stand-in it has within its band stays
   over its parcels meanwhile. The orchestrated headless server turns this off: its orchestrator
   removes and re-adds a scene that failed, within its restart budget.
 

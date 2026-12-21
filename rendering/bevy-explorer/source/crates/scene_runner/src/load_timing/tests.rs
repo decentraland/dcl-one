@@ -199,6 +199,17 @@ fn a_scene_loaded_again_reports_its_first_failure_and_then_only_its_success() {
     assert!(events(&mut world).is_empty());
     world.despawn(again);
 
+    // loaded again, it runs and breaks: reported already
+    let broke = scene(&mut world, hash, &[IVec2::Y], 2);
+    world
+        .entity_mut(broke)
+        .insert((SpawnedAt(first_spawned), SceneLoadRetried));
+    world.get_mut::<RendererSceneContext>(broke).unwrap().state =
+        crate::renderer_context::SceneState::Broken;
+    world.run_system_once(report_scene_load_times).unwrap();
+    assert!(events(&mut world).is_empty());
+    world.despawn(broke);
+
     // loaded again, it starts: its success, counted from the first attempt
     let started = scene(&mut world, hash, &[IVec2::Y], 5);
     world
@@ -210,6 +221,68 @@ fn a_scene_loaded_again_reports_its_first_failure_and_then_only_its_success() {
         [RuntimeAnalytics::SceneLoadFinished { success: true, elapsed, .. }]
             if *elapsed >= std::time::Duration::from_secs(30)
     ));
+}
+
+/// The player's scene `hash` spawned again by the lifecycle after a failure, its first attempt
+/// spawned at `first_spawned`.
+fn retried_scene(world: &mut World, hash: &str, parcel: IVec2, first_spawned: Instant) -> Entity {
+    let scene = scene(world, hash, &[parcel], 2);
+    world
+        .entity_mut(scene)
+        .insert((SpawnedAt(first_spawned), SceneLoadRetried));
+    scene
+}
+
+#[test]
+fn the_players_scene_loaded_again_after_a_failure_continues_its_arrival() {
+    let mut world = world();
+    let home = scene(&mut world, "home", &[IVec2::ZERO], 2);
+    world.run_system_once(report_scene_load_times).unwrap();
+    let first_spawned = world.get::<SpawnedAt>(home).unwrap().0;
+
+    // it fails: the arrival's first ring is settled and reported
+    world
+        .entity_mut(home)
+        .remove::<RendererSceneContext>()
+        .insert(SceneLoading::Failed);
+    world.run_system_once(report_scene_load_times).unwrap();
+    assert!(world.resource::<FirstRingTiming>().reported);
+
+    // despawned for the retry, and spawned again a frame later
+    world.despawn(home);
+    world.run_system_once(report_scene_load_times).unwrap();
+    let again = retried_scene(&mut world, "home", IVec2::ZERO, first_spawned);
+    world.run_system_once(report_scene_load_times).unwrap();
+
+    // the same arrival, timed from the first attempt, and not reported again
+    let timing = world.resource::<FirstRingTiming>();
+    assert_eq!(timing.arrival, Some((again, first_spawned)));
+    assert!(timing.reported);
+    set_tick(&mut world, again, 5);
+    world.run_system_once(report_scene_load_times).unwrap();
+    assert!(world.resource::<FirstRingTiming>().reported);
+}
+
+#[test]
+fn walking_into_a_scene_loaded_again_is_an_arrival() {
+    let mut world = world();
+    let home = scene(&mut world, "home", &[IVec2::ZERO], 5);
+    world.run_system_once(report_scene_load_times).unwrap();
+    assert!(world.resource::<FirstRingTiming>().arrival.is_none());
+
+    // a neighbour failed out of the player's sight and is loading again
+    let first_spawned = Instant::now();
+    let neighbour = retried_scene(&mut world, "neighbour", IVec2::X, first_spawned);
+    *world
+        .query_filtered::<&mut GlobalTransform, With<PrimaryUser>>()
+        .single_mut(&mut world)
+        .unwrap() = GlobalTransform::from_translation(Vec3::new(24.0, 0.0, -8.0));
+    world.run_system_once(report_scene_load_times).unwrap();
+
+    let timing = world.resource::<FirstRingTiming>();
+    assert_eq!(timing.arrival, Some((neighbour, first_spawned)));
+    assert!(!timing.reported);
+    assert!(world.get_entity(home).is_ok());
 }
 
 #[test]

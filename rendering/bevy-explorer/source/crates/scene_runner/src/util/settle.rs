@@ -11,7 +11,9 @@ use common::{
 use serde_json::{json, Value};
 
 use crate::{
-    initialize_scene::{NoParcelScene, SceneLoading, SuperUserScene},
+    initialize_scene::{
+        NoParcelScene, SceneLoadFailures, SceneLoadMayPass, SceneLoading, SuperUserScene,
+    },
     renderer_context::RendererSceneContext,
     stage::{state_of, Stage},
     ContainingScene,
@@ -88,10 +90,12 @@ struct Frame {
     out_of_world: bool,
 }
 
-/// The parcel lookup of the frame: the scenes placed, and the ones that refuse the player.
+/// The parcel lookup of the frame: the scenes placed, the ones that refuse the player, and which
+/// failed loads the lifecycle loads again.
 struct Parcels<'a, 'w, 's> {
     containing: &'a ContainingScene<'w, 's>,
     bans: &'a comms::SceneBanGate<'w>,
+    load_failures: &'a SceneLoadFailures,
 }
 
 type Scenes<'w, 's> = Query<
@@ -100,6 +104,7 @@ type Scenes<'w, 's> = Query<
     (
         Option<&'static SceneLoading>,
         Option<&'static RendererSceneContext>,
+        Has<SceneLoadMayPass>,
     ),
     Without<SuperUserScene>,
 >;
@@ -192,6 +197,7 @@ pub(super) fn settle_scenes(
     bans: comms::SceneBanGate,
     player: Query<Has<OutOfWorld>, With<PrimaryUser>>,
     scenes: Scenes,
+    load_failures: Res<SceneLoadFailures>,
 ) {
     let landed = returned
         .read()
@@ -210,6 +216,7 @@ pub(super) fn settle_scenes(
     let parcels = Parcels {
         containing: &containing,
         bans: &bans,
+        load_failures: &load_failures,
     };
     waits
         .0
@@ -250,10 +257,10 @@ impl SceneWait {
             }
         };
 
-        let (loading, context) = entity
+        let (loading, context, may_pass) = entity
             .ok()
             .and_then(|e| scenes.get(e).ok())
-            .unwrap_or((None, None));
+            .unwrap_or((None, None, false));
         if let Ok(entity) = entity {
             if self.watched.is_none_or(|(watched, _)| watched != entity) {
                 let tick = match self.target {
@@ -296,7 +303,17 @@ impl SceneWait {
         let warning = if presented {
             None
         } else if let Some(halted) = halted {
-            Some(format!("the scene is {halted}; it will not become ready"))
+            let again = if parcels
+                .load_failures
+                .loads_again(may_pass && halted == "failed")
+            {
+                "; the failure may pass, so the scene loads again later while it is in range"
+            } else {
+                ""
+            };
+            Some(format!(
+                "the scene is {halted}; it will not become ready{again}"
+            ))
         } else {
             let waiting = match entity {
                 Err(why) => why.to_owned(),
@@ -440,6 +457,7 @@ mod tests {
             .init_resource::<wallet::Wallet>()
             .init_resource::<FrameCount>()
             .init_resource::<Time<Real>>()
+            .init_resource::<SceneLoadFailures>()
             .add_event::<LoadingEvent>()
             .add_systems(Update, settle_scenes);
         app.world_mut().spawn((
@@ -637,6 +655,39 @@ mod tests {
         assert_eq!(reply["sceneState"], "blocked");
         assert_eq!(reply["blocked"], json!(["frozen"]));
         assert!(reply["warning"].as_str().unwrap().contains("frozen"));
+    }
+
+    #[test]
+    fn a_failed_scene_ends_the_wait_and_says_whether_it_loads_again() {
+        let warning = |may_pass: bool, failures: SceneLoadFailures| {
+            let mut app = app();
+            app.insert_resource(failures);
+            let old = scene(&mut app, "h", 40);
+            app.world_mut()
+                .resource_mut::<LiveScenes>()
+                .scenes
+                .remove("h");
+            let mut rx =
+                app.world_mut()
+                    .resource_mut::<SceneWaits>()
+                    .reload("h".to_owned(), old, 60.0);
+            let new = scene(&mut app, "h", 0);
+            let mut failed = app.world_mut().entity_mut(new);
+            failed.insert(SceneLoading::Failed);
+            if may_pass {
+                failed.insert(SceneLoadMayPass);
+            }
+            let reply = step(&mut app, &mut rx, 0.1).unwrap();
+            assert_eq!(reply["settled"], false);
+            reply["warning"].as_str().unwrap().to_owned()
+        };
+        let again = "the scene loads again later";
+
+        assert!(warning(true, SceneLoadFailures::default()).contains(again));
+        let definitive = warning(false, SceneLoadFailures::default());
+        assert!(definitive.contains("the scene is failed; it will not become ready"));
+        assert!(!definitive.contains(again));
+        assert!(!warning(true, SceneLoadFailures::without_retry()).contains(again));
     }
 
     #[test]

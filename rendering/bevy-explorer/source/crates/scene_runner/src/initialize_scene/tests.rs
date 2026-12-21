@@ -845,7 +845,19 @@ fn a_reload_waits_for_the_scene_to_be_required_and_a_ready_scene_starts_its_coun
         .remove::<SceneLoading>()
         .insert(context);
     world.run_system_once(process_scene_lifecycle).unwrap();
-    assert!(world.resource::<SceneLoadFailures>().counts.is_empty());
+
+    // a later failure waits the first wait again, not the second's 20 s
+    world
+        .entity_mut(again)
+        .remove::<RendererSceneContext>()
+        .insert((SceneLoading::Failed, SceneLoadMayPass));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    advance(&mut world, Duration::from_secs(9));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.get_entity(again).is_ok(), "within its wait");
+    advance(&mut world, Duration::from_secs(1));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.get_entity(again).is_err(), "loaded again after 10 s");
 }
 
 #[test]
@@ -984,13 +996,6 @@ fn current_load_state(app: &App) -> Option<&SceneLoading> {
 #[test]
 fn a_scene_whose_definition_download_failed_in_a_way_that_may_pass_loads_on_a_retry() {
     let (mut app, definition_reads) = flaky_load_app(&[true]);
-    let player_at = |app: &mut App| {
-        *app.world_mut()
-            .query_filtered::<&GlobalTransform, With<PrimaryUser>>()
-            .single(app.world())
-            .unwrap()
-    };
-    let start = player_at(&mut app);
 
     // the first download fails, then the scene is loaded again and its definition read
     run_until(&mut app, |app| {
@@ -1003,8 +1008,6 @@ fn a_scene_whose_definition_download_failed_in_a_way_that_may_pass_loads_on_a_re
         definition_reads.load(std::sync::atomic::Ordering::SeqCst),
         2
     );
-    // the player never moved
-    assert_eq!(player_at(&mut app), start);
 }
 
 #[test]

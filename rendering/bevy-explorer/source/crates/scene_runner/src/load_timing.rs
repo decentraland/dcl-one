@@ -65,6 +65,9 @@ pub struct ReadyLogged;
 pub struct FirstRingTiming {
     pub arrival: Option<(Entity, Instant)>,
     pub reported: bool,
+    /// The scene of the latest arrival, kept after its entity despawns: the lifecycle loading
+    /// that scene again after a failure continues the arrival rather than starting another.
+    pub(crate) arrival_scene: Option<String>,
     /// The latest arrival whose first ring around the player has been ready since.
     pub(crate) ready: Option<FirstRingReady>,
 }
@@ -143,12 +146,17 @@ pub fn report_scene_load_times(
     // is still loading there
     if let Some(current) = containing_scene.get_parcel_oow(player) {
         if timing.arrival.is_none_or(|(scene, _)| scene != current) {
-            // a scene loading again after a failure is not a new arrival: the one at its
-            // first attempt was
-            if let Ok((_, _, spawned, context, (_, false), _)) = scenes.get(current) {
-                let loading = context.is_none_or(|context| !scene_is_ready(context));
-                timing.arrival = loading.then_some((current, spawned.0));
-                timing.reported = !loading;
+            if let Ok((_, hash, spawned, context, (_, retried), _)) = scenes.get(current) {
+                if retried && timing.arrival_scene.as_ref() == Some(&hash.0) {
+                    // the arrival's scene loading again after a failure: the same arrival, timed
+                    // from the first attempt and reported once
+                    timing.arrival = Some((current, spawned.0));
+                } else {
+                    let loading = context.is_none_or(|context| !scene_is_ready(context));
+                    timing.arrival = loading.then_some((current, spawned.0));
+                    timing.reported = !loading;
+                    timing.arrival_scene = Some(hash.0.clone());
+                }
             }
         }
     }
@@ -178,11 +186,6 @@ pub fn report_scene_load_times(
         if logged || !(failed || context.is_some_and(scene_is_ready)) {
             continue;
         }
-        // one failure is reported for a scene, its first attempt's: one loaded again after a
-        // failure reports only a success, counted from the first attempt (`SceneLoadRetried`)
-        if failed && retried {
-            continue;
-        }
         let ring = context.map(|context| ring_of(player_parcel, context.parcels.iter().copied()));
         let elapsed = now.duration_since(spawned.0);
         info!(
@@ -202,7 +205,10 @@ pub fn report_scene_load_times(
         let broken = context.is_some_and(RendererSceneContext::broken);
         let started = context
             .is_some_and(|context| !context.inspected && context.tick_number >= STARTUP_TICKS);
-        if !portable && (failed || broken || started) {
+        // one failure is reported for a scene, its first attempt's: one loaded again after a
+        // failure reports only a success, counted from the first attempt (`SceneLoadRetried`)
+        let reported_already = retried && (failed || broken);
+        if !portable && !reported_already && (failed || broken || started) {
             analytics.write(RuntimeAnalytics::SceneLoadFinished {
                 scene_hash: hash.0.clone(),
                 elapsed,
