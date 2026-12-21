@@ -31,6 +31,20 @@ export interface ReelGridLayout {
   thumbClassName?: string
 }
 
+/** Picking photos (the player's own Gallery). Each photo and each month heading carries a checkbox that shows on hover;
+ *  once something is picked (`active`), every checkbox stays and pressing a photo picks it instead of opening it. */
+export interface ReelGridSelection {
+  picked: ReadonlySet<string>
+  active: boolean
+  onToggle: (photo: GalleryPhoto) => void
+  /** A month heading's checkbox: `photos` are the month's loaded photos, `partial` says more of it may be unread. */
+  onToggleMonth: (label: string, photos: GalleryPhoto[], select: boolean, partial: boolean) => void
+  /** The reel has no page left to read. */
+  done: boolean
+  /** A delete batch is running: reading the rest of the reel waits for it, so a month that may go on is not offered. */
+  busy?: boolean
+}
+
 export interface ReelGridMenu {
   showDelete: boolean
   /** Resolves whether the service took the change. */
@@ -38,20 +52,20 @@ export interface ReelGridMenu {
   onDelete?: (photo: GalleryPhoto) => void
 }
 
-// The header is one 18 px line.
+// The header is one 18 px line, or the 24 px month checkbox beside it.
 const GAP = 4
 const HEADER_SPACING = 20
-const HEADER_HEIGHT = 22
+const HEADER_HEIGHT = 24
 const OVERSCAN = 600
-const MENU_WIDTH = 186
+const MENU_WIDTH = 240
 const MENU_ICON = 20
 
 type Row =
   | { kind: 'padding'; top: number; height: number }
-  | { kind: 'header'; top: number; height: number; label: string }
+  | { kind: 'header'; top: number; height: number; label: string; start: number; end: number }
   | { kind: 'thumbs'; top: number; height: number; start: number; count: number }
 
-function reelMonthLabel(dateTime: string): string {
+export function reelMonthLabel(dateTime: string): string {
   return new Date(photoTime(dateTime)).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
 }
 
@@ -81,7 +95,7 @@ export function buildReelRows(photos: GalleryPhoto[], layout: ReelGridLayout, ti
     if (layout.groupByMonth) {
       end = start + 1
       while (end < photos.length && reelMonthLabel(photos[end].dateTime) === label) end++
-      push({ kind: 'header', height: HEADER_HEIGHT + HEADER_SPACING, label })
+      push({ kind: 'header', height: HEADER_HEIGHT + HEADER_SPACING, label, start, end })
     }
     for (let at = start; at < end; at += layout.columns) {
       const count = Math.min(layout.columns, end - at)
@@ -113,9 +127,8 @@ export function ReelGrid({
   onVisibleIndex: (index: number) => void
   /** Set when the next page failed: the grid ends with a row that asks for it again. */
   onRetry?: () => void
-  /** Selection mode (the player's own gallery): each thumbnail is a checkbox, and neither opens nor
-   *  offers its menu. */
-  selection?: { picked: ReadonlySet<string>; onToggle: (photo: GalleryPhoto) => void }
+  /** Picking photos; unset where the reel isn't yours to manage. */
+  selection?: ReelGridSelection
   'aria-label'?: string
 }): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -154,10 +167,9 @@ export function ReelGrid({
   const menuFor = photoMenu.target
   const closeMenu = photoMenu.close
   const openPhoto = menuFor != null ? photos.find((p) => p.id === menuFor.photo.id) : undefined
-  const selecting = selection != null
   useEffect(() => {
-    if (menuFor != null && (openPhoto == null || selecting)) closeMenu()
-  }, [menuFor, openPhoto, selecting, closeMenu])
+    if (menuFor != null && openPhoto == null) closeMenu()
+  }, [menuFor, openPhoto, closeMenu])
 
   return (
     <div className={styles.grid}>
@@ -178,10 +190,35 @@ export function ReelGrid({
           {visible.map((r) => {
             if (r.kind === 'padding') return null
             if (r.kind === 'header') {
+              if (selection == null) {
+                return (
+                  <h2 key={`h${r.top}`} className={styles.month} style={{ top: r.top, left: layout.paddingLeft }}>
+                    {r.label}
+                  </h2>
+                )
+              }
+              const month = photos.slice(r.start, r.end)
+              const partial = r.end >= photos.length && !selection.done
+              const pickedCount = month.reduce((n, p) => n + (selection.picked.has(p.id) ? 1 : 0), 0)
+              const all = pickedCount === month.length && !partial
               return (
-                <h2 key={`h${r.top}`} className={styles.month} style={{ top: r.top, left: layout.paddingLeft }}>
-                  {r.label}
-                </h2>
+                <div
+                  key={`h${r.top}`}
+                  className={[styles.monthRow, selection.active && styles.monthPicking].filter(Boolean).join(' ')}
+                  style={{ top: r.top, left: layout.paddingLeft }}
+                >
+                  <Checkbox
+                    className={styles.monthPick}
+                    variant="filled"
+                    size="lg"
+                    aria-label={`Select photos from ${r.label}`}
+                    checked={all}
+                    indeterminate={pickedCount > 0 && !all}
+                    disabled={partial && selection.busy === true}
+                    onCheckedChange={() => selection.onToggleMonth(r.label, month, !all, partial)}
+                  />
+                  <h2 className={styles.month}>{r.label}</h2>
+                </div>
               )
             }
             return (
@@ -192,11 +229,14 @@ export function ReelGrid({
                     photo={photo}
                     width={tileWidth}
                     height={tileHeight}
-                    hasMenu={menu != null && !selecting}
-                    selected={selection?.picked.has(photo.id)}
-                    onToggle={selection != null ? () => selection.onToggle(photo) : undefined}
+                    hasMenu={menu != null}
+                    pick={
+                      selection != null
+                        ? { picked: selection.picked.has(photo.id), shown: selection.active, onToggle: () => selection.onToggle(photo) }
+                        : undefined
+                    }
                     menuOpen={menuFor?.photo.id === photo.id}
-                    onOpen={() => onOpen(r.start + i)}
+                    onOpen={selection?.active ? () => selection.onToggle(photo) : () => onOpen(r.start + i)}
                     onMenu={(event) => {
                       if (menuFor?.photo.id === photo.id) {
                         releasePointerFocus(event)
@@ -221,7 +261,7 @@ export function ReelGrid({
             </Button>
           </div>
         )}
-        {menu != null && !selecting && menuFor != null && openPhoto != null && (
+        {menu != null && menuFor != null && openPhoto != null && (
           <ReelMenu key={openPhoto.id} photo={openPhoto} anchor={menuFor.anchor} trigger={menuFor.trigger} openedWith={photoMenu.openedWith ?? 'pointer'} menu={menu} onClose={closeMenu} />
         )}
       </div>
@@ -239,8 +279,7 @@ function Thumbnail({
   width,
   height,
   hasMenu,
-  selected,
-  onToggle,
+  pick,
   menuOpen,
   onOpen,
   onMenu
@@ -249,33 +288,24 @@ function Thumbnail({
   width: number
   height: number
   hasMenu: boolean
-  /** Whether the photo is picked, in selection mode (`onToggle` is set). */
-  selected?: boolean
-  onToggle?: () => void
+  pick?: { picked: boolean; shown: boolean; onToggle: () => void }
   menuOpen: boolean
   onOpen: () => void
   onMenu: (event: React.MouseEvent<HTMLElement>) => void
 }): React.JSX.Element {
   const src = photo.thumbnailUrl ?? photo.url
-  if (onToggle != null) {
-    // Selection mode: the tile is the checkbox's target, so the photo opens nothing and has no menu. A
-    // photo whose thumbnail failed can still be picked: it is the full image that is downloaded, and
-    // the photo that is deleted.
-    return (
-      <label className={styles.pickTile} style={{ width, height }}>
-        <Photo appearance="hud" src={src} label="Photo" style={{ width, height }} selected={selected} />
-        <Checkbox appearance="hud" className={styles.pick} aria-label={reelPickLabel(photo.dateTime)} checked={selected === true} onCheckedChange={onToggle} />
-      </label>
-    )
-  }
+  // While picking, pressing a photo picks it: a photo whose thumbnail failed can still be picked, since it is the full
+  // image that is downloaded and the photo that is deleted.
+  const picking = pick?.shown === true
   return (
     <Photo
       appearance="hud"
       src={src}
-      label="Open photo"
+      label={picking ? reelPickLabel(photo.dateTime) : 'Open photo'}
       style={{ width, height }}
-      waitForImage
+      waitForImage={!picking}
       onOpen={onOpen}
+      pick={pick != null ? { label: reelPickLabel(photo.dateTime), checked: pick.picked, shown: pick.shown, onChange: pick.onToggle } : undefined}
       menu={
         hasMenu
           ? {
@@ -310,7 +340,7 @@ function ReelMenu({
   const items: ContextMenuItem[] = [
     {
       kind: 'toggle',
-      label: 'Make public',
+      label: 'Set as Public',
       checked: choice?.isPublic ?? photo.isPublic === true,
       onChange: (next) => {
         const turn = ++choiceTurn.current
@@ -327,7 +357,7 @@ function ReelMenu({
         track('share_photo')
       }
     },
-    { label: 'Copy link', icon: <MenusLink size={MENU_ICON} />, onClick: () => copyReelLink(photo.id) },
+    { label: 'Copy Link', icon: <MenusLink size={MENU_ICON} />, onClick: () => copyReelLink(photo.id) },
     {
       label: 'Download',
       icon: <MenusDownload size={MENU_ICON} />,
@@ -338,7 +368,7 @@ function ReelMenu({
   ]
   if (menu.showDelete && menu.onDelete != null) {
     const onDelete = menu.onDelete
-    items.push({ label: 'Delete', icon: <MenusDelete size={MENU_ICON} />, onClick: () => onDelete(photo) })
+    items.push({ label: 'Delete', icon: <MenusDelete size={MENU_ICON} />, danger: true, onClick: () => onDelete(photo) })
   }
   return <AnchoredMenu anchor={anchor} items={items} onClose={onClose} ignore={trigger} openedWith={openedWith} width={MENU_WIDTH} aria-label="Photo options" />
 }

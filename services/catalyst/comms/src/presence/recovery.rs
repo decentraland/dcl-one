@@ -318,7 +318,7 @@ impl Presence {
         // The complete read goes on past an unanswered room, so one pass finds every room to re-home.
         let mut unanswered = None;
         while let Some(read) = reads.next().await {
-            let room = match read {
+            let mut room = match read {
                 Ok(room) => room,
                 Err(error @ (RecoveryFailure::Unanswered | RecoveryFailure::Deadline))
                     if background =>
@@ -339,6 +339,9 @@ impl Presence {
                 return Err(RecoveryFailure::Source);
             }
             budget.include(room.participants.len(), room.decoded_bytes())?;
+            // Internal Cast readers count against scan budgets but never occupy a player slot.
+            room.participants
+                .retain(|p| !p.identity.starts_with("cast-reader:"));
             rooms.push(room);
         }
         drop(reads);

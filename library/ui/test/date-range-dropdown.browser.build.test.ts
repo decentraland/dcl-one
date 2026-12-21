@@ -132,6 +132,31 @@ describe('when the date range dropdown opens', () => {
     ])
   })
 
+  it.each([390, 1440])(
+    'should keep focus on a day when a month arrow reaches either limit at %ipx',
+    async (width) => {
+      await open(width, 'start', '&months=text&min=2026-07-01')
+      for (const name of ['Previous month', 'Next month']) {
+        const arrow = `document.querySelector('button[aria-label="${name}"]')`
+        await b.evaluate(`${arrow}.focus()`)
+        for (let step = 0; step < (width === 390 ? 3 : 2); step++) {
+          expect((await measure()).focused).toBe(name)
+          await press('Enter', 'Enter', 13)
+          await frames()
+        }
+        expect(await b.evaluate(`${arrow}.disabled`)).toBe(true)
+        expect(
+          await b.evaluate(
+            'document.activeElement.tabIndex === 0 && document.activeElement.matches("[data-date]:enabled:focus-visible")'
+          )
+        ).toBe(true)
+      }
+      await press('Escape', 'Escape', 27)
+      await frames()
+      expect(await b.evaluate('document.activeElement.getAttribute("aria-expanded")')).toBe('false')
+    }
+  )
+
   it('should open from the keyboard, move between days with the arrows and give the focus back on Escape', async () => {
     await open(1440, 'end')
     await press('Escape', 'Escape', 27)
