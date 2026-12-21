@@ -13,6 +13,11 @@ vi.hoisted(() => {
 
 const SIGNER = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const finish = vi.hoisted(() => vi.fn());
+vi.mock("@/data/lib/catalyst/initial-profile", async importOriginal => ({
+  ...await importOriginal<typeof import("@/data/lib/catalyst/initial-profile")>(),
+  readProfile: vi.fn(async () => ({ metadata: { avatars: [{ name: "Player" }] } })),
+}));
+
 vi.mock("./magic", async (original) => ({ ...(await original<typeof import("./magic")>()), finishMagicSignIn: finish }));
 const attribute = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("@/data/lib/catalyst/social/referrals", async (original) => ({

@@ -6,6 +6,7 @@
 // browser and phone wallets directly; every session lasts a month, as upstream's. Upstream's Fortmatic option goes
 // through decentraland-connect, which this site does not carry, so the page does not offer it.
 
+import { profileTarget } from "./profile-target";
 import { dclLogoUrl as logo, DesktopLogin, Button, Tooltip } from "@dcl/one-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 
@@ -328,14 +329,18 @@ export default function LoginPage({
   useEffect(() => {
     if (referrer) storeReferrer(referrer);
   }, [referrer]);
-  // A reader who is already signed in goes straight on, as upstream sends them.
+  // A returning session follows the same profile check as a newly signed one.
   // The store is read directly: during hydration `useAuth` still reports the server's empty session.
   useEffect(() => {
     // The mobile app's sign-in wants a session of its own, whatever this browser holds.
     if (handoff) return;
     const identity = getIdentity();
     if (identity && !isIdentityExpired(identity)) {
-      window.location.replace(safeRedirectTarget(redirectTo, new URL(window.location.href)));
+      const next = safeRedirectTarget(redirectTo, new URL(window.location.href));
+      const mine = attempt.current;
+      void profileTarget(identity.signer, next).then(path => {
+        if (mine === attempt.current) window.location.replace(path);
+      });
     }
     // Only the session the page opens with counts: a sign-in made here navigates on its own.
   }, []);
@@ -351,7 +356,6 @@ export default function LoginPage({
   );
 
   const target = useCallback(() => safeRedirectTarget(redirectTo, new URL(window.location.href)), [redirectTo]);
-  const returnToSite = useCallback(() => window.location.assign(target()), [target]);
   const metamask = client?.metamask ?? false;
   // A session made, but the device's clock is off from the relay's: what would have happened next waits on the warning.
   const [clockWarning, setClockWarning] = useState<{ proceed: () => void } | null>(null);
@@ -371,10 +375,16 @@ export default function LoginPage({
       setModal({ state: "redirecting", detail: null, pairing: null });
       const active = identity ?? getIdentity();
       const inviter = referrer ?? readStoredReferrer();
+      const mine = attempt.current;
+      const returnToSite = async () => {
+        const next = target();
+        const destination = active ? await profileTarget(active.signer, next) : next;
+        if (mine === attempt.current) window.location.assign(destination);
+      };
       if (inviter && active) void attributeInvitedSignIn(active, inviter).finally(returnToSite);
       else returnToSite();
     },
-    [handoff, referrer, returnToSite],
+    [handoff, referrer, target],
   );
 
   // As upstream's sign-in does once a session is made: a clock the relay would disagree with is said before going on,

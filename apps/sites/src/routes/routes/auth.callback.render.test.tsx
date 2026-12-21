@@ -8,6 +8,11 @@ import type { AuthIdentity } from "@/data/lib/auth/types";
 vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
 });
+vi.mock("@/data/lib/catalyst/initial-profile", async importOriginal => ({
+  ...await importOriginal<typeof import("@/data/lib/catalyst/initial-profile")>(),
+  readProfile: vi.fn(async () => ({ metadata: { avatars: [{ name: "Player" }] } })),
+}));
+
 vi.mock("@/features/auth/login/MagicCallback", () => ({ default: () => <p>magic callback</p> }));
 const completeInAppSession = vi.hoisted(() => vi.fn());
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ completeInAppSession, error: null }) }));

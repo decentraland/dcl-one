@@ -5,6 +5,7 @@ import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { readProfile } from "@/data/lib/catalyst/initial-profile";
 import { beginShellBrowserSignIn } from "@/data/lib/auth/native-shell";
 import { getIdentity, setBrowserWalletIdentity, setIdentity, suspendWalletIdentity } from "@/data/lib/auth/session";
 import type { AuthIdentity } from "@/data/lib/auth/types";
@@ -30,6 +31,11 @@ const auth = vi.hoisted(() => ({
   verifyEmailSignIn: vi.fn(async (_email: string, _code: string) => ({ signer: "0xabc" }) as unknown),
   connectWalletConnect: vi.fn(),
 }));
+vi.mock("@/data/lib/catalyst/initial-profile", async importOriginal => ({
+  ...await importOriginal<typeof import("@/data/lib/catalyst/initial-profile")>(),
+  readProfile: vi.fn(async () => ({ metadata: { avatars: [{ name: "Player" }] } })),
+}));
+
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => auth }));
 vi.mock("@/data/lib/auth/native-shell", async (original) => ({
   ...(await original<typeof import("@/data/lib/auth/native-shell")>()),
@@ -350,6 +356,19 @@ describe("the sign-in page", () => {
     installWallet(() => null);
     page();
     expect(screen.getByRole("button", { name: "Continue with MetaMask" })).toBeTruthy();
+  });
+
+  it("checks the profile of a returning session before continuing to Shop", async () => {
+    setIdentity({
+      signer: SIGNER,
+      ephemeral: { address: `0x${"c".repeat(40)}`, privateKey: `0x${"12".repeat(32)}` },
+      expiration: new Date(Date.now() + 86400000).toISOString(),
+      authChain: [],
+    });
+    vi.mocked(readProfile).mockResolvedValueOnce(null);
+    await act(async () => { page(); });
+    expect(readProfile).toHaveBeenCalledWith(SIGNER);
+    expect(replace).toHaveBeenCalledWith("/auth/quick-setup?redirectTo=%2Fshop%2Fitems%3FsortBy%3Dnewest");
   });
 
   it("signs in with the browser wallet in two steps and returns the reader to where they were", async () => {

@@ -1,3 +1,4 @@
+import { profileTarget } from "@/features/auth/login/profile-target";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useLoaderData, useNavigate, useSearchParams } from "react-router";
 
@@ -167,7 +168,7 @@ function InAppCallback() {
         await postAuthCallback({ token });
         const referrer = signInReferrer(params) ?? referrerFromPath(next, window.location.origin) ?? readStoredReferrer();
         if (referrer) await attributeInvitedSignIn(identity, referrer);
-        navigate(next, { replace: true });
+        navigate(await profileTarget(identity.signer, next), { replace: true });
       } else {
         setError(auth.error ?? "Couldn't finish signing you in.");
       }

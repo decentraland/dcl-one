@@ -148,5 +148,8 @@ export async function deployEntity(opts: {
     form.append(hash, new Blob([copy.buffer]), hash);
   }
   const res = await (opts.fetchImpl ?? fetch)(`${opts.contentUrl}/entities`, { method: "POST", body: form });
-  if (!res.ok) throw new Error(`The content server refused the deployment (${res.status}): ${await res.text().catch(() => "")}`);
+  if (!res.ok) {
+    const detail = await res.text().catch(() => null);
+    throw new Error(`The content server refused the deployment (${res.status})${detail ? ": " + detail : ""}`);
+  }
 }

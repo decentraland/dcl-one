@@ -4,6 +4,7 @@
 // Where Magic returns a reader after Google, Apple, Discord or X: the account signs a session, which is kept here and
 // shared with decentraland.org's dapps, and the reader goes on to the page they signed in from.
 
+import { profileTarget } from "./profile-target";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { readStoredReferrer, signInReferrer } from "@/core/lib/referrer";
@@ -119,7 +120,7 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
         setIdentity(identity);
         setState("redirecting");
         if (referrer.current) await attributeInvitedSignIn(identity, referrer.current);
-        window.location.assign(returnTo.current);
+        window.location.assign(await profileTarget(identity.signer, returnTo.current));
       } catch (err) {
         if (isConsumedSession(err)) {
           backToSignIn();
