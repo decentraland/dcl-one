@@ -16,7 +16,10 @@ use collectibles::{
 use common::{
     base_domain::{self, Service},
     rpc::{RpcResultSender, RpcStreamSender},
-    self_preview::{lowercase_uuid, SelfPreview},
+    self_preview::{
+        builder_granted_base, builder_unsigned_base, lowercase_uuid, SelfPreview,
+        BUILDER_STORAGE_PATH,
+    },
     util::{is_loopback_url, TaskCompat, TaskExt},
 };
 use ipfs::{
@@ -51,14 +54,8 @@ const RENEW_RETRY: f64 = 30.0;
 const PROBE_BODY: usize = 1024;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_THUMBNAIL_BYTES: usize = 1024 * 1024;
-const MAX_THUMBNAIL_SIDE: u32 = 4096;
+const MAX_THUMBNAIL_SIDE: u32 = 1024;
 const THUMBNAIL_SIZE: u32 = 256;
-/// Decentraland's own builders, which serve draft files unsigned when they have no grant route.
-const UPSTREAM_BUILDERS: [&str; 3] = [
-    "https://builder-api.decentraland.org",
-    "https://builder-api.decentraland.zone",
-    "https://builder-api.decentraland.today",
-];
 
 /// The builder collections of this session and their grants.
 #[derive(Resource, Default)]
@@ -66,6 +63,8 @@ pub struct PreviewCollections {
     pub(super) collections: Vec<Registered>,
     tasks: Vec<GrantTask>,
     probes: Vec<ProbeTask>,
+    /// Draft pictures asked for, decoded one at a time: on the web a decode runs on the main thread.
+    thumbnails: Vec<ThumbnailTask>,
     account: Option<Address>,
     /// The builder's clock minus the local one, in seconds, from the last readable `Date`.
     clock_offset: Option<i64>,
@@ -103,6 +102,8 @@ pub(super) struct Registered {
     /// The complete list last handed over, kept to register again after a refused read and to
     /// answer thumbnails.
     pub items: Vec<PreviewItem>,
+    /// The ids of the last list's items the engine can't load.
+    skipped: Vec<String>,
     /// The items the collectibles hold now, by kind and id.
     pub registered: Vec<(PreviewItemKind, String)>,
     pub state: CollectionState,
@@ -174,14 +175,17 @@ fn normalised(base: impl AsRef<str>) -> String {
         .to_owned()
 }
 
+/// Decentraland's own builders, which serve draft files unsigned when they have no grant route.
 fn upstream(builder_api: &str) -> bool {
-    UPSTREAM_BUILDERS.contains(&builder_api)
+    builder_api
+        .strip_prefix("https://builder-api.")
+        .is_some_and(|domain| base_domain::DECENTRALAND_DOMAINS.contains(&domain))
 }
 
 /// A file prefix no node accepts, for a collection with no grant. Each collection has its own, so
 /// moving one's files leaves the others'.
 fn dead_base(builder_api: &str, collection_id: &str) -> String {
-    format!("{builder_api}/v1/storage/preview/-{collection_id}/contents/")
+    builder_granted_base(builder_api, &format!("-{collection_id}"))
 }
 
 /// Whether a grant may be sent to `builder_api`: Decentraland's own builder, the builder route of
@@ -205,12 +209,12 @@ fn item_hash(item_id: &str) -> String {
     format!("builder-preview-{item_id}")
 }
 
-/// Checks a collection the bridge hands over, failing closed: the session launched with it and
-/// every item is within bounds.
+/// The items of `collection` the engine can load, and the ids of those it leaves out; an error
+/// refuses the whole collection.
 pub(super) fn validate(
     collection: &PreviewCollection,
     session: &SelfPreview,
-) -> Result<(), String> {
+) -> Result<(Vec<PreviewItem>, Vec<String>), String> {
     if !session.active {
         return Err("not a self-preview session".to_owned());
     }
@@ -220,35 +224,59 @@ pub(super) fn validate(
     {
         return Err("the session did not launch with this collection".to_owned());
     }
-    let items = &collection.items;
-    if items.len() > MAX_ITEMS {
-        return Err(format!("more than {MAX_ITEMS} items"));
-    }
-    for item in items {
-        if lowercase_uuid(&item.id).as_deref() != Some(item.id.as_str()) {
-            return Err(format!("item id `{}` is not a lowercase UUID", item.id));
-        }
-        if item.metadata.len() > MAX_ITEM_METADATA_BYTES {
-            return Err(format!(
-                "item {} has more than {MAX_ITEM_METADATA_BYTES} bytes of metadata",
-                item.id
-            ));
-        }
-        if item.contents.len() > MAX_FILES {
-            return Err(format!("item {} has more than {MAX_FILES} files", item.id));
-        }
-        for (file, hash) in &item.contents {
-            if file.is_empty() || file.len() > MAX_FILE_NAME {
-                return Err(format!("item {} names an empty or overlong file", item.id));
+    let mut accepted = Vec::new();
+    let mut skipped = Vec::new();
+    for item in &collection.items {
+        let problem = if accepted.len() == MAX_ITEMS {
+            Some(format!("past the first {MAX_ITEMS} items"))
+        } else {
+            item_problem(item)
+        };
+        match problem {
+            Some(problem) => {
+                if skipped.is_empty() {
+                    warn!(
+                        "self preview: collection {} leaves out an item: {problem}",
+                        collection.collection_id
+                    );
+                }
+                skipped.push(item.id.clone());
             }
-            if !(1..=MAX_HASH).contains(&hash.len())
-                || !hash.bytes().all(|b| b.is_ascii_alphanumeric())
-            {
-                return Err(format!("item {} has a malformed file hash", item.id));
-            }
+            None => accepted.push(item.clone()),
         }
     }
-    Ok(())
+    if skipped.len() > 1 {
+        warn!(
+            "self preview: collection {} leaves out {} items",
+            collection.collection_id,
+            skipped.len()
+        );
+    }
+    Ok((accepted, skipped))
+}
+
+fn item_problem(item: &PreviewItem) -> Option<String> {
+    if lowercase_uuid(&item.id).as_deref() != Some(item.id.as_str()) {
+        return Some("its id is not a lowercase UUID".to_owned());
+    }
+    if item.metadata.len() > MAX_ITEM_METADATA_BYTES {
+        return Some(format!(
+            "more than {MAX_ITEM_METADATA_BYTES} bytes of metadata"
+        ));
+    }
+    if item.contents.is_empty() || item.contents.len() > MAX_FILES {
+        return Some(format!("no files or more than {MAX_FILES}"));
+    }
+    for (file, hash) in &item.contents {
+        if file.is_empty() || file.len() > MAX_FILE_NAME {
+            return Some("an empty or overlong file name".to_owned());
+        }
+        if !(1..=MAX_HASH).contains(&hash.len()) || !hash.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return Some("a malformed file hash".to_owned());
+        }
+    }
+    None
 }
 
 /// The entity document of an item, as a catalyst would serve it, its metadata's `id` the urn.
@@ -348,9 +376,10 @@ impl Drafts<'_> {
 /// holds, or that no longer registers, is dropped. With `reread`, whoever shows a kept one is told
 /// to read its files again: an earlier read of them may have been refused.
 fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, reread: bool) {
-    drafts
-        .ipfs
-        .add_private_prefix(&format!("{builder_api}/v1/storage/"));
+    drafts.ipfs.add_private_prefix(
+        &format!("{builder_api}{BUILDER_STORAGE_PATH}"),
+        &builder_unsigned_base(builder_api),
+    );
     // before any is registered: an item listed under its other kind keeps its hash
     let before = std::mem::take(&mut entry.registered);
     for (kind, id) in &before {
@@ -397,7 +426,8 @@ fn reason_of(error: &GrantError) -> PreviewFailureReason {
     }
 }
 
-/// What the pre-check's status means; `Ok(true)` reads files unsigned.
+/// What the pre-check's status means; `Ok(true)` reads files unsigned. The bridge listed the
+/// collection first, so a 404 from Decentraland's builders is the missing grant route.
 fn precheck_outcome(status: u16, builder_api: &str) -> Result<bool, PreviewFailureReason> {
     match status {
         200..=299 => Ok(false),
@@ -453,7 +483,7 @@ async fn obtain(
         }
         if precheck_outcome(response.discard().as_u16(), &builder_api)? {
             return Ok(Granted {
-                base_url: format!("{builder_api}/v1/storage/contents/"),
+                base_url: builder_unsigned_base(&builder_api),
                 grant: None,
                 clock_offset: offset,
             });
@@ -466,7 +496,7 @@ async fn obtain(
         .await
         .map_err(|e| reason_of(&e))?;
     Ok(Granted {
-        base_url: format!("{builder_api}/v1/storage/preview/{token}/contents/"),
+        base_url: builder_granted_base(&builder_api, &token),
         grant: Some(GrantTimes {
             expires,
             renew_from: (expires - RENEW_BEFORE) as f64,
@@ -579,6 +609,11 @@ impl PreviewCollections {
             return;
         }
         self.account = account;
+        for reading in self.thumbnails.drain(..) {
+            for sender in reading.senders {
+                sender.send(None);
+            }
+        }
         for entry in &mut self.collections {
             entry.generation += 1;
             entry.busy = false;
@@ -635,14 +670,17 @@ pub(super) fn set_preview_collection(
         let SystemApi::SetPreviewCollection(collection, sender) = event else {
             continue;
         };
-        if let Err(e) = validate(collection, &preview) {
-            warn!(
-                "self preview: collection {} refused: {e}",
-                collection.collection_id
-            );
-            sender.send(Err(e));
-            continue;
-        }
+        let (items, skipped) = match validate(collection, &preview) {
+            Ok(valid) => valid,
+            Err(e) => {
+                warn!(
+                    "self preview: collection {} refused: {e}",
+                    collection.collection_id
+                );
+                sender.send(Err(e));
+                continue;
+            }
+        };
         state.follow_account(wallet.address(), &mut drafts);
         let at = match state
             .collections
@@ -658,6 +696,7 @@ pub(super) fn set_preview_collection(
                     denied: false,
                     grant: None,
                     items: Vec::new(),
+                    skipped: Vec::new(),
                     registered: Vec::new(),
                     state: CollectionState::Stale,
                     generation: 0,
@@ -667,11 +706,14 @@ pub(super) fn set_preview_collection(
             }
         };
         let entry = &mut state.collections[at];
-        entry.items = collection.items.clone();
+        entry.items = items;
+        entry.skipped = skipped;
         if entry.live() {
             // a repeat while the grant holds: no pre-check and no signature
             apply_items(entry, &builder_api(), &mut drafts, false);
-            sender.send(Ok(PreviewCollectionResult::Registered));
+            sender.send(Ok(PreviewCollectionResult::Registered {
+                skipped: entry.skipped.clone(),
+            }));
             continue;
         }
         if entry.state == CollectionState::Signing {
@@ -783,7 +825,9 @@ pub(super) fn drive_grants(
                 }
                 if let Purpose::Register(waiting) = purpose {
                     for sender in waiting {
-                        sender.send(Ok(PreviewCollectionResult::Registered));
+                        sender.send(Ok(PreviewCollectionResult::Registered {
+                            skipped: entry.skipped.clone(),
+                        }));
                     }
                 }
             }
@@ -930,11 +974,11 @@ pub(super) fn thumbnail_data_url(bytes: &[u8]) -> Option<String> {
     ))
 }
 
-/// A thumbnail being read, and everyone who asked for it.
-pub(super) struct ThumbnailTask {
+/// A thumbnail to read, and everyone who asked for it.
+struct ThumbnailTask {
     path: std::path::PathBuf,
     senders: Vec<RpcResultSender<Option<String>>>,
-    task: Task<Option<String>>,
+    task: Option<Task<Option<String>>>,
 }
 
 /// Answers draft thumbnails from the files the engine reads under the grant, so the page gets the
@@ -942,8 +986,7 @@ pub(super) struct ThumbnailTask {
 pub(super) fn answer_thumbnails(
     mut events: EventReader<SystemApi>,
     ipfs: Res<IpfsResource>,
-    state: Res<PreviewCollections>,
-    mut tasks: Local<Vec<ThumbnailTask>>,
+    mut state: ResMut<PreviewCollections>,
 ) {
     for event in events.read() {
         let SystemApi::GetPreviewThumbnail(item_id, sender) = event else {
@@ -967,33 +1010,34 @@ pub(super) fn answer_thumbnails(
                 (MAX_THUMBNAIL_BYTES + 1).to_string(),
             ),
         );
-        if let Some(reading) = tasks.iter_mut().find(|t| t.path == path) {
+        if let Some(reading) = state.thumbnails.iter_mut().find(|t| t.path == path) {
             reading.senders.push(sender.clone());
             continue;
         }
+        state.thumbnails.push(ThumbnailTask {
+            path,
+            senders: vec![sender.clone()],
+            task: None,
+        });
+    }
+    let Some(reading) = state.thumbnails.first_mut() else {
+        return;
+    };
+    let task = reading.task.get_or_insert_with(|| {
         let ipfs = ipfs.inner.clone();
-        let file = path.clone();
-        let task = IoTaskPool::get().spawn_compat(async move {
+        let file = reading.path.clone();
+        IoTaskPool::get().spawn_compat(async move {
             let mut reader = ipfs.read(&file).await.ok()?;
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes).await.ok()?;
             thumbnail_data_url(&bytes)
-        });
-        tasks.push(ThumbnailTask {
-            path,
-            senders: vec![sender.clone()],
-            task,
-        });
-    }
-    tasks.retain_mut(|reading| match reading.task.complete() {
-        Some(url) => {
-            for sender in &reading.senders {
-                sender.send(url.clone());
-            }
-            false
-        }
-        None => true,
+        })
     });
+    if let Some(url) = task.complete() {
+        for sender in state.thumbnails.remove(0).senders {
+            sender.send(url.clone());
+        }
+    }
 }
 
 fn reason_name(reason: PreviewFailureReason) -> String {

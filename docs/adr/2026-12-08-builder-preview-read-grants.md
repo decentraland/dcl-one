@@ -172,8 +172,11 @@ every asset read would spread identity handling across the asset pipeline.
   bytes never land in the hash-keyed cache of a browser profile.
 - `/create` reads only the node that serves it
   ([serving node ADR](2026-12-08-web-consumes-its-serving-node.md)), so the
-  Explorer pre-checks and reads at that node; no builder-server fallback is
-  involved. A node that answers the pre-check 404 or 405 has no grants.
+  Explorer pre-checks and reads at that node. A node that answers the
+  pre-check 404 or 405 has no grants. Decentraland's own builders have no
+  grant route; the Explorer reads their draft files through the unsigned
+  `/v1/storage/contents/` route instead ([self-preview
+  ADR](2026-12-09-explorer-self-preview.md)).
 - Each granted read decides the collection as its item listing does, then runs
   one statement (`DATABASE.md`, "Builder item files workload"); no table, job, setting or
   release is added.

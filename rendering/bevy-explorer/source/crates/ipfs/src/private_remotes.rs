@@ -9,7 +9,8 @@ const MAX_DENIED: usize = 64;
 
 #[derive(Default)]
 pub(crate) struct PrivateRemotes {
-    prefixes: std::sync::RwLock<Vec<String>>,
+    /// Each private prefix, with the base a scene is told for a file under it.
+    prefixes: std::sync::RwLock<Vec<(String, String)>>,
     state: std::sync::Mutex<State>,
 }
 
@@ -32,36 +33,35 @@ fn normalised(url: &str) -> Option<String> {
 }
 
 impl PrivateRemotes {
-    pub(crate) fn add_prefix(&self, prefix: &str) {
+    pub(crate) fn add_prefix(&self, prefix: &str, scene_base: &str) {
         let Some(prefix) = normalised(prefix) else {
             return;
         };
         let mut prefixes = self.prefixes.write_ignore_poison();
-        if !prefixes.contains(&prefix) {
-            prefixes.push(prefix);
+        if !prefixes.iter().any(|(known, _)| *known == prefix) {
+            prefixes.push((prefix, scene_base.to_owned()));
         }
     }
 
-    /// The registered prefix `remote` (a normalised URL) sits under.
-    fn prefix_of(&self, remote: &str) -> Option<String> {
+    /// The base a scene is told for `remote` (a normalised URL), if it is private.
+    fn scene_base_of(&self, remote: &str) -> Option<String> {
         self.prefixes
             .read_ignore_poison()
             .iter()
-            .find(|prefix| remote.starts_with(prefix.as_str()))
-            .cloned()
+            .find(|(prefix, _)| remote.starts_with(prefix.as_str()))
+            .map(|(_, scene_base)| scene_base.clone())
     }
 
     pub(crate) fn is_private(&self, remote: &str) -> bool {
-        self.prefix_of(remote).is_some()
+        self.scene_base_of(remote).is_some()
     }
 
-    /// `base` as a scene may learn it: a private one becomes the unsigned `contents/` route under
-    /// its prefix, so no grant in the path reaches a scene.
+    /// `base` as a scene may learn it: a private one becomes the base its prefix was registered
+    /// with, so no grant in the path reaches a scene.
     pub(crate) fn scene_base(&self, base: String) -> String {
-        match normalised(&base).and_then(|url| self.prefix_of(&url)) {
-            Some(prefix) => format!("{prefix}contents/"),
-            None => base,
-        }
+        normalised(&base)
+            .and_then(|url| self.scene_base_of(&url))
+            .unwrap_or(base)
     }
 
     pub(crate) fn record(&self, remote: &str, status: Option<u16>) {
@@ -113,7 +113,7 @@ mod tests {
 
     fn remotes() -> PrivateRemotes {
         let remotes = PrivateRemotes::default();
-        remotes.add_prefix(PREFIX);
+        remotes.add_prefix(PREFIX, &format!("{PREFIX}contents/"));
         remotes
     }
 

@@ -221,7 +221,10 @@ mod tests {
             tokio::sync::mpsc::unbounded_channel().0,
         );
         // refused before any request, so the unreachable host is never asked
-        ipfs.add_private_prefix("http://127.0.0.1:1/v1/storage/");
+        ipfs.add_private_prefix(
+            "http://127.0.0.1:1/v1/storage/",
+            "http://127.0.0.1:1/v1/storage/contents/",
+        );
         let url = "http://127.0.0.1:1/v1/storage/preview/AQBb/contents/bafyvideo";
         let error = local_copy(&ipfs, url).unwrap_err().to_string();
         assert!(

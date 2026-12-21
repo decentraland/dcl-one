@@ -46,6 +46,7 @@ fn entry(base_url: String, state: CollectionState, grant: Option<GrantTimes>) ->
         base_url,
         grant,
         items: vec![item()],
+        skipped: Vec::new(),
         old_base: None,
         denied: false,
         registered: Vec::new(),
@@ -55,7 +56,7 @@ fn entry(base_url: String, state: CollectionState, grant: Option<GrantTimes>) ->
     }
 }
 
-fn check(collection: &PreviewCollection) -> Result<(), String> {
+fn check(collection: &PreviewCollection) -> Result<(Vec<PreviewItem>, Vec<String>), String> {
     validate(collection, &session())
 }
 
@@ -72,12 +73,15 @@ fn a_collection_outside_the_launch_list_or_session_is_refused() {
 }
 
 #[test]
-fn items_out_of_bounds_are_refused() {
+fn items_out_of_bounds_are_left_out() {
     let refused = |change: &dyn Fn(&mut PreviewItem)| {
         let mut bad = item();
         change(&mut bad);
-        check(&collection(vec![bad])).is_err()
+        let id = bad.id.clone();
+        let (accepted, skipped) = check(&collection(vec![bad, item()])).unwrap();
+        accepted.len() == 1 && skipped == [id]
     };
+    assert!(refused(&|i| i.contents.clear()));
     assert!(refused(&|i| i.id = "not-a-uuid".to_owned()));
     assert!(refused(
         &|i| i.id = "AAAAAAAA-2222-4333-8444-555555555555".to_owned()
@@ -103,7 +107,8 @@ fn items_out_of_bounds_are_refused() {
         &|i| i.contents = vec![("é".repeat(257), "bafk".into())]
     ));
     let many = (0..=MAX_ITEMS).map(|_| item()).collect();
-    assert!(check(&collection(many)).is_err());
+    let (accepted, skipped) = check(&collection(many)).unwrap();
+    assert_eq!((accepted.len(), skipped.len()), (MAX_ITEMS, 1));
 }
 
 #[test]
@@ -113,7 +118,8 @@ fn a_full_collection_of_ordinary_items_is_accepted() {
         ..item()
     };
     let items = (0..MAX_ITEMS).map(ordinary).collect();
-    assert_eq!(check(&collection(items)), Ok(()));
+    let (accepted, skipped) = check(&collection(items)).unwrap();
+    assert_eq!((accepted.len(), skipped.len()), (MAX_ITEMS, 0));
 }
 
 #[test]
@@ -138,7 +144,10 @@ fn the_document_names_the_draft_urn() {
 
 #[test]
 fn only_decentralands_builders_and_loopback_get_a_grant_on_the_desktop() {
-    for api in UPSTREAM_BUILDERS {
+    for api in [
+        "https://builder-api.decentraland.org",
+        "https://builder-api.decentraland.zone",
+    ] {
         assert!(signs_for(api, None), "{api}");
     }
     assert!(signs_for("http://127.0.0.1:5222/builder-api", None));
@@ -146,6 +155,7 @@ fn only_decentralands_builders_and_loopback_get_a_grant_on_the_desktop() {
     for api in [
         API,
         "https://builder-api.decentraland.org.example.test",
+        "https://builder-api.decentraland.today",
         "https://node.example.test/builder-api",
         "not a url",
     ] {
@@ -157,7 +167,7 @@ fn only_decentralands_builders_and_loopback_get_a_grant_on_the_desktop() {
 fn on_the_web_only_the_pages_own_builder_route_gets_a_grant() {
     let page = Some("https://node.example.test");
     assert!(signs_for("https://node.example.test/builder-api", page));
-    assert!(signs_for(UPSTREAM_BUILDERS[0], page));
+    assert!(signs_for("https://builder-api.decentraland.org", page));
     assert!(signs_for(
         "http://127.0.0.1:5222/builder-api",
         Some("http://127.0.0.1:5222")
@@ -179,7 +189,7 @@ fn on_the_web_only_the_pages_own_builder_route_gets_a_grant() {
 
 #[test]
 fn the_pre_check_status_decides_the_outcome() {
-    let upstream = UPSTREAM_BUILDERS[0];
+    let upstream = "https://builder-api.decentraland.org";
     assert_eq!(precheck_outcome(200, API), Ok(false));
     assert_eq!(
         precheck_outcome(401, API),
@@ -561,7 +571,7 @@ fn a_read_refused_around_a_renewal_is_asked_for_again_under_the_new_grant() {
             Some(grant(170)),
         ));
         let ipfs = app.world().resource::<IpfsResource>();
-        ipfs.add_private_prefix(&prefix);
+        ipfs.add_private_prefix(&prefix, &format!("{prefix}contents/"));
         ipfs.set_realm_about(Default::default());
         app.update();
         app.world_mut().resource_mut::<Told>().0.clear();
@@ -730,7 +740,7 @@ fn a_repeat_while_the_grant_holds_signs_nothing() {
     app.update();
     assert_eq!(
         receiver.poll_once().unwrap().unwrap(),
-        Ok(PreviewCollectionResult::Registered)
+        Ok(PreviewCollectionResult::Registered { skipped: vec![] })
     );
     let state = app.world().resource::<PreviewCollections>();
     assert!(state.tasks.is_empty());

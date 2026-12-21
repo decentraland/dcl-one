@@ -54,7 +54,8 @@ pub fn grant_message(collection: Uuid, issued: u32, expires: u64) -> String {
     )
 }
 
-fn login_message(address: &str, expiration: &str) -> String {
+/// The payload of a login delegation's `ECDSA_EPHEMERAL` link, which nodes rebuild byte for byte.
+pub(crate) fn login_message(address: &str, expiration: &str) -> String {
     format!("{LOGIN_PURPOSE}\nEphemeral address: {address}\nExpiration: {expiration}")
 }
 

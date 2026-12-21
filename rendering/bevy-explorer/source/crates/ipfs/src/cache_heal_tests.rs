@@ -373,7 +373,10 @@ async fn a_loopback_or_private_remote_is_never_looked_up_in_the_web_cache() {
         Some(format!("https://content.invalid/contents/{hash}"))
     );
 
-    io.add_private_prefix("https://content.invalid/contents/");
+    io.add_private_prefix(
+        "https://content.invalid/contents/",
+        "https://content.invalid/contents/",
+    );
     assert_eq!(
         io.web_lookup_url(&ipfs_path, &*io.context.read().await),
         None

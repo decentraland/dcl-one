@@ -14,6 +14,21 @@ const MAX_SKIPPED_CHARS: usize = 100;
 #[derive(Resource, Deref, Default, Clone, Debug, PartialEq)]
 pub struct SelfPreview(pub SelfPreviewOptions);
 
+/// Every file a builder serves for a collection sits under this path.
+pub const BUILDER_STORAGE_PATH: &str = "/v1/storage/";
+/// The path before a builder preview grant, which ends at the next `/`.
+pub const BUILDER_GRANT_PATH: &str = "/v1/storage/preview/";
+
+/// The base of the files a builder serves without a grant.
+pub fn builder_unsigned_base(builder_api: &str) -> String {
+    format!("{builder_api}{BUILDER_STORAGE_PATH}contents/")
+}
+
+/// The base of the files a builder serves under `grant`.
+pub fn builder_granted_base(builder_api: &str, grant: &str) -> String {
+    format!("{builder_api}{BUILDER_GRANT_PATH}{grant}/contents/")
+}
+
 /// `value` as a lowercase hyphenated UUID, or `None` if it is not one.
 pub fn lowercase_uuid(value: &str) -> Option<String> {
     uuid::Uuid::try_parse(value)

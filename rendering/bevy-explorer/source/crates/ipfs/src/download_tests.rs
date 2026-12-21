@@ -1305,7 +1305,10 @@ const GRANT: &str = "AQBbfjwan0JNjrahDC0-T1pra0nSAAJYGefjdufCE7fn5-Rsxwpd0Iba_yr
 /// prefix; returns the path of its `model.glb`.
 async fn private_collection(io: &Arc<IpfsIo>, server: &Server) -> PathBuf {
     loopback_realm(io, server).await;
-    io.add_private_prefix(&server.url("v1/storage/"));
+    io.add_private_prefix(
+        &server.url("v1/storage/"),
+        &server.url("v1/storage/contents/"),
+    );
     {
         let mut context = io.context.write().await;
         context.entities.insert(
@@ -1331,7 +1334,10 @@ async fn private_collection(io: &Arc<IpfsIo>, server: &Server) -> PathBuf {
 #[test]
 fn a_private_remote_is_never_cached_and_a_public_one_on_the_same_server_is() {
     let io = ipfs();
-    io.add_private_prefix("https://builder-api.example.test/v1/storage/");
+    io.add_private_prefix(
+        "https://builder-api.example.test/v1/storage/",
+        "https://builder-api.example.test/v1/storage/contents/",
+    );
     let key = || Some(CacheKey::Content("bafkreifile".to_owned()));
     assert!(io
         .cache_key_for(

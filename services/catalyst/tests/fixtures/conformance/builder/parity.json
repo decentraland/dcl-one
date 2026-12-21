@@ -852,11 +852,11 @@
           "scope": "GET from an origin CORS_ORIGIN does not list.",
           "replay": [
             "header access-control-allow-origin: fixture=\"*\" candidate=\"https://attacker.example\"",
-            "header access-control-expose-headers: fixture=\"*\" candidate=\"etag,cache-control,content-language,content-type,expires,last-modified,pragma,retry-after\""
+            "header access-control-expose-headers: fixture=\"*\" candidate=\"etag,cache-control,content-language,content-type,date,expires,last-modified,pragma,retry-after\""
           ],
           "explained_by": {
             "header access-control-allow-origin: fixture=\"*\" candidate=\"https://attacker.example\"": "deliberate:cors-public-routes",
-            "header access-control-expose-headers: fixture=\"*\" candidate=\"etag,cache-control,content-language,content-type,expires,last-modified,pragma,retry-after\"": "deliberate:cors-public-routes"
+            "header access-control-expose-headers: fixture=\"*\" candidate=\"etag,cache-control,content-language,content-type,date,expires,last-modified,pragma,retry-after\"": "deliberate:cors-public-routes"
           }
         },
         {
@@ -6570,11 +6570,11 @@
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/516-cors-listed-origin.json",
           "scope": "Unsigned GET from an origin CORS_ORIGIN lists (the capture runs upstream and the node with the same list).",
           "replay": [
-            "header access-control-expose-headers: fixture=\"ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma\" candidate=\"etag,cache-control,content-language,content-type,expires,last-modified,pragma,retry-after\"",
+            "header access-control-expose-headers: fixture=\"ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma\" candidate=\"etag,cache-control,content-language,content-type,date,expires,last-modified,pragma,retry-after\"",
             "header vary: fixture=\"Origin\" candidate=\"origin\""
           ],
           "explained_by": {
-            "header access-control-expose-headers: fixture=\"ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma\" candidate=\"etag,cache-control,content-language,content-type,expires,last-modified,pragma,retry-after\"": "deliberate:cors-allow-list",
+            "header access-control-expose-headers: fixture=\"ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma\" candidate=\"etag,cache-control,content-language,content-type,date,expires,last-modified,pragma,retry-after\"": "deliberate:cors-allow-list",
             "header vary: fixture=\"Origin\" candidate=\"origin\"": "deliberate:cors-allow-list"
           }
         },
@@ -6582,11 +6582,11 @@
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/517-cors-foreign-origin.json",
           "scope": "Unsigned GET from an origin CORS_ORIGIN does not list.",
           "replay": [
-            "header access-control-expose-headers: fixture=\"ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma\" candidate=\"etag,cache-control,content-language,content-type,expires,last-modified,pragma,retry-after\"",
+            "header access-control-expose-headers: fixture=\"ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma\" candidate=\"etag,cache-control,content-language,content-type,date,expires,last-modified,pragma,retry-after\"",
             "header vary: fixture=\"Origin\" candidate=\"origin\""
           ],
           "explained_by": {
-            "header access-control-expose-headers: fixture=\"ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma\" candidate=\"etag,cache-control,content-language,content-type,expires,last-modified,pragma,retry-after\"": "deliberate:cors-allow-list",
+            "header access-control-expose-headers: fixture=\"ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma\" candidate=\"etag,cache-control,content-language,content-type,date,expires,last-modified,pragma,retry-after\"": "deliberate:cors-allow-list",
             "header vary: fixture=\"Origin\" candidate=\"origin\"": "deliberate:cors-allow-list"
           }
         },

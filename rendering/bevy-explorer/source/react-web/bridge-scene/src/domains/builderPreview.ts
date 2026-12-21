@@ -14,22 +14,10 @@ import type { SelfPreviewFailure } from '@explorer-core/engine/protocol'
 
 const PREVIEW_URN_PREFIX = 'urn:decentraland:off-chain:builder-preview:'
 
-// The engine's bounds, in UTF-8 bytes: a collection over them is refused whole, so items past them
-// are left out here.
-const MAX_ITEMS = 500
-const MAX_FILES = 300
-const MAX_ITEM_METADATA_BYTES = 64 * 1024
-const MAX_FILE_NAME_BYTES = 512
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const HASH = /^[A-Za-z0-9]{1,128}$/
 const AUDIO = /\.(mp3|ogg)$/i
 
 const THUMBNAILS_AT_ONCE = 4
 const THUMBNAIL_WAIT_MS = 3000
-
-// Both scene runtimes provide TextEncoder, but the scene SDK's lib types don't declare it.
-declare const TextEncoder: { new (): { encode(input: string): Uint8Array } }
-const utf8Bytes = (value: string): number => new TextEncoder().encode(value).length
 
 /** A builder item as `/v1/collections/:id/items` lists it; unchecked JSON. */
 export type BuilderItem = {
@@ -78,17 +66,15 @@ export function listingFailure(status: number): SelfPreviewFailure['reason'] {
 const statusOf = (e: unknown): number => (e instanceof HttpError ? e.status : 0)
 
 /** An item's metadata in the catalyst's wearable or emote shape, the engine's message for it and
- *  the Backpack's draft; null for an item the engine can't load. */
+ *  the Backpack's draft; null for an item with no kind or representations. */
 export function mapItem(raw: BuilderItem): Mapped | null {
   const id = text(raw.id)
   const kind = raw.type === 'wearable' || raw.type === 'emote' ? raw.type : null
-  if (id == null || !UUID.test(id) || kind == null) return null
+  if (id == null || kind == null) return null
   const contents = Object.fromEntries(
     Object.entries(record(raw.contents)).filter((entry): entry is [string, string] => entry[0] !== '' && typeof entry[1] === 'string')
   )
   const files = Object.entries(contents)
-  if (files.length === 0 || files.length > MAX_FILES) return null
-  if (files.some(([file, hash]) => !HASH.test(hash) || utf8Bytes(file) > MAX_FILE_NAME_BYTES)) return null
   const data = record(raw.data)
   const reps = Array.isArray(data.representations) ? data.representations.map(record) : []
   if (reps.length === 0) return null
@@ -131,7 +117,6 @@ export function mapItem(raw: BuilderItem): Mapped | null {
     defData = { representations }
   }
   const json = JSON.stringify(metadata)
-  if (utf8Bytes(json) > MAX_ITEM_METADATA_BYTES) return null
   const isSmart = files.some(([file]) => file.toLowerCase() === 'scene.json' || file.toLowerCase().endsWith('/scene.json'))
   return {
     item: { kind, id: id.toLowerCase(), metadata: json, contents: files },
@@ -196,18 +181,21 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
   } catch (e) {
     return { collectionId: id, reason: listingFailure(statusOf(e)) }
   }
-  const mapped = listed.flatMap((raw) => mapItem(raw) ?? []).slice(0, MAX_ITEMS)
-  const left = listed.length - mapped.length
-  if (left > 0) console.log(`[builderPreview] ${left} item(s) of a collection can't be previewed`)
+  const mapped = listed.flatMap((raw) => mapItem(raw) ?? [])
   if (started !== generation) return null
+  let skipped: string[]
   try {
     const result = await BevyApi.setPreviewCollection?.({ collectionId: id, items: mapped.map((m) => m.item) })
     if (result?.status === 'failed') return { collectionId: id, reason: result.reason }
+    skipped = result?.skipped ?? []
   } catch (e) {
     console.error('[builderPreview] the engine refused a collection', String(e))
     return { collectionId: id, reason: 'unavailable' }
   }
-  return { id, mapped }
+  const kept = mapped.filter((m) => !skipped.includes(m.item.id))
+  const left = listed.length - kept.length
+  if (left > 0) console.log(`[builderPreview] ${left} item(s) of a collection can't be previewed`)
+  return { id, mapped: kept }
 }
 
 /** Loads the session's builder collections once per account, one after another in launch order. */

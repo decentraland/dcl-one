@@ -1696,9 +1696,10 @@ impl IpfsIo {
         }
     }
 
-    /// Marks every URL under `prefix` private: never cached, shared or remembered as failed.
-    pub fn add_private_prefix(&self, prefix: &str) {
-        self.private.add_prefix(prefix);
+    /// Marks every URL under `prefix` private: never cached, shared or remembered as failed. A
+    /// scene is told `scene_base` for any of them.
+    pub fn add_private_prefix(&self, prefix: &str, scene_base: &str) {
+        self.private.add_prefix(prefix, scene_base);
     }
 
     /// Whether `url` sits under a private prefix.

@@ -39,8 +39,7 @@ const FIELDS: [&str; 5] = [
 /// `access_token=<value>`, which ends at the next character [`ends_bare_value`] accepts.
 const QUERY_FIELDS: [&str; 2] = ["access_token", "accesstoken"];
 
-/// The path before a builder preview grant, which ends at the next `/`.
-const GRANT_PATH: &str = "/v1/storage/preview/";
+use crate::self_preview::BUILDER_GRANT_PATH as GRANT_PATH;
 
 /// A base64 run shorter than this cannot hold the text of an identity.
 const MIN_BLOB: usize = 24;

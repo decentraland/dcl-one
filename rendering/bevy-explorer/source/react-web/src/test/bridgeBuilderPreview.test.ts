@@ -120,7 +120,7 @@ async function load(options: SelfPreviewOptions) {
   api.BevyApi.getSelfPreview = async () => ({ ...options, active })
   api.BevyApi.setPreviewCollection = async (collection) => {
     registered.push(collection)
-    return answers.byCollection.get(collection.collectionId) ?? { status: 'registered' }
+    return answers.byCollection.get(collection.collectionId) ?? { status: 'registered', skipped: [] }
   }
   api.BevyApi.getPreviewThumbnail = async () => PICTURE
   return {
@@ -192,12 +192,9 @@ describe('mapping builder items', () => {
     expect(metadata.data).toBeUndefined()
   })
 
-  it('leaves out items the engine cannot load', async () => {
+  it('leaves out items with no kind or representations', async () => {
     const { builder } = await load(NONE)
-    expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), contents: {} })).toBeNull()
     expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), data: { category: 'hat', representations: [] } })).toBeNull()
-    expect(builder.mapItem(wearable('not-a-uuid', 'x'))).toBeNull()
-    expect(builder.mapItem(wearable(ITEM_A, 'x', 'hat', { 'bad.png': '../x' }))).toBeNull()
     expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), type: 'other' })).toBeNull()
   })
 
@@ -211,15 +208,16 @@ describe('mapping builder items', () => {
     expect([401, 403, 404, 500, 0].map(builder.listingFailure)).toEqual(['no-access', 'no-access', 'not-found', 'unavailable', 'unavailable'])
   })
 
-  it('keeps every ordinary item of a 400-item collection, and leaves out one over the engine bounds', async () => {
-    const { builder } = await load(NONE)
+  it('hands the engine every item and lists none it left out', async () => {
+    const { builder } = await load({ ...NONE, builderCollections: [C1] })
     const id = (n: number) => `${n.toString(16).padStart(8, '0')}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`
     const items = Array.from({ length: 400 }, (_, n) => ({ ...wearable(id(n), 'Hat'), description: 'é'.repeat(600) }))
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(...items) })
-    await builder.loadBuilderCollections([C1])
+    answers.byCollection.set(C1, { status: 'registered', skipped: [id(7)] })
+    const drafts = await builder.builderDrafts([C1], 'wearable')
     expect(registered[0].items).toHaveLength(400)
-    expect(builder.mapItem({ ...wearable(ITEM_A, 'x'), description: 'é'.repeat(33 * 1024) })).toBeNull()
-    expect(builder.mapItem(wearable(ITEM_A, 'x', 'hat', { [`${'é'.repeat(257)}.png`]: 'bafy' }))).toBeNull()
+    expect(drafts).toHaveLength(399)
+    expect(drafts.some((d) => d.urn.endsWith(id(7)))).toBe(false)
   })
 })
 

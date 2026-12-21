@@ -236,7 +236,7 @@ impl Plugin for AvatarRenderPlugin {
                 spawn_scenes,
                 process_avatar.after(update_render_avatar),
                 retag_avatars_on_style_change,
-                rebuild_avatars_wearing_replaced.before(update_render_avatar),
+                rebuild_avatars_wearing_replaced,
             ),
         );
 

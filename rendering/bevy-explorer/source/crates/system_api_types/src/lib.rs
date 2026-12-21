@@ -248,8 +248,13 @@ pub enum PreviewFailureReason {
 #[serde(tag = "status", rename_all = "camelCase")]
 #[ts(export)]
 pub enum PreviewCollectionResult {
-    Registered,
-    Failed { reason: PreviewFailureReason },
+    /// `skipped` names the items the engine can't load, which it left out.
+    Registered {
+        skipped: Vec<String>,
+    },
+    Failed {
+        reason: PreviewFailureReason,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, ts_rs::TS)]

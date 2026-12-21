@@ -2646,16 +2646,16 @@ pub fn handle_live_scene_info(
         return;
     }
 
-    let base_urls = ipfas.ipfs().base_urls();
+    let ipfs = ipfas.ipfs();
+    let base_urls = ipfs.base_urls();
 
     let scene_info = scenes
         .iter()
         .map(|(ctx, maybe_super)| LiveSceneInfo {
             hash: ctx.hash.to_string(),
-            // a draft smart wearable's base names its grant
             base_url: base_urls
                 .get(&*ctx.hash)
-                .map(|url| common::scrub::credentials(url).into_owned()),
+                .map(|url| ipfs.scene_base(url.clone())),
             title: ctx.title.clone(),
             parcels: ctx
                 .parcels
