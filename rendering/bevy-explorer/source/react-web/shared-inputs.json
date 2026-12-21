@@ -13982,7 +13982,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
-      "sha256": "d22e5156819c6a7b3075052128948cf65c87900648d81f551832bb62bca2f949"
+      "sha256": "3aa01cb621985ee67bd7261d5f9591f0d68c71d8e61849aab103a5d7a8e65ef7"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bindings.ts",
@@ -14150,7 +14150,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "bd9aa20976769291d10ab1a6151eeea6ce2b7f9735fa58ab70bd75f5a0522700"
+      "sha256": "ac723e9e4e53b6ef935aeb18b719905e546e6b5cd08ab3343c5d39188b94e164"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14330,7 +14330,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarPreviewShop.test.ts",
-      "sha256": "dc59d77fd5059914d1af8198cd13c2f668cc28af51b73840590772c2d8acccf7"
+      "sha256": "5dcaf0ed7722993a6ed9b2c55c2016e346e5f6ddb7ca9e419079a1615a48c334"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
