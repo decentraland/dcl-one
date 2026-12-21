@@ -16,6 +16,7 @@ use super::store::{NewNotification, community_opt_out, insert_event_notification
 use crate::identity::Address;
 
 const PAGE: i64 = 100;
+const INTERVAL: Duration = Duration::from_secs(60);
 const CATCH_UP_SECONDS: i64 = 3600;
 const PASS_BUDGET: Duration = Duration::from_secs(5);
 const SCAN_BUDGET: Duration = Duration::from_secs(3);
@@ -589,24 +590,40 @@ async fn within_scan_budget(
     }
 }
 
-/// Cleanup always receives a turn before scanning/dispatch. Independent scan
+/// Cleanup receives a turn before each scheduled scan. Independent scan
 /// budgets prevent one occurrence kind starving the other. Committed rotation
 /// survives a timed-out page. Non-timeout scan failures surface after dispatch;
 /// expected scan deferrals and maintenance failures are error-logged without
 /// delaying the normal delivery cadence.
 pub async fn run_once(pool: &PgPool, links: &Links, now: NaiveDateTime) -> anyhow::Result<u64> {
-    match tokio::time::timeout(CLEANUP_BUDGET, cleanup(pool, now)).await {
-        Ok(Err(error)) => {
-            tracing::error!(%error, "event intent cleanup deferred")
+    deliver(pool, links, now, true).await
+}
+
+// An approval or edit can make even a short occurrence immediately eligible.
+// Always check starts and reminders. Only the maintenance work can wait.
+async fn deliver(
+    pool: &PgPool,
+    links: &Links,
+    now: NaiveDateTime,
+    maintenance: bool,
+) -> anyhow::Result<u64> {
+    if maintenance {
+        match tokio::time::timeout(CLEANUP_BUDGET, cleanup(pool, now)).await {
+            Ok(Err(error)) => {
+                tracing::error!(%error, "event intent cleanup deferred")
+            }
+            Ok(Ok(())) => {}
+            Err(_) => tracing::error!("event intent cleanup exceeded budget"),
         }
-        Ok(Ok(())) => {}
-        Err(_) => tracing::error!("event intent cleanup exceeded budget"),
     }
     let (reminders, starts, ended) = tokio::join!(
         scan_with_budget(pool, "events_starts_soon", 3600, now),
         scan_with_budget(pool, "events_started", 0, now),
         within_scan_budget("events_ended", async {
-            super::event_ended::run_once(pool, now).await.map(|_| ())
+            if maintenance {
+                super::event_ended::run_once(pool, now).await?;
+            }
+            Ok(())
         }),
     );
     let deadline = tokio::time::Instant::now() + PASS_BUDGET;
@@ -629,20 +646,41 @@ pub async fn run_once(pool: &PgPool, links: &Links, now: NaiveDateTime) -> anyho
     Ok(emitted)
 }
 
+// Discard the hint on takeover, cancellation or failure. Wakes before the
+// deadline retain the same target even during a sustained stream of edits.
+fn maintenance_deadline(
+    cached: Option<(Option<u64>, tokio::time::Instant)>,
+    owner: Option<u64>,
+    now: tokio::time::Instant,
+) -> Option<tokio::time::Instant> {
+    cached.and_then(|(held, due)| (held == owner && due > now).then_some(due))
+}
+
 pub fn spawn(pool: PgPool, links: Links, jobs: &crate::jobs::Jobs) {
-    jobs.register_delivery(
+    let deadline = std::sync::Arc::new(parking_lot::Mutex::new(None));
+    jobs.register_delivery_with_delay(
         "event-notifications",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(60))
+        crate::jobs::PeriodicCfg::every(INTERVAL)
             .with_wake(crate::shared::notifications::wake::EVENTS)
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx| {
             let (pool, links) = (pool.clone(), links.clone());
+            let deadline = deadline.clone();
             async move {
-                let emitted = run_once(&pool, &links, Utc::now().naive_utc()).await?;
+                let owner = ctx.lease().map(|lease| lease.acquisition());
+                let started = tokio::time::Instant::now();
+                let pending = maintenance_deadline(deadline.lock().take(), owner, started);
+                let now = Utc::now().naive_utc();
+                let emitted = match pending {
+                    Some(_) => deliver(&pool, &links, now, false).await?,
+                    None => run_once(&pool, &links, now).await?,
+                };
+                let due = pending.unwrap_or(started + INTERVAL);
+                *deadline.lock() = Some((owner, due));
                 if emitted > 0 {
                     ctx.progress(format!("{emitted} event notices emitted"));
                 }
-                Ok(())
+                Ok(due.saturating_duration_since(tokio::time::Instant::now()))
             }
         },
     );
@@ -720,6 +758,64 @@ mod tests {
                 sqlx::query_as(settings).fetch_one(&pool).await.unwrap();
             assert_eq!(restored, baseline);
         }
+    }
+
+    #[test]
+    fn event_wakes_keep_the_deadline_only_for_the_same_owner() {
+        let start = tokio::time::Instant::now();
+        let due = start + INTERVAL;
+        assert_eq!(maintenance_deadline(None, Some(1), start), None);
+        for second in 1..60 {
+            let early = start + Duration::from_secs(second);
+            assert_eq!(
+                maintenance_deadline(Some((Some(1), due)), Some(1), early),
+                Some(due)
+            );
+        }
+        assert_eq!(
+            maintenance_deadline(Some((Some(1), due)), Some(2), start),
+            None
+        );
+        assert_eq!(
+            maintenance_deadline(Some((Some(1), due)), Some(1), due),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn an_early_wake_drains_intents_without_taking_the_ended_lock() {
+        let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
+            return;
+        };
+        let now = Utc::now().naive_utc();
+        let links = test_links(CDN);
+        let event = Uuid::new_v4().to_string();
+        super::super::event_ended::run_once(&pool, now)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) VALUES($1,$2,'event_rejected',$3,false,$4)")
+            .bind(Uuid::new_v4()).bind(&event).bind(json!({"user":HOST,"name":"Round","rejection_reason":"Test"})).bind(now).execute(&pool).await.unwrap();
+        let old = Uuid::new_v4();
+        sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at,processed_at) VALUES($1,'old','event_approved','{}',false,$2,$2)")
+            .bind(old).bind(now - Span::days(31)).execute(&pool).await.unwrap();
+        let retained = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM social.event_notification_intents WHERE id=$1)",
+            )
+            .bind(old)
+            .fetch_one(&pool)
+        };
+        let mut other = pool.begin().await.unwrap();
+        sqlx::query("SELECT * FROM social.event_ended_activation FOR UPDATE")
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        assert_eq!(deliver(&pool, &links, now, false).await.unwrap(), 1);
+        other.rollback().await.unwrap();
+        assert!(retained().await.unwrap());
+        assert_eq!(run_once(&pool, &links, now).await.unwrap(), 0);
+        assert!(!retained().await.unwrap());
+        assert_eq!(count(&pool, &event, "event_rejected", HOST).await, 1);
     }
 
     #[tokio::test]
