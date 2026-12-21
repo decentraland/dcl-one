@@ -1854,7 +1854,8 @@
       }
     },
     "terms": {
-      "updated_line": "Last updated: {date} · Version {version}",
+      "title": "Creator Fund Terms",
+      "updated_line": "Last updated: {date}",
       "region": "Program Terms",
       "hint": "Scroll to the bottom to review the full terms.",
       "accept_checkbox": "I have read and accept the Creator Fund Program Terms",

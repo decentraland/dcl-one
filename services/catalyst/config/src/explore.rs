@@ -512,6 +512,20 @@ pub struct AbCdnConfig {
     #[arg(long, env = "SATELLITE_MAPS_UPSTREAM_URL", default_value = "")]
     pub satellite_maps_upstream_url: String,
 
+    /// Where `/satellite-maps/base/...` reads the map's base chunks until the tile source names a set of its own
+    /// (`"base"` in its manifest): a URL with `{version}`, `{col}` and `{row}` in it, the chunk at that cell and
+    /// version. Needs `SATELLITE_MAPS_BASE_SOURCE_VERSION`, and takes effect where tiles are served
+    /// (`SATELLITE_MAPS_UPSTREAM_URL`). Empty reads none. The mirror posture names the community repository's chunks
+    /// (`NODE_POSTURE`).
+    #[arg(long, env = "SATELLITE_MAPS_BASE_SOURCE_URL", default_value = "")]
+    pub satellite_maps_base_source_url: String,
+
+    /// The version of the chunk set that `SATELLITE_MAPS_BASE_SOURCE_URL` names, and what the manifest then advertises
+    /// as `"base"`: a commit of the repository, so a change upstream reaches no client until this is changed. 1 to 64
+    /// letters, digits, `.`, `_` or `-`. Empty reads none.
+    #[arg(long, env = "SATELLITE_MAPS_BASE_SOURCE_VERSION", default_value = "")]
+    pub satellite_maps_base_source_version: String,
+
     /// What the LAND/Estate metadata `image` points at; unset, `<PUBLIC_URL>/api/v1`.
     #[arg(long, env = "MAP_IMAGE_BASE_URL")]
     pub map_image_base_url: Option<String>,
