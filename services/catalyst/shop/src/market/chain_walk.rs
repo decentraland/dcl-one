@@ -3001,6 +3001,7 @@ async fn walk(
             header,
             requests,
             diverged: mismatch,
+            ..
         } = read_window(
             source,
             next,

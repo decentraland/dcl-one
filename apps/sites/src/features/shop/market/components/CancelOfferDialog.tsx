@@ -1,7 +1,8 @@
 // from: marketplace@3bf3662f:webapp/src/modules/bid/sagas.ts (CANCEL_BID)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 // Cancelling an offer of one's own, in the purchase modal. A signed offer on Polygon is cancelled through the relay, with no
-// fee; when the relay sends nothing for want of capacity, a wallet that can send it may, and pay the fee. Any other is the
+// fee. When the relay refuses it in a way that shows nothing was sent, a wallet that can send it may, and pay the fee, unless
+// the relay's simulation of the call reverted (`relayRejectsCall`): the network would reject it too. Any other is the
 // wallet's to send. A cancellation that went out, or may have, is never sent again from this page. An email account's on
 // Ethereum has a dialog of its own (CancelEthereumOffer).
 
