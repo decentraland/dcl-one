@@ -270,9 +270,11 @@ export async function hasEnded(provider: Eip1193Provider, hash: string, readTime
 /**
  * `hasEnded`, with a block by which what it did shows: the one a successful receipt says it mined in, or, when only its
  * nonce says it ended, the block by which its sender had used that nonce (`overBy`), whether it ran or another took its
- * place. Null when it reverted, or when the receipt names no block that can be read.
+ * place. Null when it reverted, or when the receipt names no block that can be read. With `chainId`, the nonce is read on
+ * the wallet's node only while the wallet is on that chain, before and after: on another, it says nothing ended, so no
+ * other chain's block becomes a floor.
  */
-async function endedAt(provider: Eip1193Provider, hash: string, readTimeoutMs: number): Promise<{ ended: boolean; by: bigint | null }> {
+async function endedAt(provider: Eip1193Provider, hash: string, readTimeoutMs: number, chainId?: number): Promise<{ ended: boolean; by: bigint | null }> {
   // A wallet that doesn't answer, such as a sleeping WalletConnect session, doesn't hold the purchase here.
   const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, readTimeoutMs).catch(() => otherwise);
   const receipt = (await answered(provider.request({ method: "eth_getTransactionReceipt", params: [hash] }), null)) as Receipt;
@@ -280,7 +282,10 @@ async function endedAt(provider: Eip1193Provider, hash: string, readTimeoutMs: n
     const status = typeof receipt.status === "string" ? Number.parseInt(receipt.status, 16) : receipt.status;
     return { ended: true, by: status === 1 ? minedIn(receipt) : null };
   }
+  const onChain = () => (chainId === undefined ? Promise.resolve(true) : answered(requireChain(provider, chainId).then(() => true), false));
+  if (!(await onChain())) return { ended: false, by: null };
   const by = await answered(overBy(asking(provider), hash), null);
+  if (by !== null && !(await onChain())) return { ended: false, by: null };
   return { ended: by !== null, by };
 }
 
@@ -329,7 +334,8 @@ export async function ensureAllowance(
  * A head behind the floor, or a read that fails or doesn't answer within `readMs`, is tried again with a new head, up to
  * `FLOOR_READS` tries `gapMs` apart. Their reads share one budget of two reads (`readBudget`): a head gets what is left of
  * it, and the allowance as of a head at the floor its whole `readMs`, so a slow node isn't cut short with a head in hand.
- * Once the budget is spent it throws ALLOWANCE_UNREAD, and nothing is asked. A reader that can't read as of a block leaves
+ * A node that stops answering holds the key for about three reads and the gaps. Once the budget is spent it throws
+ * ALLOWANCE_UNREAD, and nothing is asked. A reader that can't read as of a block leaves
  * those reads to the wallet's. With no floor it is read once, as of the newest block, as it always was.
  */
 async function allowanceSince(
@@ -361,7 +367,8 @@ async function allowanceSince(
 
 async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeof ensureAllowance>[1], key: string, release: () => void): Promise<string | null> {
   const reader = opts.reader ?? walletReader(provider, opts.chainId);
-  const readMs = opts.readTimeoutMs ?? READ_TIMEOUT_MS;
+  // The send after it reads within the same limit, whichever of the two the caller gave.
+  const readMs = opts.readTimeoutMs ?? opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   opts.onStage?.("checking");
   const earlier = unconfirmedApprovals.get(key);
   // No later decision on this key reads the allowance as of a block before one its approval or clearing mined in.
@@ -371,7 +378,7 @@ async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeo
   let ended = !earlier;
   if (earlier) {
     // One whose wait ran out may have confirmed since: its block is a floor as much as one seen confirming here.
-    const end = await endedAt(provider, earlier.hash, readMs);
+    const end = await endedAt(provider, earlier.hash, readMs, opts.chainId);
     ended = end.ended;
     raiseFloor(end.by);
   }

@@ -48,6 +48,10 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
     /** The wallet's node tells each sent transaction's nonce and how many of the owner's mined by a block. */
     nonces: false,
     sentHashes: [] as string[],
+    /** The newest block the wallet's node answers while the wallet is on another chain. */
+    otherHead: 0n,
+    /** The chain the wallet switches to when its node is next asked `method`, before it answers. */
+    switchOn: null as { method: "eth_blockNumber" | "eth_getTransactionCount"; chainId: number } | null,
   };
   const allowanceAt = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!.allowance;
   const answer = (block: bigint) => encodeFunctionResult({ abi: erc20Abi, functionName: "allowance", result: allowanceAt(block) }) as Hex;
@@ -77,7 +81,8 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
           return block === undefined ? { status: "0x0" } : { status: "0x1", blockNumber: hex(block) };
         }
         case "eth_blockNumber":
-          return hex(state.head);
+          if (state.switchOn?.method === "eth_blockNumber") wallet.chainId = state.switchOn.chainId;
+          return hex(wallet.chainId === 1 ? state.head : state.otherHead);
         case "eth_call": {
           const [, tag] = args.params as [unknown, string];
           state.walletCalls.push(tag);
@@ -90,6 +95,7 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
         }
         case "eth_getTransactionCount": {
           if (!state.nonces) break;
+          if (state.switchOn?.method === "eth_getTransactionCount") wallet.chainId = state.switchOn.chainId;
           const block = BigInt((args.params as [string, string])[1]);
           return hex(
             BigInt(
@@ -279,6 +285,32 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     expect(await ask({ pollMs: 0, timeoutMs: 0 })).toBeNull();
     expect([wallet.sent.length, state.reverted]).toEqual([1, []]);
     expect(state.calls).toEqual([hex(101n)]);
+  });
+
+  it.each([
+    ["is on another chain", 137, null],
+    ["switches to another chain while its nonce is read", 1, { method: "eth_blockNumber", chainId: 137 }],
+    ["is on another chain until its nonce is read", 137, { method: "eth_getTransactionCount", chainId: 1 }],
+  ] as const)("takes no floor from another chain when the wallet %s", async (_, chainId, switchOn) => {
+    const { state, ask, wallet, mine } = chain();
+    state.nonces = true;
+    state.hold = true;
+    await expect(ask({ pollMs: 0, timeoutMs: 0 })).rejects.toMatchObject({ name: "TxPendingError" });
+    mine(PRICE);
+    // Polygon's blocks are far higher, and the owner's count there is past the approval's nonce.
+    state.otherHead = 70_000_000n;
+    wallet.chainId = chainId;
+    state.switchOn = switchOn;
+    state.calls = [];
+
+    expect(await ask({ pollMs: 0, timeoutMs: 0 })).toBeNull();
+    expect(state.calls).toEqual(["latest"]);
+    // Back on Ethereum, nothing from the other chain holds the next read.
+    state.switchOn = null;
+    wallet.chainId = 1;
+    state.calls = [];
+    expect(await ask({ pollMs: 0, timeoutMs: 0 })).toBeNull();
+    expect([wallet.sent.length, state.calls]).toEqual([1, ["latest"]]);
   });
 
   it("reads through the wallet when the relay can't read as of a block", async () => {
