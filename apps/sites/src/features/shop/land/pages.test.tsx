@@ -1430,6 +1430,43 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     expect(wallet.sent).toEqual([]);
   });
 
+  it("still says the MANA authorization stays once the page reads the expired listing again", async () => {
+    const real = Date.now;
+    const rental = rentalListing({ expiration: real() + 60_000 });
+    let listed = true;
+    const wallet = fakeWallet({
+      account: TENANT,
+      chainId: 1,
+      reads: [
+        { abi: erc20Abi, name: "balanceOf", answer: () => 100n * MANA },
+        { abi: erc20Abi, name: "allowance", answer: () => (listed ? 0n : 14n * MANA) },
+        ...rentableReads(rental),
+      ],
+      writes: [erc20Abi, rentalsAbi],
+    });
+    const clock = vi.spyOn(Date, "now");
+    onTestFinished(() => clock.mockRestore());
+    const request = wallet.request.bind(wallet);
+    wallet.request = async (args) => {
+      const answer = await request(args);
+      // The approval goes through after the listing expired, and the index then has it no more.
+      if (args.method === "eth_sendTransaction") {
+        listed = false;
+        clock.mockImplementation(() => real() + 120_000);
+      }
+      return answer;
+    };
+    renderRent("web3", parcelResult({ rental }), { wallet, extra: { "GET /shop-api/v1/nfts": () => nfts([listed ? parcelResult({ rental }) : parcelResult()]) as never } });
+    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
+    fireEvent.click(await enabledButton("Rent"));
+    fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(await screen.findByText(/This LAND is not listed for rent right now/)).toBeInTheDocument();
+    expect(screen.getByText("This listing expired, so it can't be rented any more. The rental wasn't sent, and your MANA authorization stays.")).toBeInTheDocument();
+    expect(screen.queryAllByRole("radio")).toEqual([]);
+    expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+  });
+
   it("opens again when the permission can't be read after the wallet changed, whatever the read before it said", async () => {
     let down = false;
     const every = () => {

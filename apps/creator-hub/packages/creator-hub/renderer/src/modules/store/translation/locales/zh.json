@@ -1854,7 +1854,8 @@
       }
     },
     "terms": {
-      "updated_line": "最后更新：{date} · 版本 {version}",
+      "title": "Creator Fund 条款",
+      "updated_line": "最后更新：{date}",
       "region": "计划条款",
       "hint": "滚动到底部以查看完整条款。",
       "accept_checkbox": "我已阅读并接受 Creator Fund 计划条款",
