@@ -31,10 +31,7 @@ impl Plugin for WearablePlugin {
             .init_resource::<WearableCollections>();
         app.register_asset_loader(WearableLoader);
         app.register_asset_loader(WearableMetaLoader);
-        app.add_systems(
-            Update,
-            (load_collections, crate::retain_collectibles::<Wearable>),
-        );
+        app.add_systems(Update, load_collections);
         app.add_systems(PostUpdate, clean_images.before(AssetEvents));
     }
 

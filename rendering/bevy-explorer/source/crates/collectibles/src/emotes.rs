@@ -42,10 +42,7 @@ impl Plugin for EmotesPlugin {
         app.init_resource::<BaseEmotes>();
         app.add_plugins(EmoteMetadataPlugin);
         app.register_asset_loader(EmoteLoader);
-        app.add_systems(
-            Update,
-            (load_animations, crate::retain_collectibles::<Emote>),
-        );
+        app.add_systems(Update, load_animations);
     }
 }
 

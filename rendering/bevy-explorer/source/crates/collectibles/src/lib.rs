@@ -51,7 +51,10 @@ impl<T: CollectibleType> Plugin for CollectiblesTypePlugin<T> {
             .add_event::<RuntimeAnalytics>()
             .init_asset::<Collectible<T>>()
             .init_asset::<CollectibleData<T>>()
-            .add_systems(Update, request_collectibles::<T>);
+            .add_systems(
+                Update,
+                (request_collectibles::<T>, retain_collectibles::<T>),
+            );
     }
 }
 
@@ -88,7 +91,8 @@ pub struct UsedCollectibles<T: CollectibleType>(pub HashSet<CollectibleUrn<T>>);
 
 /// Releases the collectibles no [`UsedCollectibles`] names once nothing has asked for them for a
 /// few frames (see [`Collectibles::retain`]). Runs only when an entity's set changed or when an
-/// entry may have expired.
+/// entry may have expired. [`CollectiblesTypePlugin`] schedules it; public for a harness that sets
+/// up [`Collectibles`] without that plugin, which also starts the content-server requests.
 pub fn retain_collectibles<T: CollectibleType>(
     used: Query<&UsedCollectibles<T>>,
     changed: Query<(), Changed<UsedCollectibles<T>>>,
@@ -219,23 +223,31 @@ impl<T: CollectibleType> Collectibles<T> {
             .insert(urn, Pointer::pinned(PointerResult::Hash(hash)));
     }
 
-    /// Records the content server's answer for `urn`. A collectible the engine supplied keeps its
-    /// own resolution, and a miss never replaces a hash.
+    /// Records the content server's answer for `urn`. A collectible the engine supplied (built-in,
+    /// releasable or inline) keeps its own resolution, and a miss never replaces a hash.
     fn resolve(&mut self, urn: CollectibleUrn<T>, result: PointerResult<T>, frame: u32) {
-        match (self.pointers.get(&urn).map(|p| &p.result), &result) {
-            (Some(PointerResult::Builtin(_)), _)
-            | (Some(PointerResult::Hash(_)), PointerResult::Missing) => return,
-            _ => {}
+        if let Some(existing) = self.pointers.get(&urn) {
+            match (&existing.result, &result) {
+                _ if existing.pinned => return,
+                (PointerResult::Builtin(_), _)
+                | (PointerResult::Hash(_), PointerResult::Missing) => return,
+                _ => {}
+            }
         }
         let pointer = Pointer::resolved(result, frame);
-        self.next_sweep = self.next_sweep.min(pointer.expiry.saturating_add(1));
+        self.expires_at(pointer.expiry);
         self.pointers.insert(urn, pointer);
+    }
+
+    /// Notes that an entry expires at `expiry`, so a sweep runs once it may have.
+    fn expires_at(&mut self, expiry: u32) {
+        self.next_sweep = self.next_sweep.min(expiry.saturating_add(1));
     }
 
     /// Drops what `keep` does not name and nothing asked for lately: the loaded collectibles and
     /// their metadata `RETAIN_TICKS` frames after the last ask, the resolutions (pointer, alias)
-    /// of urns left with neither `POINTER_RETAIN_TICKS` frames after theirs. A built-in or inline
-    /// resolution stays. Dropping a collectible's handle frees it, and with it the models,
+    /// of urns left with neither `POINTER_RETAIN_TICKS` frames after theirs. A pinned resolution
+    /// (built-in or inline) stays; a releasable built-in goes with its collectible. Dropping a collectible's handle frees it, and with it the models,
     /// textures and sounds only it holds.
     pub fn retain(&mut self, frame: u32, keep: impl Fn(&CollectibleUrn<T>) -> bool) {
         let counts = (self.cache.len(), self.data_cache.len(), self.pointers.len());
@@ -287,14 +299,15 @@ impl<T: CollectibleType> Collectibles<T> {
         }
     }
 
-    /// Whether `urn` has a resolution: a pointer, missing or found, or an alias. For checks and
-    /// readings; lookups go through [`CollectibleManager`].
-    pub fn is_resolved(&self, urn: &CollectibleUrn<T>) -> bool {
+    /// Whether `urn` has a resolution: a pointer, missing or found, or an alias.
+    #[cfg(test)]
+    fn is_resolved(&self, urn: &CollectibleUrn<T>) -> bool {
         self.pointers.contains_key(urn) || self.aliases.contains_key(urn)
     }
 
     /// Whether the collectible or the metadata of `urn` is held, loaded or loading.
-    pub fn is_held(&self, urn: &CollectibleUrn<T>) -> bool {
+    #[cfg(test)]
+    fn is_held(&self, urn: &CollectibleUrn<T>) -> bool {
         self.cache.contains_key(urn) || self.data_cache.contains_key(urn)
     }
 }
@@ -335,10 +348,12 @@ pub enum CollectibleError {
 
 /// Frames a collectible or its metadata stays after the last ask, unless a retain predicate keeps
 /// it (see [`Collectibles::retain`]).
-pub const RETAIN_TICKS: u32 = 3;
+const RETAIN_TICKS: u32 = 3;
 
 /// Frames a resolution (a urn's hash, or the content server's answer that it has none) stays
-/// after the last ask once its collectible is released: about five minutes at 60 fps.
+/// after the last ask once its collectible is released. Counted in frames, like `RETAIN_TICKS`
+/// and every other expiry here, so its length in time follows the frame rate: five minutes at
+/// 60 fps, 75 s at 240 fps, ten minutes at 30 fps.
 const POINTER_RETAIN_TICKS: u32 = 18_000;
 
 impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
@@ -355,11 +370,6 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
         if T::resolves_by_pointer(urn) {
             self.collectibles.pointer_request.insert(urn.clone());
         }
-    }
-
-    /// Notes that a new entry expires at `expiry`, so a sweep runs once it may have.
-    fn expires_at(collectibles: &mut Collectibles<T>, expiry: u32) {
-        collectibles.next_sweep = collectibles.next_sweep.min(expiry.saturating_add(1));
     }
 
     fn pointer(&self, urn: &CollectibleUrn<T>) -> Option<&PointerResult<T>> {
@@ -388,19 +398,14 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
         body_shape: &str,
     ) -> Result<&T, CollectibleError> {
         self.touch(urn.as_ref());
-        match self
-            .collectibles
-            .pointers
-            .get(urn.as_ref())
-            .map(|p| &p.result)
-        {
+        match self.pointer(urn.as_ref()) {
             Some(PointerResult::Missing) => Err(CollectibleError::Missing),
             Some(PointerResult::Hash(hash)) => {
                 let hash = hash.clone();
                 let frame = self.frame.0;
                 let collectibles = &mut *self.collectibles;
                 if !collectibles.cache.contains_key(urn.as_ref()) {
-                    Self::expires_at(collectibles, frame + RETAIN_TICKS);
+                    collectibles.expires_at(frame + RETAIN_TICKS);
                 }
                 let (expiry, handle) = collectibles
                     .cache
@@ -455,19 +460,14 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
         urn: impl AsRef<CollectibleUrn<T>>,
     ) -> Result<&CollectibleData<T>, CollectibleError> {
         self.touch(urn.as_ref());
-        match self
-            .collectibles
-            .pointers
-            .get(urn.as_ref())
-            .map(|p| &p.result)
-        {
+        match self.pointer(urn.as_ref()) {
             Some(PointerResult::Missing) => Err(CollectibleError::Missing),
             Some(PointerResult::Hash(hash)) => {
                 let hash = hash.clone();
                 let frame = self.frame.0;
                 let collectibles = &mut *self.collectibles;
                 if !collectibles.data_cache.contains_key(urn.as_ref()) {
-                    Self::expires_at(collectibles, frame + RETAIN_TICKS);
+                    collectibles.expires_at(frame + RETAIN_TICKS);
                 }
                 let (expiry, handle) = collectibles
                     .data_cache
@@ -545,7 +545,7 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
             let handle = self.assets.add(value);
             let mut pointer = Pointer::resolved(PointerResult::Builtin(handle), frame);
             pointer.pinned = pinned;
-            Self::expires_at(&mut self.collectibles, pointer.expiry);
+            self.collectibles.expires_at(pointer.expiry);
             self.collectibles.pointers.insert(urn, pointer);
         }
     }
@@ -779,7 +779,7 @@ mod retain_tests {
             );
             emotes.aliases.insert(bare.clone(), urn(DANCE));
             // the loaded emote, as `get_representation` leaves it
-            emotes.next_sweep = emotes.next_sweep.min(asked + RETAIN_TICKS + 1);
+            emotes.expires_at(asked + RETAIN_TICKS);
             emotes
                 .cache
                 .insert(urn(DANCE), (asked + RETAIN_TICKS, handle));
@@ -813,7 +813,8 @@ mod retain_tests {
     }
 
     /// A reply never replaces what the engine supplied, and a miss never replaces a hash: a late
-    /// answer for a scene emote can't drop the clip it registered meanwhile.
+    /// answer for a scene emote can't drop the clip it registered meanwhile, nor one for an inline
+    /// item its local file.
     #[test]
     fn a_reply_keeps_a_supplied_collectible_and_a_known_hash() {
         let mut app = app();
@@ -848,6 +849,18 @@ mod retain_tests {
             emotes.pointers[&scene].result,
             PointerResult::Builtin(_)
         ));
+
+        // an inline item, which can't be fetched again, keeps its hash and its pin
+        let inline = urn("urn:decentraland:matic:collections-v2:0xabc:9");
+        emotes.insert_inline(inline.clone(), "bafylocal".to_owned());
+        emotes.resolve(
+            inline.clone(),
+            PointerResult::Hash("bafyother".to_owned()),
+            0,
+        );
+        let pointer = &emotes.pointers[&inline];
+        assert!(pointer.pinned);
+        assert!(matches!(&pointer.result, PointerResult::Hash(hash) if hash == "bafylocal"));
 
         emotes.resolve(urn(DANCE), PointerResult::Hash("bafydance".to_owned()), 0);
         emotes.resolve(urn(DANCE), PointerResult::Missing, 0);

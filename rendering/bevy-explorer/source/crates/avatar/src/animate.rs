@@ -31,7 +31,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use collectibles::{
     ext::AvatarEmotesExt, Collectible, CollectibleData, CollectibleError, CollectibleManager,
-    Emote, EmoteExtraData, EmoteUrn, UsedCollectibles,
+    CollectibleType, Emote, EmoteExtraData, EmoteUrn, UsedCollectibles,
 };
 #[cfg(feature = "explorer")]
 use common::rpc::{RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin};
@@ -354,36 +354,40 @@ pub(crate) fn play_systems() -> ScheduleConfigs<ScheduleSystem> {
 /// `UsedCollectibles<Emote>`, which keeps them loaded; the rest are released a few frames after
 /// their last use. The player's equipped emotes are named from the moment the player has a shape,
 /// before the avatar is built, so a preloaded emote is not released before its first press.
-/// Recomputed only when one of those inputs changed, and written only when the set changes.
+/// The playback systems write-borrow those components every frame, so change detection can't
+/// tell when they changed: the set is rebuilt only when the signature of its input urns
+/// (`EmoteOwnershipInputs`) differs, and written only when the set does.
 #[allow(clippy::type_complexity)]
 pub(crate) fn file_emote_downloads(
     mut commands: Commands,
     avatars: Query<
         (
             Entity,
-            Option<Ref<ActiveEmote>>,
-            Option<Ref<MaskedEmote>>,
+            Option<&ActiveEmote>,
+            Option<&MaskedEmote>,
             Option<&AvatarAnimPlayer>,
             Option<&PartitionedEmoteDownloads>,
             Option<&UsedCollectibles<Emote>>,
-            Option<Ref<AvatarShape>>,
+            Option<&EmoteOwnershipInputs>,
+            Option<&AvatarShape>,
             Has<PrimaryUser>,
         ),
         Or<(With<AvatarAnimPlayer>, With<PrimaryUser>)>,
     >,
-    graphs: Query<Ref<Clips>>,
+    graphs: Query<&Clips>,
     mut emote_loader: CollectibleManager<Emote>,
 ) {
-    for (entity, active, masked, anim_player, filed, owned, shape, is_player) in &avatars {
+    for (entity, active, masked, anim_player, filed, owned, inputs, shape, is_player) in &avatars {
         let request = masked
             .as_ref()
             .and_then(|masked| masked.request.as_ref())
             .map(|request| &request.urn);
-        let equipped = shape
-            .as_ref()
+        let equipped_urns = shape
             .filter(|_| is_player)
             .into_iter()
-            .flat_map(|shape| shape.0.emotes.iter())
+            .flat_map(|shape| shape.0.emotes.iter());
+        let equipped = equipped_urns
+            .clone()
             .flat_map(|urn| EmoteUrn::new_quiet(urn).ok())
             .collect::<Vec<_>>();
         let playing = active.as_ref().map(|active| &active.urn);
@@ -407,19 +411,23 @@ pub(crate) fn file_emote_downloads(
         }
 
         let graph = anim_player.and_then(|player| graphs.get(player.0).ok());
-        let changed = owned.is_none()
-            || active.as_ref().is_some_and(Ref::is_changed)
-            || masked.as_ref().is_some_and(Ref::is_changed)
-            || shape.as_ref().is_some_and(Ref::is_changed)
-            || graph.as_ref().is_some_and(Ref::is_changed);
-        if !changed {
+        let graph_nodes = graph
+            .into_iter()
+            .flat_map(|clips| clips.named.keys())
+            .chain(masked.into_iter().flat_map(|masked| masked.clips.keys()));
+        // the same input urns give the same set: skip the parse and the set when they are unchanged
+        let signature = EmoteOwnershipInputs::of(
+            playing
+                .map(EmoteUrn::as_str)
+                .into_iter()
+                .chain(request.map(EmoteUrn::as_str))
+                .chain(equipped_urns.map(String::as_str))
+                .chain(graph_nodes.clone().map(String::as_str)),
+        );
+        if owned.is_some() && inputs == Some(&signature) {
             continue;
         }
-        let graph_nodes = graph
-            .iter()
-            .flat_map(|clips| clips.named.keys())
-            .chain(masked.iter().flat_map(|masked| masked.clips.keys()))
-            .flat_map(|urn| EmoteUrn::new_quiet(urn).ok());
+        let graph_nodes = graph_nodes.flat_map(|urn| EmoteUrn::new_quiet(urn).ok());
         let used = playing
             .cloned()
             .into_iter()
@@ -430,18 +438,36 @@ pub(crate) fn file_emote_downloads(
         if owned.is_none_or(|owned| owned.0 != used) {
             commands.entity(entity).try_insert(UsedCollectibles(used));
         }
+        commands.entity(entity).try_insert(signature);
+    }
+}
+
+/// The signature of the urns an avatar's `UsedCollectibles<Emote>` was built from: what it plays,
+/// its graph's clip nodes and the player's equipped urns, as written. Order-free and counting
+/// repeats; computed without allocating. Two different input lists share a signature with
+/// negligible odds, and then the set waits for the next change to its inputs.
+#[derive(Component, Debug, PartialEq)]
+pub(crate) struct EmoteOwnershipInputs(u64);
+
+impl EmoteOwnershipInputs {
+    fn of<'a>(urns: impl Iterator<Item = &'a str>) -> Self {
+        use std::hash::BuildHasher;
+        let hasher = bevy::platform::hash::FixedHasher;
+        Self(urns.fold(0u64, |sum, urn| sum.wrapping_add(hasher.hash_one(urn))))
     }
 }
 
 /// The entity hashes behind the emotes an avatar plays, each once, sorted: `resolve` gives a
-/// collectible emote's hash once its pointer is known. Scene emotes are left out without asking,
-/// since they are no collectible and their content downloads under the scene's hash.
+/// collectible emote's hash once its pointer is known. Urns with no pointer
+/// (`CollectibleType::resolves_by_pointer`: scene emotes, whose content downloads under the
+/// scene's hash) are left out without asking.
 pub(crate) fn emote_download_hashes<'a>(
     urns: impl IntoIterator<Item = &'a EmoteUrn>,
     resolve: impl FnMut(&'a EmoteUrn) -> Option<String>,
 ) -> Vec<String> {
     common::partition::resolved_hashes(
-        urns.into_iter().filter(|urn| urn.scene_emote().is_none()),
+        urns.into_iter()
+            .filter(|urn| Emote::resolves_by_pointer(urn)),
         resolve,
     )
 }
@@ -1609,7 +1635,7 @@ fn resolve_playback<'a>(
             }
 
             *scene_clip = Default::default();
-            // add repr; released once no avatar plays it, as its scene can supply it again
+            // add repr; released once no avatar owns it, as its scene can supply it again
             emote_loader.add_releasable(
                 urn.clone(),
                 Collectible {
@@ -4719,17 +4745,19 @@ mod prop_tests {
 mod emote_ownership_tests {
     use super::*;
     use crate::tests::{app_with_emote_downloads, gltf_with_scene, TEST_BODY_SHAPE};
-    use bevy::{diagnostic::FrameCount, ecs::system::RunSystemOnce};
+    use bevy::ecs::system::RunSystemOnce;
     use collectibles::{
         retain_collectibles,
-        wearables::{Wearable, WearableUrn},
-        Collectibles, RETAIN_TICKS,
+        wearables::{Wearable, WearableCategory, WearableExtraData, WearableUrn},
     };
     use dcl_component::proto_components::sdk::components::PbAvatarShape;
 
     const DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
     const CLAP: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
     const HAT: &str = "urn:decentraland:matic:collections-v2:0xdef:0";
+    /// Updates enough for anything released to be gone: the retain horizon, the sweep and the
+    /// asset store's free on the update after.
+    const SETTLE: usize = 12;
 
     fn urn(urn: &str) -> EmoteUrn {
         EmoteUrn::new(urn).unwrap()
@@ -4754,42 +4782,43 @@ mod emote_ownership_tests {
         app
     }
 
-    fn frame(app: &App) -> u32 {
-        app.world().resource::<FrameCount>().0
+    fn settle(app: &mut App) {
+        for _ in 0..SETTLE {
+            app.update();
+        }
+    }
+
+    fn data<T: CollectibleType>(urn: &str, extra_data: T::ExtraData) -> CollectibleData<T> {
+        CollectibleData {
+            hash: String::new(),
+            urn: urn.to_owned(),
+            thumbnail: String::new(),
+            available_representations: HashSet::from_iter([TEST_BODY_SHAPE.to_owned()]),
+            name: String::new(),
+            description: String::new(),
+            extra_data,
+        }
     }
 
     /// `urn` loaded for the test body shape as a releasable emote; its model's id.
-    fn supply(app: &mut App, urn_str: &str) -> AssetId<Gltf> {
+    fn supply(app: &mut App, urn_str: &'static str) -> AssetId<Gltf> {
         let gltf = app
             .world_mut()
             .resource_mut::<Assets<Gltf>>()
             .add(gltf_with_scene(None));
         let id = gltf.id();
-        let urn = urn(urn_str);
         app.world_mut()
             .run_system_once(move |mut emotes: CollectibleManager<Emote>| {
+                let emote = Emote {
+                    gltf: gltf.clone(),
+                    default_repeat: false,
+                    sound: Vec::new(),
+                };
                 emotes.add_releasable(
-                    urn.clone(),
+                    urn(urn_str),
                     Collectible {
-                        representations: HashMap::from_iter([(
-                            TEST_BODY_SHAPE.to_owned(),
-                            Emote {
-                                gltf: gltf.clone(),
-                                default_repeat: false,
-                                sound: Vec::new(),
-                            },
-                        )]),
-                        data: CollectibleData {
-                            hash: String::new(),
-                            urn: urn.as_str().to_owned(),
-                            thumbnail: String::new(),
-                            available_representations: HashSet::from_iter([
-                                TEST_BODY_SHAPE.to_owned()
-                            ]),
-                            name: String::new(),
-                            description: String::new(),
-                            extra_data: EmoteExtraData::default(),
-                        },
+                        representations: HashMap::from_iter([(TEST_BODY_SHAPE.to_owned(), emote)]),
+                        data: data(urn_str, EmoteExtraData::default()),
                     },
                 );
             })
@@ -4797,22 +4826,51 @@ mod emote_ownership_tests {
         id
     }
 
-    /// As playback and avatar building do each frame: look `emote` and `wearable` up.
-    fn ask(app: &mut App, emote: &'static str, wearable: Option<&'static str>) {
+    /// `HAT` loaded for the test body shape, released like a fetched wearable.
+    fn supply_hat(app: &mut App) {
+        app.world_mut()
+            .run_system_once(|mut wearables: CollectibleManager<Wearable>| {
+                let hat = Wearable {
+                    category: WearableCategory::HAT,
+                    hides: HashSet::new(),
+                    model: None,
+                    texture: None,
+                    mask: None,
+                };
+                let extra = WearableExtraData {
+                    category: WearableCategory::HAT,
+                    scene_json_files: Vec::new(),
+                };
+                wearables.add_releasable(
+                    WearableUrn::new(HAT).unwrap(),
+                    Collectible {
+                        representations: HashMap::from_iter([(TEST_BODY_SHAPE.to_owned(), hat)]),
+                        data: data(HAT, extra),
+                    },
+                );
+            })
+            .unwrap();
+    }
+
+    /// As playback and avatar building do each frame: look `emote` and `HAT` up.
+    fn ask(app: &mut App, emote: &'static str) {
         app.world_mut()
             .run_system_once(
                 move |mut emotes: CollectibleManager<Emote>,
                       mut wearables: CollectibleManager<Wearable>| {
                     let _ = emotes.get_representation(urn(emote), TEST_BODY_SHAPE);
-                    if let Some(wearable) = wearable {
-                        let _ = wearables.get_representation(
-                            WearableUrn::new(wearable).unwrap(),
-                            TEST_BODY_SHAPE,
-                        );
-                    }
+                    let _ = wearables
+                        .get_representation(WearableUrn::new(HAT).unwrap(), TEST_BODY_SHAPE);
                 },
             )
             .unwrap();
+    }
+
+    fn loaded<T: CollectibleType>(app: &App, urn: &str) -> bool {
+        app.world()
+            .resource::<Assets<Collectible<T>>>()
+            .iter()
+            .any(|(_, collectible)| collectible.data.urn == urn)
     }
 
     fn graph(urns: &[&str]) -> Clips {
@@ -4843,23 +4901,25 @@ mod emote_ownership_tests {
         avatar
     }
 
-    fn emote_loaded(app: &App, emote: &str) -> bool {
+    fn owned(app: &App, avatar: Entity) -> HashSet<String> {
         app.world()
-            .resource::<Collectibles<Emote>>()
-            .is_resolved(&urn(emote))
+            .get::<UsedCollectibles<Emote>>(avatar)
+            .unwrap()
+            .0
+            .iter()
+            .map(|urn| urn.as_str().to_owned())
+            .collect()
     }
 
     /// An emote stays while its avatar plays it, and while its clip is a node of the avatar's
-    /// graph after it ends. Once the avatar is gone, the emote and its model go `RETAIN_TICKS`
-    /// frames after the last lookup, on the same frame as the avatar's wearable.
+    /// graph after it ends. Once the avatar is gone, the emote and its model go a few frames after
+    /// the last lookup, on the same frame as the avatar's wearable.
     #[test]
     fn an_emote_is_released_once_no_avatar_owns_it() {
         let mut app = app();
         let model = supply(&mut app, DANCE);
-        app.world_mut()
-            .resource_mut::<Collectibles<Wearable>>()
-            .insert_inline(WearableUrn::new(HAT).unwrap(), "bafyhat".to_owned());
-        ask(&mut app, DANCE, Some(HAT));
+        supply_hat(&mut app);
+        ask(&mut app, DANCE);
         let avatar = spawn_avatar(&mut app, DANCE, &[]);
         app.world_mut()
             .entity_mut(avatar)
@@ -4867,48 +4927,46 @@ mod emote_ownership_tests {
                 WearableUrn::new(HAT).unwrap(),
             ])));
 
-        for _ in 0..RETAIN_TICKS * 4 {
-            app.update();
-        }
-        assert!(emote_loaded(&app, DANCE), "its avatar plays it");
+        settle(&mut app);
+        assert!(loaded::<Emote>(&app, DANCE), "its avatar plays it");
+        assert!(loaded::<Wearable>(&app, HAT), "its avatar wears it");
 
         // the emote ends; its clip stays in the avatar's graph
         app.world_mut()
             .entity_mut(avatar)
             .insert((ActiveEmote::default(), graph(&[DANCE])));
-        for _ in 0..RETAIN_TICKS * 4 {
-            app.update();
-        }
+        settle(&mut app);
         assert!(
-            emote_loaded(&app, DANCE),
+            loaded::<Emote>(&app, DANCE),
             "its clip is in the avatar's graph"
         );
         assert!(app.world().resource::<Assets<Gltf>>().contains(model));
 
         // the avatar's last frame: it looks both up, then leaves
-        ask(&mut app, DANCE, Some(HAT));
-        let last_ask = frame(&app);
+        ask(&mut app, DANCE);
         app.world_mut().despawn(avatar);
-
-        let mut released = None;
-        for _ in 0..RETAIN_TICKS * 4 {
+        // within the retain horizon: a release would have dropped it by the second update and
+        // freed it by the third
+        for _ in 0..3 {
             app.update();
-            let emote = emote_loaded(&app, DANCE);
-            let wearable = app
-                .world()
-                .resource::<Collectibles<Wearable>>()
-                .is_held(&WearableUrn::new(HAT).unwrap());
-            assert_eq!(emote, wearable, "the emote and the wearable go together");
-            if !emote && released.is_none() {
-                // the frame the sweep ran on: the count advances at the end of each update
-                released = Some(frame(&app) - 1);
-            }
         }
-        assert_eq!(released, Some(last_ask + RETAIN_TICKS + 1));
-        assert!(app
-            .world()
-            .resource::<Assets<Collectible<Emote>>>()
-            .is_empty());
+        assert!(
+            loaded::<Emote>(&app, DANCE),
+            "kept a few frames after the last ask"
+        );
+
+        let mut released = false;
+        for _ in 0..SETTLE {
+            app.update();
+            let emote = loaded::<Emote>(&app, DANCE);
+            assert_eq!(
+                emote,
+                loaded::<Wearable>(&app, HAT),
+                "the emote and the wearable go together"
+            );
+            released |= !emote;
+        }
+        assert!(released);
         assert!(
             !app.world().resource::<Assets<Gltf>>().contains(model),
             "its model, clips and props are freed"
@@ -4937,20 +4995,64 @@ mod emote_ownership_tests {
         app.update();
         app.world_mut().despawn(leaving);
 
-        for _ in 0..RETAIN_TICKS * 4 {
-            app.update();
-        }
+        settle(&mut app);
         let world = app.world();
-        assert!(emote_loaded(&app, DANCE), "another avatar's graph holds it");
+        assert!(
+            loaded::<Emote>(&app, DANCE),
+            "another avatar's graph holds it"
+        );
         assert!(world.resource::<Assets<Gltf>>().contains(dance));
-        assert!(emote_loaded(&app, CLAP), "the player has it equipped");
+        assert!(loaded::<Emote>(&app, CLAP), "the player has it equipped");
         assert!(world.resource::<Assets<Gltf>>().contains(clap));
 
         app.world_mut().entity_mut(player).insert(shape(&[]));
-        for _ in 0..RETAIN_TICKS * 4 {
+        settle(&mut app);
+        assert!(!loaded::<Emote>(&app, CLAP), "unequipped, it goes");
+        assert!(loaded::<Emote>(&app, DANCE));
+    }
+
+    /// The playback systems write-borrow an avatar's emote components every frame. Touched with
+    /// the same urns, the owned set is neither rebuilt nor written; a new clip node is named.
+    #[test]
+    fn touched_inputs_leave_the_owned_set_alone() {
+        let mut app = app();
+        let avatar = spawn_avatar(&mut app, DANCE, &[DANCE]);
+        app.update();
+        // the set, and the signature it was built from, which a rebuild writes
+        let written = |app: &App| {
+            let entity = app.world().entity(avatar);
+            (
+                entity
+                    .get_change_ticks::<UsedCollectibles<Emote>>()
+                    .unwrap()
+                    .changed,
+                entity
+                    .get_change_ticks::<EmoteOwnershipInputs>()
+                    .unwrap()
+                    .changed,
+            )
+        };
+        let before = written(&app);
+
+        for _ in 0..3 {
+            let mut entity = app.world_mut().entity_mut(avatar);
+            entity.get_mut::<ActiveEmote>().unwrap().set_changed();
+            entity.get_mut::<MaskedEmote>().unwrap().set_changed();
+            entity.get_mut::<Clips>().unwrap().set_changed();
             app.update();
         }
-        assert!(!emote_loaded(&app, CLAP), "unequipped, it goes");
-        assert!(emote_loaded(&app, DANCE));
+        assert_eq!(written(&app), before, "the same urns: no rebuild, no write");
+        assert_eq!(owned(&app, avatar), HashSet::from_iter([DANCE.to_owned()]));
+
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(graph(&[DANCE, CLAP]));
+        app.update();
+        let after = written(&app);
+        assert!(after.0 != before.0 && after.1 != before.1);
+        assert_eq!(
+            owned(&app, avatar),
+            HashSet::from_iter([DANCE.to_owned(), CLAP.to_owned()])
+        );
     }
 }
