@@ -1841,9 +1841,9 @@ async fn pending_heights(
     through: Option<i64>,
     max_heights: usize,
 ) -> sqlx::Result<Vec<i64>> {
-    // Seek on collection_hint_pending_idx. Above a nonnegative height
+    // Seek on collection_hint_pending_idx. Above the walk boundary
     // (or -1), a non-null hash and a greater block are exactly the
-    // proof-height predicate. Legacy rows are still decided under lock.
+    // collection_hint_proof_height predicate. DECIDE_FACTORY_HINTS handles legacy rows under lock.
     // Both halves use one snapshot. A full suffix leaves a zero limit
     // for the wrap, so we never need to sort the full set of heights.
     let limit = i64::try_from(max_heights.saturating_add(1)).unwrap_or(i64::MAX);
