@@ -31,6 +31,12 @@ cell jog_n3 | S2/S5 jog | N3 30 ms, 10% loss | edges two-piece | misses [] | | o
 cell jog_n3_shared | S2/S5 jog | N3 30 ms, 10% loss | edges shared | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m1_smooth_p99=0.40 m8_backward=1 m13_h_p95=30.0]
 '''
 
+# A cell whose shipped edges reject a third of the pairs and its shared twin, which draws them all
+# as cubics but clamps some.
+M5_OUTPUT = '''cell jog_n1 | S2/S5 jog | N1 40±10 ms | edges two-piece | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m5_rejected_pct=32.0 m5_step_p95=0.50 m5_shared_break_pct=0.0]
+cell jog_n1_shared | S2/S5 jog | N1 40±10 ms | edges shared | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m5_rejected_pct=32.0 m5_step_p95=0.50 m5_shared_break_pct=8.0]
+'''
+
 FIELDS = ('past', 'pos', 'peak', 'jerks')
 
 
@@ -75,6 +81,16 @@ class RigTableTest(unittest.TestCase):
         self.assertIn('| M8 backward | 0 (N0–N2) | 0 | 1 ✗ |', lines[clean:n3])
         self.assertIn('| M8 backward | 0 (N0–N2) | 1 | 2 |', lines[n3:])
         self.assertIn('| M13 E_play horizontal P95, cm | ≤ 10 (N0–N1) | 4.0 | 12.0 ✗ |', lines[clean:n3])
+
+    def test_holds_each_column_to_its_own_edges_m5_bars(self):
+        lines = rig_table.edges_report(self.parse(M5_OUTPUT)).splitlines()
+        cell = lines[lines.index('jog_n1'):]
+        # the shared edges draw no step: the two-piece test's rejections and steps hold only the
+        # shipped column, the pairs the shared edges clamp only theirs
+        self.assertIn('| M5 pairs on smooth motion not one cubic, % | < 5 (two-piece) | 32.0 | 32.0 ✗ |', cell)
+        self.assertIn('| M5 step of stepped pairs on smooth motion P95, m/s | ≤ 0.13 (two-piece) | 0.50 | 0.50 ✗ |',
+                      cell)
+        self.assertIn('| M5 pairs on smooth motion the shared edges clamp, % | < 5 (shared) | 8.0 ✗ | 0.0 |', cell)
 
     def test_leaves_the_shared_twins_out_of_the_summary(self):
         names = [n for n in sorted(self.parse(EDGES_OUTPUT)) if not n.endswith(rig_table.SHARED)]

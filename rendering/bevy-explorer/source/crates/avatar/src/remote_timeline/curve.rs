@@ -262,7 +262,7 @@ fn fitted_segment(a: &Point, b: &Point, u: f64) -> (Vec3, Vec3) {
         }
         (Fitted::Stepped { share }, Some(va), Some(vb)) => {
             // What the two pieces leave of the travel, spread along the pair.
-            let left = chord - span * (share * va + (1.0 - share) * vb);
+            let left = stepped_left(a, b, va, vb, share);
             let offset = span * (u.min(share) * va + (u - share).max(0.0) * vb) + u * left;
             let slope = span * if u < share { va } else { vb } + left;
             (offset, slope)
@@ -270,6 +270,14 @@ fn fitted_segment(a: &Point, b: &Point, u: f64) -> (Vec3, Vec3) {
         _ => (chord * u, chord),
     };
     (a.position + offset, slope)
+}
+
+/// What the two pieces of the pair `a`–`b` stepped at `share` ([`Fitted::Stepped`]) leave of its
+/// travel, m: its chord less what `va` carries it over the share and `vb` over the rest.
+/// [`EdgeMode::TwoPiece`] spreads it along the pair; the replication rig measures it.
+pub(crate) fn stepped_left(a: &Point, b: &Point, va: Vec3, vb: Vec3, share: f32) -> Vec3 {
+    let span = (b.s - a.s) as f32;
+    (b.position - a.position) - span * (share * va + (1.0 - share) * vb)
 }
 
 /// The pose of a path at one server time.
@@ -335,8 +343,10 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
     }
     let span = b.s - a.s;
     let chord = (b.position - a.position).to_array().map(f64::from);
-    if edge == EdgeMode::SharedTangent && !unexplained_hole(a, b) {
-        return shared_segment(points, i, u, chord);
+    if edge == EdgeMode::SharedTangent {
+        if let SharedDraw::Cubic { m1, clamped } = shared_draw(points, i) {
+            return shared_segment(points, i, u, chord, m1, clamped);
+        }
     }
     let mut m0 = [0.0; 3];
     let mut m1 = [0.0; 3];
@@ -392,11 +402,38 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
     (a.position + Vec3::from(offset), Vec3::from(slope))
 }
 
-/// Position on segment `i` at `u ∈ [0, 1)` and its derivative in `u`, drawn as
-/// [`EdgeMode::SharedTangent`] draws a pair whose velocities explain it.
-fn shared_segment(points: &[Point], i: usize, u: f64, chord: [f64; 3]) -> (Vec3, Vec3) {
-    let m0 = start_slope(points, i);
+/// How [`EdgeMode::SharedTangent`] draws the pair `i`–`i + 1` of a path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SharedDraw {
+    /// Straight, across a hole its velocities do not explain ([`unexplained_hole`]).
+    Line,
+    /// One cubic from [`start_slope`] to the end slope `m1`, eased ([`eased`]) on the axes
+    /// `clamped` ([`end_slope`]): an edge, a stop at rest, a synthetic start.
+    Cubic { m1: [f64; 3], clamped: [bool; 3] },
+}
+
+/// How [`EdgeMode::SharedTangent`] draws the pair `i`–`i + 1` of `points`: the one decision the
+/// drawing follows and the replication rig counts the pairs from.
+pub(crate) fn shared_draw(points: &[Point], i: usize) -> SharedDraw {
+    if unexplained_hole(&points[i], &points[i + 1]) {
+        return SharedDraw::Line;
+    }
     let (m1, clamped) = end_slope(points, i);
+    SharedDraw::Cubic { m1, clamped }
+}
+
+/// Position on segment `i` at `u ∈ [0, 1)` and its derivative in `u`, drawn as
+/// [`EdgeMode::SharedTangent`] draws a pair whose velocities explain it: from [`start_slope`] to
+/// `m1`, eased on the axes `clamped` ([`shared_draw`]).
+fn shared_segment(
+    points: &[Point],
+    i: usize,
+    u: f64,
+    chord: [f64; 3],
+    m1: [f64; 3],
+    clamped: [bool; 3],
+) -> (Vec3, Vec3) {
+    let m0 = start_slope(points, i);
     let mut offset = [0.0f32; 3];
     let mut slope = [0.0f32; 3];
     for axis in 0..3 {
@@ -474,19 +511,6 @@ fn end_slope(points: &[Point], i: usize) -> ([f64; 3], [bool; 3]) {
         }
     }
     (m1, clamped)
-}
-
-/// Whether [`EdgeMode::SharedTangent`] draws the pair `i`–`i + 1` of `points` other than as one
-/// cubic through its sent slopes: straight across a hole its velocities do not explain, or with an
-/// end slope across the ground clamped ([`end_slope`]: an edge, a stop at rest, a synthetic start).
-/// The replication rig counts these pairs beside the ones [`fitted`] does not draw as one cubic.
-#[cfg(all(test, feature = "explorer"))]
-pub(crate) fn shared_breaks(points: &[Point], i: usize) -> bool {
-    if unexplained_hole(&points[i], &points[i + 1]) {
-        return true;
-    }
-    let (_, clamped) = end_slope(points, i);
-    clamped[0] || clamped[2]
 }
 
 /// A segment clamped monotone from 0 to `chord` at `u`, its value and its derivative in `u`: the
