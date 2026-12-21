@@ -46,8 +46,13 @@ are external. Explorer images: pipeline.
   with `--features livekit`, from the same patched SDK and libwebrtc as `cast-bot`, its notices
   at `share/doc/catalyst-message-router/libwebrtc-LICENSE.md`). `serve` does not start it: run
   one container of the same digest with the entrypoint `/bin/catalyst-message-router` and no
-  command, one replica, restarted whenever it exits (it exits non-zero when it cannot stay in the
-  room). It needs `DATABASE_URL` (after `schema`), `MESSAGE_ROUTER_TOKEN_URL`
+  command, one replica, restarted whenever it exits. During token or signaling outages the
+  router retries with backoff. Use `/health/live` for liveness and `/health/ready` for room
+  membership. Alert on sustained `livekit_connection_status == 0` and inspect
+  `connect_failures_total{stage,status}` to locate the failure. A 401 or 403 at
+  `livekit_handshake` triggers a retry. At `token_request` or `livekit_validation` it
+  confirms a denial. Terminal failures exit non-zero.
+  It needs `DATABASE_URL` (after `schema`), `MESSAGE_ROUTER_TOKEN_URL`
   (`<serve>/internal/message-router/token/v1` at serve's private address: https, or http to a
   private IP or loopback), `MESSAGE_ROUTER_KEY` or `MESSAGE_ROUTER_KEY_FILE`,
   `MESSAGE_ROUTER_REPLICA=0`, and `MESSAGE_ROUTER_LIVEKIT_URL` when the SFU has a private
@@ -305,7 +310,13 @@ the grace period, the connector can remain unowned and upgrades return 503.
    with session-affine connections. Even the default primary now takes the lease.
    If job leases are disabled, set `CONNECTOR_ENABLED=false`. Start a second candidate. Verify both APIs are ready,
    exactly one connector is ready and the other refuses upgrades with 503.
-4. Probe each process directly. Use `/health/live` for liveness, `/health/ready`
+4. Probe each process directly. Before admitting a replacement, wait for
+   `/health/rollout` to return 200. It uses the one-second health snapshot,
+   requires all HTTP checks plus PostgreSQL and configured NATS connectivity,
+   and rechecks listener shutdown. A standby can pass without owning the
+   connector. Use this gate at startup. Health responses carry
+   `X-Catalyst-Revision` when the build reports a full Git SHA.
+   Use `/health/live` for liveness, `/health/ready`
    for HTTP selection and `/health/connector` for connector selection. Inspect
    `/health` for dependency diagnostics. Keep connector selection independent
    of HTTP readiness. A failed required storage check withdraws the replica
@@ -315,17 +326,24 @@ the grace period, the connector can remain unowned and upgrades return 503.
    the old one.
    When using individual process addresses, the full gateway can
    [probe API and connector readiness independently](../gateway/README.md#active-readiness).
+   With dynamic pod addresses, configure
+   [headless discovery](../gateway/README.md#rolling-pods-with-a-headless-service)
+   and check all serving revisions before declaring the rollout complete.
    Include [cross-replica publication and failover](../../services/catalyst/docs/storage.md)
    in the rollout checks.
 5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
    (default 0, maximum 300000) to cover measured probe, discovery and gateway
-   convergence. During that delay the listener still serves requests. Allow additional
+   convergence. During that delay the listener still serves ordinary HTTP requests.
+   A leased connector starts handing off its role as soon as readiness withdraws.
+   A retiring standby stops competing for the lease. Allow additional
    termination time for socket shutdown (18 seconds), workers (30 seconds) and
    outstanding HTTP responses. Set the orchestrator grace period above the configured
    delay plus 48 seconds and the longest outstanding request. Observe the last new assignment at every gateway.
 6. Replace one replica at a time. A standby remains HTTP-ready while waiting for the
-   connector lease. When the owner exits, clients reconnect after close code 1012.
-   The holder releases its lease during worker shutdown after the socket drain.
+   connector lease. Verify a healthy standby before stopping the owner. The owner
+   closes sockets with code 1012, waits up to 18 seconds for socket teardown and
+   stops its island subscriber before releasing the lease. The next candidate can
+   admit clients while the retiring process still serves HTTP.
    A client that retries immediately can receive 503 while the old owner drains
    or the next candidate waits to poll. Honor `Retry-After` and retry with jitter.
    By default, polling adds up to 18.75 seconds (15 seconds plus jitter).
@@ -353,6 +371,12 @@ Set `FLEET_API_SURGE` to the maximum extra processes during a rolling replacemen
 checks without changing the denominator for client limits. Declare the same
 surge on maintenance commands. If the peak exceeds one, every API must use
 `NATS_URL`, even with `SERVE_STANDALONE=true`.
+
+Include draining processes that can still hold database connections. For
+example, when replacing two replicas one at a time, both old processes may
+still be shutting down as the second replacement starts. In that case use
+`FLEET_API_PROCESSES=2` and `FLEET_API_SURGE=2`. Budget separately for a
+dedicated Cast presenter outside the ordinary API pool.
 
 Set `FLEET_JOBS_PROCESSES` to the peak count of general job contenders among
 these processes, including standbys. Set `FLEET_SYNC_PROCESSES` to the peak
@@ -722,6 +746,7 @@ describes cache scope, trust boundaries, stale-entry replacement and retention.
 - Sites' `/shop/cart` can send one document that a shared cache (a CDN) may keep: with `SHOP_CART_SHARED_CACHE=true` (off when unset) and `PUBLIC_CATALYST_URL` set (the document's links must not come from a request), a top-level navigation gets `Cache-Control: public, max-age=0, s-maxage=60`, `CDN-Cache-Control: max-age=60, stale-while-revalidate=300` and `Vary: Sec-Fetch-Dest`, without the visitor's session, wallet or language (`apps/sites/src/routes/shop/shared-cart.ts`). Browsers keep no copy. Turn it on only behind a cache that keys on `Sec-Fetch-Dest` and that a deploy purges.
 - Behind the gateway, `/play` dials Pulse on the page's host. Pulse is UDP, which an HTTP-only front (a CDN proxy, a load balancer) cannot carry, so a deployment whose Pulse sits elsewhere sets `PUBLIC_PULSE_SERVER` (`host[:port]`, port 7743 when omitted) on Sites, which hands it to `/play` as `window.__DCL_PUBLIC__.pulseServer`. Where `/play` composes services from a base domain instead (a `decentraland.*` subdomain, or a `?baseDomain=` other than the page host), it ignores it. The engine writes the Pulse host into every link it syncs, so changing or removing `PUBLIC_PULSE_SERVER` later sends links that still carry the old host through the untrusted-link gate.
 - Behind the gateway, `/play` reads the asset-bundle generator's output (Bevy variants, near and far LODs) from `https://abgen-cdn.decentraland.org`, where the production pipeline publishes. A deployment whose own converter publishes elsewhere, such as a sub-path of that bucket, sets `PUBLIC_ABGEN_CDN` on Sites to that base (a full `http(s)` URL, no query), which Sites hands to `/play` as `window.__DCL_PUBLIC__.abgenCdn`. As with `PUBLIC_PULSE_SERVER`, `/play` ignores it where it composes services from a base domain, an entry `?abgenCdn=` wins over it, and an invalid value is ignored with a console warning. Native launches against that deployment pass `--abgen-cdn`.
+- Sites serves the Decentraland mobile app associations at `/.well-known/assetlinks.json` and `/.well-known/apple-app-site-association` on `decentraland.org`. Set `MOBILE_APP_LINKS_HOST` to replace that default with the exact hostname authorized to publish the same app IDs and signing certificates. Other hosts receive 404. The mobile build must also recognize that domain.
 - Sites' blog (`/blog`) reads cms-server, the Contentful cache decentraland/sites reads: `BLOG_CMS_URL` is its full `<origin>/spaces/<space>/environments/<environment>` base. Unset, or with the CMS unreachable, the blog pages answer 503. TODO(cms-migration): point `BLOG_CMS_URL` at the in-tree catalyst CMS area once cms-server is migrated into dcl-one; today it is the external cms-server.
 - Sites' sign-in (`/auth/login`) offers each option only when its public identifier is set, the same ones decentraland.org ships: `THIRDWEB_CLIENT_ID` (email codes), `MAGIC_API_KEY` (Magic's publishable key: Google, Apple, Discord, X) and `WALLETCONNECT_PROJECT_ID`. A different identifier signs the same account into a different wallet. Magic must allow the site's origin and `<origin>/auth/callback`. `FEATURE_FLAGS_ORIGIN` names the site whose `dapps-sign-in-primary-option` rollout lays it out (decentraland.org when unset). Locally, `tooling/dev.py` takes the three identifiers, and nothing else of the shell's, from the environment it is started in.
 - `/play`'s PLAY AS GUEST uses a thirdweb guest wallet on `decentraland.*` hosts. Elsewhere the browser makes the guest's key and keeps only the sign-in it signs, so the guest gets a new wallet once that sign-in is within a day of expiring. On a deployment whose origin the thirdweb project allows, `/play?guestWallet=thirdweb` asks for the thirdweb guest instead; the browser keeps that guest's session, so later visits use it without the parameter. That choice stays with the browser until its site data is cleared, so an origin later dropped from the thirdweb project's allowlist needs that to go back to a local guest.
@@ -1218,6 +1243,22 @@ systemctl --user status satellite-map-publisher.service
 ```
 
 On an unattended host, run `loginctl enable-linger "$SERVICE_ACCOUNT"` as an administrator so its user manager starts at boot. The unit runs `watch` across all sections and waits 60 seconds between passes. Set `--interval` when invoking the publisher directly to choose another interval. To serve a previous retained capture, run `python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" rollback 3,3 "$OLD_VERSION"`. Run `resume 3,3` on that root to follow deployments again.
+
+#### Base chunks
+
+The map draws the 8 by 8 grid of 512 px base chunks under the satellite tiles. A tile source publishes them at `base/<version>/<col>,<row>.jpg` beside `sections/` and names the set in its `manifest.json` as `"base": "<version>"`. Catalyst reads them through at `/satellite-maps/base/<version>/<col>,<row>.jpg`, with no conversion, only at the version its manifest names. A node whose manifest has no `"base"` (island and journey, which have no pin, and a tile source with no set yet) leaves the HUD and the Shop drawing the chunks from the community repository, so a tile source can add the set whenever it is ready.
+
+The node also holds a set of its own until the tile source names one. `SATELLITE_MAPS_BASE_SOURCE_URL` is a URL with `{version}`, `{col}` and `{row}` in it, and `SATELLITE_MAPS_BASE_SOURCE_VERSION` is the set's version. While the tile source's manifest has no `"base"`, the node's `manifest.json` advertises that version and the same route reads each chunk at that URL into the file cache. The mirror posture sets both to the community repository's chunks at one commit, and island and journey set neither. The version is a commit, never a branch: change it to move to a newer set, and blank `SATELLITE_MAPS_BASE_SOURCE_URL` to read none. While a tile source names a set in its manifest, the pin is not read, and it serves again whenever the held manifest names none (a restart while the tile source is down); nothing else changes on the node or the clients. Do not name a set with the pin's version string: both are kept under it. With the tile source down and nothing published on the node, the manifest answers 502 and clients keep the community's chunks.
+
+To move the chunks onto a tile source, stage them, upload the folder and name the set:
+
+```sh
+python3 tooling/satellite-base-chunks.py stage --out "$STAGING" --ref "$COMMUNITY_COMMIT"
+# upload "$STAGING/base/<version>/" to <tile source>/base/<version>/, then add "base": "<version>" to its manifest.json
+python3 tooling/satellite-base-chunks.py verify --url https://<node>/satellite-maps --staged "$STAGING/base/<version>"
+```
+
+`stage` checks that every chunk is a 512 px JPEG and names the version after their content; `verify` reads the manifest and all 64 chunks through the node and compares them with the staged set. Catalyst re-reads the manifest every five minutes, or after 30 seconds when a request names a version it lacks. A new set is a new version, and `"base"` is switched last, so the old set stays served until then.
 
 ### Marketplace execution tracking
 

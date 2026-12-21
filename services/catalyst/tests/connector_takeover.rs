@@ -13,7 +13,7 @@ enum Loss {
 }
 
 /// Two API replicas share a connector lease without owning fleet jobs. During
-/// withdrawal the old listener stays live before closing sockets with 1012.
+/// withdrawal the peer admits sockets while the old listener still serves HTTP.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_draining_connector_hands_admission_to_an_api_peer() {
@@ -93,6 +93,11 @@ async fn takeover(loss: Loss) {
         .build()
         .unwrap();
 
+    let drain_delay = match loss {
+        #[cfg(unix)]
+        Loss::Drain => Duration::from_secs(20),
+        Loss::Crash | Loss::Broker => Duration::from_secs(6),
+    };
     let path = if loss == Loss::Broker {
         Some(broker_path(&nats_url).await)
     } else {
@@ -113,7 +118,7 @@ async fn takeover(loss: Loss) {
         }
         cmd.env("SESSION_SECRET", &session)
             .env("FLEET_API_PROCESSES", "2")
-            .env("SERVE_DRAIN_DELAY_MS", "6000")
+            .env("SERVE_DRAIN_DELAY_MS", drain_delay.as_millis().to_string())
             .env(
                 "NATS_URL",
                 if name == "first" {
@@ -185,6 +190,8 @@ async fn takeover(loss: Loss) {
         .unwrap()
     };
     let original_generation = generation().await;
+    #[cfg(unix)]
+    let mut drain_started = None;
     if loss == Loss::Crash {
         a.kill().await.unwrap();
     } else {
@@ -221,6 +228,7 @@ async fn takeover(loss: Loss) {
             // Restore HTTP readiness so the drain must withdraw both routes.
             std::fs::rename(&offline, &contents).unwrap();
             await_status(&client, &first, "ready", StatusCode::OK).await;
+            drain_started = Some(std::time::Instant::now());
             assert!(
                 tokio::process::Command::new("kill")
                     .args(["-TERM", &a.id().unwrap().to_string()])
@@ -260,19 +268,47 @@ async fn takeover(loss: Loss) {
         .await
         .expect("old connector failed to drain");
         drop(socket);
-        if loss != Loss::Broker {
-            assert!(
-                tokio::time::timeout(Duration::from_secs(60), a.wait())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .success()
-            );
-        }
     }
     await_status(&client, &second, "connector", StatusCode::OK).await;
-    let (successor, _) = tokio_tungstenite::connect_async(ws(&second)).await.unwrap();
-    drop(successor);
+    let check_upgrade = || async {
+        let (successor, _) = tokio_tungstenite::connect_async(ws(&second)).await.unwrap();
+        drop(successor);
+    };
+    check_upgrade().await;
+    #[cfg(unix)]
+    if let Some(started) = drain_started {
+        // The listener can still be live during final worker shutdown. Prove
+        // the peer admitted us before even the HTTP grace period elapsed.
+        assert!(
+            started.elapsed() < drain_delay,
+            "handoff took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(generation().await, original_generation + 1);
+        assert_eq!(status(&client, &first, "live").await, StatusCode::OK);
+        assert_eq!(
+            status(&client, &first, "ready").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            status(&client, &first, "connector").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(matches!(tokio_tungstenite::connect_async(ws(&first)).await,
+            Err(Error::Http(response)) if response.status() == StatusCode::SERVICE_UNAVAILABLE
+                && response.headers().get("retry-after").is_some_and(|value| value == "5")));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), a.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+        assert!(started.elapsed() >= drain_delay);
+        assert_eq!(status(&client, &second, "connector").await, StatusCode::OK);
+        check_upgrade().await;
+        assert_eq!(generation().await, original_generation + 1);
+    }
     if let Some((_, active)) = path {
         let successor_generation = generation().await;
         assert_eq!(successor_generation, original_generation + 1);
