@@ -429,6 +429,18 @@ describe("a grant of every NFT of a collection", () => {
     ).rejects.toEqual(refused(/couldn't check/));
   });
 
+  it.each<[string, () => string]>([
+    ["a grant of every NFT", () => grant(POLYGON_MARKETPLACE_V3)],
+    ["a transfer of the account's own item", () => encodeFunctionData({ abi: erc721Abi, functionName: "transferFrom", args: [ACCOUNT as Address, STRANGER as Address, 1n] })],
+  ])("is refused, before the chain is asked, as %s under another primary type on a collection's domain", async (_, call) => {
+    const { asked, rpc } = node();
+    const typed = { ...metaTx(onContract(COLLECTION), SALTED, call()), primaryType: "Foo" };
+    await expect(managedTypedDataCheck(rpc)(typed)).rejects.toEqual(refused(/calls it can read/));
+    expect(asked).toEqual([]);
+    // The same call as a meta-transaction is read and checked as usual.
+    await expect(managedTypedDataCheck(rpc)(metaTx(onContract(COLLECTION), SALTED, call()))).resolves.toBeUndefined();
+  });
+
   it("is withdrawn anywhere without a lookup: a revocation grants nothing", async () => {
     const { asked, rpc } = node(FALSE);
     const revoke = encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [STRANGER, false] });

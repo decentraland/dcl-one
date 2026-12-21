@@ -56,6 +56,22 @@ describe("when a browser wallet is asked for something other than what the accou
     for (const props of sent) expect(validateEventAgainst(generatedContract as TelemetryContract, "signing_intent_mismatch", props)).toEqual([]);
   });
 
+  it("should count an operator grant's mismatch, for each reason its check gives, with values the telemetry contract accepts", async () => {
+    const uninstall = installSigningIntentReporter();
+    const reasons = ["kind", "intent", "call", "domain", "from", "message", "types"] as const;
+    for (const reason of reasons) reportIntentMismatch({ intent: "operatorGrant", kind: "grant", reason });
+    // A grant asked under another operation's confirmation.
+    reportIntentMismatch({ intent: "listing", kind: "grant", reason: "kind" });
+    await flush();
+    uninstall();
+    const sent = vi.mocked(track).mock.calls.map(([, props]) => props);
+    expect(sent).toEqual([
+      ...reasons.map((reason) => ({ intent_kind: "operatorGrant", typed_kind: "grant", reason })),
+      { intent_kind: "listing", typed_kind: "grant", reason: "kind" },
+    ]);
+    for (const props of sent) expect(validateEventAgainst(generatedContract as TelemetryContract, "signing_intent_mismatch", props)).toEqual([]);
+  });
+
   it("should count what the library reports once installed, and stop once uninstalled", async () => {
     const uninstall = installSigningIntentReporter();
     reportIntentMismatch({ intent: "transfer", kind: "transfer", reason: "call" });

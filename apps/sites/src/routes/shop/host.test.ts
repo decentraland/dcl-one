@@ -95,7 +95,7 @@ describe("the managed wallet's signing seam for the Shop", () => {
     // The page-wide check still runs on what the intent let through.
     expect(check).toHaveBeenCalledTimes(1);
     // With the confirmation and the sign-in it began under (none here: the signer is a stand-in), read again by the signer.
-    expect(sign).toHaveBeenCalledWith(transfer(friend), ACCOUNT.toLowerCase(), expect.any(Function), null);
+    expect(sign).toHaveBeenCalledWith(transfer(friend), ACCOUNT.toLowerCase(), { live: expect.any(Function), signIn: null });
     // Once: the same confirmation never signs a second time.
     await expect(request(bound, transfer(friend))).rejects.toMatchObject({ code: 4100 });
     expect(sign).toHaveBeenCalledTimes(1);

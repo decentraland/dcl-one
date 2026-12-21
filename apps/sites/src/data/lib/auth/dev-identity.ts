@@ -65,6 +65,11 @@ function readDevSignerKey(): string | null {
   return key && key.startsWith("0x") ? key : null;
 }
 
+/**
+ * Signs with the burner key on a dev host. It never signs a confirmed operation (a grant, a transfer, a listing or a
+ * purchase the Shop's screen confirmed): `typed-data.ts` signs those only with the managed sign-in they were confirmed
+ * under, which a burner identity isn't. Locally, those flows need a real in-app sign-in.
+ */
 export async function devSignTypedData(
   typedData: DevTypedData,
   from: string,

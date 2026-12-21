@@ -197,7 +197,7 @@ describe("the in-app wallet's signature for a confirmed operation", () => {
     signedIn("example-session-1");
     const sign = vi.fn(async () => "0xsigned");
     await expect(intentProvider(managedShopProvider(ACCOUNT, sign, async () => undefined), confirmIntent(grant), () => true).request(request)).resolves.toBe("0xsigned");
-    expect(sign).toHaveBeenCalledWith(expect.anything(), ACCOUNT, expect.any(Function), { kind: "thirdweb", token: "example-session-1" });
+    expect(sign).toHaveBeenCalledWith(expect.anything(), ACCOUNT, { live: expect.any(Function), signIn: { kind: "thirdweb", token: "example-session-1" } });
   });
 
   it("is refused when the sign-in changed while the page-wide check read, before the signer is asked", async () => {
