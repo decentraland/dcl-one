@@ -12,12 +12,16 @@ use ipfs::{ActiveEntityTask, EntityDefinition, MAX_ACTIVE_ENTITY_POINTERS};
 
 use crate::{source_urns, urn::CollectibleUrn, CollectibleType, Collectibles, PointerResult};
 
+/// The most requests one round sends at once. Pointers past what they carry wait for the next
+/// round, so a scene naming any number of urns adds rounds, not concurrent requests.
+const MAX_REQUESTS_PER_ROUND: usize = 4;
+
 /// The urns one round of requests settles, and the requests that carry them.
 pub(crate) struct PointerPlan<T: CollectibleType> {
     /// every urn the round settles, unknown-source names included
     pub requested: HashSet<CollectibleUrn<T>>,
-    /// the pointers of each request, at most [`MAX_ACTIVE_ENTITY_POINTERS`] each, in the order
-    /// their results are applied
+    /// the pointers of each request, at most [`MAX_ACTIVE_ENTITY_POINTERS`] each and at most
+    /// [`MAX_REQUESTS_PER_ROUND`] requests
     pub batches: Vec<Vec<CollectibleUrn<T>>>,
 }
 
@@ -34,10 +38,8 @@ pub(crate) type Answer<T> = (
 pub struct PointerRound<T: CollectibleType> {
     requested: HashSet<CollectibleUrn<T>>,
     started: Instant,
-    /// requests still waiting, by their batch's place in the plan
-    waiting: Vec<(usize, Vec<CollectibleUrn<T>>, ActiveEntityTask)>,
-    /// answers in, by their batch's place in the plan
-    answered: Vec<(usize, Answer<T>)>,
+    waiting: Vec<(Vec<CollectibleUrn<T>>, ActiveEntityTask)>,
+    answered: Vec<Answer<T>>,
 }
 
 impl<T: CollectibleType> PointerRound<T> {
@@ -49,10 +51,9 @@ impl<T: CollectibleType> PointerRound<T> {
         let waiting = plan
             .batches
             .into_iter()
-            .enumerate()
-            .map(|(index, batch)| {
+            .map(|batch| {
                 let task = send(&batch);
-                (index, batch, task)
+                (batch, task)
             })
             .collect::<Vec<_>>();
         Self {
@@ -68,9 +69,9 @@ impl<T: CollectibleType> PointerRound<T> {
         let started = self.started;
         let answered = &mut self.answered;
         self.waiting
-            .retain_mut(|(index, batch, task)| match task.complete() {
+            .retain_mut(|(batch, task)| match task.complete() {
                 Some(result) => {
-                    answered.push((*index, (std::mem::take(batch), result, started.elapsed())));
+                    answered.push((std::mem::take(batch), result, started.elapsed()));
                     false
                 }
                 None => true,
@@ -78,23 +79,19 @@ impl<T: CollectibleType> PointerRound<T> {
         self.waiting.is_empty()
     }
 
-    /// The urns the round settles and its answers in the order of its batches, once [`poll`]
-    /// has answered true.
+    /// The urns the round settles and its answers, once [`poll`] has answered true. Their order
+    /// does not matter: each pointer is in one request, and the server answers it with its one
+    /// active entity.
     ///
     /// [`poll`]: Self::poll
-    pub(crate) fn into_answers(mut self) -> (HashSet<CollectibleUrn<T>>, Vec<Answer<T>>) {
-        self.answered.sort_unstable_by_key(|(index, _)| *index);
-        let answers = self
-            .answered
-            .into_iter()
-            .map(|(_, answer)| answer)
-            .collect();
-        (self.requested, answers)
+    pub(crate) fn into_answers(self) -> (HashSet<CollectibleUrn<T>>, Vec<Answer<T>>) {
+        (self.requested, self.answered)
     }
 }
 
 /// Takes the urns waiting to be resolved and splits the pointers to ask for into requests of at
-/// most [`MAX_ACTIVE_ENTITY_POINTERS`]. None when there is no pointer to ask for.
+/// most [`MAX_ACTIVE_ENTITY_POINTERS`], at most [`MAX_REQUESTS_PER_ROUND`] of them. None when
+/// there is no pointer to ask for.
 pub(crate) fn plan<T: CollectibleType>(
     collectibles: &mut Collectibles<T>,
 ) -> Option<PointerPlan<T>> {
@@ -137,7 +134,33 @@ pub(crate) fn plan<T: CollectibleType>(
     if pointers.is_empty() {
         return None;
     }
-    pointers.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+
+    // what doesn't fit in this round goes back to the queue, with the names whose sources wait
+    // with it; the order is shuffled so no set of urns keeps the same others waiting round after
+    // round
+    fastrand::shuffle(&mut pointers);
+    let deferred = pointers
+        .split_off(
+            pointers
+                .len()
+                .min(MAX_REQUESTS_PER_ROUND * MAX_ACTIVE_ENTITY_POINTERS),
+        )
+        .into_iter()
+        .collect::<HashSet<_>>();
+    if !deferred.is_empty() {
+        let waiting_names = requested
+            .iter()
+            .filter(|urn| {
+                urn.unknown_source_name().is_some()
+                    && source_urns::<T>(urn).any(|s| deferred.contains(&s))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for urn in deferred.into_iter().chain(waiting_names) {
+            requested.remove(&urn);
+            collectibles.pointer_request.insert(urn);
+        }
+    }
 
     let batches = pointers
         .chunks(MAX_ACTIVE_ENTITY_POINTERS)
@@ -194,10 +217,11 @@ fn settle_unknown_source<T: CollectibleType>(
     }
 }
 
-/// Applies the answers of a round's requests, in the order of its batches, and reports each
-/// request as an [`RuntimeAnalytics::AvatarAttachmentRetrieved`] event. A failed request settles none of its pointers, so they are asked for again the next
-/// time they are wanted; the other requests' results stand. `on_entity` registers each returned
-/// entity's files before its pointers resolve to it.
+/// Applies the answers of a round's requests and reports each request as a
+/// [`RuntimeAnalytics::AvatarAttachmentRetrieved`] event. A failed request settles none of its
+/// pointers, so they are asked for again the next time they are wanted; the other requests'
+/// results stand. `on_entity` registers each returned entity's files before its pointers resolve
+/// to it.
 pub(crate) fn settle<T: CollectibleType>(
     collectibles: &mut Collectibles<T>,
     mut requested: HashSet<CollectibleUrn<T>>,
@@ -527,7 +551,49 @@ mod tests {
     }
 
     #[test]
-    fn answers_arriving_out_of_order_come_out_in_batch_order() {
+    fn a_round_sends_a_bounded_number_of_requests_and_queues_the_rest() {
+        let mut collectibles = Collectibles::<Emote>::default();
+        let urns = (0..4500)
+            .map(|i| {
+                CollectibleUrn::<Emote>::new(&format!(
+                    "urn:decentraland:matic:collections-v2:0xabc:{i}"
+                ))
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let bare = CollectibleUrn::<Emote>::new("wave").unwrap();
+        request_all(
+            &mut collectibles,
+            urns.iter().cloned().chain([bare.clone()]),
+        );
+
+        let round = plan(&mut collectibles).expect("pointers to ask for");
+
+        assert_eq!(round.batches.len(), MAX_REQUESTS_PER_ROUND);
+        assert!(round
+            .batches
+            .iter()
+            .all(|batch| batch.len() == MAX_ACTIVE_ENTITY_POINTERS));
+        let sent = round.batches.iter().flatten().collect::<HashSet<_>>();
+        // every urn is either in this round or back in the queue, never both
+        for urn in &urns {
+            assert_ne!(
+                sent.contains(urn),
+                collectibles.pointer_request.contains(urn),
+                "{urn}"
+            );
+        }
+        // the bare name goes with its sources: in this round only if all of them are
+        let sources = source_urns(&bare).collect::<Vec<_>>();
+        if round.requested.contains(&bare) {
+            assert!(sources.iter().all(|s| sent.contains(s)));
+        } else {
+            assert!(collectibles.pointer_request.contains(&bare));
+        }
+    }
+
+    #[test]
+    fn a_round_finishes_once_every_request_has_answered() {
         use std::sync::{
             atomic::{AtomicBool, Ordering},
             Arc,
@@ -537,54 +603,52 @@ mod tests {
 
         let mut collectibles = Collectibles::<Wearable>::default();
         let urns = (0..1500).map(wearable).collect::<Vec<_>>();
-        request_all(&mut collectibles, urns);
+        request_all(&mut collectibles, urns.clone());
         let round = plan(&mut collectibles).expect("pointers to ask for");
-        let batches = round.batches.clone();
+        assert_eq!(round.batches.len(), 2);
 
         // the first request answers only once released; the second answers at once
         let pool = TaskPool::new();
         let release = Arc::new(AtomicBool::new(false));
+        let second_answered = Arc::new(AtomicBool::new(false));
         let mut sent = 0;
         let mut round = PointerRound::send(round, |batch| {
             let entities = answer(batch);
-            let wait = (sent == 0).then(|| release.clone());
+            let (release, second_answered) = (release.clone(), second_answered.clone());
+            let first = sent == 0;
             sent += 1;
             pool.spawn(async move {
-                if let Some(release) = wait {
+                if first {
                     while !release.load(Ordering::Acquire) {
                         yield_now().await;
                     }
+                } else {
+                    second_answered.store(true, Ordering::Release);
                 }
                 Ok(entities)
             })
         });
 
-        let wait_until =
-            |round: &mut PointerRound<Wearable>,
-             done: fn(&PointerRound<Wearable>, bool) -> bool| {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                loop {
-                    let finished = round.poll();
-                    if done(round, finished) {
-                        return finished;
-                    }
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "the requests never answered"
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-            };
-        assert!(!wait_until(&mut round, |round, _| round.answered.len() == 1));
-        assert_eq!(round.answered[0].0, 1, "the second request answered first");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let wait = |mut done: Box<dyn FnMut() -> bool + '_>| {
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "no answer came");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        wait(Box::new(|| second_answered.load(Ordering::Acquire)));
+        assert!(
+            !round.poll(),
+            "the round finished with a request unanswered"
+        );
 
         release.store(true, Ordering::Release);
-        assert!(wait_until(&mut round, |_, finished| finished));
+        wait(Box::new(|| round.poll()));
         let (_, answers) = round.into_answers();
-        let carried = answers
+        let answered = answers
             .iter()
-            .map(|(batch, _, _)| batch.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(carried, batches);
+            .flat_map(|(batch, _, _)| batch)
+            .collect::<HashSet<_>>();
+        assert_eq!(answered.len(), urns.len());
     }
 }
