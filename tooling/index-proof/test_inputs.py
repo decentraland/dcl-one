@@ -9,9 +9,18 @@ from unittest.mock import patch
 
 import inputs
 import verify
+import staged
 
 
 class Review(unittest.TestCase):
+    def test_generation_guard_rejects_unmodeled_inputs(self):
+        source = (staged.FOLD / "mod.rs").read_text()
+        staged.generation(source)
+        for before, after in [("|| corrected_buyers", "|| extra || corrected_buyers"),
+                              (".bind(replace_generation)", ".bind(false)")]:
+            with self.assertRaises(ValueError):
+                staged.generation(source.replace(before, after))
+
     def test_rust_prose(self):
         path = inputs.CHAIN + "lib.rs"
         def normalized(text):

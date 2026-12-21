@@ -156,6 +156,8 @@ def models():
         "Routing": {"Routing.solo", "Routing.grouped", "Routing.clipped", "Routing.decode",
                     "Routing.padded", "Routing.bounded", "Routing.quantityForm",
                     "Routing.mergeTopics", "Routing.compiled"},
+        "Scheduling": {"Scheduling.recovered", "Scheduling.independent", "Scheduling.fallback",
+                       "Scheduling.isolation", "Scheduling.wake", "Scheduling.strict", "Scheduling.deadline", "Scheduling.invalidate"},
         "Admission": {"Admission.endEvidence", "Admission.locked", "Admission.serial",
                       "Admission.settlement", "Admission.interrupted", "Admission.takeover"},
         "Recovery": {"Recovery.atTip", "Recovery.replay"},

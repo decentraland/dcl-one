@@ -547,3 +547,25 @@ waiting for its mutex leaves sibling leases intact. A later generation
 fences earlier holders. This model assumes that the local cancellation check
 and the database fence run before commit. An interruption after the final
 check does not itself revoke a transaction already holding the database lock.
+
+### Scheduling and generation changes
+
+`Scheduling.lean` models the interval between collecting a task and dispatching
+follow-up work. Task IDs must be unique while outstanding and each assigned slot
+must be recorded exactly once. For a returned result (including a panic), every
+assigned slot leaves that task. Disjoint task settlements commute. Loss removes
+the lease and prevents an invitation from bypassing acquisition. Shutdown models
+the state after draining and releasing. These claims assume collection and
+release complete. They give no time bound on a blocked worker.
+
+The fallback model carries the charged budget into the solo remainder and then
+requires another solo attempt before rejoining. The strict bound assumes charges
+match the admitted estimates. A fresh first paid window may exceed its budget.
+The gate checks a moving idle deadline against a fixed five-interval limit. An
+already-ready verdict wins the tie. The bound concerns the next poll, assuming
+representable durations and cooperative scheduling.
+
+`staged.py` translates the generation predicate and checks its SQL bindings and
+ordered scheduler fragments. The proof assumes distinct fresh UUIDs on conflict
+updates. The source checks and chain job tests complement the abstraction. They
+do not provide a semantics for Rust futures or the PostgreSQL executor.

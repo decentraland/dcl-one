@@ -62,4 +62,46 @@ def lean():
                  "start.collection_changes == end.collection_changes", "to <= end.common"):
         if fold.count(term) != 1:
             raise ValueError("Review sales guard " + term)
-    return translated
+    scheduling()
+    return translated + generation(fold)
+
+
+def generation(fold):
+    expr, = re.findall(r'let replace_generation = ([^;]+);', fold)
+    names = {
+        'same_history': 'same', 'appended': 'appendOnly',
+        'upgrading_prices': 'prices', 'upgrading_sellers': 'sellers',
+        'corrected_creators': 'creators', 'corrected_payments': 'payments',
+        'corrected_buyers': 'buyers', 'previously_published.is_none()': 'absent',
+        'published_at.is_some()': 'visible',
+    }
+    for rust, model in names.items():
+        expr = expr.replace(rust, model)
+    expr = ' '.join(expr.split())
+    if set(re.findall(r'\w+', expr)) != set(names.values()) or not re.fullmatch(r'[a-zA-Z !&|()]+', expr):
+        raise ValueError('Unsupported generation guard')
+    sequence(fold, 'generation=CASE WHEN $9 THEN EXCLUDED.generation ELSE sale_publication.generation END,',
+             'last_sale_generation=CASE WHEN $9 THEN EXCLUDED.generation ELSE sale_publication.generation END',
+             '.bind(published_at).bind(replace_generation).bind(last_sale_through)', '.bind(Uuid::new_v4())',
+             'INSERT INTO shop.sale_exclusion_coverage',
+             'SELECT network,block_number,generation FROM shop.sale_publication WHERE network=$1')
+    return f"def rotate ({' '.join(names.values())} : Bool) := {expr}\n"
+
+
+def scheduling():
+    sequence((RUNTIME / 'schedule.rs').read_text(), 'pub fn lose_lease(', 'self.forget_checkpoint();',
+             'self.next = Next::Shareable;', 'self.acquisition.take()', 'pub fn can_join(',
+             'self.phase == Phase::Idle && (self.due <= now || self.invitable) && self.shared_checkpoint() == Some(at) && self.acquisition.as_ref().is_some_and(healthy)',
+             'Next::SpendingRemainder) { Next::Fallback(budget) => budget,',
+             'if alone || matches!(self.next, Next::SpendingRemainder) { Next::Solo',
+             'self.next = Next::Fallback(budget);')
+    sequence((RUNTIME / 'scan.rs').read_text(), '!self.first_window_used || estimate.max(1) <= self.remaining',
+             'self.remaining = self.remaining.saturating_sub(amount);', 'self.first_window_used |= amount > 0;')
+    sequence((MARKET / 'chain_jobs.rs').read_text(), 'running.remove(&id)', 'None => return,',
+             'running.remove(&err.id())', 'Done::Crashed(err.to_string())', 'None => return,',
+             'Done::Grouped(ends) =>', 'for &j in &members { slots[j].phase = Phase::Idle;',
+             'a shared walk panicked', 'for &j in &members { slots[j].phase = Phase::Idle;', 'tainted: true,')
+    sequence((MARKET / 'chain_jobs/gate.rs').read_text(), 'if now < previous.expires {',
+             'expires: now + previous.idle,', 'let limit = idle * 5;', 'let stop = start + limit;',
+             'expires.min(stop)', 'biased;', 'result = &mut gate => return result,',
+             'sleep_until(wake)', 'if now >= stop', 'if now >= expires')
