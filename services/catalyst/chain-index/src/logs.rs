@@ -473,15 +473,20 @@ pub(crate) async fn block_times(
     if wanted.is_empty() {
         return Ok((times, 0));
     }
-    let read = rpc.block_headers(&wanted);
-    let (headers, requests) = match rpc.timestamp_flights {
-        Some(flights) => flights.read(rpc.url(), &wanted, logs, read).await?,
-        None => read.await?,
-    };
-    for (number, header) in headers {
-        let number = i64::try_from(number)
-            .map_err(|_| RpcError::Rpc(format!("block header {number} is past i64")))?;
-        times.insert(number, header.timestamp);
+    let pins = timestamps::Pins::collect(logs, &wanted)?;
+    let mut requests = 0;
+    for batch in wanted.chunks(crate::rpc::HEADER_BATCH) {
+        let read = rpc.block_headers(batch);
+        let (headers, sends) = match rpc.timestamp_flights {
+            Some(flights) => flights.read(rpc.url(), batch, &pins, read).await?,
+            None => pins.checked(batch, read.await?)?,
+        };
+        requests += sends;
+        for (number, header) in headers {
+            let number = i64::try_from(number)
+                .map_err(|_| RpcError::Rpc(format!("block header {number} is past i64")))?;
+            times.insert(number, header.timestamp);
+        }
     }
     Ok((times, requests))
 }
