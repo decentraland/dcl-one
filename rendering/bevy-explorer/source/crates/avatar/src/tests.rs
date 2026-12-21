@@ -2173,7 +2173,7 @@ fn a_frozen_avatar_is_built_only_once_its_standing_clip_is_in() {
     app.world_mut().resource_mut::<animate::StandingIdle>().gltf = Some(gltf);
     app.world_mut().run_system_once(process_avatar).unwrap();
     assert!(built(&app));
-    let (idle, _) = app.world().get::<Clips>(owner).unwrap().named["Idle_Male"];
+    let (idle, _) = app.world().get::<Clips>(owner).unwrap().named[BUILT_IDLE];
     let player = app.world().get::<AnimationPlayer>(owner).unwrap();
     let playing = player.animation(idle).expect("the clip is playing");
     assert_eq!((playing.speed(), playing.seek_time()), (0.0, 0.0));
@@ -2203,7 +2203,7 @@ fn a_frozen_avatar_holds_its_pose_while_animate_runs() {
     assert!(app.world().get::<AvatarProcessed>(build).is_some());
 
     let pose = |app: &App| {
-        let (idle, _) = app.world().get::<Clips>(owner).unwrap().named["Idle_Male"];
+        let (idle, _) = app.world().get::<Clips>(owner).unwrap().named[BUILT_IDLE];
         let player = app.world().get::<AnimationPlayer>(owner).unwrap();
         let playing = player.animation(idle).expect("the clip is playing");
         (

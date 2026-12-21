@@ -12,7 +12,8 @@
 //! The idle stands upright facing forward with the arms down, so the root and the facing read at
 //! a glance; the bind pose's spread arms would hide both. The IK passes adjust the held pose as
 //! they adjust an animated one, since none of them is a clip: the feet meet the ground, the head
-//! turns to the gaze, an arm points.
+//! turns to the gaze, an arm points. A [`FrozenPose`](crate::animate::FrozenPose) avatar files
+//! its standing clip under the idle's key, so it would be held on that clip.
 //!
 //! Hiding an avatar (the Max Avatars cap, a modifier area) pauses only the bones its own player
 //! animates, so a held avatar that is hidden keeps its bones on the holder and is not paused, and
