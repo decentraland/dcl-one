@@ -23,6 +23,7 @@ import { assertReviewLive, liveWhile, ReviewEndedError, type ReviewToken } from 
 import { parseAbi, parseUnits, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { READ_TIMEOUT_MS } from "@web-core/bounded";
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { type ShopClient } from "@shop/api/shop";
 import { requireChain } from "@shop/checkout/chain/wallet-network";
@@ -271,7 +272,9 @@ export class RentalIndexLagError extends Error {
 async function send(input: TxInput, data: Hex): Promise<string> {
   const rentals = landNetwork(input.asset.chainId).rentals;
   input.onStage?.("awaiting-confirmation");
-  const hash = await sendTransaction(input.provider, { chainId: input.asset.chainId, from: input.account, to: rentals, data, review: input.review });
+  // Its chain and account reads are bounded: a wallet that stops answering, such as a sleeping WalletConnect session, ends
+  // the send with nothing asked.
+  const hash = await sendTransaction(input.provider, { chainId: input.asset.chainId, from: input.account, to: rentals, data, review: input.review, readTimeoutMs: input.wait?.readTimeoutMs ?? READ_TIMEOUT_MS });
   input.onSubmitted?.(hash);
   input.onStage?.("confirming", hash);
   await waitForReceipt(input.provider, hash, input.wait);
@@ -408,6 +411,8 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     return e;
   };
   await rentable("Nothing was sent.");
+  // The approval is one decision at a time, but not the spending after it: two rentals at once may both find the allowance
+  // covers them, and the second's acceptListing reverts once the first spent it.
   const approval = await ensureAllowance(provider, {
     chainId: asset.chainId,
     token: network.mana,

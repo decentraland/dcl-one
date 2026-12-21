@@ -1,6 +1,7 @@
 import { decodeFunctionData, encodeFunctionResult, getAbiItem, keccak256, parseAbi, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { WalletError } from "@/data/lib/auth/wallet";
 import { landNetwork } from "@shop/land/contracts";
 import { deployedOffChainMarketplaces, ERC721_ABI, LEGACY_MARKETPLACE, manaToken } from "@shop/market/lib/contracts";
 import { confirmIntent } from "@shop/market/lib/intentProvider";
@@ -666,12 +667,66 @@ describe("the Ethereum purchase sender", () => {
       },
     );
 
-    it("should broadcast nothing when Magic logged out", async () => {
+    it("should broadcast nothing, and say the sign-in ended, when Magic logged out", async () => {
       magic.state.loggedIn = false;
+      const intent = intentFor(magic.state.address, nameVenue, NAME_PRICE_WEI);
+      await expect(magicSender()(magic.state.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "capability" });
+      expect(magic.state.asked).not.toContain("eth_signTransaction");
+      expect(chain.sent).toEqual([]);
+    });
+
+    it("should broadcast nothing, and keep it the wallet's failure, when Magic answers for another chain or can't say who is logged in", async () => {
+      const intent = intentFor(magic.state.address, nameVenue, NAME_PRICE_WEI);
+      const chainId = magic.state.chainId;
+      // Sepolia, where the step is on mainnet.
+      magic.state.chainId = "0xaa36a7";
+      await expect(magicSender()(magic.state.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "signer" });
+      magic.state.chainId = chainId;
+      magic.client.user.isLoggedIn = async () => Promise.reject(new Error("Magic is unreachable"));
+      await expect(magicSender()(magic.state.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "signer" });
+      expect(magic.state.asked).not.toContain("eth_signTransaction");
+      expect(chain.sent).toEqual([]);
+    });
+
+    it.each<[string, () => void]>([
+      ["no list of accounts", () => void (magic.state.accounts = null as unknown as string[])],
+      ["an account that is no address", () => void (magic.state.accounts = ["not-an-address"])],
+      [
+        "a refused read of the accounts, with the code of an ended sign-in",
+        () => {
+          const request = magic.client.rpcProvider.request;
+          magic.client.rpcProvider.request = async (args) => (args.method === "eth_accounts" ? Promise.reject(new WalletError("refused", 4100)) : request(args));
+        },
+      ],
+    ])("should broadcast nothing, and keep it the wallet's failure, when Magic answers %s", async (_, answer) => {
+      answer();
       const intent = intentFor(magic.state.address, nameVenue, NAME_PRICE_WEI);
       await expect(magicSender()(magic.state.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "signer" });
       expect(magic.state.asked).not.toContain("eth_signTransaction");
       expect(chain.sent).toEqual([]);
+    });
+
+    it("should broadcast nothing, and say the sign-in ended, when the account's wallet changes while Magic signs", async () => {
+      let wallet: { kind: "magic"; key: string } | { kind: "thirdweb"; session: string } = { kind: "magic", key: "pk_example_magic" };
+      let release!: () => void;
+      magic.state.gate = new Promise<void>((resolve) => (release = resolve));
+      const send = createEthereumSender({
+        buildChainId: () => TEST_CHAIN,
+        now: () => clock,
+        sleep: async () => {},
+        lock: queueLock(),
+        records,
+        signer: createWalletSigner({ wallet: () => wallet, thirdweb: async () => Promise.reject(new Error("not thirdweb")), magic: magicSigner }),
+        capable: () => capable,
+      });
+      const intent = intentFor(magic.state.address, nameVenue, NAME_PRICE_WEI);
+      const attempt = send(magic.state.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE).catch((e: unknown) => e);
+      await vi.waitFor(() => expect(magic.state.requests).toHaveLength(1));
+      wallet = { kind: "thirdweb", session: "another sign-in" };
+      release();
+      expect(await attempt).toMatchObject({ reason: "capability" });
+      expect(chain.sent).toEqual([]);
+      expect(records.read(magic.state.address)).toEqual([]);
     });
   });
 

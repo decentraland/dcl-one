@@ -97,6 +97,11 @@ across workers:
 - Bloom shares one texture view per mip between its bind groups and render passes.
   Each camera reserves its texture from the pool every frame. It rebuilds the
   views when the texture ID changes.
+- **Throwaway** (Bevy 0.18, [upstream #21420](https://github.com/bevyengine/bevy/pull/21420)):
+  Each camera reuses its bloom bind groups while the mip views, sampler, uniform
+  buffer and both layouts stay the same. The first downsample pass binds the
+  current scene texture separately each frame. Drop this patch on upgrade and
+  keep the mip view reuse above.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets

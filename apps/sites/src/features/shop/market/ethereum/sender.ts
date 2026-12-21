@@ -32,7 +32,7 @@ import { DeadlineError, withDeadline } from "./deadline";
 import { SendLockUnavailableError, type SendLock } from "./lock";
 import { minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
-import type { SignerFactory } from "./thirdweb";
+import { SignInEndedError, type SignerFactory } from "./thirdweb";
 import { ethereumMana, intentPurchaseKey, isUsdPegged, pairedCause, recordToken, venueState } from "./venue";
 
 /** How long the in-app wallet may take to load, connect and sign. A signature that comes later is dropped, never sent. */
@@ -197,8 +197,10 @@ export function createEthereumSender(deps: SenderDeps) {
           });
         });
       } catch (e) {
-        // The review ending, or the capability or the step no longer holding, says so; anything else is the wallet's.
+        // The review ending, or the capability or the step no longer holding, says so, and so does a sign-in that ended
+        // while the wallet signed; anything else (a wallet that failed, ran out of time or answered badly) is the wallet's.
         if (e instanceof ReviewEndedError || e instanceof SendRefusedError) throw e;
+        if (e instanceof SignInEndedError) throw new SendRefusedError("capability");
         throw new SendRefusedError("signer");
       }
       if (!(await signedExactly(raw, signable, self))) throw new SendRefusedError("signer");

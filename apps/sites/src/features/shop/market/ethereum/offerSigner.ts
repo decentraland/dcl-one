@@ -12,6 +12,7 @@ import type { BidIntent } from "@shop/market/lib/signingIntent";
 import { ReviewEndedError } from "@shop/model/review";
 import { DeadlineError, withDeadline } from "./deadline";
 import { SendRefusedError, SIGNER_DEADLINE_MS } from "./sender";
+import { SignInEndedError } from "./thirdweb";
 
 export type OfferSignerDeps = {
   buildChainId: () => EthereumChainId;
@@ -43,8 +44,10 @@ export function createOfferSigner(deps: OfferSignerDeps) {
       );
       signedBy = signature ? await recoverTypedDataAddress({ ...(typedData as Parameters<typeof recoverTypedDataAddress>[0]), signature: signature as Hex }) : "";
     } catch (e) {
-      // The review ending, or the capability going, says so; anything else is the wallet's.
+      // The review ending, or the capability going, says so, and so does a sign-in that ended while the wallet signed;
+      // anything else (a wallet that failed, ran out of time or answered badly) is the wallet's.
       if (e instanceof ReviewEndedError || e instanceof SendRefusedError) throw e;
+      if (e instanceof SignInEndedError) throw new SendRefusedError("capability");
       throw new SendRefusedError("signer");
     }
     if (!signature || signedBy.toLowerCase() !== self) throw new SendRefusedError("signer");
