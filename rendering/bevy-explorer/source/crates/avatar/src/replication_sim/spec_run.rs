@@ -20,8 +20,16 @@
 //! cases of the rig's scenarios that a live session ran with a key script, as that session ran
 //! them: with the live rig's hosts, the production path the case sets, LiveKit as the live tools
 //! leave it and the observer's uplink over the path alone ([`Case::net_live`]).
+//!
+//! `REPLICATION_SIM_SCRIPT=s62-genesis` plays `s62` over the ground the live sessions on a
+//! deployed server play it on, Genesis parcel -117,-124 ([`GENESIS`]): its player moves along the
+//! path a production session's player took there ([`Scenario::on_track`]), up and down its
+//! terrain at the speeds that gives, where the plain `s62` moves on flat ground at the movement
+//! scene's speeds exactly.
 
-use super::source::{Held, Key, Scenario};
+use std::sync::{Arc, LazyLock};
+
+use super::source::{Held, Key, Scenario, Track};
 use crate::{
     link_cases::{self, Case, Step, Tier as CaseTier, SCENARIOS},
     link_sim::Net,
@@ -103,6 +111,23 @@ fn expand(
     Ok(())
 }
 
+/// The source that plays `s62` over Genesis parcel -117,-124, where the live sessions on a
+/// deployed server play it: the key script's keys and clips, along the path its player took there
+/// in a production session ([`GENESIS_TRACK`]).
+pub(super) const GENESIS: &str = "s62-genesis";
+
+/// The path of the moving player of a production session of `s62` on Genesis parcel -117,-124,
+/// two headed web clients and no impairment: its own position on each of its frames, on the key
+/// script's timeline, 30 points a second. Over its steady motion its velocity changes by 0.48 m/s
+/// over a tenth of a second at the 90th percentile, where the flat `s62` changes by none.
+pub(super) static GENESIS_TRACK: LazyLock<Arc<Track>> = LazyLock::new(|| {
+    const TRACK: &str = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/rendering/bevy-explorer/source/local-harness/replication/s62-genesis.txt"
+    ));
+    Arc::new(Track::parse(TRACK, 1.0 / 30.0).expect("the Genesis track parses"))
+});
+
 /// The key script `name` of the spec, expanded; an error names what the rig cannot play of it.
 pub(super) fn timeline(name: &str) -> Result<Timeline, String> {
     let steps = link_cases::spec()
@@ -126,6 +151,10 @@ pub(super) fn scenario(
     case: &'static Case,
     script: Option<&str>,
 ) -> Result<(Scenario, Net), String> {
+    let (script, track) = match script {
+        Some(GENESIS) => (Some("s62"), Some(GENESIS_TRACK.clone())),
+        script => (script, None),
+    };
     let (script, net) = match script {
         Some(name) => (
             link_cases::spec()
@@ -149,7 +178,11 @@ pub(super) fn scenario(
         CaseTier::Near => Tier::Near,
         CaseTier::Far => Tier::Far,
     };
-    Ok((Scenario::keys(script, timeline.held).at_tier(tier), net))
+    let scenario = match track {
+        Some(track) => Scenario::keys(GENESIS, timeline.held).on_track(track),
+        None => Scenario::keys(script, timeline.held),
+    };
+    Ok((scenario.at_tier(tier), net))
 }
 
 #[cfg(test)]
@@ -162,7 +195,7 @@ mod tests {
         current::CurrentReceiver,
         dump,
         metrics::measure_from,
-        rig::{run, Frames, Recording, SOURCE_WALLET},
+        rig::{run, Frames, Recording, Sample, SOURCE_WALLET},
         source::SOURCE_FRAME,
     };
 
@@ -471,6 +504,267 @@ mod tests {
             "longest hole {longest:.0} ms, margin {margin:.0} ms at the median (live \
              {LIVE_MARGIN_MS} ms); holes (ms/margin ms): {report}"
         );
+    }
+
+    /// The analyzers' grid (`replication_metrics.py`): positions are read every 1/60 s, a velocity
+    /// is the move over the last six points (0.1 s), and a velocity change the change over six.
+    const GRID: f64 = 1.0 / 60.0;
+    const VEL: usize = 6;
+
+    /// Horizontal positions on the analyzers' grid from `t0`, `n` points, straight between the
+    /// samples, held before the first and past the last.
+    fn on_grid(samples: &[Sample], t0: f64, n: usize) -> Vec<[f64; 2]> {
+        (0..n)
+            .map(|k| {
+                let q = t0 + k as f64 * GRID;
+                let i = samples.partition_point(|s| s.t < q);
+                let pos = match i {
+                    0 => samples[0].pos,
+                    i if i >= samples.len() => samples[samples.len() - 1].pos,
+                    i => {
+                        let (a, b) = (&samples[i - 1], &samples[i]);
+                        a.pos.lerp(b.pos, ((q - a.t) / (b.t - a.t)) as f32)
+                    }
+                };
+                [f64::from(pos.x), f64::from(pos.z)]
+            })
+            .collect()
+    }
+
+    fn velocities(pos: &[[f64; 2]]) -> Vec<Option<[f64; 2]>> {
+        let span = VEL as f64 * GRID;
+        (0..pos.len())
+            .map(|k| {
+                (k >= VEL).then(|| {
+                    [
+                        (pos[k][0] - pos[k - VEL][0]) / span,
+                        (pos[k][1] - pos[k - VEL][1]) / span,
+                    ]
+                })
+            })
+            .collect()
+    }
+
+    /// The change of velocity over the six points before `k`, m/s.
+    fn change(v: &[Option<[f64; 2]>], k: usize) -> Option<[f64; 2]> {
+        let (now, then) = (v[k]?, v[k.checked_sub(VEL)?]?);
+        Some([now[0] - then[0], now[1] - then[1]])
+    }
+
+    /// The source's steady motion as the analyzers take it, on the grid: it moves (0.5 m/s or
+    /// more) and its own velocity changes by less than 1 m/s, for 0.3 s each way of each point.
+    fn steady(va: &[Option<[f64; 2]>]) -> Vec<bool> {
+        let span = 18;
+        let speed: Vec<f64> = va
+            .iter()
+            .map(|v| v.map_or(0.0, |[x, z]| x.hypot(z)))
+            .collect();
+        (0..va.len())
+            .map(|j| {
+                j >= span + VEL
+                    && j + span < va.len()
+                    && (j - span..=j + span).all(|m| {
+                        speed[m] >= 0.5 && change(va, m).is_some_and(|[x, z]| x.hypot(z) < 1.0)
+                    })
+            })
+            .collect()
+    }
+
+    /// The source's own change of velocity over its steady motion, m/s, as the analyzers read
+    /// it: one value a point of the grid.
+    fn own_changes(scenario: &Scenario) -> Vec<f64> {
+        let frames: Vec<Sample> = scenario
+            .frames
+            .iter()
+            .map(|f| Sample {
+                t: f.t,
+                pos: f.pos,
+                yaw: f.yaw,
+                selection: None,
+                t_play: None,
+                playback: None,
+                ground: None,
+                pair: None,
+            })
+            .collect();
+        let va = velocities(&on_grid(&frames, 0.0, frames.len()));
+        steady(&va)
+            .iter()
+            .enumerate()
+            .filter(|(_, steady)| **steady)
+            .map(|(j, _)| change(&va, j).map_or(0.0, |[x, z]| x.hypot(z)))
+            .collect()
+    }
+
+    /// A run's velocity jumps and the seconds of the source's steady motion they are counted over,
+    /// where the source's own velocity holds (`flat`: it changes by less than 0.15 m/s over the
+    /// tenth of a second a change reads) and where it changes.
+    #[derive(Default)]
+    struct Jumps {
+        flat: (usize, f64),
+        changing: (usize, f64),
+    }
+
+    impl Jumps {
+        fn add(&mut self, other: &Self) {
+            for (a, b) in [
+                (&mut self.flat, &other.flat),
+                (&mut self.changing, &other.changing),
+            ] {
+                a.0 += b.0;
+                a.1 += b.1;
+            }
+        }
+
+        /// Jumps a minute of `part`, or of the whole.
+        fn rate(part: (usize, f64)) -> f64 {
+            part.0 as f64 / (part.1 / 60.0)
+        }
+
+        fn total(&self) -> (usize, f64) {
+            (self.flat.0 + self.changing.0, self.flat.1 + self.changing.1)
+        }
+    }
+
+    /// The velocity jumps of a run as the analyzers count them from a recording of the rig
+    /// (`replication_metrics.py`, `jumps04_pm`): over a window from 1 s after both sides start to
+    /// 1 s before either ends, at the one lag that lines the observer up with the moving source
+    /// best, each run of points of the source's steady motion where the observer's change of
+    /// velocity is off the source's own by more than 0.4 m/s. The rig's observer renders every
+    /// frame on time, so the analyzers' hitches leave nothing out.
+    fn analyzer_jumps(recording: &Recording) -> Jumps {
+        let (a, b) = (&recording.source, &recording.observer);
+        let t0 = a[0].t.max(b[0].t) + 1.0;
+        let t1 = a[a.len() - 1].t.min(b[b.len() - 1].t) - 1.0;
+        let n = ((t1 - t0) / GRID) as usize;
+        let (pa, pb) = (on_grid(a, t0, n), on_grid(b, t0, n));
+        let (va, vb) = (velocities(&pa), velocities(&pb));
+        let moving: Vec<bool> = va
+            .iter()
+            .map(|v| v.is_some_and(|[x, z]| x.hypot(z) >= 0.5))
+            .collect();
+        let mut best: Option<(usize, f64)> = None;
+        for k in 0..54 {
+            let d: Vec<f64> = (k..n)
+                .filter(|i| moving[i - k])
+                .map(|i| (pb[i][0] - pa[i - k][0]).hypot(pb[i][1] - pa[i - k][1]))
+                .collect();
+            let mean = d.iter().sum::<f64>() / d.len() as f64;
+            if d.len() >= 30 && best.is_none_or(|(_, b)| mean < b) {
+                best = Some((k, mean));
+            }
+        }
+        let k = best.expect("the source moves").0;
+        let steady = steady(&va);
+        let own_change = |m| change(&va, m).map_or(0.0, |[x, z]: [f64; 2]| x.hypot(z));
+        let (mut jumps, mut inside) = (Jumps::default(), false);
+        for i in VEL.max(k)..n {
+            let j = i - k;
+            let (Some(own), Some(drawn), true) = (change(&va, j), change(&vb, i), steady[j]) else {
+                inside = false;
+                continue;
+            };
+            let part = if (j - VEL..=j).all(|m| own_change(m) < 0.15) {
+                &mut jumps.flat
+            } else {
+                &mut jumps.changing
+            };
+            part.1 += GRID;
+            let off = (drawn[0] - own[0]).hypot(drawn[1] - own[1]) > 0.4;
+            if off && !inside {
+                part.0 += 1;
+            }
+            inside = off;
+        }
+        jumps
+    }
+
+    fn p90(mut values: Vec<f64>) -> f64 {
+        values.sort_by(f64::total_cmp);
+        values[values.len() * 9 / 10]
+    }
+
+    /// `s62-genesis` plays `s62` along the path a production session's player took over Genesis
+    /// parcel -117,-124: up and down its terrain its speed changes over its steady motion, by
+    /// 0.4 m/s or more over a tenth of a second at the 90th percentile (the production players',
+    /// 0.43 to 0.48), where on the flat ground of `s62` it changes by none. Each moving stretch
+    /// starts with the script's, and the player stands still between them.
+    #[test]
+    fn the_genesis_source_moves_over_the_parcels_terrain() {
+        let clean = link_cases::find("clean").unwrap();
+        let (genesis, _) = scenario(clean, Some(GENESIS)).unwrap();
+        let (flat, _) = scenario(clean, None).unwrap();
+        assert_eq!(genesis.name, GENESIS);
+        assert!((genesis.duration - flat.duration).abs() < 1e-9);
+        assert!((GENESIS_TRACK.length() - flat.duration).abs() < 1e-9);
+        let (rough, smooth) = (own_changes(&genesis), own_changes(&flat));
+        assert!(rough.len() > 900 && smooth.len() > 900);
+        let (rough, smooth) = (p90(rough), p90(smooth));
+        assert!(rough >= 0.4, "{rough} m/s");
+        assert!(smooth < 0.01, "{smooth} m/s");
+        let speed = |s: &Scenario, t: f64| source_speed(s, t).0;
+        for (stand, moving) in [
+            (2.0, 3.5),
+            (8.0, 10.0),
+            (14.0, 16.0),
+            (37.5, 40.0),
+            (50.0, 52.0),
+        ] {
+            assert!(speed(&genesis, stand) < 0.01, "{stand} s");
+            assert!(speed(&genesis, moving) > 1.0, "{moving} s");
+        }
+        // the track's ground is no air to the sender
+        let top = genesis
+            .frames
+            .iter()
+            .max_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+            .unwrap();
+        assert!(top.terrain > 3.0 && (top.pos.y - top.terrain).abs() < 1e-6);
+    }
+
+    /// Without impairment the production sessions on Genesis parcel -117,-124 counted 15.3
+    /// velocity jumps a minute where the source's own velocity held and 124 where it changed,
+    /// 58.6 over all their steady motion (18 runs, 26 to 99 each), with 0.60 of it held. The
+    /// headed sessions on a local server there: 4.0, 107 and 47.4, with 0.58 held.
+    const PRODUCTION_CLEAN_JUMPS: [f64; 3] = [15.3, 124.0, 58.6];
+
+    /// The rig's observer on `s62-genesis` without impairment jumps where the source's speed
+    /// changes, as the live observers on the parcel do: over ten seeds 6 jumps a minute where it
+    /// holds and 81 where it changes, half the steady motion each, 42 in all. On the flat `s62`
+    /// all its 42 jumps a minute come where the source's speed holds, eight times the live
+    /// observers' rate there. The whole stays below production's 58.6, the gap on the changing
+    /// part (81 against 107 to 124): the source now changes its speed as the live one did, and
+    /// the rest of the gap lies in how the observer follows it, so the whole is held only to
+    /// within 0.6 to 1.2 of production's.
+    #[test]
+    fn the_rig_on_the_genesis_source_jumps_where_its_speed_changes() {
+        let clean = link_cases::find("clean").unwrap();
+        let (scenario, net) = scenario(clean, Some(GENESIS)).unwrap();
+        let mut genesis = Jumps::default();
+        for seed in 1..=10 {
+            let recording = run(
+                &scenario,
+                &net,
+                Frames::at(60.0),
+                seed,
+                &mut CurrentReceiver::new(SOURCE_WALLET),
+            );
+            genesis.add(&analyzer_jumps(&recording));
+        }
+        let [held, changing, all] = PRODUCTION_CLEAN_JUMPS;
+        let report = format!(
+            "{:.1} a minute where the speed holds, {:.1} where it changes, {:.1} in all; \
+             production {held}, {changing}, {all}",
+            Jumps::rate(genesis.flat),
+            Jumps::rate(genesis.changing),
+            Jumps::rate(genesis.total()),
+        );
+        let share = genesis.flat.1 / genesis.total().1;
+        assert!((0.45..0.65).contains(&share), "{share:.2} held; {report}");
+        assert!(Jumps::rate(genesis.flat) <= held, "{report}");
+        assert!(Jumps::rate(genesis.changing) >= 60.0, "{report}");
+        let whole = Jumps::rate(genesis.total()) / all;
+        assert!((0.6..=1.2).contains(&whole), "{report}");
     }
 
     fn env_list(name: &str) -> Option<Vec<String>> {

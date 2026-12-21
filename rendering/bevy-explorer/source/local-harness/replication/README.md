@@ -10,6 +10,7 @@ web client) and two live sessions through a deployed Pulse server.
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
 | `self-replica-table.py` | Turns those recordings into the self-replica table |
+| `s62-genesis.txt` | The path a production session's player took playing `s62` on Genesis parcel -117,-124, which the rig's `s62-genesis` source plays |
 
 Both Python scripts run with [uv](https://docs.astral.sh/uv/) (`uv run <script>`), which installs
 numpy for the table on first use. The recorder needs Node 24 and Chrome; it drives the page through
@@ -166,6 +167,20 @@ sessions ran with `s62`, as those sessions ran it: under the hosts, on the case'
 as they leave it and the observer's resync requests up over the path alone. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
 they are no stand-in for a case whose stall comes once or at random.
 
+`REPLICATION_SIM_SCRIPT=s62-genesis` plays `s62` over the ground the live sessions on a deployed
+server play it on, Genesis parcel -117,-124. There the player runs up and down the parcel's
+terrain: its speed moves between 2.6 and 9 m/s on a jog, and over its steady motion its velocity
+changes by 0.48 m/s over a tenth of a second at the 90th percentile, where on the flat ground of
+the plain `s62` the source moves at the movement scene's 8 and 10 m/s exactly and changes by
+none. The source keeps the script's keys, facing and clips and moves along `s62-genesis.txt`, the
+path of the moving player of a production session without impairment (30 points a second, each
+moving stretch shifted onto the script's start of it, standing between them), at the velocity
+that path gives. Velocity jumps on a source whose speed holds and on one whose speed changes are
+different measures: the live observers on the parcel jump 4 to 15 times a minute where the
+source's speed holds and 107 to 124 where it changes, so compare a live session on the parcel
+with the rig on `s62-genesis`, not on `s62` (`cargo test -p avatar --lib --
+the_rig_on_the_genesis_source` holds the rig's split to theirs).
+
 ### The self replica
 
 The self replica plays what this client sends other players back through a model of the network
@@ -206,6 +221,12 @@ the sender or the playback. The recorder below opens the page with `?preview`.
    scenario's timeline without a browser; `--headed` shows the window (keep it in front: a
    hidden page stops drawing). Two builds compare with
    `uv run local-harness/replication/self-replica-table.py sr-after --before sr-before`.
+
+   To play where the live sessions on a deployed server play and where the rig's `s62-genesis`
+   source was recorded, Genesis parcel -117,-124 over its terrain, add `--base-domain
+   decentraland.org --realm https://realm-provider-ea.decentraland.org/main --position -117,-124
+   --scenarios s62`: the page opens on that realm and the recorder teleports the player to the
+   parcel before each cell, as it does to 20,40 on the Locomotion Track.
 
 Scenarios (`--scenarios`), each plain key input relative to the camera, with a stand at both ends:
 
@@ -275,6 +296,11 @@ Two players through the deployed Pulse server, one watching the other. This is d
 
 Live latency includes the uplink, the server and the downlink, and varies by session more than by
 run.
+
+The measurement sessions on a deployed server play the key scripts of `cases.json` on Genesis
+parcel -117,-124 rather than on the flat Locomotion Track (`?baseDomain=decentraland.org&position=-117,-124`,
+no realm): the parcel's terrain changes the moving player's speed as it climbs and descends,
+which the rig plays with its `s62-genesis` source and the self replica on the same parcel.
 
 ## Checks
 

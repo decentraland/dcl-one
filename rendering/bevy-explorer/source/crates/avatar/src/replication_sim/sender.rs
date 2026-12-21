@@ -82,7 +82,7 @@ impl Sender {
     pub fn frame(&mut self, frame: &SourceFrame) -> Option<Sent> {
         let dynamics = AvatarDynamicState {
             velocity: frame.vel,
-            ground_height: frame.pos.y - START.y,
+            ground_height: frame.pos.y - START.y - frame.terrain,
             // the take-off time while a jump is in flight; the sender reads only that it is set
             jump_time: if frame.jump_in_flight { frame.t } else { -1.0 },
             move_kind: frame.move_kind,

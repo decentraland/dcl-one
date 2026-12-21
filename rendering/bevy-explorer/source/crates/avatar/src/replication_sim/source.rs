@@ -85,6 +85,9 @@ pub struct SourceFrame {
     /// The velocity the ground under the player carries it at, which the sender adds to its own
     /// (`GroundCarry`).
     pub carry: Vec3,
+    /// How high the ground under the player stands above the rig's flat ground, metres: zero but
+    /// on a recorded path over a parcel's terrain ([`Scenario::on_track`]).
+    pub terrain: f32,
     /// How far the moving ground under the player has moved since the run began; `None` off one.
     pub ground: Option<Vec3>,
     pub grounded: bool,
@@ -256,6 +259,100 @@ pub struct Scenario {
     /// How long from the start the measures leave out, seconds: a first play that warms the
     /// server and the receiver up.
     pub warm_up: f64,
+    /// The recorded path the player moves along in place of the script's own ground
+    /// ([`Self::on_track`]).
+    track: Option<Arc<Track>>,
+}
+
+/// The path a live client's player took over the ground of the parcel it was recorded on: one
+/// position every [`Track::step`] from the start of a play of its key script.
+pub struct Track {
+    step: f64,
+    /// From the first, the lowest point of the path at the height of the rig's flat ground.
+    pos: Vec<Vec3>,
+}
+
+impl Track {
+    /// A track from its text: `#` lines are comments, every other line the move since the line
+    /// before, `x y z` in millimetres, the first from the start, one line every `step` seconds.
+    pub fn parse(text: &str, step: f64) -> Result<Self, String> {
+        let mut at = [0_i64; 3];
+        let mut pos = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let moves: Vec<i64> = line
+                .split_whitespace()
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .map_err(|e| format!("line {}: {e}", n + 1))?;
+            let [x, y, z] = moves[..] else {
+                return Err(format!("line {}: `{line}` is not x y z", n + 1));
+            };
+            at = [at[0] + x, at[1] + y, at[2] + z];
+            pos.push(Vec3::new(at[0] as f32, at[1] as f32, at[2] as f32) / 1000.0);
+        }
+        if pos.len() < 2 {
+            return Err("a track of fewer than two points".into());
+        }
+        let lowest = pos.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+        for p in &mut pos {
+            p.y -= lowest;
+        }
+        Ok(Self { step, pos })
+    }
+
+    /// How long the track lasts, seconds.
+    pub fn length(&self) -> f64 {
+        (self.pos.len() - 1) as f64 * self.step
+    }
+
+    /// The position at `t`, straight between the recorded ones, held before the start and past
+    /// the end.
+    pub fn at(&self, t: f64) -> Vec3 {
+        let f = (t / self.step).clamp(0.0, (self.pos.len() - 1) as f64);
+        let i = (f.floor() as usize).min(self.pos.len() - 2);
+        self.pos[i].lerp(self.pos[i + 1], (f - i as f64) as f32)
+    }
+
+    /// The velocity at `t`: its move over the frame around it.
+    fn velocity(&self, t: f64) -> Vec3 {
+        let half = SOURCE_FRAME / 2.0;
+        (self.at(t + half) - self.at(t - half)) / SOURCE_FRAME as f32
+    }
+
+    /// `frames`, plays of `period` seconds back to back, moved onto the track: each frame's
+    /// horizontal position and velocity are the track's at its time in its play, each play from
+    /// where the one before ended, and its height and vertical velocity the track's ground plus
+    /// the body's own above the flat ground (a jump's).
+    fn lay(&self, frames: Vec<SourceFrame>, period: f64) -> Vec<SourceFrame> {
+        let per_play = (period / SOURCE_FRAME).round() as usize;
+        let last = frames.len() - 1;
+        let lap = self.at(period) - self.at(0.0);
+        frames
+            .into_iter()
+            .enumerate()
+            .map(|(i, frame)| {
+                let (play, played) = if i == last {
+                    (last / per_play - 1, per_play)
+                } else {
+                    (i / per_play, i % per_play)
+                };
+                let t = played as f64 * SOURCE_FRAME;
+                let ground = self.at(t);
+                let mut pos = START + Vec3::new(lap.x, 0.0, lap.z) * play as f32 + ground;
+                pos.y += frame.pos.y - START.y;
+                SourceFrame {
+                    pos,
+                    vel: self.velocity(t) + Vec3::Y * frame.vel.y,
+                    terrain: ground.y,
+                    ..frame
+                }
+            })
+            .collect()
+    }
 }
 
 /// What the script asks of the body for one frame.
@@ -454,6 +551,7 @@ impl Body {
             yaw: self.yaw,
             vel: self.vel,
             carry,
+            terrain: 0.0,
             ground: self.ground,
             grounded,
             motion,
@@ -480,11 +578,27 @@ impl Scenario {
     /// This scenario with its script played `times` over, back to back: each play starts with the
     /// body where and as the one before left it. It keeps its server, tier and warm-up.
     pub fn repeated(&self, times: usize) -> Self {
-        Self {
+        let played = Self {
             clips_over_pulse: self.clips_over_pulse,
             tier: self.tier,
             warm_up: self.warm_up,
             ..Self::play(self.name, self.period, times, self.script.clone())
+        };
+        match &self.track {
+            Some(track) => played.on_track(track.clone()),
+            None => played,
+        }
+    }
+
+    /// This scenario's player on `track`, a path a live client's player took over a parcel's
+    /// terrain on the same script: it moves where the track goes, at the track's velocity, each
+    /// play from where the one before ended, while the script keeps its keys, facing and clips.
+    /// The track's ground under it is no air to the sender ([`SourceFrame::terrain`]).
+    pub fn on_track(self, track: Arc<Track>) -> Self {
+        Self {
+            frames: track.lay(self.frames, self.period),
+            track: Some(track),
+            ..self
         }
     }
 
@@ -553,6 +667,7 @@ impl Scenario {
             clips_over_pulse: false,
             tier: Tier::Near,
             warm_up: 0.0,
+            track: None,
         }
     }
 
