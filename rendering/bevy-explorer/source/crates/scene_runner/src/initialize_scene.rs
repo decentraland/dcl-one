@@ -2488,15 +2488,15 @@ pub fn process_scene_lifecycle(
         // a scene loading again does not hold back the other scenes as the player's own scene or
         // a startup scene does on its first load, since it may keep failing; one that is not
         // exempt still takes a wave slot
-        let reloading = retried.is_some();
+        let is_retry = retried.is_some();
 
-        let kept = match keep_entities.get(&entity) {
-            Some((hash, _)) => {
+        let kept = match kept_hash {
+            Some(hash) => {
                 if due {
                     due_retries
                         .insert(&scene_hash.0, (entity, failures, spawned_at.map(|at| at.0)));
                 } else {
-                    existing_ids.insert(*hash);
+                    existing_ids.insert(hash);
                 }
                 true
             }
@@ -2514,7 +2514,7 @@ pub fn process_scene_lifecycle(
         let is_current = current_scene
             .as_ref()
             .is_some_and(|(current_hash, _)| &scene_hash.0 == current_hash);
-        if is_current && still_loading && !reloading {
+        if is_current && still_loading && !is_retry {
             current_scene_loading = true;
         }
 
@@ -2536,7 +2536,7 @@ pub fn process_scene_lifecycle(
                 .iter()
                 .any(|scene| !scene.flagged && scene.hash.as_ref() == Some(&scene_hash.0))
         });
-        if (is_super || startup_portable) && still_loading && !reloading {
+        if (is_super || startup_portable) && still_loading && !is_retry {
             startup_loading = true;
         }
     }
@@ -2619,10 +2619,14 @@ pub fn process_scene_lifecycle(
             }
         }
         let camera = camera_facing(&camera);
+        // a scene loading again after a failure, which may keep failing, comes after the scenes
+        // loading for the first time: a host that fails many scenes at once does not fill the
+        // wave with their reloads
         wave.sort_by_cached_key(|((hash, _), _)| {
             let parcels = parcels_by_hash.get(hash.as_str()).into_iter().flatten();
-            scene_partition(focus.translation(), camera, parcels.copied())
-                .load_priority(Tier::Scene)
+            let priority = scene_partition(focus.translation(), camera, parcels.copied())
+                .load_priority(Tier::Scene);
+            (due_retries.contains_key(hash), priority)
         });
     }
     wave.truncate(free);

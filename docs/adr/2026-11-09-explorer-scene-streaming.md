@@ -65,16 +65,16 @@ the spawn order was left to this decision.
   content, so a stand-in it has within its band stays over its parcels meanwhile.
 - **A scene loading again holds back less.** It does not hold back the other scenes as the
   player's own scene or a startup scene does on its first load, since it may keep failing, but
-  one that is not exempt still takes a wave slot. It does not hold the player either, unlike
-  `/reload --current`.
-- **One outcome is reported.** A scene reports one failed load, its first attempt's. Loaded
+  one that is not exempt still takes a wave slot, after the scenes loading for the first time when
+  slots are short. It does not hold the player either, unlike `/reload --current`.
+- **A scene reports at most one failure.** A scene reports one failed load, its first attempt's. Loaded
   again, it reports only a success, its load time counted from the first attempt. When it is
   the scene of the latest arrival, it continues that arrival for the first ring's timing.
 - **Where it does not apply.** A portable spawned on request that fails before the request is
   answered is not loaded again: the request is answered with the failure and the portable is
   dropped. Once answered (its renderer context exists), its main js failing is loaded again like
   any scene's. A settling wait (`/teleport --wait`, `/reload --wait`) still ends on the failed
-  entity, and says that the scene loads again. The orchestrated headless server turns loading
+  entity, and its reply says that the scene loads again (`loadsAgain`). The orchestrated headless server turns loading
   again off: its orchestrator removes and re-adds a scene that failed, within its restart budget.
 
 How many scenes are live stays set by the live ring and the two distance settings; this decision

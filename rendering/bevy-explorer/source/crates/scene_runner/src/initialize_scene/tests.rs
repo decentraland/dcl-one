@@ -732,8 +732,9 @@ fn a_definitive_load_failure_is_not_loaded_again_while_in_range() {
     assert_eq!(spawned_hashes(&world), vec!["neighbour".to_owned()]);
 }
 
-/// Spawns a failed `scene` that may pass and runs a lifecycle pass, which starts its wait; then,
-/// once the wait is over, a pass that loads it again. Returns the new entity.
+/// Marks the entity `failed` of `scene` as failed in a way that may pass and runs a lifecycle
+/// pass, which starts its wait; then, once the wait is over, a pass that loads it again. Returns
+/// the new entity.
 fn fail_and_reload(world: &mut World, failed: Entity, scene: &str) -> Entity {
     world
         .entity_mut(failed)
@@ -860,17 +861,11 @@ fn a_reload_command_spawns_a_fresh_scene_during_a_wait_or_after_a_final_failure(
     assert!(world.resource::<CurrentSceneLoading>().0);
 }
 
-#[test]
-fn a_requested_portable_that_failed_before_its_answer_is_not_loaded_again() {
-    let mut world = lifecycle_world();
-    spawn_current_scene(&mut world, SceneLoading::Failed);
-    world.resource_mut::<PortableScenes>().insert(
-        "portable".to_owned(),
-        PortableSource::new("portable".to_owned(), None, None, false),
-    );
-    let portable = world
+/// A failed scene `hash` whose failure may pass, listed as live.
+fn spawn_failed_may_pass(world: &mut World, hash: &str) -> Entity {
+    let entity = world
         .spawn((
-            SceneHash("portable".to_owned()),
+            SceneHash(hash.to_owned()),
             SceneLoading::Failed,
             SceneLoadMayPass,
         ))
@@ -878,16 +873,102 @@ fn a_requested_portable_that_failed_before_its_answer_is_not_loaded_again() {
     world
         .resource_mut::<LiveScenes>()
         .scenes
-        .insert("portable".to_owned(), portable);
-    world.run_system_once(process_scene_lifecycle).unwrap();
+        .insert(hash.to_owned(), entity);
+    entity
+}
 
-    // the request is answered with the failure, which drops the portable (`restricted_actions`)
-    world.resource_mut::<PortableScenes>().remove("portable");
+#[test]
+fn a_failed_portable_loads_again_while_listed_and_not_once_dropped() {
+    let mut world = lifecycle_world();
+    spawn_current_scene(&mut world, SceneLoading::Failed);
+    world.resource_mut::<PortableScenes>().insert(
+        "portable".to_owned(),
+        PortableSource::new("portable".to_owned(), None, None, false),
+    );
+    let portable = spawn_failed_may_pass(&mut world, "portable");
+
+    // still listed (a request answered before its main js failed): loaded again like any scene
+    let again = fail_and_reload(&mut world, portable, "portable");
+    assert_eq!(world.get::<SceneLoadRetried>(again).map(|r| r.0), Some(1));
+
+    // failed before its answer: `restricted_actions` answers the request with the failure and
+    // drops it from the list within frames, long before its wait is over
+    world
+        .entity_mut(again)
+        .insert((SceneLoading::Failed, SceneLoadMayPass));
     world.run_system_once(process_scene_lifecycle).unwrap();
+    world.resource_mut::<PortableScenes>().remove("portable");
     advance(&mut world, Duration::from_secs(60));
     world.run_system_once(process_scene_lifecycle).unwrap();
-    assert!(world.get_entity(portable).is_err());
-    assert!(!spawned_hashes(&world).contains(&"portable".to_owned()));
+    assert!(world.get_entity(again).is_err());
+    assert!(!world
+        .resource::<LiveScenes>()
+        .scenes
+        .contains_key("portable"));
+    let spawned = spawned_hashes(&world);
+    assert_eq!(spawned.iter().filter(|hash| *hash == "portable").count(), 1);
+}
+
+#[test]
+fn a_startup_scene_loading_again_does_not_hold_the_world() {
+    let mut world = lifecycle_world();
+    spawn_current_scene(&mut world, SceneLoading::Failed);
+    world.resource_mut::<PortableScenes>().insert(
+        "boot".to_owned(),
+        PortableSource::new("boot".to_owned(), None, None, false),
+    );
+    world.insert_resource(common::structs::StartupScenes {
+        scenes: vec![common::structs::StartupScene {
+            source: "boot".to_owned(),
+            super_user: false,
+            preview: false,
+            hot_reload: None,
+            hash: Some("boot".to_owned()),
+            failed: false,
+            flagged: false,
+        }],
+    });
+    let boot = spawn_failed_may_pass(&mut world, "boot");
+    // its wait starts while nothing new may spawn, so the world has not come in yet
+    world.resource_mut::<LiveScenes>().block_new_scenes = true;
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    world.resource_mut::<LiveScenes>().block_new_scenes = false;
+    advance(&mut world, scene_load_retry_delay(1));
+
+    // the pass that loads it again spawns the world beside it
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.get_entity(boot).is_err());
+    assert!(spawned_hashes(&world).contains(&"neighbour".to_owned()));
+
+    // and while it loads, a scene coming into range spawns at once
+    world.resource_mut::<ScenePointers>().insert(
+        IVec2::NEG_X,
+        PointerResult::Exists {
+            hash: "later".to_owned(),
+            urn: None,
+        },
+    );
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(spawned_hashes(&world).contains(&"later".to_owned()));
+}
+
+#[test]
+fn a_scene_loading_again_takes_a_wave_slot_after_the_scenes_loading_first() {
+    let mut world = first_wave_world();
+    // the nearest scene fails in a way that may pass, the rest of the wave still loads: one slot
+    let s1 = world.resource::<LiveScenes>().scenes["s1"];
+    world
+        .entity_mut(s1)
+        .insert((SceneLoading::Failed, SceneLoadMayPass));
+    world.resource_mut::<LiveScenes>().block_new_scenes = true;
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    world.resource_mut::<LiveScenes>().block_new_scenes = false;
+    advance(&mut world, scene_load_retry_delay(1));
+
+    // s1, due and nearest, waits for the farther scenes loading for the first time
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert_eq!(later_hashes(&world), hashes(7..=7));
+    assert_eq!(world.resource::<LiveScenes>().scenes["s1"], s1);
 }
 
 #[test]

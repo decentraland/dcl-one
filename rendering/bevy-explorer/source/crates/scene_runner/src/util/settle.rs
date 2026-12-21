@@ -300,17 +300,20 @@ impl SceneWait {
                 self.reply["blocked"] = json!(blocked);
             }
         }
+        let loads_again = parcels.load_retry.loads_again(loading, may_pass);
+        if halted.is_some() {
+            self.reply["loadsAgain"] = json!(loads_again);
+        }
         let warning = if presented {
             None
+        } else if loads_again {
+            Some(
+                "the scene failed to load for a reason that may pass; it loads again later, as a \
+                 new instance, while it is required"
+                    .to_owned(),
+            )
         } else if let Some(halted) = halted {
-            let again = if parcels.load_retry.loads_again(loading, may_pass) {
-                "; the failure may pass, so the scene loads again later while it is required"
-            } else {
-                ""
-            };
-            Some(format!(
-                "the scene is {halted}; it will not become ready{again}"
-            ))
+            Some(format!("the scene is {halted}; it will not become ready"))
         } else {
             let waiting = match entity {
                 Err(why) => why.to_owned(),
@@ -656,7 +659,7 @@ mod tests {
 
     #[test]
     fn a_failed_scene_ends_the_wait_and_says_whether_it_loads_again() {
-        let warning = |may_pass: bool, retry: SceneLoadRetry| {
+        let reply = |may_pass: bool, retry: SceneLoadRetry| {
             let mut app = app();
             app.insert_resource(retry);
             let old = scene(&mut app, "h", 40);
@@ -676,15 +679,25 @@ mod tests {
             }
             let reply = step(&mut app, &mut rx, 0.1).unwrap();
             assert_eq!(reply["settled"], false);
-            reply["warning"].as_str().unwrap().to_owned()
+            assert_eq!(reply["sceneState"], "failed");
+            reply
         };
-        let again = "the scene loads again later";
+        let warning = |reply: &Value| reply["warning"].as_str().unwrap().to_owned();
 
-        assert!(warning(true, SceneLoadRetry::default()).contains(again));
-        let definitive = warning(false, SceneLoadRetry::default());
-        assert!(definitive.contains("the scene is failed; it will not become ready"));
-        assert!(!definitive.contains(again));
-        assert!(!warning(true, SceneLoadRetry::off()).contains(again));
+        let may_pass = reply(true, SceneLoadRetry::default());
+        assert_eq!(may_pass["loadsAgain"], true);
+        assert!(warning(&may_pass).contains("it loads again later"));
+        assert!(!warning(&may_pass).contains("will not become ready"));
+        for definitive in [
+            reply(false, SceneLoadRetry::default()),
+            reply(true, SceneLoadRetry::off()),
+        ] {
+            assert_eq!(definitive["loadsAgain"], false);
+            assert_eq!(
+                warning(&definitive),
+                "the scene is failed; it will not become ready"
+            );
+        }
     }
 
     #[test]

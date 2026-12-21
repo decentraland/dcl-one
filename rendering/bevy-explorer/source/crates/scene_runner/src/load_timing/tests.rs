@@ -248,9 +248,8 @@ fn the_players_scene_loaded_again_after_a_failure_continues_its_arrival() {
     world.run_system_once(report_scene_load_times).unwrap();
     assert!(world.resource::<FirstRingTiming>().reported);
 
-    // despawned for the retry, and spawned again a frame later
+    // the lifecycle replaces it in one pass: the failed entity goes as the new one spawns
     world.despawn(home);
-    world.run_system_once(report_scene_load_times).unwrap();
     let again = retried_scene(&mut world, "home", IVec2::ZERO, first_spawned);
     world.run_system_once(report_scene_load_times).unwrap();
 
