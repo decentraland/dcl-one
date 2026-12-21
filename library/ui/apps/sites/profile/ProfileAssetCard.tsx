@@ -44,7 +44,7 @@ export function NameActions({
         href={transfer}
         onClick={navigate(transfer)}
         size="md"
-        aria-label={copy.transferItem(name)}
+        aria-label={copy.transferItemLabel(name)}
       >
         {copy.transfer}
       </Button>

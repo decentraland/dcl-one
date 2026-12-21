@@ -1005,6 +1005,15 @@ pub struct SocialConfig {
     #[arg(long, env = "PROFILE_IMAGES_RENDER_BATCH", default_value_t = 8)]
     pub profile_images_render_batch: u64,
 
+    /// How many consecutive jobs a Bevy process can draw with a batch of one.
+    /// Zero and one start a fresh process for every job. Values above eight use eight.
+    #[arg(
+        long,
+        env = "PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS",
+        default_value_t = 1
+    )]
+    pub profile_images_render_jobs_per_process: u64,
+
     /// Empty = `<cache dir>/.render-tmp`.
     #[arg(long, env = "PROFILE_IMAGES_RENDER_WORKDIR", default_value = "")]
     pub profile_images_render_workdir: String,

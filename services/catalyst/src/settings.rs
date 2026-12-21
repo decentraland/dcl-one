@@ -89,9 +89,13 @@ pub async fn open_storage(
             "STORAGE_REQUIRE_AVAILABLE=false disables blob tree checks in a declared fleet"
         );
     }
-    storage::Storage::open_layout(storage_layout(settings)?, required)
-        .await
-        .with_context(|| format!("opening the blob store ({})", settings.describe()))
+    storage::Storage::open_with_probe_timeout(
+        storage_layout(settings)?,
+        required,
+        std::time::Duration::from_millis(settings.storage_probe_timeout_ms),
+    )
+    .await
+    .with_context(|| format!("opening the blob store ({})", settings.describe()))
 }
 
 /// The blob store as `serve` holds it ([`open_storage`]), its denylist reading `pool` for byte
@@ -130,6 +134,7 @@ pub(crate) fn profile_images_raw(
         godot_extra_args: config.social.profile_images_godot_extra_args.clone(),
         render_timeout_seconds: config.social.profile_images_render_timeout_seconds,
         render_batch: config.social.profile_images_render_batch,
+        render_jobs_per_process: config.social.profile_images_render_jobs_per_process,
         render_workdir: config.social.profile_images_render_workdir.clone(),
         content_public_url,
     }

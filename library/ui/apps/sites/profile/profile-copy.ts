@@ -58,7 +58,7 @@ export type ProfileCopy = {
   view: string
   transfer: string
   viewItem: (name: string) => string
-  transferItem: (name: string) => string
+  transferItemLabel: (name: string) => string
   moreActions: string
   shareProfile: string
   profileLinkCopied: string
@@ -383,7 +383,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     view: 'View',
     transfer: 'Transfer',
     viewItem: (name) => `View ${name}`,
-    transferItem: (name) => `Transfer ${name}`,
+    transferItemLabel: (name) => `Transfer ${name}`,
     moreActions: 'More actions',
     shareProfile: 'Share profile',
     profileLinkCopied: 'Profile link copied',
@@ -746,7 +746,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     view: 'Ver',
     transfer: 'Transferir',
     viewItem: (name) => `Ver ${name}`,
-    transferItem: (name) => `Transferir ${name}`,
+    transferItemLabel: (name) => `Transferir ${name}`,
     moreActions: 'Más acciones',
     shareProfile: 'Compartir perfil',
     profileLinkCopied: 'Enlace del perfil copiado',
@@ -1117,7 +1117,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     view: 'Voir',
     transfer: 'Transférer',
     viewItem: (name) => `Voir ${name}`,
-    transferItem: (name) => `Transférer ${name}`,
+    transferItemLabel: (name) => `Transférer ${name}`,
     moreActions: "Plus d'actions",
     shareProfile: 'Partager le profil',
     profileLinkCopied: 'Lien du profil copié',
@@ -1489,7 +1489,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     view: '查看',
     transfer: '转移',
     viewItem: (name) => `查看 ${name}`,
-    transferItem: (name) => `转移 ${name}`,
+    transferItemLabel: (name) => `转移 ${name}`,
     moreActions: '更多操作',
     shareProfile: '分享个人资料',
     profileLinkCopied: '已复制个人资料链接',
@@ -1837,7 +1837,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     view: '보기',
     transfer: '전송',
     viewItem: (name) => `${name} 보기`,
-    transferItem: (name) => `${name} 전송`,
+    transferItemLabel: (name) => `${name} 전송`,
     moreActions: '더 보기',
     shareProfile: '프로필 공유',
     profileLinkCopied: '프로필 링크를 복사했습니다',
@@ -2189,7 +2189,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     view: '表示',
     transfer: '転送',
     viewItem: (name) => `${name}を表示`,
-    transferItem: (name) => `${name}を転送`,
+    transferItemLabel: (name) => `${name}を転送`,
     moreActions: 'その他の操作',
     shareProfile: 'プロフィールを共有',
     profileLinkCopied: 'プロフィールのリンクをコピーしました',

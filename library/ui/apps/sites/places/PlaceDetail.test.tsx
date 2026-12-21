@@ -32,10 +32,15 @@ describe('PlaceDetail', () => {
 
   it('keeps a live place in a dismissible dialog when opened over another page', () => {
     const onClose = vi.fn()
-    mount({ overlayShareUrl: 'https://example.test/places/p1', onClose })
+    mount({
+      overlayShareUrl: 'https://example.test/places/p1',
+      mobileBackLabel: 'Back to Profile',
+      onClose
+    })
     const dialog = screen.getByRole('dialog', { name: place.title })
-    expect(dialog).toHaveClass(modalStyles.overList)
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(dialog).toHaveClass(modalStyles.dialog)
+    expect(dialog).toHaveAttribute('data-mobile-navigation')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Back to Profile' }))
     expect(onClose).toHaveBeenCalledOnce()
   })
 
