@@ -333,11 +333,11 @@ impl<'a> Rpc<'a> {
         self.timestamp_flights
     }
 
-    pub(crate) fn timestamp_outcome(&self, outcome: &'static str) {
+    pub(crate) fn timestamp_outcome(&self, outcome: crate::logs::TimestampOutcome) {
         if let Some(cost) = self.cost {
             let [indexer, network, _] = cost.labels;
             SHARED_TIMESTAMPS
-                .handle([indexer, network, outcome])
+                .handle([indexer, network, outcome.label()])
                 .increment(1);
         }
     }

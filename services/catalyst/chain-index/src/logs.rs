@@ -25,6 +25,7 @@
 //!   its range and an address-count refusal after them included.
 
 mod timestamps;
+pub(crate) use timestamps::Outcome as TimestampOutcome;
 pub use timestamps::TimestampFlights;
 
 use std::collections::{BTreeSet, HashMap};

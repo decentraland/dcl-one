@@ -258,8 +258,8 @@ orders events before applying provider changes and repairs reviews after
 publication. Neither slows its polling.
 
 `MARKETPLACE_INDEX_SHARE_TIMESTAMPS` defaults to false. Check the
-[batch outcomes](../../METRICS.md) and leader latency before enabling
-concurrent timestamp sharing. The follower wait is 250 ms per batch.
+[batch outcomes](../../METRICS.md) for follower timeouts and closed
+channels during rollout. The follower wait is 250 ms per batch.
 
 Idle scheduling is disabled by default. With `MARKETPLACE_INDEX_IDLE_BACKOFF=true`,
 Committee can slow its polling after independent passes. A shared close
