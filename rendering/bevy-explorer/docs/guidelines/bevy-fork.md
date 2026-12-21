@@ -236,8 +236,9 @@ across workers:
   normal label: headless servers keep geometry without pixels.
 - `Rgba16Unorm` textures are converted to 8-bit, preserving sampler and sRGB (the web can't
   sample 16-bit).
-- `reduce_image_sizes` feature: textures over a per-dimension cap are resized at load
-  (1024 on wasm, 8192 on native).
+- `reduce_image_sizes` feature: uncompressed textures over a per-dimension cap are resized
+  at load (1024 on wasm, 8192 on native). Block-compressed textures keep their encoded
+  dimensions and data because the CPU resizer requires a byte stride per pixel.
 - Smaller: glTF textures load sequentially rather than in parallel; non-embedded textures honour
   `render_asset_usages`; samplers survive downsizing; unique mesh names; default image format
   guessing.

@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000
+Subject: Skip block-compressed images in the pixel resizer
+Date: 2026-12-21T16:27:28+00:00
+
+---
+diff --git a/crates/bevy_image/src/image_loader.rs b/crates/bevy_image/src/image_loader.rs
+index d32f9dc2075341fccb09b230fac7a6aefb6d5fe0..becd1ce6e4a3d0289a06e7d0e5144477bf96ba6c 100644
+--- a/crates/bevy_image/src/image_loader.rs
++++ b/crates/bevy_image/src/image_loader.rs
+@@ -228,13 +228,9 @@ impl AssetLoader for ImageLoader {
+             const MAX_BASE_SIZE: u32 = 1024;
+             #[cfg(not(target_arch = "wasm32"))]
+             const MAX_BASE_SIZE: u32 = 8192;
+-            let size = image.texture_descriptor.size;
+-            if size.width > MAX_BASE_SIZE || size.height > MAX_BASE_SIZE {
+-                use crate::image::TextureFormatPixelInfo;
+-
++            if let Some(limit) = resize_limit(&image, MAX_BASE_SIZE) {
+                 let is_srgb = image.texture_descriptor.format.is_srgb();
+                 let asset_usage = image.asset_usage;
+-                let pixel_size = image.texture_descriptor.format.pixel_size() as u32;
+ 
+                 let empty_image = Image {
+                     data: None,
+@@ -247,11 +243,8 @@ impl AssetLoader for ImageLoader {
+ 
+                 match image.try_into_dynamic() {
+                     Ok(dyn_image) => {
+-                        let dyn_image = dyn_image.resize(
+-                            MAX_BASE_SIZE * 4 / pixel_size,
+-                            MAX_BASE_SIZE * 4 / pixel_size,
+-                            image::imageops::FilterType::CatmullRom,
+-                        );
++                        let dyn_image =
++                            dyn_image.resize(limit, limit, image::imageops::FilterType::CatmullRom);
+                         let resized_image = Image::from_dynamic(dyn_image, is_srgb, asset_usage);
+                         let mut texture_descriptor = resized_image.texture_descriptor;
+                         texture_descriptor.usage = empty_image.texture_descriptor.usage;
+@@ -294,3 +287,38 @@ pub struct FileTextureError {
+     error: TextureError,
+     path: String,
+ }
++
++#[cfg(any(feature = "reduce_image_sizes", test))]
++fn resize_limit(image: &Image, max_base_size: u32) -> Option<u32> {
++    use crate::image::TextureFormatPixelInfo;
++
++    let size = image.texture_descriptor.size;
++    let format = image.texture_descriptor.format;
++    // Block-compressed data has no per-pixel stride for the CPU resizer.
++    if format.is_compressed() || (size.width <= max_base_size && size.height <= max_base_size) {
++        return None;
++    }
++    Some(max_base_size * 4 / format.pixel_size() as u32)
++}
++
++#[test]
++fn resize_limit_skips_compressed_blocks_and_scales_pixels() {
++    use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
++
++    let mut image = Image::new_uninit(
++        Extent3d {
++            width: 4096,
++            height: 2048,
++            depth_or_array_layers: 1,
++        },
++        TextureDimension::D2,
++        TextureFormat::Bc1RgbaUnormSrgb,
++        RenderAssetUsages::default(),
++    );
++    assert_eq!(resize_limit(&image, 1024), None);
++    image.texture_descriptor.format = TextureFormat::Rgba8UnormSrgb;
++    assert_eq!(resize_limit(&image, 1024), Some(1024));
++    assert_eq!(resize_limit(&image, 4096), None);
++    image.texture_descriptor.format = TextureFormat::Rg8Unorm;
++    assert_eq!(resize_limit(&image, 1024), Some(2048));
++}
