@@ -17,7 +17,7 @@ use prost::Message;
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{
     Mutex,
-    mpsc::UnboundedSender,
+    mpsc::{self, UnboundedSender},
     oneshot::{Receiver as OneShotReceiver, Sender as OneShotSender, channel as oneshot_channel},
 };
 use tracing::{debug, error};
@@ -27,10 +27,16 @@ use tokio::select;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
+struct InputFrame {
+    sequence_id: u32,
+    // A rejected frame keeps its place in ACK order without retaining the payload.
+    payload: Option<Vec<u8>>,
+}
+
 #[derive(Default)]
 pub struct ServerMessagesHandler {
     pub streams_handler: Arc<StreamsHandler>,
-    listeners: parking_lot::Mutex<HashMap<u32, UnboundedSender<StreamMessage>>>,
+    listeners: parking_lot::Mutex<HashMap<u32, mpsc::Sender<InputFrame>>>,
 }
 
 impl ServerMessagesHandler {
@@ -230,45 +236,55 @@ impl ServerMessagesHandler {
         id: u32,
         handle: impl FnOnce(Generator<Vec<u8>>) -> F + Send + 'static,
     ) {
-        let (sender, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        // One outstanding data frame and a reserved slot for an ordered rejection.
+        let (sender, mut frames) = mpsc::channel(2);
         self.listeners.lock().insert(id, sender);
         crate::task::spawn(async move {
             let run = async {
                 transport
                     .send(stream_ack(port_id, id, 0, false).encode_to_vec())
                     .await?;
-                let (input, source) = Generator::create();
+                let (input, source) = Generator::client_input();
                 let procedure = handle(input);
                 tokio::pin!(procedure);
+                let mut pending = None;
                 let finished = loop {
-                    let frame = tokio::select! {
+                    // The procedure frees input capacity. Keep polling it while
+                    // staging a frame and remember which ACK is owed if it stops.
+                    let sequence = tokio::select! {
                         biased;
                         _ = &mut procedure => break true,
                         _ = source.closed() => break false,
-                        frame = frames.recv() => frame,
+                        sequence = async {
+                            let frame = frames.recv().await?;
+                            pending = Some(frame.sequence_id);
+                            source.r#yield(frame.payload?).await.ok()?;
+                            pending.take()
+                        } => sequence,
                     };
-                    let Some(frame) = frame else { break false };
-                    if frame.closed {
+                    let Some(sequence) = sequence else {
                         break false;
-                    }
-                    // The peer can half-close before the ACK send returns. Commit the
-                    // acknowledged payload before observing EOF on the next iteration.
+                    };
                     transport
-                        .send(stream_ack(port_id, id, frame.sequence_id, false).encode_to_vec())
+                        .send(stream_ack(port_id, id, sequence, false).encode_to_vec())
                         .await?;
-                    if source.r#yield(frame.payload).await.is_err() {
-                        break false;
-                    }
                 };
                 drop(source);
                 frames.close();
                 self.forget_closed_input(id);
-                // Also drain senders that acquired a slot just before close.
-                while let Some(frame) = frames.recv().await {
-                    if !frame.closed
-                        && let Err(error) = transport
-                            .send(stream_ack(port_id, id, frame.sequence_id, true).encode_to_vec())
-                            .await
+                // Release the in-flight frame first, then any queued before close.
+                loop {
+                    let sequence = if let Some(sequence) = pending.take() {
+                        sequence
+                    } else {
+                        let Some(frame) = frames.recv().await else {
+                            break;
+                        };
+                        frame.sequence_id
+                    };
+                    if let Err(error) = transport
+                        .send(stream_ack(port_id, id, sequence, true).encode_to_vec())
+                        .await
                     {
                         // The procedure may already have replied.
                         if !matches!(error, TransportError::Closed) {
@@ -303,7 +319,7 @@ impl ServerMessagesHandler {
     fn forget_closed_input(&self, id: u32) {
         let mut listeners = self.listeners.lock();
         // A late cleanup must leave a replacement with the same ID alone.
-        if listeners.get(&id).is_some_and(UnboundedSender::is_closed) {
+        if listeners.get(&id).is_some_and(mpsc::Sender::is_closed) {
             listeners.remove(&id);
         }
     }
@@ -321,25 +337,32 @@ impl ServerMessagesHandler {
                 return;
             }
         };
-        // Resolve the destination on the server loop, in frame order.
-        let listener = self.listeners.lock().get(&message_number).cloned();
-        let undelivered = match listener {
-            Some(listener) => match listener.send(message) {
-                Ok(()) => return,
-                Err(error) => error.0,
-            },
-            None => message,
-        };
-        if undelivered.closed || undelivered.ack {
+        // Resolve the destination in frame order. A peer that sends ahead of
+        // its ACK cannot make the server loop wait for a slow procedure.
+        {
+            let mut listeners = self.listeners.lock();
+            if message.closed {
+                // EOF follows every queued frame, even when the inbox is full.
+                listeners.remove(&message_number);
+                return;
+            }
+            if let Some(listener) = listeners.get(&message_number) {
+                let frame = InputFrame {
+                    sequence_id: message.sequence_id,
+                    payload: (listener.capacity() > 1).then_some(message.payload),
+                };
+                match listener.try_send(frame) {
+                    // A full inbox already contains a terminal rejection.
+                    Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => return,
+                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                }
+            }
+        }
+        if message.ack {
             return;
         }
         // The procedure stopped reading. Release a live peer waiting for its ACK.
-        let ack = stream_ack(
-            undelivered.port_id,
-            message_number,
-            undelivered.sequence_id,
-            true,
-        );
+        let ack = stream_ack(message.port_id, message_number, message.sequence_id, true);
         let disconnected = self.streams_handler.disconnected.clone();
         crate::task::spawn(async move {
             tokio::select! {
@@ -1303,6 +1326,164 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_slow_input_reader_paces_acks_without_stalling_other_calls() {
+        let handler = Arc::new(ServerMessagesHandler::new());
+        let (peer, transport) = MemoryTransport::create();
+        let transport = Arc::new(transport);
+        let (resume, paused) = oneshot_channel();
+        handler
+            .clone()
+            .process_client_streams_request(transport.clone(), 7, 1, 3, move |input| {
+                Box::pin(async move {
+                    paused.await.unwrap();
+                    Ok(collect_input(input).await)
+                })
+            });
+        expect_input_ack(&peer, 0, false).await;
+        send_input(&handler, &transport, 1);
+        expect_input_ack(&peer, 1, false).await;
+        send_input(&handler, &transport, 2);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), peer.receive())
+                .await
+                .is_err()
+        );
+        handler.process_unary_request(transport.clone(), 8, Box::pin(async { Ok(vec![]) }));
+        let reply = receive_frame(&peer).await;
+        assert_eq!(parse_header(&reply), Some((RpcMessageTypes::Response, 8)));
+        resume.send(()).unwrap();
+        expect_input_ack(&peer, 2, false).await;
+        close_input(&handler, transport);
+        let reply = receive_frame(&peer).await;
+        assert_eq!(parse_header(&reply), Some((RpcMessageTypes::Response, 7)));
+        assert_eq!(
+            Response::decode(reply.as_slice()).unwrap().payload,
+            vec![1, 2]
+        );
+        assert!(handler.listeners.lock().is_empty());
+    }
+
+    async fn collect_input(mut input: Generator<Vec<u8>>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while let Some(payload) = input.next().await {
+            bytes.extend(payload);
+        }
+        bytes
+    }
+
+    fn close_input(handler: &ServerMessagesHandler, transport: Arc<MemoryTransport>) {
+        handler.notify_new_client_stream(
+            transport,
+            3,
+            StreamMessage {
+                port_id: 1,
+                sequence_id: 2,
+                closed: true,
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        );
+    }
+
+    fn send_input(
+        handler: &ServerMessagesHandler,
+        transport: &Arc<MemoryTransport>,
+        sequence_id: u8,
+    ) {
+        handler.notify_new_client_stream(
+            transport.clone(),
+            3,
+            StreamMessage {
+                port_id: 1,
+                sequence_id: sequence_id.into(),
+                payload: vec![sequence_id],
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        );
+    }
+
+    async fn receive_frame(peer: &MemoryTransport) -> Vec<u8> {
+        tokio::time::timeout(Duration::from_secs(1), peer.receive())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn expect_input_ack(peer: &MemoryTransport, sequence_id: u32, closed: bool) {
+        let bytes = receive_frame(peer).await;
+        assert_eq!(
+            StreamMessage::decode(bytes.as_slice()).unwrap(),
+            stream_ack(1, 3, sequence_id, closed)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_listener_orders_the_terminal_ack_and_delivers_eof() {
+        for half_close in [false, true] {
+            let handler = Arc::new(ServerMessagesHandler::new());
+            let (peer, transport) = MemoryTransport::create();
+            let transport = Arc::new(transport);
+            handler
+                .clone()
+                .process_client_streams_request(transport.clone(), 7, 1, 3, |input| {
+                    Box::pin(async move { Ok(collect_input(input).await) })
+                });
+            // Fill the inbox before the input task gets its first poll.
+            send_input(&handler, &transport, 1);
+            send_input(&handler, &transport, 2);
+            send_input(&handler, &transport, 3);
+            if half_close {
+                close_input(&handler, transport);
+            }
+            expect_input_ack(&peer, 0, false).await;
+            expect_input_ack(&peer, 1, false).await;
+            expect_input_ack(&peer, 2, true).await;
+            let reply = receive_frame(&peer).await;
+            assert_eq!(parse_header(&reply), Some((RpcMessageTypes::Response, 7)));
+            assert_eq!(Response::decode(reply.as_slice()).unwrap().payload, vec![1]);
+            assert!(handler.listeners.lock().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_a_full_input_releases_the_waiting_peer_before_the_reply() {
+        let handler = Arc::new(ServerMessagesHandler::new());
+        let (peer, transport) = MemoryTransport::create();
+        let transport = Arc::new(transport);
+        let (stop, stopped) = oneshot_channel();
+        let (reply, ready) = oneshot_channel();
+        handler
+            .clone()
+            .process_client_streams_request(transport.clone(), 7, 1, 3, move |input| {
+                Box::pin(async move {
+                    stopped.await.unwrap();
+                    drop(input);
+                    ready.await.unwrap();
+                    Ok(vec![])
+                })
+            });
+        expect_input_ack(&peer, 0, false).await;
+        send_input(&handler, &transport, 1);
+        expect_input_ack(&peer, 1, false).await;
+        send_input(&handler, &transport, 2);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), peer.receive())
+                .await
+                .is_err()
+        );
+        stop.send(()).unwrap();
+        expect_input_ack(&peer, 2, true).await;
+        assert!(handler.listeners.lock().is_empty());
+        reply.send(()).unwrap();
+        let response = receive_frame(&peer).await;
+        assert_eq!(
+            parse_header(&response),
+            Some((RpcMessageTypes::Response, 7))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn bidi_disconnect_releases_both_the_input_and_the_pending_output_ack() {
         let handler = Arc::new(ServerMessagesHandler::new());
         let (peer, transport) = MemoryTransport::create();
@@ -1323,25 +1504,21 @@ mod tests {
             Some((RpcMessageTypes::StreamMessage, 7))
         );
         handler.streams_handler.complete_test_ack(1, 7, 0, vec![]);
-        handler.notify_new_client_stream(
-            transport.clone(),
-            3,
-            StreamMessage {
-                port_id: 1,
-                sequence_id: 1,
-                payload: vec![12],
-                ..Default::default()
-            }
-            .encode_to_vec(),
-        );
-        assert_eq!(
-            parse_header(&peer.receive().await.unwrap()),
-            Some((RpcMessageTypes::StreamAck, 3))
-        );
-        let echo = peer.receive().await.unwrap();
+        send_input(&handler, &transport, 1);
+        expect_input_ack(&peer, 1, false).await;
+        let echo = receive_frame(&peer).await;
         assert_eq!(
             StreamMessage::decode(echo.as_slice()).unwrap().payload,
-            vec![12]
+            vec![1]
+        );
+        // The echo is waiting for its own ACK, so only one more input can be staged.
+        send_input(&handler, &transport, 2);
+        expect_input_ack(&peer, 2, false).await;
+        send_input(&handler, &transport, 3);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), peer.receive())
+                .await
+                .is_err()
         );
         assert_eq!(handler.streams_handler.pending_ack_count(), 1);
         drop(transport);

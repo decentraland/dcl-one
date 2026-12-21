@@ -218,17 +218,24 @@ enum Sender<M> {
 }
 pub struct Generator<M> {
     receiver: Receiver<M>,
-    policy: Option<(usize, std::time::Duration, usize)>,
+    capacity: Option<usize>,
+    delivery: Option<(std::time::Duration, usize)>,
 }
 
 impl<M: Send + Sync + 'static> Generator<M> {
     pub fn create() -> (Self, GeneratorYielder<M>) {
-        Self::with_policy(None)
+        Self::with_policy(None, None)
+    }
+
+    /// Keep one unread item per hop. A procedure can echo its input as an
+    /// ordinary stream, so input staging carries no guarded delivery policy.
+    pub(super) fn client_input() -> (Self, GeneratorYielder<M>) {
+        Self::with_policy(Some(1), None)
     }
 
     /// Bounded staging at every mapping hop, plus a total transport send/ACK deadline.
     pub fn bounded(capacity: usize, deadline: std::time::Duration) -> (Self, GeneratorYielder<M>) {
-        Self::with_policy(Some((capacity.max(1), deadline, MAX_GUARDED_MESSAGE_BYTES)))
+        Self::bounded_with_frame_limit(capacity, deadline, MAX_GUARDED_MESSAGE_BYTES)
     }
     /// Opt-in frame bound for callers whose source permits large individual
     /// updates. Transport byte admission still bounds concurrent queued bytes.
@@ -237,12 +244,16 @@ impl<M: Send + Sync + 'static> Generator<M> {
         deadline: std::time::Duration,
         max_frame_bytes: usize,
     ) -> (Self, GeneratorYielder<M>) {
-        Self::with_policy(Some((capacity.max(1), deadline, max_frame_bytes.max(256))))
+        Self::with_policy(
+            Some(capacity.max(1)),
+            Some((deadline, max_frame_bytes.max(256))),
+        )
     }
     fn with_policy(
-        policy: Option<(usize, std::time::Duration, usize)>,
+        capacity: Option<usize>,
+        delivery: Option<(std::time::Duration, usize)>,
     ) -> (Self, GeneratorYielder<M>) {
-        let (receiver, sender) = if let Some((capacity, _, _)) = policy {
+        let (receiver, sender) = if let Some(capacity) = capacity {
             let (tx, rx) = tokio::sync::mpsc::channel(capacity);
             (Receiver::Bounded(rx), Sender::Bounded(tx))
         } else {
@@ -250,16 +261,20 @@ impl<M: Send + Sync + 'static> Generator<M> {
             (Receiver::Unbounded(rx), Sender::Unbounded(tx))
         };
         (
-            Self { receiver, policy },
+            Self {
+                receiver,
+                capacity,
+                delivery,
+            },
             GeneratorYielder {
                 sender,
-                deadline: policy.map(|(_, deadline, _)| deadline),
-                max_frame_bytes: policy.map_or(MAX_GUARDED_MESSAGE_BYTES, |(_, _, limit)| limit),
+                deadline: delivery.map(|(deadline, _)| deadline),
+                max_frame_bytes: delivery.map_or(MAX_GUARDED_MESSAGE_BYTES, |(_, limit)| limit),
             },
         )
     }
     pub(crate) fn delivery_deadline(&self) -> Option<std::time::Duration> {
-        self.policy.map(|(_, deadline, _)| deadline)
+        self.delivery.map(|(deadline, _)| deadline)
     }
 
     /// Mapping preserves boundedness and the original item's final delivery fence.
@@ -270,7 +285,8 @@ impl<M: Send + Sync + 'static> Generator<M> {
         mut old_generator: Generator<M>,
         transformer: F,
     ) -> Generator<O> {
-        let (generator, yielder) = Generator::with_policy(old_generator.policy);
+        let (generator, yielder) =
+            Generator::with_policy(old_generator.capacity, old_generator.delivery);
         crate::task::spawn(async move {
             loop {
                 let item = tokio::select! { _ = yielder.closed() => break, item = old_generator.next_item() => item };
@@ -352,13 +368,15 @@ impl<M> GeneratorYielder<M> {
         match &self.sender {
             Sender::Unbounded(tx) => tx.send(item).map_err(|_| GeneratorError::UnableToInsert),
             Sender::Bounded(tx) => {
-                let deadline = item
-                    .delivery
-                    .as_ref()
-                    .map(|d| d.expires_at)
-                    .unwrap_or_else(|| {
-                        tokio::time::Instant::now() + self.deadline.expect("bounded policy")
-                    });
+                let Some(deadline) = item.delivery.as_ref().map(|d| d.expires_at).or_else(|| {
+                    self.deadline
+                        .map(|limit| tokio::time::Instant::now() + limit)
+                }) else {
+                    return tx
+                        .send(item)
+                        .await
+                        .map_err(|_| GeneratorError::UnableToInsert);
+                };
                 let send = tx.send(item);
                 match tokio::time::timeout_at(deadline, send).await {
                     Ok(Ok(())) => Ok(()),
