@@ -5,6 +5,8 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import { useState } from "react";
 import { MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
+import { resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
@@ -98,6 +100,11 @@ const ITEMS = [
   { id: "i8", collection_id: "col-1", blockchain_item_id: "8", name: "Cyber Boots", rarity: "epic", total_supply: 10, is_published: true, is_approved: true },
 ];
 
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => {
   deployed = [];
   builderCalls = [];
