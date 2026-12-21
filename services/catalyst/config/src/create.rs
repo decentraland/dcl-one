@@ -129,8 +129,8 @@ pub struct CreateConfig {
     #[arg(long, env = "MAX_IMAGES_PER_USER", default_value_t = 1000)]
     pub camera_reel_max_images_per_user: u64,
 
-    /// Keep checking for photo rankings committed by older writers. Disable
-    /// only after every writer and rollback target publishes during upload.
+    /// Check for incomplete photo rankings every minute. Once all writers and
+    /// rollback targets publish during upload, false allows hourly idle checks.
     #[arg(long, env = "CAMERA_REEL_LEGACY_RANKING_WRITERS", default_value_t = true, action = clap::ArgAction::Set)]
     pub camera_reel_legacy_ranking_writers: bool,
 

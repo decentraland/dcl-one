@@ -68,32 +68,18 @@ pub(super) struct Handler {
 }
 
 struct Route {
-    retired: bool,
     named_group: bool,
     operations: Option<Arc<[Handler]>>,
     fleet_wide: bool,
     trace: Arc<parking_lot::Mutex<super::Trace>>,
     name: String,
     cfg: PeriodicCfg,
-    body: JobBody<Option<Duration>>,
+    body: JobBody<Duration>,
     wake: Option<Arc<Notify>>,
     guard: Option<LeaseGuard>,
     due: Instant,
     earliest_wake: Option<Instant>,
     failures: u32,
-}
-
-// Box just one future per pass. None means that the handler has
-// permanently drained. A recurring operation always schedules a delay.
-pub(super) fn recurring_body<F, Fut>(mut body: F) -> JobBody<Option<Duration>>
-where
-    F: FnMut(JobContext) -> Fut + Send + 'static,
-    Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
-{
-    boxed_body(move |ctx| {
-        let pass = body(ctx);
-        async move { pass.await.map(Some) }
-    })
 }
 
 /// One process-local dispatcher with independent periodic operations.
@@ -267,29 +253,6 @@ impl Jobs {
         self.register_route(&self.deliveries, Scope::Fleet, name.into(), cfg, pass);
     }
 
-    /// Retire this replica's handler after a successful `Break`. Other
-    /// contenders verify the drain under the original lease in turn.
-    /// `Continue` and failures keep the ordinary cadence and retry policy.
-    pub fn register_delivery_until_drained<F, Fut>(
-        &self,
-        name: impl Into<String>,
-        cfg: PeriodicCfg,
-        mut body: F,
-    ) where
-        F: FnMut(JobContext) -> Fut + Send + 'static,
-        Fut: Future<Output = anyhow::Result<std::ops::ControlFlow<()>>> + Send + 'static,
-    {
-        let interval = cfg.interval;
-        let pass = boxed_body(move |ctx| {
-            let run = body(ctx);
-            async move {
-                run.await
-                    .map(|step| step.continue_value().map(|()| interval))
-            }
-        });
-        self.register_route(&self.deliveries, Scope::Fleet, name.into(), cfg, pass);
-    }
-
     /// Run on each enabled fleet worker when SQL claims individual rows.
     /// A single route lease would strand work needing a different provider.
     pub fn register_claimed_delivery<F, Fut>(
@@ -306,7 +269,7 @@ impl Jobs {
             Scope::Worker,
             name.into(),
             cfg,
-            recurring_body(body),
+            boxed_body(body),
         );
     }
 
@@ -325,7 +288,7 @@ impl Jobs {
             Scope::Fleet,
             name.into(),
             cfg,
-            recurring_body(body),
+            boxed_body(body),
         );
     }
 
@@ -355,7 +318,7 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
     {
-        let pass = recurring_body(move |ctx| {
+        let pass = boxed_body(move |ctx| {
             let cancel = ctx.cancel.clone();
             let run = body(ctx);
             async move {
@@ -376,7 +339,7 @@ impl Jobs {
         scope: Scope,
         name: String,
         cfg: PeriodicCfg,
-        body: JobBody<Option<Duration>>,
+        body: JobBody<Duration>,
     ) {
         let fleet_wide = matches!(scope, Scope::Fleet | Scope::AnyReplica);
         let eligible = match scope {
@@ -421,7 +384,6 @@ impl Jobs {
         let cfg = self.periodic_cfg(cfg);
         let named_group = routes.named_group;
         routes.pending.push(Route {
-            retired: false,
             named_group,
             operations: None,
             fleet_wide,
@@ -588,13 +550,7 @@ async fn dispatch(
         let watching = session.is_some();
         tokio::select! {
             _ = ctx.cancel.cancelled() => break,
-            Some(route) = active.next(), if !active.is_empty() => {
-                if !route.retired {
-                    idle.push(route);
-                } else if idle.is_empty() && active.is_empty() {
-                    break;
-                }
-            },
+            Some(route) = active.next(), if !active.is_empty() => idle.push(route),
             _ = signal.notified() => {},
             _ = async { if let Some(at) = next { tokio::time::sleep_until(at).await } }, if next.is_some() => {},
             _ = async { if let Some(token) = session { token.cancelled().await } }, if watching => {},
@@ -621,7 +577,7 @@ fn is_interruption(error: &anyhow::Error) -> bool {
 }
 
 impl Route {
-    fn interrupted(&self, outcome: &anyhow::Result<Option<Duration>>) -> bool {
+    fn interrupted(&self, outcome: &anyhow::Result<Duration>) -> bool {
         let Some(guard) = &self.guard else {
             return false;
         };
@@ -759,12 +715,8 @@ impl Route {
         let now = Instant::now();
         let (outcome, error) = match result {
             Ok(Ok(delay)) => {
-                if let Some(delay) = delay {
-                    self.due = now + delay;
-                    self.earliest_wake = Some(now + self.cfg.wake_min_gap);
-                } else {
-                    self.retired = true;
-                }
+                self.due = now + delay;
+                self.earliest_wake = Some(now + self.cfg.wake_min_gap);
                 self.failures = 0;
                 self.trace.lock().last_error = None;
                 ("success", None)
@@ -788,16 +740,8 @@ impl Route {
             tracing::warn!(route = %self.name, %error, "handler failed");
             self.trace.lock().last_error = Some(error);
         }
-        if self.retired
-            && let Some(guard) = self.guard.take()
-        {
-            Box::pin(guard.release()).await;
-        }
         let first_pass = {
             let mut trace = self.trace.lock();
-            if self.retired {
-                trace.state = Some(super::JobState::Finished);
-            }
             trace.passes += 1;
             trace.awaiting_first_pass = false;
             if trace.progress_version == version {
@@ -817,26 +761,17 @@ impl Route {
             }
             trace.passes == 1
         };
-        // Copy the detail straight into the parent report. Avoid keeping a
-        // temporary copy or a trace lock while publishing the report.
-        let report = |detail: &str| {
-            let mut message = String::with_capacity(self.name.len() + 2 + detail.len());
-            message.push_str(&self.name);
-            message.push_str(": ");
-            message.push_str(detail);
-            message
-        };
-        let message = if self.operations.is_some() {
+        let detail = if self.operations.is_some() {
             // Preserve the first-pass marker under each file operation's lease name.
             if first_pass {
                 tracing::info!(job = %self.name, "first pass done");
             }
             self.refresh_parent_error(&ctx);
-            report(self.trace.lock().progress.as_deref().unwrap_or_default())
+            self.trace.lock().progress.clone().unwrap_or_default()
         } else {
-            report(outcome)
+            outcome.to_owned()
         };
-        ctx.progress(message);
+        ctx.progress(format!("{}: {detail}", self.name));
         ctx.pass_done();
         self
     }
@@ -885,54 +820,6 @@ mod tests {
                 .unwrap();
         }
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn delivery_retries_until_drained_then_releases_only_its_own_lease() {
-        let Some(pool) = catalyst_db::scratch::pool(4).await else {
-            return;
-        };
-        let settings = LeaseSettings {
-            namespace: format!("dispatcher-{}", uuid::Uuid::new_v4()),
-            poll: Duration::from_millis(100),
-            keepalive: Duration::from_secs(5),
-        };
-        let jobs = Jobs::with_leases(pool.clone(), settings.clone());
-        let peer = Jobs::with_leases(pool.clone(), settings);
-        let mut attempts = 0;
-        let period = Duration::from_millis(20);
-        jobs.register_delivery_until_drained("repair", PeriodicCfg::every(period), move |ctx| {
-            assert!(ctx.fence().is_some());
-            attempts += 1;
-            std::future::ready(match attempts {
-                1 => Err(anyhow::anyhow!("temporarily unavailable")),
-                2 => Ok(std::ops::ControlFlow::Continue(())),
-                _ => Ok(std::ops::ControlFlow::Break(())),
-            })
-        });
-        jobs.register_delivery("sibling", PeriodicCfg::every(period), |_| async { Ok(()) });
-        jobs.start_notification_dispatcher();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while jobs.delivery_reports()[0].state != crate::JobState::Finished {
-                tokio::time::sleep(period).await;
-            }
-            let before = jobs.delivery_reports()[1].passes;
-            while jobs.delivery_reports()[1].passes < before + 2 {
-                tokio::time::sleep(period).await;
-            }
-        })
-        .await
-        .unwrap();
-        let reports = jobs.delivery_reports();
-        assert_eq!(reports[0].passes, 3);
-        assert!(reports[0].last_error.is_none());
-        let leases = peer.leases().unwrap();
-        let repair = leases.try_acquire("repair").await.unwrap().unwrap();
-        assert!(leases.try_acquire("sibling").await.unwrap().is_none());
-        repair.release().await;
-        assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
-        assert!(peer.shutdown(Duration::from_secs(3)).await.is_empty());
-        pool.close().await;
     }
 
     #[tokio::test]

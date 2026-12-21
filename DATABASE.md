@@ -5710,17 +5710,15 @@ mixed rollout. Modern uploads publish ranking in their final transaction.
 Once all writers and supported rollback versions do so, check that
 `SELECT EXISTS (SELECT 1 FROM camera_reel.images WHERE NOT ranking_published)`
 returns false before setting the flag to false on all contenders.
-After HTTP binds, the dispatcher uses the ordinary bounded repair pages.
-A successful empty read from the beginning of the pending index lets that
-replica finish and release the lease. Each contender verifies the drain.
-An empty tail page, an error or a timeout keeps the handler eligible.
-Data restored before startup gets the same repair. Before restoring older
-rows into a running database or reintroducing an older writer, re-enable
-repair and confirm an active owner first. The setting has no effect on
-event retention.
+Only a clean scan from the beginning with zero fetched rows permits an
+hourly delay. A busy pass, an empty tail alone, errors or a timeout keep
+the ordinary retry schedule. A restore just after an idle check may wait
+an hour for discovery. Re-enable minute checks on all replicas before
+restoring data or rolling back, and verify the owner is running. The
+setting has no effect on event retention.
 
-When enabled, the notification dispatcher runs `camera-photo-ranking` with
-its own fleet lease and two UUID cursors. Every minute it checks for committed
+The notification dispatcher runs `camera-photo-ranking` with its own
+fleet lease and two UUID cursors. It checks for committed
 rows with `NOT ranking_published` using `images_ranking_pending_idx`.
 This includes rows an older writer committed after startup. During a rollout
 the original repair loop and this handler compete for the same lease.

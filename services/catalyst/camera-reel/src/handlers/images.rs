@@ -537,7 +537,7 @@ impl RankingSchedule {
 #[derive(Debug, Default)]
 pub(crate) struct RankingRepairProgress {
     // An empty tail page alone says nothing about earlier rows or the
-    // other age cohort. Only a fresh scan can establish a drain.
+    // other age cohort. Only a fresh scan can justify a longer delay.
     pub(crate) empty_from_start: bool,
     pub(crate) pages: usize,
     pub(crate) fetched: usize,
@@ -547,6 +547,21 @@ pub(crate) struct RankingRepairProgress {
     pub(crate) published: usize,
     pub(crate) errors: usize,
     pub(crate) timed_out: bool,
+}
+
+impl RankingRepairProgress {
+    pub(crate) fn next_delay(&self, legacy_writers: bool) -> Duration {
+        if !legacy_writers
+            && self.empty_from_start
+            && self.fetched == 0
+            && self.errors == 0
+            && !self.timed_out
+        {
+            RANKING_COLD_RETRY
+        } else {
+            RANKING_TICK
+        }
+    }
 }
 
 impl crate::State {
@@ -650,7 +665,8 @@ impl crate::State {
                 .repair_ranking_publications(&mut schedule.sweeps[index], index == 1, deadline)
                 .await?;
             progress.pages += 1;
-            progress.empty_from_start |= page.empty_from_start;
+            // A trailing empty page cannot turn a busy pass into an idle one.
+            progress.empty_from_start = page.empty_from_start && progress.fetched == 0;
             progress.fetched += page.fetched;
             progress.inspected += page.inspected;
             progress.deferred += page.deferred;
@@ -665,8 +681,8 @@ impl crate::State {
         Ok(progress)
     }
 
-    /// Only a fleet with atomic writers can retire repair. The existing
-    /// bounded read covers restored rows without probing the DB at startup.
+    /// Keep the fleet lease and revisit the index even after cutover.
+    /// A restore can introduce pending photos at any time.
     pub fn register_ranking_repair(
         self: &Arc<Self>,
         jobs: &crate::jobs::Jobs,
@@ -676,7 +692,7 @@ impl crate::State {
         let schedule = Arc::new(tokio::sync::Mutex::new(
             RankingSchedule::new(Instant::now()),
         ));
-        jobs.register_delivery_until_drained(
+        jobs.register_delivery_with_delay(
             "camera-photo-ranking",
             crate::jobs::PeriodicCfg::every(RANKING_TICK),
             move |ctx| {
@@ -693,12 +709,7 @@ impl crate::State {
                         progress.published, progress.pages, progress.inspected,
                         progress.deferred, progress.errors, progress.timed_out,
                     ));
-                    if !legacy_writers && progress.empty_from_start && !progress.timed_out
-                        && progress.errors == 0
-                    {
-                        return Ok(std::ops::ControlFlow::Break(()));
-                    }
-                    Ok(std::ops::ControlFlow::Continue(()))
+                    Ok(progress.next_delay(legacy_writers))
                 }
             },
         );

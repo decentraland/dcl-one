@@ -1866,6 +1866,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     files.spawn(&jobs);
     jobs.verify_lease_names().await?;
     jobs.start_expiry_dispatcher();
+    jobs.start_notification_dispatcher();
     let server = run_http(
         addr,
         Duration::from_millis(config.node.serve_drain_delay_ms),

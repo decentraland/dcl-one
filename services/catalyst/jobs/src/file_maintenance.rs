@@ -2,7 +2,7 @@
 //! Each operation retains its own deadline, failure history and lease.
 use std::time::Duration;
 
-use crate::dispatch::{Scope, recurring_body};
+use crate::dispatch::Scope;
 use crate::{JobBody, JobContext, Jobs, PeriodicCfg, boxed_body, fixed_periodic_body};
 
 pub(super) const NAME: &str = "file-maintenance";
@@ -47,13 +47,7 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
     {
-        self.register_route(
-            &self.files,
-            Scope::Fleet,
-            name.into(),
-            cfg,
-            recurring_body(run),
-        );
+        self.register_route(&self.files, Scope::Fleet, name.into(), cfg, boxed_body(run));
     }
 }
 
@@ -117,7 +111,7 @@ impl FileMaintenance {
         } in self.work
         {
             let interval = cfg.interval;
-            let body = recurring_body(move |ctx: JobContext| {
+            let body = boxed_body(move |ctx: JobContext| {
                 let fut = run(ctx.clone());
                 async move {
                     ctx.progress(fut.await?);

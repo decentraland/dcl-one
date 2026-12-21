@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use super::db::{BlobVerdict, Database, NewImage, Page, WITHHELD_DELETED, WITHHELD_REJECTED};
 use super::dto::{Image, Metadata, ScreenRect, User};
-use super::handlers::images::{RankingSchedule, RankingSweep};
+use super::handlers::images::{RankingRepairProgress, RankingSchedule, RankingSweep};
 use super::http::{ApiError, ForbiddenError, ForbiddenReason};
 use super::{Settings, SharedState, State, router};
 use crate::auth::{AuthLink, AuthLinkType, hash_bytes_v1};
@@ -757,31 +757,38 @@ async fn hash_lock_timeout_rolls_back_the_upload_and_returns_retry_after() {
     s.done().await;
 }
 
+#[test]
+fn ranking_repair_backs_off_only_after_a_clean_scan() {
+    let mut pass = RankingRepairProgress::default();
+    let minute = Duration::from_secs(60);
+    assert_eq!(pass.next_delay(false), minute);
+    pass.empty_from_start = true;
+    assert_eq!(pass.next_delay(true), minute);
+    assert_eq!(pass.next_delay(false), Duration::from_secs(3600));
+    pass.timed_out = true;
+    assert_eq!(pass.next_delay(false), minute);
+    pass.timed_out = false;
+    pass.errors = 1;
+    assert_eq!(pass.next_delay(false), minute);
+    pass.errors = 0;
+    pass.fetched = 1;
+    assert_eq!(pass.next_delay(false), minute);
+}
+
 #[tokio::test]
-async fn ranking_repair_after_cutover_finishes_only_after_a_clean_scan() {
+async fn ranking_repair_after_cutover_finds_rows_restored_while_idle() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
-    let wait_for_drain = async |jobs: &crate::jobs::Jobs| {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while jobs.delivery_reports()[0].state != crate::jobs::JobState::Finished {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
+    let mut schedule = RankingSchedule::new(Instant::now());
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let clean = s
+        .state
+        .repair_ranking_pass(&mut schedule, deadline())
         .await
         .unwrap();
-    };
-    let clean = crate::jobs::Jobs::new();
-    s.state.register_ranking_repair(&clean, false);
-    assert_eq!(clean.delivery_reports()[0].passes, 0);
-    clean.start_notification_dispatcher();
-    wait_for_drain(&clean).await;
-    assert_eq!(clean.delivery_reports()[0].passes, 1);
-    assert!(clean.shutdown(Duration::from_secs(3)).await.is_empty());
+    assert_eq!(clean.next_delay(false), Duration::from_secs(3600));
 
-    let restored = crate::jobs::Jobs::new();
-    s.state.register_ranking_repair(&restored, false);
-    // Even a row restored after registration is visible to the first pass.
     let owner = s.owner(&random_address());
     let bytes = bytes::Bytes::from_static(b"restored upload");
     let hash = s.hash(&hash_bytes_v1(&bytes));
@@ -791,39 +798,19 @@ async fn ranking_repair_after_cutover_finishes_only_after_a_clean_scan() {
         .await
         .unwrap()
         .unwrap();
-    restored.start_notification_dispatcher();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while restored.delivery_reports()[0].passes == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        restored.delivery_reports()[0].state,
-        crate::jobs::JobState::Running
-    );
-    assert!(events_of(&s, &owner).await.is_empty());
     s.state.storage.store(&hash, bytes).await.unwrap();
-    for _ in 0..3 {
-        let passes = restored.delivery_reports()[0].passes;
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(61)).await;
-        tokio::time::resume();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while restored.delivery_reports()[0].passes == passes {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
+    // Make the next hourly pass due without changing the database clock.
+    for sweep in &mut schedule.sweeps {
+        sweep.next_due = Instant::now();
+    }
+    let busy = s
+        .state
+        .repair_ranking_pass(&mut schedule, deadline())
         .await
         .unwrap();
-        if restored.delivery_reports()[0].state == crate::jobs::JobState::Finished {
-            break;
-        }
-    }
-    wait_for_drain(&restored).await;
+    assert!(!busy.empty_from_start);
+    assert_eq!(busy.next_delay(false), Duration::from_secs(60));
     assert_eq!(events_of(&s, &owner).await.len(), 1);
-    assert!(restored.shutdown(Duration::from_secs(3)).await.is_empty());
     s.done().await;
 }
 
