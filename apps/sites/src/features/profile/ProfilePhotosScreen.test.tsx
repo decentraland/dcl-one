@@ -96,7 +96,7 @@ function show({ own = false, path = `/profile/${A}/photos`, strict = false, inDi
       <RouterProvider router={router} />
     </QueryClientProvider>
   );
-  const navigation = inDialog ? { selectTab: vi.fn(), showMutual: vi.fn() } : null;
+  const navigation = inDialog ? { selectTab: vi.fn(), showMutual: vi.fn(), mobileView: "menu" as const, showMenu: vi.fn() } : null;
   render(
     <ProfileDialogNavigation.Provider value={navigation}>
       {strict ? <StrictMode>{tree}</StrictMode> : tree}

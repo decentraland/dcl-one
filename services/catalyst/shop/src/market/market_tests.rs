@@ -10191,6 +10191,98 @@ async fn owned_polygon_market(up: &Arc<FakeGraph>) -> Option<(PgPool, SharedStat
 }
 
 #[tokio::test]
+async fn polygon_catalogue_routes_keep_serving_during_late_collection_intake() {
+    let up = FakeGraph::new();
+    let Some((pool, state, existing)) = owned_market(&up).await else {
+        return;
+    };
+    let late = contract_of(&tag(), 2);
+    let marker: i64 = sqlx::query_scalar(
+        "SELECT block_number FROM shop.sale_publication WHERE network = 'matic'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block) VALUES ('matic', $1, 1)")
+        .bind(&existing).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE shop.chain_cursor SET last_block_time = 1000 WHERE network = 'matic' AND indexer = 'nft'")
+        .execute(&pool).await.unwrap();
+    seed_item_row(&pool, &late, "1", CREATOR).await;
+    let check = async |stage: &str, expected: StatusCode| {
+        for route in ["trending", "creators", "suggested"] {
+            let (status, body) = get(
+                market_router(state.clone()),
+                &format!("/v3/catalog/{route}"),
+            )
+            .await;
+            assert_eq!(status, expected, "{route} during {stage}: {body}");
+            if expected == StatusCode::SERVICE_UNAVAILABLE {
+                assert_eq!(body["source"], "sales-index", "{body}");
+            } else if route == "trending" {
+                assert_eq!(body["data"][0]["trendingSales"], 1, "{stage}: {body}");
+            }
+        }
+    };
+    check("missing creation proof", StatusCode::SERVICE_UNAVAILABLE).await;
+    sqlx::query("INSERT INTO shop.collection_event (network, block_number, log_index, block_time, kind, contract_address)
+                 VALUES ('matic', $1, 0, 500, 'proxy_created', $2)")
+        .bind(marker + 3).bind(&late).execute(&pool).await.unwrap();
+    check("undiscovered", StatusCode::OK).await;
+    sqlx::query("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block)
+                 VALUES ('matic', $1, $2, $3)")
+        .bind(&late).bind(marker + 8).bind(marker + 3).execute(&pool).await.unwrap();
+    check("backfill owed", StatusCode::OK).await;
+    sqlx::query(
+        "UPDATE shop.nft_contract SET backfilled_to_block = $2 WHERE contract_address = $1",
+    )
+    .bind(&late)
+    .bind(marker + 7)
+    .execute(&pool)
+    .await
+    .unwrap();
+    check("backfilled before sales coverage", StatusCode::OK).await;
+    sqlx::query("UPDATE shop.chain_cursor SET sale_history_revision = sale_history_revision + 1 WHERE network = 'matic' AND indexer = 'nft'")
+        .execute(&pool).await.unwrap();
+    check("rewind after warm reads", StatusCode::SERVICE_UNAVAILABLE).await;
+
+    // Model the next complete publication. Trending must now include the late sale.
+    let net = super::chain_walk::ChainNet::Matic;
+    let sale = signal_sale(
+        net,
+        marker + 5,
+        chrono::Utc::now().timestamp() - 60,
+        "store",
+        &late,
+        "1",
+        "1000000000000000000",
+    );
+    sqlx::query(
+        "UPDATE shop.items SET search_is_collection_approved = true, search_is_store_minter = true,
+          price = 1000000000000000000 WHERE contract_address = $1",
+    )
+    .bind(&late)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO shop.sale_covered_collection (network, contract_address, backfill_from_block)
+        SELECT network, contract_address, backfill_from_block FROM shop.nft_contract WHERE contract_address = $1")
+        .bind(&late).execute(&pool).await.unwrap();
+    append_sales(&pool, net, &[sale], 100).await;
+    super::sale_fold::test_support::publish(&pool, net, 100).await;
+    let (status, body) = get(market_router(state.clone()), "/v3/catalog/trending").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["itemId"] == "1" && row["trendingSales"] == 1),
+        "{body}"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn direct_collection_readers_answer_after_both_catalogues_publish() {
     let up = FakeGraph::new();
     let Some((pool, state, polygon)) = owned_polygon_market(&up).await else {

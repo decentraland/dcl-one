@@ -19,27 +19,33 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(page.close);
 
+async function pressThroughDisabledArrow(selector: string, placeId: string) {
+  const errorStart = page.runtimeErrors.length;
+  const point = await page.center(selector);
+  const target = await page.evaluate<string>(`(() => {
+    const el = document.elementFromPoint(${point.x}, ${point.y});
+    if (!el) return "No element at the arrow center";
+    // The link that takes the click, not the card's first link: the card also links its creator and Jump in.
+    return el.closest("a")?.getAttribute("href") ?? el.tagName + "." + el.className;
+  })()`);
+  expect(target).toBe(`/places/${placeId}`);
+  await page.press(point);
+  await page.until(`window.opened.includes(${JSON.stringify(placeId)})`);
+  expect(page.runtimeErrors.slice(errorStart)).toEqual([]);
+}
+
 describe("the Places Live Now rail at 1280 px", () => {
   it("lets a click under the disabled previous arrow reach the first card", async () => {
     await page.evaluate(`${rail}.scrollLeft = 0`);
     await page.until(`document.querySelector(${JSON.stringify(PREVIOUS)}).getAttribute("aria-disabled") === "true"`);
-    const point = await page.center(PREVIOUS);
-    const top = await page.evaluate<string>(`(() => {
-      const el = document.elementFromPoint(${point.x}, ${point.y});
-      return el.closest("li")?.querySelector("a")?.getAttribute("href") ?? el.tagName + "." + el.className;
-    })()`);
-    expect(top).toBe("/places/place-0");
-    await page.press(point);
-    await page.until(`window.opened.includes("place-0")`);
+    await pressThroughDisabledArrow(PREVIOUS, "place-0");
     await page.evaluate("window.opened.length = 0");
   }, 30_000);
 
   it("lets a click under the disabled next arrow reach the last card", async () => {
     await page.evaluate(`${rail}.scrollLeft = ${rail}.scrollWidth`);
     await page.until(`document.querySelector(${JSON.stringify(NEXT)}).getAttribute("aria-disabled") === "true"`);
-    const point = await page.center(NEXT);
-    await page.press(point);
-    await page.until(`window.opened.includes("place-4")`);
+    await pressThroughDisabledArrow(NEXT, "place-4");
     await page.evaluate(`(window.opened.length = 0, ${rail}.scrollLeft = 0)`);
     await page.until(`document.querySelector(${JSON.stringify(NEXT)}).getAttribute("aria-disabled") !== "true"`);
   }, 30_000);

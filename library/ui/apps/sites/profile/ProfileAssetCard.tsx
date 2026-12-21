@@ -32,7 +32,7 @@ export function NameActions({
       <Button
         href={view}
         onClick={navigate(view)}
-        variant="secondary"
+        variant="outline"
         size="md"
         aria-label={`View ${name}`}
       >

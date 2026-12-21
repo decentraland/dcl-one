@@ -722,12 +722,18 @@ async fn project_inner(
 }
 
 pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
+    // Receipts admitted before a role change still need replay without LiveKit.
+    let webhooks = state.clone();
+    let replay = move |_| super::webhook::recover(webhooks.clone());
+    let cadence = crate::jobs::PeriodicCfg::every(Duration::from_secs(5));
     if !state.livekit.configured {
+        jobs.spawn_periodic(super::webhook::RECOVERY, cadence, replay);
         return;
     }
-    // Inventory RPCs can outlast several repair intervals. Both operations
-    // run on every configured replica, including those without fleet leases.
+
+    // Inventory RPCs can outlast several repair intervals.
     jobs.spawn_local_group("comms-room-recovery", |recovery| {
+        recovery.register(super::webhook::RECOVERY, cadence, replay);
         let inventory = state.clone();
         recovery.register(
             "comms-room-inventory",

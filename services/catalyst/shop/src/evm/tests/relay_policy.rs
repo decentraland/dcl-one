@@ -47,17 +47,7 @@ async fn relay_policy_throttles_before_parsing_across_aliases_and_ignores_spoofe
         "198.51.100.200",
     )
     .await;
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(response.headers().contains_key("retry-after"));
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(body["not_sent"], true);
-    assert_eq!(body["code"], "rate_limited");
-    assert!(body.get("quota").is_none());
+    assert_burst_limited(response).await;
     assert_eq!(
         client_request(
             &app,
@@ -69,6 +59,23 @@ async fn relay_policy_throttles_before_parsing_across_aliases_and_ignores_spoofe
         .status(),
         StatusCode::BAD_REQUEST
     );
+}
+
+async fn assert_burst_limited(response: axum::response::Response) {
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry_after = response.headers()["retry-after"].to_str().unwrap();
+    assert!(retry_after.parse::<u64>().unwrap() > 0);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["code"], "rate_limited");
+    assert_eq!(body["error"], "rate_limited");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert!(body.get("quota").is_none());
 }
 
 #[tokio::test]
@@ -256,6 +263,8 @@ async fn relay_policy_gas_flag_precedes_configuration_and_updates_without_rebuil
         post_transaction(&app, &user, COLLECTION, &calldata).await.0,
         200
     );
+    // A retry would return the accepted hash before looking up the flag.
+    let calldata = signed_split_calldata(&key, &[0xaa, 0xbb, 0xcc, 0xee]);
     flags.set_variant_for_tests("max-gas-price-allowed", json!("100000000"));
     assert_eq!(
         post_transaction(&app, &user, COLLECTION, &calldata).await.0,
@@ -325,7 +334,8 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
         return;
     };
     seed_collection(&pool, COLLECTION).await;
-    let (chain, raws) = spawn_fake_chain().await;
+    let nonce = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (chain, raws) = spawn_fake_chain_with_nonce(nonce.clone()).await;
     let relayer_key = PrivateKeySigner::random();
     let app = |fee_cap| {
         let relay_state = state(
@@ -397,9 +407,12 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
     let (status, body) = post_transaction(&app, &from, COLLECTION, &setup).await;
     assert_eq!(status, 200, "store-minter setup passes the ceiling: {body}");
     assert_eq!(raws.lock().unwrap().len(), 1);
-    let (status, body) = post_transaction(&app, &from, COLLECTION, &setup).await;
+    nonce.store(1, std::sync::atomic::Ordering::SeqCst);
+    let fresh = signed_split_calldata_at(&creator, &set_minters(vec![store]), U256::ONE);
+    let (status, body) = post_transaction(&app, &from, COLLECTION, &fresh).await;
     assert_eq!(status, 429, "the wallet quota still applies: {body}");
 
+    nonce.store(0, std::sync::atomic::Ordering::SeqCst);
     let outsider = user();
     let (status, body) = post_transaction(
         &app,
@@ -411,6 +424,7 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
     assert_eq!(status, 400, "the allowlist still applies: {body}");
     assert_eq!(raws.lock().unwrap().len(), 1);
     for path in ["/v1/transactions", "/transactions-api/v1/transactions"] {
+        nonce.store(0, std::sync::atomic::Ordering::SeqCst);
         let revoker = user();
         let from = format!("{:#x}", revoker.address());
         let revoke = setMintersCall {
@@ -434,6 +448,7 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
             status, 200,
             "revocation passes congestion on {path}: {text}"
         );
+        nonce.store(1, std::sync::atomic::Ordering::SeqCst);
         let (status, text) = send(
             &app,
             "POST",
@@ -441,7 +456,7 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
             Some(tx_body(
                 &from,
                 COLLECTION,
-                &signed_split_calldata(&revoker, &revoke),
+                &signed_split_calldata_at(&revoker, &revoke, U256::ONE),
             )),
             &[],
         )
@@ -535,7 +550,8 @@ async fn relay_policy_refuses_exhausted_wallets_before_gas_work() {
         return;
     };
     seed_collection(&pool, COLLECTION).await;
-    let (chain, raws) = spawn_fake_chain().await;
+    let nonce = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (chain, raws) = spawn_fake_chain_with_nonce(nonce.clone()).await;
     let (rpc, seen) = recording_rpc(chain).await;
     let relayer_key = PrivateKeySigner::random();
     let app = router(state(
@@ -560,6 +576,18 @@ async fn relay_policy_refuses_exhausted_wallets_before_gas_work() {
     seen.lock().unwrap().clear();
     let (status, body) =
         post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deduplicated"], true);
+    assert!(seen.lock().unwrap().is_empty());
+    // A distinct signed execution is still subject to the wallet quota.
+    nonce.store(1, std::sync::atomic::Ordering::SeqCst);
+    let (status, body) = post_transaction(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_combined_calldata_at(&key, FS, U256::ONE),
+    )
+    .await;
     assert_eq!(status, 429, "{body}");
     assert_eq!(body["code"], "quota_reached");
     assert_eq!(body["quota"], 1);
@@ -578,36 +606,38 @@ async fn relay_policy_refuses_exhausted_wallets_before_gas_work() {
 }
 
 #[tokio::test]
-async fn relay_policy_throttled_named_requests_never_claim_the_previous_call_was_not_sent() {
+async fn relay_policy_throttled_signed_requests_never_claim_the_previous_call_was_not_sent() {
+    let key = PrivateKeySigner::random();
+    let signed = tx_body(
+        &format!("{:#x}", key.address()),
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+    );
     let app = router(state(lazy_pool(), Settings::for_tests()));
     for _ in 0..30 {
         client_request(&app, "/v1/transactions", "203.0.113.9:1234", "203.0.113.9").await;
     }
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/transactions")
-                .extension(ConnectInfo(
-                    "203.0.113.9:1234".parse::<SocketAddr>().unwrap(),
-                ))
-                .header(
-                    crate::shared::auth_relays::HEADER,
-                    Uuid::new_v4().to_string(),
-                )
-                .body(Body::from("{}"))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(response.into_body(), 4096)
+    for named in [false, true] {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/v1/transactions")
+            .extension(ConnectInfo(
+                "203.0.113.9:1234".parse::<SocketAddr>().unwrap(),
+            ))
+            .header("content-type", "application/json");
+        if named {
+            request = request.header(
+                crate::shared::auth_relays::HEADER,
+                Uuid::new_v4().to_string(),
+            );
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(signed.clone())).unwrap())
             .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(body.get("not_sent").is_none(), "{body}");
+            .unwrap();
+        assert_burst_limited(response).await;
+    }
 }
 
 #[test]
