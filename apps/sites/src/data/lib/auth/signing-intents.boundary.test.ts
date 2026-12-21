@@ -72,6 +72,9 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   // while it goes out, and an Estate's fingerprint as just read for the parcels on the page.
   [`${SHOP}/market/components/EthereumOffer.tsx`]: { binds: `${SHOP}/market/components/EthereumOffer.tsx` },
   [`${SHOP}/market/components/TransferDialog.tsx`]: { binds: `${SHOP}/market/components/TransferDialog.tsx` },
+  // Accepting a signed offer: the marketplace's permission over its collection, for the marketplace the confirmed offer
+  // names, once the trade read on the confirming press matches it (TokenSell confirms a listing's own permission).
+  [`${SHOP}/market/purchase/bids.ts`]: { binds: `${SHOP}/market/purchase/bids.ts` },
   [`${SITES}/data/lib/creators/sales.ts`]: { binds: `${SITES}/features/creators/hooks/useSales.ts` },
   ["apps/bevy-explorer/src/play/shell/gift/guard.ts"]: { binds: "apps/bevy-explorer/src/play/shell/gift/guard.ts" },
   // The purchases: the cart and Buy now (Confirm, Resume), Credits and MANA together on Buy now, a NAME, and the

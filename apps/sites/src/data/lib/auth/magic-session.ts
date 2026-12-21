@@ -72,12 +72,24 @@ export async function magicClient(apiKey: string, network?: { rpcUrl: string; ch
   return new Magic(apiKey, { extensions: [new OAuthExtension()], ...(network ? { network } : {}) }) as unknown as MagicClient;
 }
 
-/** Notes that this browser's session came through Magic. */
+/**
+ * Notes that this browser's session came through Magic, with a mark of its own: a signature started under one sign-in is
+ * never finished under the next, even the same account's (`typed-data.ts`).
+ */
 export function markMagicSession(): void {
   try {
-    localStorage.setItem(MARKER, "1");
+    localStorage.setItem(MARKER, globalThis.crypto?.randomUUID?.() ?? `${Date.now()}:${Math.random()}`);
   } catch {
     // Without the marker a sign-out still clears this site's session; only Magic's own may outlive it.
+  }
+}
+
+/** The mark of this browser's Magic sign-in, or null when there is none. Compared, never shown. */
+export function magicSessionMark(): string | null {
+  try {
+    return localStorage.getItem(MARKER);
+  } catch {
+    return null;
   }
 }
 
