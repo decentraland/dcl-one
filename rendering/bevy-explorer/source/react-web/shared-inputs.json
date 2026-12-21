@@ -10001,6 +10001,10 @@
           "kind": "regular"
         },
         {
+          "name": "ProfileMemberActionControls.locale.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ProfileMemberActionControls.module.css",
           "kind": "regular"
         },
@@ -21750,7 +21754,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "3107789f08cde27403fe6930c54cebe08737e53507dbf493cbba8e6314806f2f"
+      "sha256": "d84a26ed5d6c81a4cd64c6ceea584aed9f65cef56d6f1e4028628f1c2d81e7e7"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -21946,7 +21950,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileMemberActionControls.tsx",
-      "sha256": "92aba2df6142f1024f736a17f275b5e05a02229b09905bb0860cd0b2eb1d1f4f"
+      "sha256": "9a0900b21ba604269df2f72a803c4e49630f58e93c65362195abf531a91bab6d"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileMoreActions.tsx",
@@ -21994,7 +21998,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/profile-copy.ts",
-      "sha256": "904c37383e52a9d11deddd11d595cfe531e1de51ae6437503757ce4643939b4e"
+      "sha256": "53875d0d06a2c3bd15ea7fe0a4bbc8ff4606228855b70145c4c867f46125752a"
     },
     {
       "path": "library/ui/apps/sites/profile/profileGradient.ts",
@@ -85294,6 +85298,21 @@
     {
       "from": "library/ui/apps/sites/profile/ProfileMemberActionControls.tsx",
       "to": "library/ui/apps/sites/profile/ProfileMoreActions.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileMemberActionControls.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileMemberActionControls.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileMemberActionControls.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
       "kind": "test:runtime"
     },
     {

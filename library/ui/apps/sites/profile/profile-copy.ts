@@ -1,4 +1,5 @@
 import { useContext } from 'react'
+import type { FriendCTALabels } from '../../../components/FriendCTA/FriendCTA'
 import { SitesLocaleContext, type SitesLocale } from '../chrome/sites-locale'
 
 /** A count as a community card shows it: 1343 is "1.3K" in English. */
@@ -77,6 +78,33 @@ export type ProfileCopy = {
   /** The badge of a community the member owns or moderates; a plain member's card has none. */
   communityRole: Record<'owner' | 'moderator', string>
   referrals: ReferralsCopy
+  friends: FriendsCopy
+}
+
+export type FriendsCopy = {
+  friendshipUnavailable: string
+  loadingFriendship: string
+  acceptRequest: string
+  accept: string
+  rejectRequest: string
+  blockUser: string
+  unblockUser: string
+  blockUnavailable: string
+  /** The shared friendship button's states, passed to `FriendCTA`'s `labels`. */
+  cta: FriendCTALabels
+  /** What another member's page announces after a friendship or block write. */
+  notices: {
+    requestSent: string
+    requestCancelled: string
+    nowFriends: (name: string) => string
+    requestRejected: string
+    removed: (name: string) => string
+    friendshipFailed: string
+    blocked: (name: string) => string
+    unblocked: (name: string) => string
+    blockFailed: (name: string) => string
+    unblockFailed: (name: string) => string
+  }
 }
 
 export type ReferralsCopy = {
@@ -229,6 +257,38 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       loading: 'Loading referral rewards',
       shareText:
         'Wanna hang out in Decentraland? Use my referral link to make your account and download Decentraland so we can explore together! #DCL #Decentraland'
+    },
+    friends: {
+      friendshipUnavailable: 'Friendship unavailable',
+      loadingFriendship: 'Loading friendship',
+      acceptRequest: 'Accept friend request',
+      accept: 'Accept',
+      rejectRequest: 'Reject friend request',
+      blockUser: 'Block user',
+      unblockUser: 'Unblock user',
+      blockUnavailable: 'Block unavailable',
+      cta: {
+        add: 'Add friend',
+        sent: 'Request sent',
+        cancel: 'Cancel request',
+        friend: 'Friend',
+        unfriend: 'Unfriend',
+        reject: 'Reject',
+        blocked: 'Blocked',
+        unblock: 'Unblock'
+      },
+      notices: {
+        requestSent: 'Friend request sent.',
+        requestCancelled: 'Friend request cancelled.',
+        nowFriends: (name) => `You and ${name} are now friends.`,
+        requestRejected: 'Friend request rejected.',
+        removed: (name) => `${name} is no longer your friend.`,
+        friendshipFailed: 'The friendship could not be updated. Try again.',
+        blocked: (name) => `${name} has been blocked.`,
+        unblocked: (name) => `${name} has been unblocked.`,
+        blockFailed: (name) => `${name} could not be blocked. Try again.`,
+        unblockFailed: (name) => `${name} could not be unblocked. Try again.`
+      }
     }
   },
   es: {
@@ -350,6 +410,38 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       loading: 'Cargando recompensas por referidos',
       shareText:
         '¿Quieres pasar el rato en Decentraland? Usa mi enlace de referido para crear tu cuenta y descargar Decentraland, ¡así exploramos juntos! #DCL #Decentraland'
+    },
+    friends: {
+      friendshipUnavailable: 'Amistad no disponible',
+      loadingFriendship: 'Cargando amistad',
+      acceptRequest: 'Aceptar solicitud de amistad',
+      accept: 'Aceptar',
+      rejectRequest: 'Rechazar solicitud de amistad',
+      blockUser: 'Bloquear usuario',
+      unblockUser: 'Desbloquear usuario',
+      blockUnavailable: 'Bloqueo no disponible',
+      cta: {
+        add: 'Agregar amigo',
+        sent: 'Solicitud enviada',
+        cancel: 'Cancelar solicitud',
+        friend: 'Amigo',
+        unfriend: 'Eliminar amigo',
+        reject: 'Rechazar',
+        blocked: 'Bloqueado',
+        unblock: 'Desbloquear'
+      },
+      notices: {
+        requestSent: 'Solicitud de amistad enviada.',
+        requestCancelled: 'Solicitud de amistad cancelada.',
+        nowFriends: (name) => `Ahora tú y ${name} son amigos.`,
+        requestRejected: 'Solicitud de amistad rechazada.',
+        removed: (name) => `${name} ya no es tu amigo.`,
+        friendshipFailed: 'No se pudo actualizar la amistad. Inténtalo de nuevo.',
+        blocked: (name) => `Has bloqueado a ${name}.`,
+        unblocked: (name) => `Has desbloqueado a ${name}.`,
+        blockFailed: (name) => `No se pudo bloquear a ${name}. Inténtalo de nuevo.`,
+        unblockFailed: (name) => `No se pudo desbloquear a ${name}. Inténtalo de nuevo.`
+      }
     }
   },
   fr: {
@@ -472,6 +564,38 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       loading: 'Chargement des récompenses de parrainage',
       shareText:
         'Envie de passer du temps dans Decentraland ? Utilise mon lien de parrainage pour créer ton compte et télécharger Decentraland, et on explorera ensemble ! #DCL #Decentraland'
+    },
+    friends: {
+      friendshipUnavailable: 'Amitié indisponible',
+      loadingFriendship: "Chargement de l'amitié",
+      acceptRequest: "Accepter la demande d'ami",
+      accept: 'Accepter',
+      rejectRequest: "Refuser la demande d'ami",
+      blockUser: "Bloquer l'utilisateur",
+      unblockUser: "Débloquer l'utilisateur",
+      blockUnavailable: 'Blocage indisponible',
+      cta: {
+        add: 'Ajouter en ami',
+        sent: 'Demande envoyée',
+        cancel: 'Annuler la demande',
+        friend: 'Ami',
+        unfriend: 'Retirer des amis',
+        reject: 'Refuser',
+        blocked: 'Bloqué',
+        unblock: 'Débloquer'
+      },
+      notices: {
+        requestSent: "Demande d'ami envoyée.",
+        requestCancelled: "Demande d'ami annulée.",
+        nowFriends: (name) => `${name} et vous êtes maintenant amis.`,
+        requestRejected: "Demande d'ami refusée.",
+        removed: (name) => `${name} ne fait plus partie de vos amis.`,
+        friendshipFailed: "L'amitié n'a pas pu être mise à jour. Réessayez.",
+        blocked: (name) => `${name} a été bloqué.`,
+        unblocked: (name) => `${name} a été débloqué.`,
+        blockFailed: (name) => `${name} n'a pas pu être bloqué. Réessayez.`,
+        unblockFailed: (name) => `${name} n'a pas pu être débloqué. Réessayez.`
+      }
     }
   },
   zh: {
@@ -586,6 +710,38 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       loading: '正在加载推荐奖励',
       shareText:
         '想一起在 Decentraland 玩吗？用我的推荐链接创建账号并下载 Decentraland，我们一起去探索吧！#DCL #Decentraland'
+    },
+    friends: {
+      friendshipUnavailable: '好友状态不可用',
+      loadingFriendship: '正在加载好友状态',
+      acceptRequest: '接受好友请求',
+      accept: '接受',
+      rejectRequest: '拒绝好友请求',
+      blockUser: '屏蔽用户',
+      unblockUser: '取消屏蔽用户',
+      blockUnavailable: '屏蔽功能不可用',
+      cta: {
+        add: '添加好友',
+        sent: '已发送请求',
+        cancel: '取消请求',
+        friend: '好友',
+        unfriend: '删除好友',
+        reject: '拒绝',
+        blocked: '已屏蔽',
+        unblock: '取消屏蔽'
+      },
+      notices: {
+        requestSent: '好友请求已发送。',
+        requestCancelled: '好友请求已取消。',
+        nowFriends: (name) => `你和 ${name} 现在是好友了。`,
+        requestRejected: '好友请求已拒绝。',
+        removed: (name) => `${name} 已不再是你的好友。`,
+        friendshipFailed: '无法更新好友关系，请重试。',
+        blocked: (name) => `已屏蔽 ${name}。`,
+        unblocked: (name) => `已取消屏蔽 ${name}。`,
+        blockFailed: (name) => `无法屏蔽 ${name}，请重试。`,
+        unblockFailed: (name) => `无法取消屏蔽 ${name}，请重试。`
+      }
     }
   },
   ko: {
@@ -701,6 +857,38 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       loading: '추천 보상을 불러오는 중',
       shareText:
         'Decentraland에서 같이 놀래? 내 추천 링크로 계정을 만들고 Decentraland를 다운로드해서 함께 탐험하자! #DCL #Decentraland'
+    },
+    friends: {
+      friendshipUnavailable: '친구 상태를 볼 수 없음',
+      loadingFriendship: '친구 상태를 불러오는 중',
+      acceptRequest: '친구 요청 수락',
+      accept: '수락',
+      rejectRequest: '친구 요청 거절',
+      blockUser: '사용자 차단',
+      unblockUser: '사용자 차단 해제',
+      blockUnavailable: '차단 기능을 사용할 수 없음',
+      cta: {
+        add: '친구 추가',
+        sent: '요청 보냄',
+        cancel: '요청 취소',
+        friend: '친구',
+        unfriend: '친구 삭제',
+        reject: '거절',
+        blocked: '차단됨',
+        unblock: '차단 해제'
+      },
+      notices: {
+        requestSent: '친구 요청을 보냈습니다.',
+        requestCancelled: '친구 요청을 취소했습니다.',
+        nowFriends: (name) => `이제 ${name}님과 친구입니다.`,
+        requestRejected: '친구 요청을 거절했습니다.',
+        removed: (name) => `${name}님은 더 이상 친구가 아닙니다.`,
+        friendshipFailed: '친구 관계를 업데이트할 수 없습니다. 다시 시도하세요.',
+        blocked: (name) => `${name}님을 차단했습니다.`,
+        unblocked: (name) => `${name}님의 차단을 해제했습니다.`,
+        blockFailed: (name) => `${name}님을 차단할 수 없습니다. 다시 시도하세요.`,
+        unblockFailed: (name) => `${name}님의 차단을 해제할 수 없습니다. 다시 시도하세요.`
+      }
     }
   },
   ja: {
@@ -816,6 +1004,39 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       loading: '紹介報酬を読み込み中',
       shareText:
         'Decentraland で一緒に遊ばない？私の紹介リンクからアカウントを作って Decentraland をダウンロードして、一緒に探検しよう！#DCL #Decentraland'
+    },
+    friends: {
+      friendshipUnavailable: '友だちの状態を取得できません',
+      loadingFriendship: '友だちの状態を読み込み中',
+      acceptRequest: '友だちリクエストを承認',
+      accept: '承認',
+      rejectRequest: '友だちリクエストを拒否',
+      blockUser: 'ユーザーをブロック',
+      unblockUser: 'ユーザーのブロックを解除',
+      blockUnavailable: 'ブロック機能を利用できません',
+      cta: {
+        add: '友だちに追加',
+        sent: 'リクエスト送信済み',
+        cancel: 'リクエストを取り消す',
+        friend: '友だち',
+        unfriend: '友だちから削除',
+        reject: '拒否',
+        blocked: 'ブロック中',
+        unblock: 'ブロック解除'
+      },
+      notices: {
+        requestSent: 'フレンドリクエストを送信しました。',
+        requestCancelled: 'フレンドリクエストを取り消しました。',
+        nowFriends: (name) => `${name} さんとフレンドになりました。`,
+        requestRejected: 'フレンドリクエストを拒否しました。',
+        removed: (name) => `${name} さんはフレンドではなくなりました。`,
+        friendshipFailed: 'フレンド関係を更新できませんでした。もう一度お試しください。',
+        blocked: (name) => `${name} さんをブロックしました。`,
+        unblocked: (name) => `${name} さんのブロックを解除しました。`,
+        blockFailed: (name) => `${name} さんをブロックできませんでした。もう一度お試しください。`,
+        unblockFailed: (name) =>
+          `${name} さんのブロックを解除できませんでした。もう一度お試しください。`
+      }
     }
   }
 }
