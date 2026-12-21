@@ -2295,9 +2295,7 @@ pub enum ActiveEntitiesRequest {
 pub struct ActiveEntitiesResponse(Vec<EntityDefinitionJson>);
 
 /// The entities of an active-entities answer. An entity the server sent without an id is left
-/// out with a warning: its pointers go unanswered, which a caller treats as any pointer the
-/// server has no entity for (a wearable or emote is then missing, and the avatar loads without
-/// it), while the other entities of the answer stand.
+/// out with a warning and its pointers go unanswered; the other entities of the answer stand.
 fn active_entities_from_response(body: &[u8]) -> Result<Vec<EntityDefinition>, anyhow::Error> {
     let active_entities: ActiveEntitiesResponse =
         serde_json::from_slice(body).map_err(|e| anyhow!(e))?;
