@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import type { DiscoverPlace } from '../features/places/placesApi'
-import { GENESIS_SATELLITE_VIEW, isGenesisRealm, isGenesisSatelliteView } from '../features/map/atlas'
+import { GENESIS_SATELLITE_VIEW, PARCELS_PER_TILE, isGenesisRealm, isGenesisSatelliteView, tileRect } from '../features/map/atlas'
 import {
   DEFAULT_VISIBLE_METERS,
   MAX_VISIBLE_METERS,
@@ -18,7 +18,7 @@ import { genesisStartParcel, minimapHomeTarget } from '../features/minimap/minim
 import { isPlacePanelHome, isStandingInHome } from '../features/map/home'
 import { jumpInLink } from '../features/map/shareLinks'
 import { DEFAULT_REALM } from '@hud-host'
-import { edgePoint, mapUnitsToMeters, offMap } from '../features/minimap/minimapLayers'
+import { edgePoint, layerBox, layerRect, mapUnitsToMeters, offMap } from '../features/minimap/minimapLayers'
 import { parcelCenter, playerMarkerPosition } from '../features/map/mapCoords'
 
 beforeEach(() => localStorage.clear())
@@ -136,6 +136,21 @@ describe('minimap layers', () => {
     expect(edgePoint(-5, 5)).toEqual({ x: -1, y: 1 })
     expect(edgePoint(3, -6)).toEqual({ x: 0.5, y: -1 })
     expect(edgePoint(0, 0)).toEqual({ x: 0, y: 0 })
+  })
+
+  it('places every satellite tile where the base chunk of its rect sits, at its own size', () => {
+    const chunkPx = PARCELS_PER_TILE * 32
+    // the base chunk (2, 5), as the minimap always placed it: half a parcel right and up
+    expect(layerBox(tileRect({ level: 3, i: 2, j: 5 }), 32)).toEqual({ left: 2 * chunkPx + 16, top: 5 * chunkPx - 16, size: chunkPx })
+    // its top-left level-5 quarter of a quarter
+    expect(layerBox(tileRect({ level: 5, i: 8, j: 20 }), 32)).toEqual({ left: 2 * chunkPx + 16, top: 5 * chunkPx - 16, size: chunkPx / 4 })
+  })
+
+  it('reads back the parcels around a layer point by the same placement', () => {
+    const rect = tileRect({ level: 6, i: 30, j: 33 })
+    const box = layerBox(rect, 32)
+    const around = layerRect(box.left + box.size / 2, box.top + box.size / 2, box.size / 2, 32)
+    for (const side of ['xMin', 'xMax', 'yMin', 'yMax'] as const) expect(around[side]).toBeCloseTo(rect[side], 9)
   })
 })
 

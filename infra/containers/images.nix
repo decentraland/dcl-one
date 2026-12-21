@@ -1,4 +1,4 @@
-{ pkgs, catalyst, cast-bot, message-router, multiplayer, scene-insights, sites, gateway, nginx, revision }:
+{ pkgs, catalyst, cast-bot, cast-relay, message-router, multiplayer, scene-insights, sites, gateway, nginx, revision }:
 let
   inherit (pkgs) lib;
   inherit (import ./layered.nix { inherit pkgs revision; }) labels image stream;
@@ -39,6 +39,7 @@ let
     Entrypoint = [ "${pkgs.tini}/bin/tini" "--" "${lib.getExe catalyst}" ];
     Cmd = [ "serve" ];
     Env = [
+      "CAST_RELAY_BIN=${lib.getExe cast-relay}"
       "CAST_BOT_BIN=${lib.getExe cast-bot}"
       "CAST_FFMPEG_BIN=${lib.getExe' ffmpeg "ffmpeg"}"
       "CAST_FFPROBE_BIN=${lib.getExe' ffmpeg "ffprobe"}"

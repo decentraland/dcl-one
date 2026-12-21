@@ -26,13 +26,14 @@ import { useMapLayerData } from '../map/useMapLayerData'
 import { mapLayers } from '@explorer-core/features/map/mapLayersStore'
 import { navigation } from '@explorer-core/features/map/navigation'
 import type { Vec2 } from '@explorer-core/features/map/mapCoords'
-import { edgePoint, mapUnitsToMeters, offMap } from '@explorer-core/features/minimap/minimapLayers'
+import { edgePoint, layerRect, mapUnitsToMeters, offMap } from '@explorer-core/features/minimap/minimapLayers'
+import { nextDetailView, type DetailView } from '@explorer-core/features/map/satelliteTiles'
 import { homeOf, isStandingInHome } from '@explorer-core/features/map/home'
 import { fetchPlaceAt, isEmptyPlace, setPlaceFavorite } from '@explorer-core/features/map/mapApi'
 import { jumpInLink } from '@explorer-core/features/map/shareLinks'
 import { genesisStartParcel, minimapHomeTarget } from '@explorer-core/features/minimap/minimapHome'
 import type { DiscoverPlace } from '@explorer-core/features/places/placesApi'
-import { BASE_PX_PER_PARCEL, ParcelTiles, SatelliteTiles } from './MinimapTiles'
+import { LAYER_PX_PER_PARCEL, ParcelTiles, SatelliteTiles } from './MinimapTiles'
 import {
   MAX_VISIBLE_METERS,
   MIN_VISIBLE_METERS,
@@ -54,6 +55,7 @@ import peopleIcon from '../../assets/minimap/people.png'
 import type { EngineViewportRegion, MinimapStyle } from '@explorer-core/engine/protocol'
 import { hudInsetRef } from '../../lib/hudInset'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { layoutScale, subscribeHudScale } from '@explorer-core/lib/hudScale'
 import styles from './Minimap.module.css'
 import { DclLogo, MaskIcon } from '@dcl/one-ui'
 import { pressedWith, releasePointerFocus, useMenuOpener } from '../../lib/pressedWith'
@@ -66,7 +68,7 @@ const ZOOM_TIME = 0.2
 /** A world point's place in the map layer, by the rule the player's own position follows (the
  *  frame loop's `here`), so a pin's tip and the arrow agree on where a spot is. */
 function layerPx(worldX: number, worldZ: number): { left: number; top: number } {
-  const at = atlasPx(worldX - PARCEL_METERS / 2, worldZ - PARCEL_METERS / 2, BASE_PX_PER_PARCEL)
+  const at = atlasPx(worldX - PARCEL_METERS / 2, worldZ - PARCEL_METERS / 2, LAYER_PX_PER_PARCEL)
   return { left: at.x, top: at.y }
 }
 
@@ -117,6 +119,9 @@ export const Minimap = memo(function Minimap({
   const donate = useDonate(minimap.donatePlace, { keepWhileAsking: true })
   // Tiles + coords re-render only on a boundary, not per pose sample.
   const [chunks, setChunks] = useState<Chunk[]>([])
+  // What the satellite style shows, for its detail tiles: re-rendered only when the view leaves
+  // the one last reported or needs another level, as the full map's camera reports it.
+  const [detail, setDetail] = useState<DetailView | null>(null)
   const [parcelTile, setParcelTile] = useState(() => parcelTileFor(0, 0))
 
   const surfaceRef = useRef<HTMLDivElement>(null)
@@ -133,10 +138,24 @@ export const Minimap = memo(function Minimap({
   // The animated zoom, read by the RAF loop. Mirrors `visibleMeters` but updates every frame
   // during the ease, without a render per frame.
   const zoomRef = useRef(visibleMeters)
+  // The zoom the last ease settled on. The detail view waits for it, so an ease asks for no level
+  // it only passes through.
+  const settledZoomRef = useRef(visibleMeters)
+  // The running ease's next frame. A new step cancels it, so one ease at a time writes the zoom.
+  const easeRaf = useRef(0)
 
   // Outside Genesis City (a World, a local scene) there are no satellite/parcel tiles, so only
   // the engine-rendered style can show anything. Matches the SDK7 HUD's forceImposters.
   const effectiveStyle: MinimapStyle = inGenesis ? style : 'imposters'
+
+  // The detail view lasts while the satellite map shows: shown again (reopened, switched back to,
+  // back in Genesis City) it starts from none, so it loads no tiles around where it was before.
+  const satelliteShown = open && effectiveStyle === 'satellite'
+  const [detailShown, setDetailShown] = useState(satelliteShown)
+  if (detailShown !== satelliteShown) {
+    setDetailShown(satelliteShown)
+    setDetail(null)
+  }
 
   // Crossing between Genesis City and anywhere else swaps to that realm type's own open/closed
   // preference, so a World opens collapsed without discarding a manual collapse in Genesis.
@@ -162,13 +181,24 @@ export const Minimap = memo(function Minimap({
     let raf = 0
     let lastChunkKey = ''
     let lastTileUrl = ''
+    let reported: DetailView | null = null
+    // The page's transforms over the map (--ui-scale): read at the start of a frame, before this
+    // frame's writes, so it forces no layout, and again after the HUD scale signal (which fires
+    // after --ui-scale is written). The pixel ratio is read every frame, as it can change with no
+    // event (the window moved to another screen).
+    let layout = 0
+    const offScale = subscribeHudScale(() => {
+      layout = 0
+    })
     const tick = (): void => {
       raf = requestAnimationFrame(tick)
+      // not laid out yet (under a hidden ancestor): measured again next frame, and no detail asked meanwhile
+      if (layout === 0 && surface.offsetWidth > 0) layout = layoutScale(surface)
       const p = pose.current
       const meters = zoomRef.current
       const pxPerParcel = (MAP_SIZE / meters) * PARCEL_METERS
-      const scale = pxPerParcel / BASE_PX_PER_PARCEL
-      const here = atlasPx(p.x - PARCEL_METERS / 2, p.z - PARCEL_METERS / 2, BASE_PX_PER_PARCEL)
+      const scale = pxPerParcel / LAYER_PX_PER_PARCEL
+      const here = atlasPx(p.x - PARCEL_METERS / 2, p.z - PARCEL_METERS / 2, LAYER_PX_PER_PARCEL)
       // Map rotation is the negation of the heading we're aligning to: CSS rotates clockwise,
       // and turning right must swing the world left. `north` pins it at 0.
       const mapYaw = rotation === 'north' ? 0 : -p.camYaw
@@ -212,11 +242,21 @@ export const Minimap = memo(function Minimap({
         // Cull to the square's *rotated* extent — a corner reaches half a diagonal from the
         // centre, so use that in every direction or chunks pop in while turning.
         const r = (MAP_SIZE / 2 / scale) * Math.SQRT2
-        const next = chunksInRect(here.x - r, here.y - r, here.x + r, here.y + r, 40 * BASE_PX_PER_PARCEL)
+        const next = chunksInRect(here.x - r, here.y - r, here.x + r, here.y + r, 40 * LAYER_PX_PER_PARCEL)
         const key = next.map((c) => `${c.col},${c.row}`).join('|')
         if (key !== lastChunkKey) {
           lastChunkKey = key
           setChunks(next)
+        }
+        // The detail tiles, at the device px a parcel covers on screen, once a zoom has settled:
+        // the rotated extent while the map turns, the square's own when it stays north-up.
+        if (layout > 0 && meters === settledZoomRef.current) {
+          const reach = rotation === 'north' ? MAP_SIZE / 2 / scale : r
+          const view = nextDetailView(reported, layerRect(here.x, here.y, reach, LAYER_PX_PER_PARCEL), pxPerParcel * layout * (window.devicePixelRatio || 1))
+          if (view != null) {
+            reported = view
+            setDetail(view)
+          }
         }
       } else if (effectiveStyle === 'parcel') {
         const tile = parcelTileFor(p.x, p.z)
@@ -227,15 +267,20 @@ export const Minimap = memo(function Minimap({
       }
     }
     raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
+    return () => {
+      cancelAnimationFrame(raf)
+      offScale()
+    }
   }, [pose, rotation, effectiveStyle, open])
 
   // Zoom: ease in log space so +/- feels uniform across the range, and only commit (render +
   // persist) at the end — the frames in between ride the RAF loop through zoomRef.
+  // An ease still running when the minimap unmounts finishes and saves the zoom that was pressed.
   const zoomBy = useCallback((factor: number) => {
     const from = zoomRef.current
     const to = Math.min(MAX_VISIBLE_METERS, Math.max(MIN_VISIBLE_METERS, from * factor))
     if (to === from) return
+    cancelAnimationFrame(easeRaf.current)
     const logFrom = Math.log(from)
     const logTo = Math.log(to)
     const start = performance.now()
@@ -243,14 +288,15 @@ export const Minimap = memo(function Minimap({
       const t = Math.min(1, (now - start) / (ZOOM_TIME * 1000))
       zoomRef.current = Math.exp(logFrom + (logTo - logFrom) * t)
       if (t < 1) {
-        requestAnimationFrame(step)
+        easeRaf.current = requestAnimationFrame(step)
         return
       }
       zoomRef.current = to
+      settledZoomRef.current = to
       setVisibleMeters(to)
       saveZoom(to)
     }
-    requestAnimationFrame(step)
+    easeRaf.current = requestAnimationFrame(step)
   }, [])
 
   const canZoomIn = visibleMeters > MIN_VISIBLE_METERS
@@ -381,10 +427,10 @@ export const Minimap = memo(function Minimap({
   }, [home, teleportToPlace])
 
   const tiles = useMemo(() => {
-    if (effectiveStyle === 'satellite') return <SatelliteTiles chunks={chunks} />
+    if (effectiveStyle === 'satellite') return <SatelliteTiles chunks={chunks} detail={detail} />
     if (effectiveStyle === 'parcel') return <ParcelTiles tile={parcelTile} />
     return null
-  }, [effectiveStyle, chunks, parcelTile])
+  }, [effectiveStyle, chunks, detail, parcelTile])
 
   const cameraStyle = effectiveStyle === 'imposters'
   const cutout = open && cameraStyle && cameraReady

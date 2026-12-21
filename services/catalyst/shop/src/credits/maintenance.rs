@@ -50,10 +50,10 @@ pub(crate) static TICK_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
         super::usage::fold_bound_sql("$1", "$4", "credits.name_routes.manager"))
 });
 
-/// Starts the job: one fleet-wide pass every `interval` (at least a
+/// Registers the expiry handler: one fleet-wide pass every `interval` (at least a
 /// second); a failing pass is reported through the job trace, never fatal.
 pub fn spawn(credits: Credits, jobs: &Jobs, interval: Duration) {
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         JOB_NAME,
         PeriodicCfg::every(interval.max(Duration::from_secs(1))),
         move |_| {

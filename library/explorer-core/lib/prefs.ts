@@ -38,6 +38,7 @@ export const PREF = {
   loginMusicMuted: 'hud.loginMusicMuted',
   askBeforeLeaving: 'hud.askBeforeLeaving',
   launchAllowed: 'hud.launchAllowed',
+  galleryPublicHintDismissed: 'hud.galleryPublicHintDismissed',
   shopSkipWebRedirect: 'shop.skipWebRedirect'
 } as const
 

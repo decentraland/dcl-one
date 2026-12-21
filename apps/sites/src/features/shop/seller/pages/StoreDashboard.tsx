@@ -52,7 +52,8 @@ import { resolveRange, type CompareMode, type StoreRange } from "@shop/market/st
 import type { StoreCollection, StoreItem } from "@shop/market/storeStats";
 import type { ColumnSort } from "@shop/market/tableSort";
 import type { SaleableCollection } from "@shop/market/saleableCollections";
-import { LoadFailure, useShopProvider } from "../../market/components/kit";
+import { LoadFailure, useShopAccountKind, useShopProvider } from "../../market/components/kit";
+import { reportShopFailure } from "../../market/lib/failureReport";
 import { SellerDiscountModal } from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
 import { IssueModal } from "../components/IssueModal";
@@ -158,13 +159,20 @@ function EndConfirm({ sale, onKeep, onEnded }: { sale: CreatorSale; onKeep: () =
   const queryClient = useQueryClient();
   const provider = useShopProvider();
   const attempts = useReviewAttempts();
+  const accountKind = useShopAccountKind();
   return (
     <StoreEndConfirm
       onKeep={onKeep}
       onEnded={onEnded}
       onConfirm={async () => {
         if (!provider) throw new Error("Sign in with your wallet to end the discount.");
-        await endSale({ provider, review: attempts.begin(), sale });
+        try {
+          await endSale({ provider, review: attempts.begin(), sale });
+        } catch (error) {
+          // The confirmation shows the failure; the report only counts it.
+          void reportShopFailure({ flow: "end_sale", error, chainId: sale.chainId, account: accountKind });
+          throw error;
+        }
         await queryClient.invalidateQueries({ queryKey: ["creator-sales"] });
       }}
     />

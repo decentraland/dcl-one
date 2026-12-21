@@ -41,9 +41,12 @@ async fn app() -> Option<App> {
 }
 
 async fn over(pool: PgPool) -> App {
+    over_storage(pool, temp_storage().await).await
+}
+
+async fn over_storage(pool: PgPool, storage: Arc<crate::storage::Storage>) -> App {
     let committee = super::support::FakeCommittee::with(&[]);
     committee.publish(&pool).await;
-    let storage = temp_storage().await;
     let content = crate::content::build_router(Arc::new(crate::content::ContentState::new(
         pool.clone(),
         crate::content::Settings::for_tests(),
@@ -389,6 +392,59 @@ async fn a_forgotten_file_the_collector_unlinks_during_its_upload_is_refused_unt
     assert_eq!(upload(&app, OWNER_KEY, id, &[(&hash, &model)]).await.0, 200);
     assert_eq!(uploaders(&app.pool, &hash).await, vec![address(OWNER_KEY)]);
     assert!(app.state.items.blobs.exist(&hash).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_upload_rechecks_the_reader_after_waiting_for_collection() {
+    let Some(pool) = super::support::own_pool(8).await else {
+        return;
+    };
+    let writer = temp_storage().await;
+    let view = writer.root().with_file_name("peer-items");
+    let model = b"model about to be collected on the reader";
+    let hash = dcl_auth::hash_bytes_v1(model);
+    writer
+        .item_files()
+        .unwrap()
+        .store(&hash, bytes::Bytes::from_static(model))
+        .await
+        .unwrap();
+    let replica = crate::storage::resolve_file_path(&view, &hash).unwrap();
+    std::fs::create_dir_all(replica.parent().unwrap()).unwrap();
+    std::fs::write(&replica, model).unwrap();
+    let layout = writer
+        .layout()
+        .clone()
+        .with_read_views(vec![], vec![view], vec![])
+        .unwrap();
+    let app = over_storage(
+        pool,
+        Arc::new(crate::storage::Storage::from_layout(layout).await.unwrap()),
+    )
+    .await;
+    let id = model_item(&app, &hash).await;
+    let batch = crate::storage::gc::lock_store_exclusive(&app.pool)
+        .await
+        .unwrap();
+    let collect = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !super::support::waiting_for_the_store(&app.pool).await {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the upload reached the shared store lock");
+        std::fs::remove_file(&replica).unwrap();
+        batch.commit().await.unwrap();
+    };
+    let parts: &[(&str, &[u8])] = &[(&hash, model)];
+    let (refused, ()) = tokio::join!(upload(&app, OWNER_KEY, id, parts), collect);
+    assert_eq!(refused.0, 503, "{refused:?}");
+    assert!(uploaders(&app.pool, &hash).await.is_empty());
+    assert!(app.state.items.blobs.exist(&hash).await.unwrap());
+    std::fs::write(&replica, model).unwrap();
+    assert_eq!(upload(&app, OWNER_KEY, id, parts).await.0, 200);
+    assert_eq!(uploaders(&app.pool, &hash).await, vec![address(OWNER_KEY)]);
 }
 
 #[tokio::test]

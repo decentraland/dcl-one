@@ -29,6 +29,7 @@ pub(crate) use catalyst_db as db;
 pub(crate) use catalyst_shared as shared;
 pub(crate) use dcl_auth as auth;
 
+mod availability;
 mod content;
 const COPY_FALLBACKS: dcl_metrics::CounterFamily<0> = dcl_metrics::CounterFamily::new(
     "storage_store_file_copy_fallbacks",
@@ -43,6 +44,8 @@ const SPOOL_CLEANUP_FAILURES: dcl_metrics::CounterFamily<1> = dcl_metrics::Count
     &["route"],
 );
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
+    availability::AVAILABLE.descriptor,
+    availability::DURATION.descriptor,
     COPY_FALLBACKS.descriptor,
     SPOOL_CLEANUP_FAILURES.descriptor,
     gc::LOCK_WRITER_TIMEOUTS.descriptor,
@@ -55,6 +58,7 @@ mod file_ids;
 pub mod gc;
 pub mod namespace;
 pub mod upload_spool;
+mod visibility;
 
 pub use content::{
     CheckedContent, FileInfo, OpenedContent, Restored, SetAside, Storage, store_file_copy_fallbacks,
@@ -85,6 +89,13 @@ pub enum StorageError {
     #[error("a stored blob's age was not restarted, so it was not stored again: {0}")]
     NotRefreshed(std::io::Error),
 
+    /// The writer may already hold the blob. A retry must check all views again.
+    #[error("blob publication is not visible on every read view: {0}")]
+    NotVisible(std::io::Error),
+
+    #[error("timed out checking blob publication on read views")]
+    VisibilityTimeout,
+
     #[error("path traversal detected: file id {0:?} would escape the storage root")]
     PathTraversal(String),
 
@@ -92,8 +103,42 @@ pub enum StorageError {
     InvalidId(String),
 }
 
-/// The `Retry-After` (seconds) of a store refused with [`StorageError::NotRefreshed`].
+impl StorageError {
+    pub fn retryable_write(&self) -> bool {
+        matches!(self, Self::NotRefreshed(_)) || self.publication_incomplete()
+    }
+
+    /// A store can leave local bytes behind when verification fails.
+    pub fn publication_incomplete(&self) -> bool {
+        matches!(self, Self::NotVisible(_) | Self::VisibilityTimeout)
+    }
+
+    /// An absent or slow view may still catch up. Other faults count as failed attempts.
+    pub fn is_view_delayed(&self) -> bool {
+        use std::io::ErrorKind;
+        matches!(self, Self::VisibilityTimeout)
+            || matches!(self, Self::NotVisible(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::TimedOut))
+    }
+}
+
+/// The `Retry-After` (seconds) of a [retryable write](StorageError::retryable_write).
 pub const REFRESH_RETRY_AFTER_SECS: u64 = 5;
+
+/// Preserve the route's error envelope while applying the storage retry policy.
+pub fn retry_later(error: impl axum::response::IntoResponse) -> axum::response::Response {
+    use axum::http::{StatusCode, header};
+    let mut response = error.into_response();
+    *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, REFRESH_RETRY_AFTER_SECS.into());
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
 
 pub fn hex_prefix(id: &str) -> String {
     let mut hasher = Sha1::new();
@@ -140,11 +185,21 @@ pub(crate) async fn ensure_file_path(
     root: &Path,
     id: &str,
     known: &KnownShards,
+    require_root: bool,
 ) -> Result<PathBuf, StorageError> {
     let file_path = resolve_file_path(root, id)?;
 
     if let Some(dir) = file_path.parent() {
-        tokio::fs::create_dir_all(dir).await?;
+        if require_root {
+            // A missing root must stay missing even if it disappeared after the probe.
+            if let Err(error) = tokio::fs::create_dir(dir).await
+                && error.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(error.into());
+            }
+        } else {
+            tokio::fs::create_dir_all(dir).await?;
+        }
     }
     known.remember_parent(&file_path);
 
