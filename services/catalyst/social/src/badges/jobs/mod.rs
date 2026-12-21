@@ -332,7 +332,7 @@ impl<R> IdBatch<R> {
 
 /// Reads one batch of `source`: the rows that appeared in its gaps, then the
 /// visible rows past it, recording the ids it passes without seeing as new
-/// gaps, and locks the cursor. `None` when the cursor did not exist: it is
+/// gaps, and locks the cursor for changes. `None` when the cursor did not exist: it is
 /// created at the source's head (no history replay) and the caller commits.
 /// A batch that finds the cursor moved under it (a second runner after a
 /// lease expiry) comes back idle.
@@ -350,21 +350,17 @@ pub(crate) async fn read_ids<R>(
 where
     R: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Keyed + Send + Unpin,
 {
-    // Before the re-read: what ended before it is visible to it.
-    let xmin: i64 = match pass.pinned_xmin {
-        Some(x) => x,
-        None => {
-            sqlx::query_scalar("SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint")
-                .fetch_one(&mut *conn)
-                .await?
-        }
-    };
-    let read: Option<(i64, NaiveDateTime)> =
-        sqlx::query_as("SELECT position, updated_at FROM social.badge_cursors WHERE source = $1")
-            .bind(source.name)
-            .fetch_optional(&mut *conn)
-            .await?;
-    let Some((position, stamp)) = read else {
+    // Capture xmin before the gap re-read, in the cursor's statement.
+    // Transactions that ended before this snapshot are visible to the re-read.
+    let read: Option<(i64, NaiveDateTime, i64)> = sqlx::query_as(
+        "SELECT position, updated_at, COALESCE($2::bigint, pg_snapshot_xmin(pg_current_snapshot())::text::bigint) \
+         FROM social.badge_cursors WHERE source = $1",
+    )
+    .bind(source.name)
+    .bind(pass.pinned_xmin)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((position, stamp, xmin)) = read else {
         let head: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(source.head))
             .fetch_one(&mut *conn)
             .await?;
@@ -384,17 +380,32 @@ where
     let now = crate::shared::now_utc();
     let mut restamp = false;
     if !loaded.is_empty() {
-        rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{select} JOIN unnest($1::bigint[], $2::bigint[]) AS g(lo, hi) \
+        // With a single late range PostgreSQL can otherwise walk the
+        // source from its oldest key to satisfy ORDER BY before joining.
+        rows = if let [gap] = loaded.as_slice() {
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "{select} WHERE {key} BETWEEN $1 AND $2 ORDER BY {key} LIMIT $3",
+                select = source.select,
+                key = source.key,
+            )))
+            .bind(gap.lo)
+            .bind(gap.hi)
+            .bind(limit)
+            .fetch_all(&mut *conn)
+            .await?
+        } else {
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "{select} JOIN unnest($1::bigint[], $2::bigint[]) AS g(lo, hi) \
                ON {key} BETWEEN g.lo AND g.hi ORDER BY {key} LIMIT $3",
-            select = source.select,
-            key = source.key,
-        )))
-        .bind(loaded.iter().map(|g| g.lo).collect::<Vec<_>>())
-        .bind(loaded.iter().map(|g| g.hi).collect::<Vec<_>>())
-        .bind(limit)
-        .fetch_all(&mut *conn)
-        .await?;
+                select = source.select,
+                key = source.key,
+            )))
+            .bind(loaded.iter().map(|g| g.lo).collect::<Vec<_>>())
+            .bind(loaded.iter().map(|g| g.hi).collect::<Vec<_>>())
+            .bind(limit)
+            .fetch_all(&mut *conn)
+            .await?
+        };
         let found: Vec<i64> = rows.iter().map(Keyed::key).collect();
         gaps = subtract(&loaded, &found);
         // Expire only after a complete re-read: a truncated one did not look
@@ -439,6 +450,20 @@ where
             position_after = last.key();
         }
         rows.extend(ahead);
+    }
+    // An unchanged read always rolls back. A late commit stays visible to
+    // the next pass because neither the position nor any gap is advanced.
+    // Even without rows, gap retirement and restamping need the lock below.
+    if rows.is_empty() && !restamp && new_gaps.is_empty() && gaps == loaded {
+        return Ok(Some(IdBatch {
+            rows,
+            source: source.name,
+            start: position,
+            position,
+            gaps,
+            loaded,
+            more: false,
+        }));
     }
     let locked: Option<(i64, NaiveDateTime)> = sqlx::query_as(
         "SELECT position, updated_at FROM social.badge_cursors WHERE source = $1 FOR UPDATE",

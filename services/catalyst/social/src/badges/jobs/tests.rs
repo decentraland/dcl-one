@@ -169,6 +169,37 @@ async fn client_event(
 }
 
 #[tokio::test]
+async fn an_idle_id_reader_does_not_wait_for_another_replica_to_commit() {
+    let Some(pool) = private_pool("idle_ids").await else {
+        return;
+    };
+    let p = pass(&pool);
+    client_events::batch(&p).await.unwrap();
+    let mut other = pool.begin().await.unwrap();
+    super::lock_cursor(&mut other, client_events::SOURCE)
+        .await
+        .unwrap()
+        .unwrap();
+    let idle =
+        tokio::time::timeout(std::time::Duration::from_secs(3), client_events::batch(&p)).await;
+    other.rollback().await.unwrap();
+    assert_eq!(
+        idle.expect("idle reader waited for the cursor").unwrap(),
+        (0, false)
+    );
+    client_event(
+        &pool,
+        fresh_address().as_str(),
+        "vertical-height-reached",
+        None,
+        now(),
+        json!({"height": 600}),
+    )
+    .await;
+    assert_eq!(drain_client_events(&p).await, 1);
+}
+
+#[tokio::test]
 async fn client_events_start_at_the_head_then_grant_with_notifications() {
     let Some(pool) = private_pool("badges_client").await else {
         return;

@@ -9747,6 +9747,12 @@ readiness the sales job reads, and while a cursor is already strictly ahead
 of its seed unless the operator passes `allow_ahead` (`tooling/migration/sources/badges/MAPPING.md`,
 "Processor cutover").
 
+The id reader shared by client events, deployments and first wear captures
+the snapshot horizon with its cursor read. A pass that found no rows and
+has no gap changes rolls back without locking the cursor. Retiring a gap
+or recording a new horizon still requires the lock. Pending first-wear
+deliveries drain independently of the intake result.
+
 The id cursors (`client_events` by `seq`, `deployments` by `id`) never skip a
 committed row. A sequence value is drawn before its transaction commits, so
 ids become visible out of order: the sync flushes insert concurrent batches,
