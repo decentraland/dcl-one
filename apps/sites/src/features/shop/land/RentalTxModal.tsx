@@ -15,6 +15,8 @@ import { txHref } from "@dcl/one-ui/apps/shop/land/evm";
 import { type RentalListing } from "@shop/land/rentalTerms";
 import { claimAsset, removeRental, type RentalTxStage } from "./rentals";
 import { txOutcome, type TxOutcome } from "./txText";
+import { useShopAccountKind } from "../market/components/kit";
+import { reportShopFailure } from "../market/lib/failureReport";
 import "./land.css";
 
 export type RentalTxKind = "claim" | "remove";
@@ -46,6 +48,7 @@ export default function RentalTxModal({ kind, asset, rental, account, provider, 
   const busy = stage !== null && outcome === null;
   // Each press is the owner's confirmation (`@shop/model/review`), ended when the modal goes.
   const attempts = useReviewAttempts();
+  const accountKind = useShopAccountKind();
   const sent = txHash !== null;
 
   const title = kind === "claim" ? `Claim ${assetWord}` : "Remove listing";
@@ -71,7 +74,10 @@ export default function RentalTxModal({ kind, asset, rental, account, provider, 
       setStage(null);
       onDone(out.rental);
     } catch (e) {
-      setOutcome(txOutcome(e));
+      const out = txOutcome(e);
+      // A transaction that confirmed while the index lags is not a failure.
+      if (out.kind !== "indexing") void reportShopFailure({ flow: kind === "claim" ? "claim_land" : "remove_land_rental", error: e, chainId: asset.chainId, account: accountKind });
+      setOutcome(out);
     }
   };
 

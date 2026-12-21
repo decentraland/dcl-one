@@ -31,6 +31,8 @@ import {
 } from "@shop/land/rentalTerms";
 import { listingPeriods, removeRental, upsertRental } from "./rentals";
 import { txOutcome } from "./txText";
+import { useShopAccountKind } from "../market/components/kit";
+import { reportShopFailure } from "../market/lib/failureReport";
 import "./land.css";
 
 export type RentalListingAsset = { chainId: number; contractAddress: string; tokenId: string; openRentalId: string | null; name: string };
@@ -134,6 +136,7 @@ export default function RentalListingModal({
 
   // Each step is the owner's confirmation, with a review token of its own (`@shop/model/review`), ended when the modal goes.
   const attempts = useReviewAttempts();
+  const accountKind = useShopAccountKind();
   const run = async (fn: (review: ReviewToken) => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -141,6 +144,8 @@ export default function RentalListingModal({
       await fn(attempts.begin());
     } catch (e) {
       const out = txOutcome(e);
+      // A listing that went through while the index lags is not a failure.
+      if (out.kind !== "indexing") void reportShopFailure({ flow: "list_land_rental", error: e, chainId: asset.chainId, account: accountKind });
       setError(out.text);
     } finally {
       setBusy(false);

@@ -16,6 +16,9 @@ import { failureProperties, reportShopFailure, shopFailureReason } from "./failu
 import { MetaTransactionError } from "./metaTx";
 import { GaslessCancelFailedError } from "./trades";
 import { TxPendingError, TxRevertedError, WalletAccountChangedError } from "./tx";
+import { AccountChangedError, ApprovalBusyError } from "@dcl/one-ui/apps/shop/land/evm";
+import { AllowanceClearedError } from "@shop/market/lib/allowance";
+import { RentalInputError, RentalUnavailableError } from "../../land/rentals";
 
 vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn() }));
 vi.mock("@/core/lib/telemetry/page-view", () => ({ lookupSession: vi.fn(async () => ({ sid: "sid-example" })) }));
@@ -51,6 +54,12 @@ describe("when the Shop tells what kind of failure ended an action", () => {
     ["the wallet or the chain took too long to answer", new ReadTimeoutError(), "timeout"],
     ["the wallet moved to another account", new WalletAccountChangedError(), "account_changed"],
     ["the listing changed since it was opened", new OldListingChangedError(), "listing_changed"],
+    ["a LAND write whose wallet moved to another account", new AccountChangedError(ADDRESS, null), "account_changed"],
+    ["a rental listing that ended before the tenant's transaction", new RentalUnavailableError("gone"), "listing_changed"],
+    ["an approval declined after its clearing, by its cause", new AllowanceClearedError(walletDecline()), "user_rejected"],
+    ["an approval that reverted after its clearing, by its cause", new AllowanceClearedError(new TxRevertedError(`0x${"a".repeat(64)}`)), "tx_reverted"],
+    ["an approval another one on this page held back", new ApprovalBusyError(), "unknown"],
+    ["a rental the page refused before sending", new RentalInputError("bad"), "unknown"],
     ["the Shop's API is unavailable", new ShopApiError("Service Unavailable", 503, "/v1/trades"), "service_unavailable"],
     ["the Shop's API refused it", new ShopApiError("Bad Request", 400, "/v1/trades"), "api_error"],
     ["a request that never reached the node", new ShopApiError("Shop request failed: Failed to fetch", 0, "/v1/lists", null, "network"), "network"],
@@ -223,6 +232,13 @@ describe("when a Shop action fails", () => {
   it("should send values the telemetry contract accepts", async () => {
     await reportShopFailure({ flow: "import_listings", error: new ReadTimeoutError(), chainId: 137, account: "web3" }, session);
     const [event, props] = vi.mocked(track).mock.calls[0]!;
+    expect(validateEventAgainst(generatedContract as TelemetryContract, event, props as Record<string, unknown>)).toEqual([]);
+  });
+
+  it.each(["rent_land", "list_land_rental", "claim_land", "remove_land_rental"] as const)("should send a LAND failure of %s by its class, which the contract accepts", async (flow) => {
+    await reportShopFailure({ flow, error: new AllowanceClearedError(walletDecline()), chainId: 1, account: "web3" }, session);
+    const [event, props] = vi.mocked(track).mock.calls[0]!;
+    expect(props).toMatchObject({ flow, reason: "user_rejected", error_name: "AllowanceClearedError", error_code: "4001", chain_id: 1 });
     expect(validateEventAgainst(generatedContract as TelemetryContract, event, props as Record<string, unknown>)).toEqual([]);
   });
 });

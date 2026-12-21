@@ -27,6 +27,8 @@ import { erc20Abi, readContract, rpcReader, txHref, type ChainReader } from "@dc
 import { useTxWatch, type TxLook } from "../market/components/useTxWatch";
 import { lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
 import { RELOAD_IF_CANCELLED } from "../market/lib/tx";
+import { useShopAccountKind } from "../market/components/kit";
+import { reportShopFailure } from "../market/lib/failureReport";
 import { nonceKnown } from "@shop/market/lib/sent";
 import { Mana, shortDateText } from "./format";
 import { CREATOR_HUB_HREF } from "./ManageAsset";
@@ -109,6 +111,7 @@ export default function RentPage(props: RentPageProps) {
   const params = useParams();
   // The tenant's confirmation of a rental (`@shop/model/review`): begun on Confirm, ended on cancel and when the page goes.
   const rentAttempts = useReviewAttempts();
+  const accountKind = useShopAccountKind();
   const location = useLocation();
   const contractAddress = (props.contractAddress ?? params.contractAddress ?? "").toLowerCase();
   const tokenId = props.tokenId ?? params.tokenId ?? "";
@@ -453,6 +456,8 @@ export default function RentPage(props: RentPageProps) {
                             asset.reload();
                           }
                           const outcome = txOutcome(e);
+                          // A rental that confirmed while the index lags is not a failure.
+                          if (outcome.kind !== "indexing") void reportShopFailure({ flow: "rent_land", error: e, chainId, account: accountKind });
                           if (outcome.kind !== "pending") return setPhase({ kind: "outcome", outcome, txHash: hash });
                           const { txHash, clears, allows } = outcome;
                           const { rentals } = landNetwork(chainId);
