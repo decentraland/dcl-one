@@ -91,7 +91,7 @@ class Endpoints:
 
 def previous_matches(rows, ttl_ms):
     """Count earlier exact and intersecting intervals in chronological order."""
-    # A frequently repeated range needs only the active count. Every
+    # When every row has the same range, only the active count matters. Every
     # intersection is exact, so no separate overlap classification applies.
     first, last = rows[0]["first"], rows[0]["last"]
     if all(row["first"] == first and row["last"] == last for row in rows):
@@ -102,14 +102,15 @@ def previous_matches(rows, ttl_ms):
             yield i - left, i - left
         return
     exact = Counter()
-    attempts = rows[0]["kind"] == "attempt"
-    if attempts:
+    starts = ends = None
+    track_overlap = rows[0]["kind"] == "attempt"
+    if track_overlap:
         starts = Endpoints(row["first"] for row in rows)
         ends = Endpoints(row["last"] for row in rows)
 
     def update(row, delta):
         exact[row["first"], row["last"]] += delta
-        if attempts:
+        if track_overlap:
             starts.add(row["first"], delta)
             ends.add(row["last"], delta)
 
@@ -121,7 +122,7 @@ def previous_matches(rows, ttl_ms):
         # Closed intervals intersect if they start by last and have not
         # already ended before first. This includes exact matches.
         first, last = row["first"], row["last"]
-        overlap = starts.through(last) - ends.through(first - 1) if attempts else 0
+        overlap = starts.through(last) - ends.through(first - 1) if track_overlap else 0
         yield exact[first, last], overlap
         update(row, 1)
 
@@ -136,6 +137,7 @@ def count_duplicates(rows, ttl_ms, stats):
              if len(items) > 1}
     for row, (exact, overlap) in zip(rows, previous_matches(rows, ttl_ms)):
         owner = process(row)
+        # Advance even on retries to keep each process aligned with the global sweep.
         same, local_overlap = next(local[owner]) if owner in local else (0, 0)
         attempt = row["kind"] == "attempt"
         # A successful retry can supply a result without entering the denominator.

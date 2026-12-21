@@ -28,8 +28,15 @@ class TestDuplicateReads(unittest.TestCase):
                 rows.append(event(seq, rng.choice("abc"), boot=rng.randrange(2),
                                   at_ms=rng.randrange(100), first=first, last=first + rng.randrange(4),
                                   ordinal=rng.choice([1, 1, 2]), logs=rng.choice([None, 0, 1])))
+                row = rows[-1]
+                row["filter"] = rng.choice("ab") * 64
+                if rng.randrange(2):
+                    del row["boot"]
+                if rng.randrange(2):
+                    row.update(kind="accepted", branch=rng.choice("cd") * 64,
+                               chain_id=rng.choice([1, 137]), logs=1)
             previous = []
-            expected = [0, 0, 0]
+            expected = [0, 0, 0, 0]
             process = tool["process"]
             for row in sorted(rows, key=lambda r: (r["at_ms"], process(r), r["seq"])):
                 if row["logs"] is None:
@@ -38,17 +45,21 @@ class TestDuplicateReads(unittest.TestCase):
                 for other in previous:
                     if row["at_ms"] - other["at_ms"] > ttl:
                         continue
+                    if any(row.get(k) != other.get(k) for k in ("kind", "filter", "chain_id", "branch")):
+                        continue
                     same = process(row) == process(other)
                     if (row["first"], row["last"]) == (other["first"], other["last"]):
                         matches.add(2 if same else 0)
                     elif not same and row["first"] <= other["last"] and row["last"] >= other["first"]:
                         matches.add(1)
-                if matches and row["ordinal"] == 1:
+                if row["kind"] == "accepted":
+                    expected[3] += int(0 in matches)
+                elif matches and row["ordinal"] == 1:
                     expected[min(matches)] += 1
                 previous.append(row)
             report = analyze(*rows, ttl=ttl)[0]
             self.assertEqual([report["cross_replica_exact"], report["cross_replica_overlap_only"],
-                              report["same_replica_exact"]], expected)
+                              report["same_replica_exact"], report["cross_replica_same_branch_windows"]], expected)
 
     def test_gaps_count_missing_ids_across_networks_within_one_boot(self):
         reports = analyze(event(8, boot=1), event(5, boot=1), event(6, boot=1, network="ethereum"),
