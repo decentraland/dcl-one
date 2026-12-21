@@ -24,6 +24,7 @@ import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile
 import type { ReferralProgress } from "@/data/lib/catalyst/social/referrals";
 import { profileKeys } from "@/data/lib/profile/queries";
 
+import { ProfileShell } from "./ProfileShell";
 import { ProfileReferralsScreen, REFERRAL_TERMS_HREF } from "./ProfileReferralsScreen";
 
 const A = "0x09bc69a986e1b37fb01ef36124f4c2e14fa0ab6b";
@@ -52,7 +53,9 @@ function show(
 ) {
   const vm: ProfileVM = { ...emptyProfile(A), name: "Billyjuice", nameColor: "#ff8362", ...profile };
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfileReferralsScreen profile={vm} own={own} tabs={tabs} onTab={vi.fn()} /> }],
+    [{ path: "*", element: <ProfileShell profile={vm} own={own} tabs={tabs} active="referral-rewards" onTab={vi.fn()}>
+      <ProfileReferralsScreen profile={vm} own={own} />
+    </ProfileShell> }],
     { initialEntries: [`/profile/${A}/referral-rewards`] },
   );
   render(

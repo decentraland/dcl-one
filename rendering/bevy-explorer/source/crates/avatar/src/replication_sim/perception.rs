@@ -240,10 +240,8 @@ pub const ROWS: &[Row] = &[
     most("m9_turn_lag_ms", "M9 turn lag max size, ms", 0),
     most("m9_e_perp_p95", "M9 E⊥ on path turns P95, cm", 1),
     most("m9_e_perp_max", "M9 E⊥ on path turns max, cm", 1),
-    most("m10_rate_step", "M10 rate change per frame max", 3),
     least("m10_c3_p1", "M10 C3 playhead rate over 1 s, P1", 3),
     most("m10_c3_p99", "M10 C3 playhead rate over 1 s, P99", 3),
-    most("m10_hard_resets", "M10 hard resets", 0),
     most("m11_lat_obs_p95", "M11 sideways speed P95, replica, m/s", 2),
     most("m11_lat_src_p95", "M11 sideways speed P95, source, m/s", 2),
     most("m11_lat_obs_share", "M11 sideways > 0.2 m/s, replica, %", 1),
@@ -909,7 +907,6 @@ struct Frame {
     vo: Option<Vec3>,
     /// To the next frame, seconds.
     dur: f64,
-    rate: Option<f64>,
     hard_reset: bool,
 }
 
@@ -989,7 +986,6 @@ pub(super) fn perceive(
                 jump: jumps.get(i).copied().flatten(),
                 vo: before.map(|b| (o.pos - b.pos) / (o.t - b.t) as f32),
                 dur: observer.get(i + 1).map_or(0.0, |next| next.t - o.t),
-                rate: o.playback.and_then(|p| p.rate),
                 hard_reset: o.playback.is_some_and(|p| p.hard_reset),
             }
         })
@@ -1429,13 +1425,15 @@ fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Fr
                 ((frames[i].tau + frames[j].tau) / 2.0, rise)
             })
             .collect();
-        if rises.len() >= 2 {
-            if let Some(k) = rises.iter().position(|(_, rise)| *rise > 0.0) {
-                if k > 0 {
-                    let ((x0, y0), (x1, y1)) = (rises[k - 1], rises[k]);
-                    lags.push((crossing(x0, x1, y0, y1) - t_to) * 1000.0);
-                }
+        match rises.iter().position(|(_, rise)| *rise > 0.0) {
+            Some(k) if k > 0 => {
+                let ((x0, y0), (x1, y1)) = (rises[k - 1], rises[k]);
+                lags.push((crossing(x0, x1, y0, y1) - t_to) * 1000.0);
             }
+            // past half from the first pair looked at
+            Some(_) => {}
+            // never past half within the search: the lag is at least the search
+            None => lags.push(LAG_SEARCH * 1000.0),
         }
         // the dip under a take-off from the ground: the avatar's lowest point near it under the
         // source's height there
@@ -1652,42 +1650,31 @@ fn facing_turns(
             .map(|t| sign * (track.yaw_at(*t) - mid))
             .collect();
         let co: Vec<f64> = po.iter().map(|po| sign * (po - mid)).collect();
-        if let (Some(i), Some(j)) = (
-            cs.iter().position(|c| *c >= 0.0),
-            co.iter().position(|c| *c >= 0.0),
-        ) {
-            if i > 0 && j > 0 {
-                let crossed = crossing(grid[i - 1], grid[i], cs[i - 1], cs[i]);
-                let seen_crossed =
-                    crossing(frames[idx[j - 1]].tau, frames[idx[j]].tau, co[j - 1], co[j]);
-                lags.push((seen_crossed - crossed) * 1000.0);
+        let crossed = cs
+            .iter()
+            .position(|c| *c >= 0.0)
+            .filter(|i| *i > 0)
+            .map(|i| crossing(grid[i - 1], grid[i], cs[i - 1], cs[i]));
+        if let Some(crossed) = crossed {
+            match co.iter().position(|c| *c >= 0.0) {
+                Some(j) if j > 0 => {
+                    let seen_crossed =
+                        crossing(frames[idx[j - 1]].tau, frames[idx[j]].tau, co[j - 1], co[j]);
+                    lags.push((seen_crossed - crossed) * 1000.0);
+                }
+                // past the middle from the first frame looked at
+                Some(_) => {}
+                // never past the middle within the turn's frames: the lag is at least their end
+                None => lags.push(((tb + TURN_AFTER).min(next) - crossed) * 1000.0),
             }
         }
     }
     (overs, lags, turns)
 }
 
-/// M10: the playback rate's largest change from one frame to the next where the source moves at
-/// the playhead, C3 r(t) over [`C3_SPAN`] where the source moves throughout with no hard reset,
-/// and the hard resets.
+/// M10: C3 r(t) over [`C3_SPAN`] where the source moves throughout with no hard reset. The
+/// playhead's largest step and the hard resets are the cell's own measures (`metrics.rs`).
 fn tempo(p: &mut Perception, frames: &[Frame]) {
-    let mut step = f64::NAN;
-    let mut last: Option<f64> = None;
-    for f in frames {
-        let Some(rate) = f.rate.filter(|_| !f.hard_reset) else {
-            last = None;
-            continue;
-        };
-        if let Some(last) = last.filter(|_| f.sp_s >= MOVING) {
-            let change: f64 = (rate - last).abs();
-            step = if step.is_nan() {
-                change
-            } else {
-                step.max(change)
-            };
-        }
-        last = Some(rate);
-    }
     let times: Vec<f64> = frames.iter().map(|f| f.t).collect();
     let taus: Vec<f64> = frames.iter().map(|f| f.tau).collect();
     let bad: Vec<f64> = frames
@@ -1707,13 +1694,8 @@ fn tempo(p: &mut Perception, frames: &[Frame]) {
         })
         .map(|f| (interp(&times, &taus, f.t + half) - interp(&times, &taus, f.t - half)) / C3_SPAN)
         .collect();
-    p.set("m10_rate_step", step);
     p.set("m10_c3_p1", q(&rates, 1));
     p.set("m10_c3_p99", q(&rates, 99));
-    p.set(
-        "m10_hard_resets",
-        frames.iter().filter(|f| f.hard_reset).count() as f64,
-    );
 }
 
 /// M11: the sideways part of each side's speed, `|v| |sin(yaw − course)|`.
@@ -1925,7 +1907,7 @@ mod tests {
                     extrapolating: Some(false),
                     correction: Some(0.0),
                     buffered: 0,
-                    far_tier: false,
+                    interval: None,
                     newest_server_secs: Some(100.0 + newest),
                 }),
                 ..sample(t, jog(played) + pop, 0.0)
@@ -2071,6 +2053,18 @@ mod tests {
             Vec3::Y * (4.0 * up - 2.5 * up * up).max(0.0) as f32 - jump(t)
         });
         assert!(within(moon.get("m7_g_min"), 0.45, 0.55), "{moon:?}");
+        // a take-off the avatar never shows lags by the whole search, not by nothing
+        let grounded = perceived(jump, 3.0, jump_reversed);
+        assert_eq!(grounded.get("m7_jumps"), 1.0, "{grounded:?}");
+        assert!(
+            grounded.get("m7_lag_ms") >= LAG_SEARCH * 1000.0,
+            "{grounded:?}"
+        );
+    }
+
+    /// What holds [`jump`] on the ground.
+    fn jump_reversed(t: f64) -> Vec3 {
+        -jump(t)
     }
 
     /// A jump from standing that lands 1 ms past a frame of the source, so its last step down
@@ -2182,6 +2176,21 @@ mod tests {
         let copy = turned(0.0);
         assert!(copy.get("m9_turn_over") < 0.5, "{copy:?}");
         assert!(copy.get("m9_turn_lag_ms").abs() < 20.0, "{copy:?}");
+        // a turn the avatar never shows lags by at least the turn's frames, not by nothing
+        let unturned = measure(&Recording {
+            source: frames(60.0, 0.0, 4.0, |t| sample(t, Vec3::ZERO, quarter_turn(t))),
+            observer: frames(60.0, 0.2, 4.0, |t| Sample {
+                t_play: Some(t - LAG),
+                ..sample(t, Vec3::ZERO, 0.0)
+            }),
+            path_delay: 0.0,
+        })
+        .perception;
+        assert_eq!(unturned.get("m9_turns"), 1.0, "{unturned:?}");
+        assert!(
+            unturned.get("m9_turn_lag_ms") >= TURN_AFTER * 1000.0,
+            "{unturned:?}"
+        );
     }
 
     /// M10: a playhead that plays at rate 1.1 has C3 r(t) of 1.1; one that keeps its lag, 1

@@ -276,6 +276,12 @@ def scene_proxy_hosts(config):
 def cast_settings(config):
     keys = {'cast_bot_bin': 'CAST_BOT_BIN', 'personal_worlds': 'WORLDS_PERSONAL_WORLDS_MAX'}
     env = {env: str(config[key]) for key, env in keys.items() if config.get(key)}
+    relay = config.get('cast_relay_bin')
+    if relay:
+        if os.path.isfile(relay) and os.access(relay, os.X_OK):
+            env['CAST_RELAY_BIN'] = str(Path(relay).resolve())
+        else:
+            print(f'settings.json: cast_relay_bin {relay} is not executable; Cast playback unavailable', file=sys.stderr)
     if 'cast_presentations' in config and config['cast_presentations'] is not None:
         limit = config['cast_presentations']
         # Tokio Semaphore::MAX_PERMITS is usize::MAX >> 3; larger values panic on startup.
@@ -687,6 +693,10 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'ABGEN_UPSTREAM_AB_CDN': 'https://ab-cdn.decentraland.org',
             # The dcl-dev satellite map's KTX2 tiles, served as JPEG for the HUD and Shop's LAND map.
             'SATELLITE_MAPS_UPSTREAM_URL': 'https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps',
+            # The map's base chunks, until that tile source names a set: the community repository's, at the
+            # commit `catalyst posture show mirror` names.
+            'SATELLITE_MAPS_BASE_SOURCE_URL': 'https://media.githubusercontent.com/media/genesis-city/parcels/{version}/maps/lod-0/3/{col}%2C{row}.jpg',
+            'SATELLITE_MAPS_BASE_SOURCE_VERSION': '62a56381989c6db753198e7e3e544e82a47050ab',
             # Temporary: imposter tiles read through from the community CDN until the node bakes
             # its own (decentraland/dcl-one#1711).
             'BVIMPOSTERS_UPSTREAM_URL': 'https://bevy-imposters.dclregenesislabs.xyz',

@@ -173,7 +173,6 @@ ROWS = (
     ("m9_turn_over", "M9 turn_over yaw max, deg", 1, "max", "≤ 5", _le(5), None),
     ("m9_turn_lag_ms", "M9 turn lag max size, ms", 0, "max", "≤ 30", _le(30), None),
     ("m9_e_perp_p95", "M9 E⊥ on path turns P95, cm", 1, "med", "not tightened", None, None),
-    ("m10_rate_step", "M10 rate change per frame max", 3, "max", "", None, None),
     ("m10_c3_p1", "M10 C3 playhead rate over 1 s, P1", 3, "min", "≥ 0.90", _ge(0.90), None),
     ("m10_c3_p99", "M10 C3 playhead rate over 1 s, P99", 3, "max", "≤ 1.06", _le(1.06), None),
     ("m11_lat_obs_p95", "M11 sideways speed P95, replica, m/s", 2, "med", "comparative", None, None),

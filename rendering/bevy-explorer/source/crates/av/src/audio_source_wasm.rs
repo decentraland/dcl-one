@@ -9,6 +9,7 @@ use scene_runner::{ContainingScene, SceneEntity};
 use crate::{
     audio_buffer_changes::{buffer_changes, BufferChange},
     audio_host_wasm::{send, AudioCommand, InstanceId},
+    audio_source::replaces_play,
 };
 
 pub struct AudioSourcePluginImpl;
@@ -192,8 +193,9 @@ fn manage_audio_sources(
 
         let existing = match prev_instances.remove(&ent) {
             Some((id, instance)) => {
+                // a play is tracked here only once its buffer exists, so a seek always replaces it
                 if id == emitter.handle.id()
-                    && !(emitter.is_changed() && emitter.seek)
+                    && !replaces_play(&emitter)
                     && (emitter.r#loop || instance.elapsed_time < instance.duration)
                 {
                     // reuse existing only if same source AND still playing

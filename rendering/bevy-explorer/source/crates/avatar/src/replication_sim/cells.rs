@@ -968,7 +968,7 @@ cells! {
     jog_mid_tier_n1: Scenario::jog_start_stop(false).at_tier(Tier::Mid), Net::N1 => [Latency(210.0), LagPeak(237.0), VelocityJumps(1.45), WeightsP95(0.434), ClipOffset(333.3), MissedChanges(1.0), DvSmooth(1.39), DvEvents(1.67), DvStrictRate(5.82), DvSeenRate(5.82), SpeedModulation(21.0), SpeedModulationMax(28.7), PerceivedDv(0.994), PairsBroken(31.8), TempoHigh(1.06)];
     jog_far_tier_n1: Scenario::jog_start_stop(false).at_tier(Tier::Far), Net::N1 => [Latency(265.0), LagPeak(304.2), PosP50(4.63), PosP95(31.4), VelocityJumps(2.72), ClipMismatch(21.1), WeightsP95(1.00), ClipOffset(300.0), MissedChanges(2.0), ExtraChanges(1.0), DvSmooth(0.996), DvEvents(2.85), DvStrictRate(4.93), DvSeenRate(3.66), SpeedModulation(23.3), SpeedModulationMax(23.3), PerceivedDv(1.28), PairsBroken(100.0), StopOvershoot(31.4), StopReturn(6.23), StopBack(0.665), GhostMove(1.0), RestDrift(3.69), TempoHigh(1.09), PosAcross(31.4)];
     jump_running_mid_tier_n1: Scenario::jump_running(false).at_tier(Tier::Mid), Net::N1 => [Latency(205.0), LagPeak(261.9), VelocityJumps(1.65), Extrapolating(12.2), ClipMismatch(4.00), WeightsP95(0.542), ClipOffset(300.0), MissedChanges(1.0), DvSmooth(1.23), DvEvents(1.54), DvStart(1.67), DvStrictRate(9.23), DvSeenRate(7.66), PerceivedDv(0.871), PairsBroken(50.0), GhostMove(1.0), RestDrift(0.696), TempoHigh(1.06)];
-    jump_running_far_tier_n1: Scenario::jump_running(false).at_tier(Tier::Far), Net::N1 => [Latency(280.0), LagPeak(328.7), PosP50(14.0), PosP95(49.7), Peak(5.92), VelocityJumps(9.24), Extrapolating(21.3), ClipMismatch(34.5), WeightsP50(0.323), WeightsP95(1.00), ClipOffset(283.3), MissedChanges(4.0), ExtraChanges(1.0), DvSmooth(7.96), DvEvents(9.56), DvStart(2.76), DvStrictRate(4.74), DvSeenRate(4.70), PerceivedDv(4.37), PairsBroken(100.0), StopOvershoot(24.2), StopBack(0.844), TakeOffLag(2.76), GravityLow(-0.864), GravityHigh(1.32), GhostMove(1.0), RestDrift(2.89), TempoHigh(1.09), PosAcross(51.1), PosHeight(12.2)];
+    jump_running_far_tier_n1: Scenario::jump_running(false).at_tier(Tier::Far), Net::N1 => [Latency(280.0), LagPeak(328.7), PosP50(14.0), PosP95(49.7), Peak(5.92), VelocityJumps(9.24), Extrapolating(21.3), ClipMismatch(34.5), WeightsP50(0.323), WeightsP95(1.00), ClipOffset(283.3), MissedChanges(4.0), ExtraChanges(1.0), DvSmooth(7.96), DvEvents(9.56), DvStart(2.76), DvStrictRate(4.74), DvSeenRate(4.70), PerceivedDv(4.37), PairsBroken(100.0), StopOvershoot(24.2), StopBack(0.844), TakeOffLag(72.0), GravityLow(-0.864), GravityHigh(1.32), GhostMove(1.0), RestDrift(2.89), TempoHigh(1.09), PosAcross(51.1), PosHeight(12.2)];
 
     walk_drifting_sender: Scenario::walk(), DRIFTING_SENDER => [WeightsP95(0.375), ClipOffset(208.3), DvEvents(0.455), SpeedModulationMax(15.9), TempoHigh(1.07)];
     jog_drifting_sender: Scenario::jog_start_stop(false), DRIFTING_SENDER => [Latency(195.0), WeightsP95(0.417), ClipOffset(266.7), DvEvents(1.23), DvStrictRate(1.32), PerceivedDv(0.784), GhostMove(1.0)];
@@ -1173,7 +1173,7 @@ impl Receiver for ExactCopy {
                 extrapolating: Some(false),
                 correction: Some(0.0),
                 buffered: 0,
-                far_tier: false,
+                interval: None,
                 newest_server_secs: None,
             }),
             pair: None,

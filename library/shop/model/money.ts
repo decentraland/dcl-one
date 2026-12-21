@@ -146,6 +146,23 @@ export function typedManaProblem(text: string): string | undefined {
   return "Enter a MANA amount, with a point for decimals, such as 2.5.";
 }
 
+/**
+ * An amount the page shows with thousands commas (`formatMana(amount, { group: true })`, such as "1,234.5"), typed back to
+ * confirm it: its commas are dropped only when they group whole thousands from a first digit that isn't a zero, so "0,500",
+ * "1,23" and "2,5" stay refused. Only for confirming an amount that is shown: a field where a price is entered keeps
+ * `parseTypedMana`'s strict reading.
+ */
+export function parseRetypedMana(text: string): ManaWei | null {
+  return parseTypedMana(ungrouped(text));
+}
+
+/** `typedManaProblem` for an amount typed back as `parseRetypedMana` reads it. */
+export function retypedManaProblem(text: string): string | undefined {
+  return typedManaProblem(ungrouped(text));
+}
+
+const ungrouped = (typed: string) => (/^\s*[1-9]\d{0,2}(,\d{3})+(\.\d*)?\s*$/.test(typed) ? typed.replace(/,/g, "") : typed);
+
 export function manaToWire(value: ManaWei): string {
   return value.toString();
 }

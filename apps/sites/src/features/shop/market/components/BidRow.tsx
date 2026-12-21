@@ -4,7 +4,6 @@
 // One bid: the item it is on, who made it, the MANA offered and how long it has left. The owner reviews it on the token's bids page (where it
 // can be accepted) or archives it locally; the bidder cancels it. Bids are MANA only.
 
-import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useHref, useLinkClickHandler } from "react-router";
 
@@ -18,12 +17,13 @@ import { landChainId } from "@/data/lib/shop/land-chain";
 import { AccountCell } from "../../components/AccountName";
 import { ActivityLink } from "../../detail/components/ItemActivity";
 import { useEthereumByEmail } from "../ethereum/capability";
-import { bidPrice, cancelBid, isBidExpired, isBidTrade } from "../purchase/bids";
+import { bidPrice, isBidExpired, isBidTrade } from "../purchase/bids";
 import { archiveBid, unarchiveBid } from "../store/archivedBids";
-import { useCancelledOffers } from "../store/cancelledOffers";
+import { offerKey, useCancelledOffers, useCancelLockedOffers } from "../store/cancelledOffers";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
+import { CancelOfferDialog } from "./CancelOfferDialog";
 import { distanceToNow } from "../pages/tokenActionUi";
-import { ManaAmount, manaNetworkOf, useShopProvider, useWrite, WriteStatus } from "./kit";
+import { ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
 
 function ReviewButton({ to }: { to: string }) {
   const href = useHref(to);
@@ -37,18 +37,20 @@ function ReviewButton({ to }: { to: string }) {
 
 /** `asset`: what the bid is on; undefined while it is read, null when the server doesn't know it. */
 export default function BidRow({ bid, asset, viewer, archived = false }: { bid: Bid; asset: BidAsset | null | undefined; viewer: string; archived?: boolean }) {
-  const qc = useQueryClient();
   const wallet = useShopWallet();
   // The session itself (marketplaceSession), not the rollout's answer: a web3 bidder still resolving keeps its wallet.
   const web3 = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind === "web3";
   // A web2 bidder placed an off-chain Polygon bid with the in-app signer, and cancels it with it, through the relay only.
   const relayed = !web3 && relayedBid(bid) && isBidTrade(bid);
   const provider = useShopProvider({ managed: relayed });
-  const write = useWrite();
   // On Ethereum a cancel is a transaction: an email account pays it from its own address, in a dialog that says its fee.
   const pays = useEthereumByEmail() && !web3 && isBidTrade(bid) && !!bid.tokenId && bid.chainId === landChainId();
-  const [cancelling, setCancelling] = useState(false);
-  const gone = useCancelledOffers().has(bid.tradeId ?? "");
+  // The bid its cancellation opened with: a refresh may put another bid in this row (the same row id, another bid on the
+  // chain), which the open dialog never takes up.
+  const [cancelling, setCancelling] = useState<Bid | null>(null);
+  const gone = useCancelledOffers().has(offerKey(bid));
+  // A cancellation on its way, or that went out or may have, isn't offered again.
+  const cancelSent = useCancelLockedOffers().has(offerKey(bid));
   const mine = sameAddress(bid.bidder, viewer);
   const price = bidPrice(bid);
   const target = bid.tokenId
@@ -76,19 +78,10 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
         actions={
           mine && gone ? (
             <span>Cancelled</span>
+          ) : mine && cancelSent ? (
+            <span>Cancel pending</span>
           ) : mine ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={pays ? false : !provider || write.busy || write.state.kind === "done"}
-              onClick={() =>
-                pays ? setCancelling(true) : void write.run("Cancelling your bid…", "Bid cancelled.", async (_progress, review) => {
-                  const hash = await cancelBid({ provider: provider!, review, bid, mode: relayed ? "gasless-only" : undefined });
-                  await qc.invalidateQueries({ queryKey: ["bids-by-address"] });
-                  return hash;
-                })
-              }
-            >
+            <Button size="sm" variant="secondary" disabled={!pays && !provider} onClick={() => setCancelling(bid)}>
               Cancel bid
             </Button>
           ) : (
@@ -101,9 +94,11 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
             </>
           )
         }
-        status={write.state.kind === "idle" ? null : <WriteStatus state={write.state} />}
       />
-      {cancelling ? <CancelEthereumOffer bid={bid} item={{ name, kind: "Offer" }} onClose={() => setCancelling(false)} /> : null}
+      {cancelling && pays ? <CancelEthereumOffer bid={cancelling} item={{ name, kind: "Offer" }} onClose={() => setCancelling(null)} /> : null}
+      {cancelling && !pays ? (
+        <CancelOfferDialog bid={cancelling} asset={asset?.name ? asset : { category: "", name: id, image: "", rarity: null, issuedId: null }} managed={relayed} onClose={() => setCancelling(null)} />
+      ) : null}
     </>
   );
 }

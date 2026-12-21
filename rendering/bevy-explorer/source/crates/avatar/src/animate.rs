@@ -1283,7 +1283,7 @@ pub fn animate(
                 let directional_velocity_len =
                     (damped_velocity * (Vec3::X + Vec3::Z)).dot(gt.forward().as_vec3());
                 // A remote avatar shows the gait its sender sends; every other avatar, and a
-                // remote one on the far tier, the gait of its speed.
+                // remote one without a sent gait, the gait of its speed.
                 #[cfg(feature = "explorer")]
                 let gait = remote_gaits
                     .get(avatar_ent)
@@ -1963,9 +1963,13 @@ fn fire_slot_sound(
         .as_ref()
         .and_then(|(e, _)| params.emitters.get_mut(*e).ok())
     {
+        // Restart from 0 even over a play still running: a play kept a few ms from its end ends
+        // right after and leaves that loop silent.
         *existing_emitter = AudioEmitter {
             handle: sound,
             ty: AudioType::Avatar,
+            seek_time: Some(0.0),
+            seek: true,
             ..Default::default()
         };
         extras.audio.as_mut().unwrap().1 = elapsed;
