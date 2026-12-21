@@ -394,9 +394,9 @@ Detail events (layer `pulse`), with the peer's `wallet` where one is known:
 | `peerTeleported` | `subjectId`, `realm` |
 | `sequenceGap` | `subjectId`, `heldSeq`, `baselineSeq`, `newSeq` |
 | `resyncRequested` | `subjectId`, `knownSeq`, `attempt` |
-| `resyncAnswered` | `subjectId`, `seq`, `waitedMs`, `full` |
+| `resyncAnswered` | `subjectId`, `sequence`, `waitedMs`, `full` |
 | `probeSent` | `subjectId`, `knownSeq` |
-| `probeAnswered` | `subjectId`, `seq`, `waitedMs` |
+| `probeAnswered` | `subjectId`, `sequence`, `waitedMs` |
 | `emoteStarted` | `subjectId`, `urn` |
 | `emoteStopped` | `subjectId`, `completed` |
 | `profileVersionAnnounced` | `subjectId`, `version` |

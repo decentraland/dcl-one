@@ -21,7 +21,9 @@ pub enum Layer {
     Diagnostics,
 }
 
-/// What happened. Carries only the fields listed here: nothing that could hold a secret.
+/// What happened. Carries only the fields listed here: nothing that could hold a secret. The
+/// fields are serialized beside the event's own keys (`seq`, `atMs`, `unixMs`, `tier`, `layer`,
+/// `wallet`, `kind`), so none may take one of those names: a peer's sequence is `sequence`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(
     tag = "kind",
@@ -119,7 +121,7 @@ pub enum EventKind {
     },
     ResyncAnswered {
         subject_id: u32,
-        seq: u32,
+        sequence: u32,
         waited_ms: u64,
         full: bool,
     },
@@ -129,7 +131,7 @@ pub enum EventKind {
     },
     ProbeAnswered {
         subject_id: u32,
-        seq: u32,
+        sequence: u32,
         waited_ms: u64,
     },
     EmoteStarted {
@@ -265,4 +267,284 @@ pub struct EventPage {
     /// Events after `since` were already dropped, so the history is partial.
     pub truncated: bool,
     pub events: Vec<DiagnosticEvent>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One instance of every kind, with the tag it serializes under.
+    fn every_kind() -> Vec<(EventKind, &'static str)> {
+        use EventKind::*;
+        let text = || "x".to_owned();
+        vec![
+            (
+                PulseSessionCreated {
+                    host: text(),
+                    port: 1,
+                    transport: "enet",
+                },
+                "pulseSessionCreated",
+            ),
+            (
+                PulseStateChanged {
+                    from: "waiting",
+                    to: "connecting",
+                },
+                "pulseStateChanged",
+            ),
+            (
+                PulseDisconnected {
+                    code: 1,
+                    reason: text(),
+                    accepted: true,
+                },
+                "pulseDisconnected",
+            ),
+            (PulseDriverFailed { error: text() }, "pulseDriverFailed"),
+            (
+                PulseHandshakeSent {
+                    bytes: 1,
+                    role: "player",
+                },
+                "pulseHandshakeSent",
+            ),
+            (
+                PulseHandshakeAnswered {
+                    success: true,
+                    error: Some(text()),
+                    features: 1,
+                },
+                "pulseHandshakeAnswered",
+            ),
+            (PulseHandshakeTimedOut, "pulseHandshakeTimedOut"),
+            (
+                PulseHandshakeNotBuilt { error: text() },
+                "pulseHandshakeNotBuilt",
+            ),
+            (
+                PulseReconnectScheduled { wait_secs: 1.0 },
+                "pulseReconnectScheduled",
+            ),
+            (PulseStopped, "pulseStopped"),
+            (PulseSessionTakenOver, "pulseSessionTakenOver"),
+            (PulseGrantRefused, "pulseGrantRefused"),
+            (
+                PulseConnectionToggled { enabled: true },
+                "pulseConnectionToggled",
+            ),
+            (
+                PulseRealmAnnounced {
+                    realm: text(),
+                    by: "teleport",
+                },
+                "pulseRealmAnnounced",
+            ),
+            (PulseTeleportOwed { realm: text() }, "pulseTeleportOwed"),
+            (
+                PulseServerBudgetOverrun {
+                    budget: "input",
+                    overruns: 1,
+                },
+                "pulseServerBudgetOverrun",
+            ),
+            (
+                PulsePeersHeldForRenewal { count: 1 },
+                "pulsePeersHeldForRenewal",
+            ),
+            (DiagnosticsToggled { enabled: true }, "diagnosticsToggled"),
+            (Mark { note: text() }, "mark"),
+            (
+                PeerJoined {
+                    subject_id: 1,
+                    realm: text(),
+                    parcel: [1, 2],
+                    profile_version: 1,
+                },
+                "peerJoined",
+            ),
+            (PeerLeft { subject_id: 1 }, "peerLeft"),
+            (
+                PeerTeleported {
+                    subject_id: 1,
+                    realm: text(),
+                },
+                "peerTeleported",
+            ),
+            (
+                SequenceGap {
+                    subject_id: 1,
+                    held_seq: 2,
+                    baseline_seq: 3,
+                    new_seq: 4,
+                },
+                "sequenceGap",
+            ),
+            (
+                ResyncRequested {
+                    subject_id: 1,
+                    known_seq: 2,
+                    attempt: 1,
+                },
+                "resyncRequested",
+            ),
+            (
+                ResyncAnswered {
+                    subject_id: 1,
+                    sequence: 8,
+                    waited_ms: 1,
+                    full: true,
+                },
+                "resyncAnswered",
+            ),
+            (
+                ProbeSent {
+                    subject_id: 1,
+                    known_seq: 2,
+                },
+                "probeSent",
+            ),
+            (
+                ProbeAnswered {
+                    subject_id: 1,
+                    sequence: 8,
+                    waited_ms: 1,
+                },
+                "probeAnswered",
+            ),
+            (
+                EmoteStarted {
+                    subject_id: 1,
+                    urn: text(),
+                },
+                "emoteStarted",
+            ),
+            (
+                EmoteStopped {
+                    subject_id: 1,
+                    completed: true,
+                },
+                "emoteStopped",
+            ),
+            (
+                ProfileVersionAnnounced {
+                    subject_id: 1,
+                    version: 2,
+                },
+                "profileVersionAnnounced",
+            ),
+            (UndecodableMessage { error: text() }, "undecodableMessage"),
+            (
+                UplinkStalled {
+                    unacknowledged: 1,
+                    round_trip_ms: 1,
+                },
+                "uplinkStalled",
+            ),
+            (UplinkResumed { stalled_ms: 1 }, "uplinkResumed"),
+            (
+                UplinkHeld {
+                    teleport: true,
+                    emote: true,
+                    input: true,
+                },
+                "uplinkHeld",
+            ),
+            (
+                UplinkInputHeld {
+                    holds: 1,
+                    held_ms: 1,
+                },
+                "uplinkInputHeld",
+            ),
+        ]
+    }
+
+    /// The tag of each kind. Exhaustive, so a new kind is not compiled until it is listed here,
+    /// next to [`every_kind`], which must then build it too.
+    fn tag_of(kind: &EventKind) -> &'static str {
+        use EventKind::*;
+        match kind {
+            PulseSessionCreated { .. } => "pulseSessionCreated",
+            PulseStateChanged { .. } => "pulseStateChanged",
+            PulseDisconnected { .. } => "pulseDisconnected",
+            PulseDriverFailed { .. } => "pulseDriverFailed",
+            PulseHandshakeSent { .. } => "pulseHandshakeSent",
+            PulseHandshakeAnswered { .. } => "pulseHandshakeAnswered",
+            PulseHandshakeTimedOut => "pulseHandshakeTimedOut",
+            PulseHandshakeNotBuilt { .. } => "pulseHandshakeNotBuilt",
+            PulseReconnectScheduled { .. } => "pulseReconnectScheduled",
+            PulseStopped => "pulseStopped",
+            PulseSessionTakenOver => "pulseSessionTakenOver",
+            PulseGrantRefused => "pulseGrantRefused",
+            PulseConnectionToggled { .. } => "pulseConnectionToggled",
+            PulseRealmAnnounced { .. } => "pulseRealmAnnounced",
+            PulseTeleportOwed { .. } => "pulseTeleportOwed",
+            PulseServerBudgetOverrun { .. } => "pulseServerBudgetOverrun",
+            PulsePeersHeldForRenewal { .. } => "pulsePeersHeldForRenewal",
+            DiagnosticsToggled { .. } => "diagnosticsToggled",
+            Mark { .. } => "mark",
+            PeerJoined { .. } => "peerJoined",
+            PeerLeft { .. } => "peerLeft",
+            PeerTeleported { .. } => "peerTeleported",
+            SequenceGap { .. } => "sequenceGap",
+            ResyncRequested { .. } => "resyncRequested",
+            ResyncAnswered { .. } => "resyncAnswered",
+            ProbeSent { .. } => "probeSent",
+            ProbeAnswered { .. } => "probeAnswered",
+            EmoteStarted { .. } => "emoteStarted",
+            EmoteStopped { .. } => "emoteStopped",
+            ProfileVersionAnnounced { .. } => "profileVersionAnnounced",
+            UndecodableMessage { .. } => "undecodableMessage",
+            UplinkStalled { .. } => "uplinkStalled",
+            UplinkResumed { .. } => "uplinkResumed",
+            UplinkHeld { .. } => "uplinkHeld",
+            UplinkInputHeld { .. } => "uplinkInputHeld",
+        }
+    }
+
+    /// The arms of [`tag_of`].
+    const KINDS: usize = 35;
+
+    /// A kind's fields sit beside the event's own keys, so none may share a name with them:
+    /// serialized, the later key would replace the event's own.
+    #[test]
+    fn no_kind_overwrites_the_events_own_keys() {
+        let kinds = every_kind();
+        let mut tags: Vec<&str> = kinds.iter().map(|(_, tag)| *tag).collect();
+        tags.sort_unstable();
+        tags.dedup();
+        assert_eq!(tags.len(), KINDS, "every kind, once each");
+
+        let wallet = Address::with_last_byte(0xab);
+        for (index, (kind, tag)) in kinds.into_iter().enumerate() {
+            assert_eq!(tag_of(&kind), tag);
+            let seq = 1000 + index as u64;
+            let event = DiagnosticEvent {
+                seq,
+                at_ms: 2000 + index as u64,
+                unix_ms: 3000 + index as u64,
+                tier: kind.tier(),
+                layer: kind.layer(),
+                wallet: Some(wallet),
+                kind,
+            };
+            let value = serde_json::to_value(&event).unwrap();
+            assert_eq!(value["seq"], seq, "{tag}");
+            assert_eq!(value["kind"], tag, "{tag}");
+            assert_eq!(value["atMs"], 2000 + index as u64, "{tag}");
+            assert_eq!(value["unixMs"], 3000 + index as u64, "{tag}");
+            assert_eq!(
+                value["tier"],
+                serde_json::to_value(event.tier).unwrap(),
+                "{tag}"
+            );
+            assert_eq!(
+                value["layer"],
+                serde_json::to_value(event.layer).unwrap(),
+                "{tag}"
+            );
+            assert_eq!(value["wallet"], format!("{wallet:#x}"), "{tag}");
+        }
+    }
 }

@@ -3451,7 +3451,7 @@ fn a_gap_and_its_full_answer_are_observed_with_the_wait() {
             wallet(),
             EventKind::ResyncAnswered {
                 subject_id: SUBJECT,
-                seq: 8,
+                sequence: 8,
                 waited_ms: 300,
                 full: true,
             }
@@ -3480,7 +3480,7 @@ fn a_reply_that_lands_the_held_delta_answers_the_resync() {
             wallet(),
             EventKind::ResyncAnswered {
                 subject_id: SUBJECT,
-                seq: 8,
+                sequence: 8,
                 waited_ms: 150,
                 full: false,
             }
@@ -3538,7 +3538,7 @@ fn a_probe_and_its_reliable_reply_are_observed() {
                 wallet(),
                 EventKind::ProbeAnswered {
                     subject_id: SUBJECT,
-                    seq: 6,
+                    sequence: 6,
                     waited_ms: 200,
                 }
             ),

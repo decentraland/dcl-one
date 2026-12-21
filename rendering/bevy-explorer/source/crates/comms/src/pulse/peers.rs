@@ -378,7 +378,7 @@ impl PulseDecoder {
         self.ledger
             .note(subject.wallet, || EventKind::ResyncAnswered {
                 subject_id,
-                seq,
+                sequence: seq,
                 waited_ms: millis(waited),
                 full,
             });
@@ -394,7 +394,7 @@ impl PulseDecoder {
         self.ledger
             .note(subject.wallet, || EventKind::ProbeAnswered {
                 subject_id,
-                seq,
+                sequence: seq,
                 waited_ms: millis(waited),
             });
     }
