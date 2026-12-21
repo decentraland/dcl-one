@@ -4884,7 +4884,8 @@ mod tests {
         };
         let partial = checkpoint().await;
         assert_eq!(partial.0, 10);
-        assert_eq!(partial.2, "0");
+        // The first ON CONFLICT update can leave a nonzero xmax. Compare
+        // both transaction IDs across the replay to detect a write or lock.
         assert_eq!(
             apply_revalidation(&pool, net, inserted.token, Some(10), &[])
                 .await
