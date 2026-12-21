@@ -5420,6 +5420,11 @@ producers check up to 32 logs. A missing cursor still uses its original
 cutover floor. An empty range leaves the row unlocked. A hit or full
 probe starts the locked page read, where the handler resolves recipients,
 applies catalogue waits and queues notifications with cursor advancement.
+An empty locked page may advance past at least 32 unrelated logs. It checks
+all required publications and verifies the absence of matching logs in the
+same statement, bounded by the slowest index. Replay seeds stay unchanged.
+A zero lag gauge includes a verified absence of pending events even when
+the stored cursor trails the publication.
 A signed `shop.tip_claim` is required for a tip. A MANA publication with
 no claims needs no settlement or expiry transaction.
 

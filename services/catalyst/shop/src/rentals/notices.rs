@@ -238,7 +238,7 @@ pub async fn run_started(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
         .fetch_all(&mut *txn)
         .await?;
         let Some(last) = rows.last() else {
-            txn.rollback().await?;
+            notice_cursor::finish_empty(txn, KIND_STARTED, upto).await?;
             break;
         };
         let (last_block, last_log) = (last.block_number, last.log_index);

@@ -101,7 +101,7 @@ pub async fn run_once(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
 
 /// Why the pass reads nothing, or `None` once both indexes are ready, and
 /// the first seed at the newest published transfer. Each page reads its own
-/// bound ([`rows_sql`]); an empty range leaves the cursor untouched.
+/// bound ([`rows_sql`]); a long unrelated tail can advance the cursor.
 async fn start(pool: &PgPool, chain_id: i64) -> anyhow::Result<Option<Pass>> {
     let now = Utc::now();
     // Gifts are told from sales by matching the two indexes at the same
@@ -190,7 +190,7 @@ async fn pages(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
             .fetch_all(&mut *txn)
             .await?;
         let Some(last) = rows.last() else {
-            txn.rollback().await?;
+            notice_cursor::finish_empty(txn, PRODUCER, i64::MAX).await?;
             break;
         };
         let (last_block, last_log) = (last.block_number, last.log_index);

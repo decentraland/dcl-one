@@ -604,7 +604,7 @@ async fn drain(
             .fetch_all(&mut *txn)
             .await?;
         if rows.is_empty() {
-            txn.rollback().await?;
+            notice_cursor::finish_empty(txn, producer, published).await?;
             // Nothing left up to `published`.
             notice_cursor::report_lag(producer, published, published);
             break;

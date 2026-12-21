@@ -227,7 +227,7 @@ pub async fn run_once(
 
 /// Why the pass reads nothing, or `None` once both indexes are ready, and
 /// the first seed at the sales index's published block. Each page reads its
-/// own bound ([`rows_sql`]); an empty range leaves the cursor untouched.
+/// own bound ([`rows_sql`]); a long unrelated tail can advance the cursor.
 async fn start(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Option<Pass>> {
     // Read both publications in one snapshot. The seed still belongs to
     // sales alone. The locked page takes the lower of the two heights.
@@ -281,7 +281,7 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
             .fetch_all(&mut *txn)
             .await?;
         if rows.is_empty() {
-            txn.rollback().await?;
+            notice_cursor::finish_empty(txn, PRODUCER, i64::MAX).await?;
             // Nothing left up to the bound.
             notice_cursor::report_lag(PRODUCER, 0, 0);
             break;
