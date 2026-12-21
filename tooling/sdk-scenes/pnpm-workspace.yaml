@@ -6,3 +6,5 @@ minimumReleaseAgeExclude:
   - '@dcl/ecs'
   - '@dcl/react-ecs'
   - '@dcl/js-runtime'
+  - '@dcl/inspector'
+  - '@dcl/asset-packs'

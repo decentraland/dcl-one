@@ -26,7 +26,6 @@ let disableJog = false
 let disableRun = false
 let disableJump = false
 let disableEmote = false
-let textShape: Entity
 
 function modeName() {
   let billBoardText = ''
@@ -93,8 +92,6 @@ export function removeComponent() {
 }
 
 function updateInputModifier() {
-  TextShape.getMutable(textShape).text = modeName()
-
   InputModifier.createOrReplace(engine.PlayerEntity, {
     mode: {
       $case: 'standard',
@@ -171,17 +168,17 @@ let keyPressed: InputAction | null
 export function main() {
   createSceneLimits()
 
-  textShape = createTextBillboard()
+  const textShape = createTextBillboard()
 
   createEmoteTrigger()
 
   setupUi()
 
   engine.addSystem(() => {
-    TextShape.getMutable(textShape).text = modeName()
     const cmd = inputSystem.getInputCommand(InputAction.IA_ANY, PointerEventType.PET_DOWN)
-    if (cmd) {
+    if (cmd && cmd.button !== keyPressed) {
       keyPressed = cmd.button
+      TextShape.getMutable(textShape).text = modeName()
     }
   })
 

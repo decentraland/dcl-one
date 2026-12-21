@@ -7,10 +7,10 @@ when a build selects a different SDK or World.
 | Example | Try it |
 | --- | --- |
 | [Input modifier](scenes/0,1-input-modifier) | Choose Disable Jump, try jumping, then reset and jump again. |
-| [Visibility](scenes/1,0-visibility-comp-propagation) | Look up at the cubes. The first invisible child leaves its grandchild visible. The second hides its grandchild. |
+| [Visibility](scenes/1,0-visibility-comp-propagation) | From left to right, compare a hidden child with propagation off and on, a hidden parent with propagation on and its child’s propagation off and on, then a visible pair. Click a child, then another cube to reparent it. Selecting itself or a descendant cancels the move. |
 | [Pointer feedback](scenes/30,20-pointer-events-feedback) | Hover over each cube. Compare its outline and hover text with the label above it. |
 | [Pointer lock](scenes/31,20-pointer-lock-control) | Click the Lock and Unlock cubes. The scene requests a lock again every ten seconds. |
-| [Tween](scenes/79,-4-tween-following-cube) | Walk around the green cube, click the magenta pad and compare how the orange cube follows. |
+| [Tween](scenes/79,-4-tween-following-cube) | Walk around and click the magenta pad. Compare how the same cube follows you in continuous mode (green) and Move mode (orange-red). |
 
 ## Add an example
 
@@ -55,11 +55,16 @@ deploys from a PR. Main pushes select only scene folders with changes.
 
 - For a push that also changes the SDK or protocol, the successful
   `SDK / Release` run supplies the exact SDK version from its package artifact.
-  The workflow uses that push's revision and range. A failed release has no
-  scene deployment.
+  If that release fails or a newer run replaces it, the first successful
+  main push release that includes the edit supplies the pin. The planner
+  matches retained Actions push ranges and release runs by commit.
+  A newer scene edit waits for that pin and supplies the latest source.
+  A later feature change to the same scene takes precedence.
 - A scene-only edit keeps the SDK version on the active entity. A new
   standalone example uses [the checked-in version](package.json).
-- Each selected example builds in a separate directory. The signer calls
+- Each selected example builds on a runner without signing credentials.
+  A fresh runner stages the project from Git, copies the compiled entry
+  and uses the frozen CLI from the checked-in lockfile. The signer calls
   `sdk-commands deploy --skip-build --multi-scene` against
   `https://dcl.dev/worlds-content-server`. The job looks up the active
   entity by parcel and checks its scene ID, revision and SDK version before
@@ -76,7 +81,8 @@ GitHub environment named `sdk-test-scenes` restricted to `main`, with
 `SDK_SCENES_ENABLED` to `true` to enable the jobs.
 
 To retry, rerun the failed scene job while the release artifact is available
-(seven days). The job refuses a scene whose source has changed on main, an
-occupied parcel belonging to another scene or a changed footprint. An already
-confirmed revision and SDK needs no second upload. A link proves publication.
+(seven days). The planner needs both push histories. Keep the Actions runs
+until publication. The signer refuses a stale build, an
+occupied parcel belonging to another scene or a changed footprint. A confirmed
+revision and SDK need no second upload. A link proves publication.
 Check the behavior in Explorer separately.

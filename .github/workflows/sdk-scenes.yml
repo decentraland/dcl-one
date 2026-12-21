@@ -19,8 +19,13 @@ permissions:
   contents: read
 
 env:
-  REVISION: ${{ github.event.workflow_run.head_sha || github.sha }}
   DCL_DISABLE_ANALYTICS: 'true'
+
+# Serialize selection through publication, including retries and release callbacks.
+concurrency:
+  group: sdk-scenes-${{ github.event.pull_request.number || 'main' }}
+  queue: max
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -47,49 +52,77 @@ jobs:
         github.event.workflow_run.path == '.github/workflows/sdk-release.yml' &&
         github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
+    environment: sdk-test-scenes
     permissions:
       actions: read
       contents: read
     outputs:
-      ids: ${{ steps.select.outputs.ids }}
+      include: ${{ steps.select.outputs.include }}
+      revision: ${{ steps.select.outputs.revision }}
     steps:
-      - name: Find the scene push for this SDK release
-        id: range
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: tooling/sdk-scenes
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.16.0
+      - id: select
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE: ${{ github.event.before }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
-            BASE=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/sdk-scenes.yml/runs?event=push&branch=main&head_sha=$REVISION" \
-              --jq '.workflow_runs[0].display_title // ""' | sed -n 's/^Scene changes since //p')
-            if [[ -z "$BASE" ]]; then
-              echo 'No scene push for this release.'
-              exit 0
-            fi
-          fi
-          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
-          echo "base=$BASE" >> "$GITHUB_OUTPUT"
-      - if: steps.range.outputs.base
+          WORLD: ${{ vars.SDK_SCENES_WORLD }}
+        run: node tooling/sdk-scenes/plan.mjs
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.include != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy: &scenes
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.include) }}
+    env:
+      SCENE: ${{ matrix.scene }}
+      VERSION: ${{ matrix.version }}
+    steps:
+      - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REVISION }}
+          ref: ${{ needs.plan.outputs.revision }}
+          persist-credentials: false
           sparse-checkout: tooling/sdk-scenes
-      - if: steps.range.outputs.base
+      - &node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.16.0
-      - if: steps.range.outputs.base
-        id: select
-        env:
-          BASE: ${{ steps.range.outputs.base }}
+      - id: pin
+        run: node tooling/sdk-scenes/publish.mjs pin
+      - name: Build the scene
+        working-directory: tooling/sdk-scenes
         run: |
-          git fetch --depth=1 --no-tags --filter=blob:none origin "$BASE"
-          node tooling/sdk-scenes/publish.mjs plan
+          corepack pnpm@12.21.0 install --ignore-scripts ${{ steps.pin.outputs.lock }}
+          node publish.mjs build "$SCENE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-build-${{ matrix.scene }}
+          path: |
+            ${{ runner.temp }}/${{ matrix.scene }}/bin
+            ${{ runner.temp }}/${{ matrix.scene }}/package.json
+          overwrite: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-lock-${{ matrix.scene }}-${{ github.run_attempt }}
+          path: tooling/sdk-scenes/pnpm-lock.yaml
+          if-no-files-found: error
 
   deploy:
-    needs: plan
-    if: needs.plan.outputs.ids && needs.plan.outputs.ids != '[]'
+    needs: [plan, build]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.include != '[]'"
     environment: sdk-test-scenes
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -97,41 +130,24 @@ jobs:
       actions: read
       contents: read
       pull-requests: write
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        scene: ${{ fromJSON(needs.plan.outputs.ids) }}
-    concurrency:
-      group: sdk-scene-${{ matrix.scene }}
-      cancel-in-progress: false
+    strategy: *scenes
     env:
       SCENE: ${{ matrix.scene }}
+      VERSION: ${{ matrix.version }}
+      REVISION: ${{ matrix.source }}
+      SDK_REVISION: ${{ matrix.sdkRevision }}
       WORLD: ${{ vars.SDK_SCENES_WORLD }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.REVISION }}
-          persist-credentials: false
-          sparse-checkout: tooling/sdk-scenes
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.16.0
-      - if: github.event_name == 'workflow_run'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: sdk-packages-${{ env.REVISION }}
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/release
-      - name: Select the exact SDK version
-        id: pin
-        run: node tooling/sdk-scenes/publish.mjs pin
-      - name: Build the scene
+      - *checkout
+      - *node
+      - name: Install the pinned signing CLI
         working-directory: tooling/sdk-scenes
-        run: |
-          corepack pnpm@12.21.0 install --ignore-scripts ${{ steps.pin.outputs.lock }}
-          node publish.mjs build "$SCENE"
+        run: corepack pnpm@12.21.0 install --ignore-scripts --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-build-${{ matrix.scene }}
+          path: ${{ runner.temp }}/bundle
+      - run: node tooling/sdk-scenes/publish.mjs prepare
       - name: Refuse a stale retry
         env:
           GH_TOKEN: ${{ github.token }}
@@ -147,21 +163,22 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdk-scene-${{ matrix.scene }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/deployment.json
-            tooling/sdk-scenes/pnpm-lock.yaml
-            tooling/sdk-scenes/package.json
+          path: ${{ runner.temp }}/deployment.json
           if-no-files-found: error
       - name: Link the verified scene on the merged PR
         env:
           GH_TOKEN: ${{ github.token }}
+          FEATURE: ${{ matrix.mixed }}
           LINK: ${{ steps.publish.outputs.link }}
         run: |
-          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REVISION/pulls" \
-            --jq '[.[] | select(.merged_at and .base.ref == "main")][0].number // empty')
-          if [[ -n "$pr" ]]; then
-            body="Play the SDK test scene · $LINK"
-            comments="repos/$GITHUB_REPOSITORY/issues/$pr/comments"
-            existing=$(gh api --paginate "$comments" | jq -r --arg body "$body" '.[] | select(.user.login == "github-actions[bot]" and .body == $body) | .id')
-            if [[ -z "$existing" ]]; then gh api "$comments" -f body="$body" --silent; fi
-          fi
+          for commit in "$REVISION" "$FEATURE"; do
+            if [[ -z "$commit" ]]; then continue; fi
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$commit/pulls" \
+              --jq '[.[] | select(.merged_at and .base.ref == "main")][0].number // empty')
+            if [[ -n "$pr" ]]; then
+              body="Play the SDK test scene · $LINK"
+              comments="repos/$GITHUB_REPOSITORY/issues/$pr/comments"
+              existing=$(gh api --paginate "$comments" | jq -r --arg body "$body" '.[] | select(.user.login == "github-actions[bot]" and .body == $body) | .id')
+              if [[ -z "$existing" ]]; then gh api "$comments" -f body="$body" --silent; fi
+            fi
+          done

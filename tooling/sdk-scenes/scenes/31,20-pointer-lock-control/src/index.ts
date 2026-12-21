@@ -1,6 +1,5 @@
 import {
     engine,
-    Entity,
     PointerLock,
     pointerEventsSystem,
     Transform,
@@ -13,7 +12,7 @@ import {Vector3} from '@dcl/sdk/math';
 
 let lockPointerTimer = 0;
 
-export async function main() {
+export function main() {
     PointerLock.createOrReplace(engine.CameraEntity, {isPointerLocked: false});
 
     PointerLock.onChange(engine.CameraEntity, (pointerLock) => {

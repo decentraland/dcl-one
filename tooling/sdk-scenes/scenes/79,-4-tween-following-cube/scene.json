@@ -16,7 +16,6 @@
     ],
     "base": "79,-4"
   },
-  "requiredPermissions": [],
   "main": "bin/game.js",
   "tags": [],
   "spawnPoints": [

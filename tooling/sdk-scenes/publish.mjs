@@ -1,25 +1,17 @@
 // The signing step uploads an already built project.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { build, catalogue, chooseVersion, current, home, publishIfNeeded, readJson, receipt, select, stage } from './scenes.mjs'
+import { build, catalogue, chooseVersion, current, home, publishIfNeeded, readJson, receipt, stage } from './scenes.mjs'
 
-const { GITHUB_OUTPUT, RUNNER_TEMP, REVISION, WORLD, SCENE } = process.env
+const { GITHUB_OUTPUT, RUNNER_TEMP, REVISION, WORLD, SCENE, VERSION, SDK_REVISION } = process.env
 const output = (key, value) => appendFileSync(GITHUB_OUTPUT, key + '=' + value + '\n')
 const scenes = catalogue()
 const scene = scenes.find(s => s.id === SCENE)
 const command = process.argv[2]
-const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
-
 if (command === 'check') {
   console.log('Checked ' + scenes.length + ' scene manifests')
-} else if (command === 'plan') {
-  const base = process.env.BASE
-  assert(/^[0-9a-f]{40}$/.test(base))
-  const files = git('diff', '--name-only', '--no-renames', '-z', base, 'HEAD').split('\0')
-  const changed = select(scenes, files, process.env.GITHUB_EVENT_NAME)
-  output('ids', JSON.stringify(changed.map(s => s.id)))
 } else if (command === 'build') {
   assert(RUNNER_TEMP, 'Set RUNNER_TEMP to an empty output directory')
   const ids = process.argv.slice(3)
@@ -30,25 +22,26 @@ if (command === 'check') {
     }
   }
 } else if (command === 'pin') {
-  assert(scene)
-  const existing = await current(scene, WORLD)
   const pkg = readJson(join(home, 'package.json'))
-  const version = chooseVersion({
-    revision: REVISION,
-    existing,
-    releaseFiles: process.env.GITHUB_EVENT_NAME === 'workflow_run' ? readdirSync(join(RUNNER_TEMP, 'release')) : null,
-    fallback: pkg.devDependencies['@dcl/sdk']
-  })
+  const version = chooseVersion({ fallback: VERSION })
   const frozen = pkg.devDependencies['@dcl/sdk'] === version
   for (const name of ['@dcl/sdk', '@dcl/sdk-commands']) pkg.devDependencies[name] = version
   writeFileSync(join(home, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
   output('lock', frozen ? '--frozen-lockfile' : '--no-frozen-lockfile')
+} else if (command === 'prepare') {
+  assert(scene && REVISION && WORLD && VERSION)
+  const version = chooseVersion({ fallback: VERSION })
+  const dir = stage(scene, RUNNER_TEMP, WORLD, REVISION, { version, sdkRevision: SDK_REVISION || undefined })
+  // Only the compiled entry crosses from the build job into the trusted project.
+  mkdirSync(join(dir, 'bin'))
+  copyFileSync(join(RUNNER_TEMP, 'bundle', scene.metadata.main), join(dir, scene.metadata.main))
 } else if (command === 'publish') {
   assert(scene && REVISION && WORLD && process.env.DCL_PRIVATE_KEY, 'Missing deployment settings')
   const dir = join(RUNNER_TEMP, scene.id)
   const metadata = readJson(join(dir, 'scene.json'))
   assert.equal(metadata.worldConfiguration.name, WORLD)
   assert.equal(metadata.sdkSceneRevision, REVISION)
+  assert.equal(metadata.sdkVersion, VERSION)
   const verify = async () => receipt(scene, WORLD, await current(scene, WORLD), REVISION, metadata.sdkVersion)
   const result = await publishIfNeeded(verify, () => {
     execFileSync(process.execPath, [join(home, 'node_modules/@dcl/sdk-commands/dist/index.js'),
@@ -60,5 +53,5 @@ if (command === 'check') {
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, link + '\n')
   output('link', link)
 } else {
-  throw new Error('Expected check, plan, pin, build or publish')
+  throw new Error('Expected check, pin, build, prepare or publish')
 }

@@ -43,8 +43,7 @@
       }
     }
   ],
-  "featureToggles": {
-    "voiceChat": "enabled",
-    "portableExperiences": "enabled"
-  }
+  "requiredPermissions": [
+    "ALLOW_TO_TRIGGER_AVATAR_EMOTE"
+  ]
 }

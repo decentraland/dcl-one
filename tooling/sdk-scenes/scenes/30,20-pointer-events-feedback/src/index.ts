@@ -1,5 +1,5 @@
 import { Vector3, Color4 } from '@dcl/sdk/math'
-import { engine, TextShape, Entity, Transform, TransformType, MeshRenderer, MeshCollider, PointerEvents, PointerEventType, pointerEventsSystem, InputAction } from '@dcl/sdk/ecs'
+import { engine, TextShape, Entity, Transform, TransformType, MeshRenderer, MeshCollider, PointerEvents, PointerEventType, InputAction } from '@dcl/sdk/ecs'
 export function createCube(transformProps: Partial<TransformType>, feedback: boolean, highlight: boolean, useHoverText: boolean, text: string): Entity {
   const textEntity = engine.addEntity()
   Transform.create(textEntity, { position: Vector3.add(transformProps.position!, Vector3.create(0, 1.25, 0)) })

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { catalogue, chooseVersion, current, publishIfNeeded, receipt, releaseVersion, select, worldUrl } from './scenes.mjs'
+import { catalogue, chooseVersion, current, publishIfNeeded, receipt, releaseVersion, schedule, worldUrl } from './scenes.mjs'
 
 const scene = { id: '3,-2-example', metadata: { scene: { base: '3,-2', parcels: ['3,-2', '4,-2'] } } }
 const world = 'test.dcl.eth'
@@ -17,17 +17,37 @@ const entry = {
   } }
 }
 
-test('scene changes run once and only a mixed push waits for the SDK release', () => {
-  const edits = ['scene.json', 'src/index.ts'].map(file => 'tooling/sdk-scenes/scenes/' + scene.id + '/' + file)
-  const scenes = [scene, { id: '8,9-untouched' }]
-  assert.deepEqual(select(scenes, edits, 'push'), [scene])
-  assert.deepEqual(select(scenes, edits, 'workflow_run'), [])
-  for (const change of ['library/protocol/file', 'library/js-sdk-toolchain/sdk']) {
-    assert.deepEqual(select(scenes, [change], 'workflow_run'), [])
-    assert.deepEqual(select(scenes, [...edits, change], 'push'), [])
-    assert.deepEqual(select(scenes, [...edits, change], 'workflow_run'), [scene])
-  }
-  assert.deepEqual(select(scenes, ['tooling/sdk-scenes/scenes/0,0-deleted/src/index.ts'], 'push'), [])
+const edit = 'tooling/sdk-scenes/scenes/' + scene.id + '/src/index.ts'
+const a = { head_sha: 'a', id: 1, conclusion: 'success' }
+const b = { head_sha: 'b', id: 2, conclusion: 'success' }
+const changed = push => push === a ? [edit, 'library/protocol/file'] : [edit]
+const candidates = [scene, { id: '8,9-untouched' }]
+
+test('only changed scenes deploy and a mixed push waits for its own release', () => {
+  assert.deepEqual(schedule(candidates, [a], [a], { after: 'a' }, changed), [])
+  assert.deepEqual(schedule(candidates, [a], [a], { workflow_run: a }, changed),
+    [{ scene, source: 'a', mixed: 'a', release: a }])
+  assert.deepEqual(schedule(candidates, [b], [], { after: 'b' }, changed),
+    [{ scene, source: 'b', mixed: undefined, release: undefined }])
+  assert.deepEqual(schedule(candidates, [a], [b, a], { workflow_run: b }, changed), [])
+  assert.deepEqual(schedule(candidates, [b], [], { after: 'b' }, () => ['tooling/sdk-scenes/scenes/1,0-deleted/scene.json']), [])
+})
+
+test('a replacement SDK-only release recovers a cancelled scene push exactly once', () => {
+  const later = { head_sha: 'c', id: 3, conclusion: 'success' }
+  const releases = [later, b, { ...a, conclusion: 'cancelled' }]
+  assert.deepEqual(schedule(candidates, [a], releases, { workflow_run: b }, changed),
+    [{ scene, source: 'a', mixed: 'a', release: b }])
+  assert.deepEqual(schedule(candidates, [a], releases, { workflow_run: later }, changed), [])
+})
+
+test('a later scene edit waits for the mixed push, then uses its SDK in either event order', () => {
+  const plan = (event, release) => schedule(candidates, [b, a], [release], event, changed)
+  assert.deepEqual(plan({ after: 'b' }, { ...a, conclusion: null }), [])
+  const expected = [{ scene, source: 'b', mixed: 'a', release: a }]
+  assert.deepEqual(plan({ workflow_run: a }, a), expected)
+  assert.deepEqual(plan({ after: 'b' }, a), expected)
+  assert.deepEqual(schedule(candidates, [b, a], [b, a], { workflow_run: a }, changed), [])
 })
 
 test('rejects collisions beyond a base parcel', t => {
@@ -97,5 +117,26 @@ test('retries wait for the new entity and skip an already confirmed upload', asy
   assert.equal(await publishIfNeeded(() => entry, upload), entry)
   assert.equal(uploads, 1)
   await assert.rejects(publishIfNeeded(() => null, upload, () => {}), /did not confirm/)
+  assert.equal(uploads, 2)
+})
+
+test('exact prereleases are valid pins but tags, ranges and malformed versions are refused', () => {
+  const pin = fallback => chooseVersion({ fallback })
+  for (const version of ['7.36.0-rc.1', '7.36.0-alpha.3+build.1', '7.36.0']) assert.equal(pin(version), version)
+  for (const bad of ['^7.36.0', 'rc', '01.0.0', '7.36.0-rc.01', '7.36.0-rc..1', '7.36.0-']) assert.throws(() => pin(bad))
+})
+
+test('lookup failures stop preflight, but confirmation retries without a second upload', async () => {
+  let uploads = 0
+  const upload = () => uploads++
+  const error = () => { throw new Error('503') }
+  await assert.rejects(publishIfNeeded(error, upload), /503/)
+  assert.equal(uploads, 0)
+  const reads = [() => null, error, () => entry]
+  assert.equal(await publishIfNeeded(() => reads.shift()(), upload, () => {}), entry)
+  assert.equal(uploads, 1)
+  let count = 0
+  await assert.rejects(publishIfNeeded(() => count++ ? error() : null, upload, () => {}), /503/)
+  assert.equal(count, 7)
   assert.equal(uploads, 2)
 })

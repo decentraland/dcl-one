@@ -28,15 +28,46 @@ export function catalogue(root = join(home, 'scenes')) {
   })
 }
 
-export function select(scenes, paths, event) {
-  // Protocol/SDK pushes wait for their own successful Release, even when the scene also changed.
-  const release = paths.some(path => /^library\/(js-sdk-toolchain|protocol)\//.test(path))
-  if (event !== (release ? 'workflow_run' : 'push')) return []
-  const ids = new Set(paths.map(path => /^tooling\/sdk-scenes\/scenes\/([^/]+)\//.exec(path)?.[1]))
-  return scenes.filter(scene => ids.has(scene.id))
+// Both histories arrive newest first. Only mixed pushes need a release.
+// A cancelled push belongs to the first successful release that includes it.
+export function schedule(scenes, pushes, releases, event, changed) {
+  const callback = event.workflow_run
+  const owners = new Map()
+  let success
+  for (const release of releases) {
+    if (release.conclusion === 'success') success = release
+    owners.set(release.head_sha, success)
+  }
+
+  const touches = (push, scene) => changed(push).some(file => file.startsWith('tooling/sdk-scenes/scenes/' + scene.id + '/'))
+  if (callback) {
+    // An SDK-only release usually has no work. Avoid fetching unrelated push ranges.
+    const affected = pushes.filter(push => owners.get(push.head_sha)?.id === callback.id)
+    scenes = scenes.filter(scene => affected.some(push => touches(push, scene)))
+  } else {
+    const push = pushes.find(push => push.head_sha === event.after)
+    assert(push, 'Scene push missing from Actions history')
+    if (changed(push).some(file => /^library\/(js-sdk-toolchain|protocol)\//.test(file))) return []
+    scenes = scenes.filter(scene => touches(push, scene))
+  }
+
+  const jobs = []
+  for (const scene of scenes) {
+    const mixed = pushes.find(push => owners.has(push.head_sha) && touches(push, scene))
+    const release = mixed && owners.get(mixed.head_sha)
+    if (mixed && !release) {
+      console.log('Waiting for a successful SDK release for ' + scene.id + ' at ' + mixed.head_sha)
+      continue
+    }
+    if (callback && release?.id !== callback.id) continue
+    const source = pushes.find(push => touches(push, scene))?.head_sha
+    if (!callback && source !== event.after) continue
+    jobs.push({ scene, source, mixed: mixed?.head_sha, release })
+  }
+  return jobs
 }
 
-export function stage(scene, output, world, revision) {
+export function stage(scene, output, world, revision, pin = {}) {
   const dir = join(output, scene.id)
   mkdirSync(dir)
   for (const file of ['package.json', '.dclignore', 'tsconfig.json']) {
@@ -55,7 +86,8 @@ export function stage(scene, output, world, revision) {
   writeJson(join(dir, 'scene.json'), {
     ...scene.metadata,
     worldConfiguration: { name: world },
-    sdkVersion: version,
+    sdkVersion: pin.version ?? version,
+    sdkReleaseRevision: pin.sdkRevision,
     sdkSceneRevision: revision,
     sdkTestScene: scene.id
   })
@@ -118,7 +150,10 @@ export function chooseVersion({ releaseFiles, revision, existing, fallback }) {
     return releaseVersion(sdks[0], revision)
   }
   const version = existing ? existing.entity.metadata.sdkVersion : fallback
-  assert(/^\d+\.\d+\.\d+(-\d+\.commit-[a-f0-9]{7,40})?$/.test(version), 'Missing exact SDK version')
+  const number = /^(0|[1-9]\d*)$/
+  const match = /^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version)
+  assert(typeof version === 'string' && match && match.slice(1, 4).every(part => number.test(part)) &&
+    (!match[4] || match[4].split('.').every(part => /[A-Za-z-]/.test(part) || number.test(part))), 'Missing exact SDK version')
   return version
 }
 
@@ -129,8 +164,12 @@ export async function publishIfNeeded(verify, upload, delay = wait) {
   await upload()
   for (let attempt = 0; attempt < 6; attempt++) {
     if (attempt) await delay(5000)
-    const confirmed = await verify()
-    if (confirmed) return confirmed
+    try {
+      const confirmed = await verify()
+      if (confirmed) return confirmed
+    } catch (error) {
+      if (attempt === 5) throw error
+    }
   }
   throw new Error('World did not confirm the expected scene revision and SDK')
 }

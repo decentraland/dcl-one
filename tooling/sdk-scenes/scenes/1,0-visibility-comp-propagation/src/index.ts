@@ -7,27 +7,27 @@ export function main() {
   const parent1 = createEntity('Parent1 (Normal)', Vector3.create(2, 5, 8))
   const parent1Child = createEntity('Parent1Child (Invisible, NoPropagation)', Vector3.One(), parent1, true)
   VisibilityComponent.create(parent1Child, { visible: false, propagateToChildren: false })
-  const parent1GrandChild = createEntity('Parent1GrandChild (Normal)', Vector3.One(), parent1Child, true)
+  createEntity('Parent1GrandChild (Normal)', Vector3.One(), parent1Child, true)
 
   const parent2 = createEntity('Parent2 (Normal)', Vector3.create(3.5, 5, 8))
   const parent2Child = createEntity('Parent2Child (Invisible, Propagation)', Vector3.One(), parent2, true)
   VisibilityComponent.create(parent2Child, { visible: false, propagateToChildren: true })
-  const parent2GrandChild = createEntity('Parent2GrandChild (Normal)', Vector3.One(), parent2Child, true)
+  createEntity('Parent2GrandChild (Normal)', Vector3.One(), parent2Child, true)
 
   const parent3 = createEntity('Parent3 (Invisible, Propagation)', Vector3.create(5, 5, 8))
   VisibilityComponent.create(parent3, { visible: false, propagateToChildren: true })
   const parent3Child = createEntity('Parent3Child (Visible, NoPropagation)', Vector3.One(), parent3, true)
   VisibilityComponent.create(parent3Child, { visible: true, propagateToChildren: false })
-  const parent3GrandChild = createEntity('Parent3GrandChild (Normal)', Vector3.One(), parent3Child, true)
+  createEntity('Parent3GrandChild (Normal)', Vector3.One(), parent3Child, true)
 
   const parent4 = createEntity('Parent4 (Invisible, Propagation)', Vector3.create(6.5, 5, 8))
   VisibilityComponent.create(parent4, { visible: false, propagateToChildren: true })
   const parent4Child = createEntity('Parent4Child (Visible, Propagation)', Vector3.One(), parent4, true)
   VisibilityComponent.create(parent4Child, { visible: true, propagateToChildren: true })
-  const parent4GrandChild = createEntity('Parent4GrandChild (Normal)', Vector3.One(), parent4Child, true)
+  createEntity('Parent4GrandChild (Normal)', Vector3.One(), parent4Child, true)
 
   const parent5 = createEntity('Parent5 (Normal)', Vector3.create(8, 5, 8))
-  const parent5Child = createEntity('Parent5Child (Normal)', Vector3.One(), parent5, true)
+  createEntity('Parent5Child (Normal)', Vector3.One(), parent5, true)
 }
 
 function createEntity(name: string, position: Vector3, parentEntity : Entity | undefined = undefined, canBeReparented: boolean = false) : Entity {
@@ -47,8 +47,8 @@ function createEntity(name: string, position: Vector3, parentEntity : Entity | u
   pointerEventsSystem.onPointerDown(
       { entity: entity, opts: { button: InputAction.IA_POINTER, hoverText: name, showHighlight: true } },
       () => {
-        if (selectedEntity && selectedEntity !== entity) {
-          ReparentEntity(selectedEntity, entity)
+        if (selectedEntity) {
+          if (!hasAncestor(entity, selectedEntity)) ReparentEntity(selectedEntity, entity)
           selectedEntity = undefined
         } else if (canBeReparented) {
           selectedEntity = entity
@@ -66,6 +66,15 @@ function getRandomHexColor(): string {
     color += letters[Math.floor(Math.random() * 16)];
   }
   return color;
+}
+
+function hasAncestor(entity: Entity, ancestor: Entity): boolean {
+  let current: Entity | undefined = entity
+  while (current !== undefined && current !== engine.RootEntity) {
+    if (current === ancestor) return true
+    current = Transform.getOrNull(current)?.parent
+  }
+  return false
 }
 
 function ReparentEntity(target: Entity, newParent: Entity) {
