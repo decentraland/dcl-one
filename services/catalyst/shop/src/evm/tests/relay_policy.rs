@@ -740,6 +740,11 @@ const BID_SELLER: &str = "0x00000000000000000000000000000000000000c1";
 /// is forwarded or broadcast.
 #[tokio::test]
 async fn relay_policy_prices_a_bid_acceptance_at_its_mana_on_every_route() {
+    // The relayer control's signer preference is shared: a test that sets it to Direct or Oz would leave the forward
+    // without a chain with no route.
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
     let Some(pool) = scratch_pool().await else {
         return;
     };
