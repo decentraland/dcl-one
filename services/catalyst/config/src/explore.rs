@@ -231,11 +231,6 @@ pub struct ExploreConfig {
     #[arg(long, env = "EXPLORER_FEATURE_FLAGS_SOURCE_URL", default_value = "")]
     pub explorer_feature_flags_source_url: String,
 
-    /// Shared Registry base URL for metadata and moderation. Each override
-    /// inherits this value when omitted. Profiles are always served locally.
-    #[arg(long, env = "EXPLORER_REGISTRY_SOURCE_URL", default_value = "")]
-    pub explorer_registry_source_url: String,
-
     /// Base URL for entities, queue status and world layouts that cannot be
     /// served locally. An explicit blank disables metadata forwarding.
     #[arg(long, env = "EXPLORER_REGISTRY_METADATA_SOURCE_URL")]
@@ -245,6 +240,11 @@ pub struct ExploreConfig {
     /// local moderator rows. Only use it when this node owns the whole list.
     #[arg(long, env = "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL")]
     pub explorer_registry_denylist_source_url: Option<String>,
+
+    /// Shared Registry base URL for metadata and moderation. Each override
+    /// inherits this value when omitted. Profiles are always served locally.
+    #[arg(long, env = "EXPLORER_REGISTRY_SOURCE_URL", default_value = "")]
+    pub explorer_registry_source_url: String,
 
     /// The render directory `/satellite/{z}/{x}/{y}` is painted from
     /// (`manifest.json`, `<cx>/<cy>.png`, `<cx>/<cy>.t.png`), mirrored into
