@@ -39,10 +39,10 @@ async fn snapshot(replay: &Replay<'_>) -> Value {
     })
 }
 
-#[tokio::test]
-#[ignore = "child of compare_index_versions on a private scratch database"]
-async fn run_version_phase() {
-    let phase = std::env::var("INDEX_TEST_PHASE").unwrap();
+#[path = "seller_rollback.rs"]
+mod seller_rollback;
+
+async fn phase_pool() -> PgPool {
     let name = std::env::var("INDEX_TEST_SCRATCH").unwrap();
     // Older writers keep scratch::prefix_for_run private.
     let prefix = match std::env::var("CATALYST_TEST_RUN_ID") {
@@ -80,6 +80,14 @@ async fn run_version_phase() {
             .unwrap(),
         name
     );
+    pool
+}
+
+#[tokio::test]
+#[ignore = "child of compare_index_versions on a private scratch database"]
+async fn run_version_phase() {
+    let phase = std::env::var("INDEX_TEST_PHASE").unwrap();
+    let pool = phase_pool().await;
     let ix = match std::env::var("INDEX_TEST_CHAIN").unwrap().as_str() {
         "137" => POLYGON,
         "80002" => AMOY,
@@ -167,22 +175,36 @@ async fn run_version_phase() {
 }
 
 async fn exercise(chain: i64, builds: [&Path; 3]) -> Vec<Value> {
+    let phases = ["prefix", "replace", "resume"].into_iter().zip(builds);
+    scenario(chain, WORKER, phases).await
+}
+
+async fn scenario<'a>(
+    chain: i64,
+    worker: &str,
+    phases: impl IntoIterator<Item = (&'a str, &'a Path)>,
+) -> Vec<Value> {
     let db = ScratchDb::create()
         .await
         .expect("set CATALYST_TEST_DATABASE_URL to a disposable cluster");
-    let trace = run_phases(db.db.name(), chain, builds).await;
+    let trace = run_phases(db.db.name(), chain, worker, phases).await;
     db.drop().await;
     trace.unwrap()
 }
 
-async fn run_phases(name: &str, chain: i64, builds: [&Path; 3]) -> anyhow::Result<Vec<Value>> {
+async fn run_phases<'a>(
+    name: &str,
+    chain: i64,
+    worker: &str,
+    phases: impl IntoIterator<Item = (&'a str, &'a Path)>,
+) -> anyhow::Result<Vec<Value>> {
     use anyhow::Context;
     let mut trace = Vec::new();
-    for (phase, binary) in ["prefix", "replace", "resume"].into_iter().zip(builds) {
+    for (phase, binary) in phases {
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(60),
             tokio::process::Command::new(binary)
-                .args(["--exact", WORKER, "--ignored", "--nocapture"])
+                .args(["--exact", worker, "--ignored", "--nocapture"])
                 .env("INDEX_TEST_PHASE", phase)
                 .env("INDEX_TEST_SCRATCH", name)
                 .env("INDEX_TEST_CHAIN", chain.to_string())
@@ -208,9 +230,7 @@ async fn run_phases(name: &str, chain: i64, builds: [&Path; 3]) -> anyhow::Resul
     Ok(trace)
 }
 
-#[tokio::test]
-#[ignore = "requires two independently built Shop test executables"]
-async fn compare_index_versions() {
+fn binaries() -> (std::path::PathBuf, std::path::PathBuf) {
     let old = std::path::PathBuf::from(
         std::env::var_os("INDEX_BASELINE_TEST_BINARY").expect("missing baseline"),
     )
@@ -218,6 +238,13 @@ async fn compare_index_versions() {
     .unwrap();
     let new = std::env::current_exe().unwrap().canonicalize().unwrap();
     assert_ne!(old, new, "need independent builds");
+    (old, new)
+}
+
+#[tokio::test]
+#[ignore = "requires two independently built Shop test executables"]
+async fn compare_index_versions() {
+    let (old, new) = binaries();
     for chain in [137, 80002] {
         let reference = exercise(chain, [&old; 3]).await;
         assert_eq!(

@@ -6,7 +6,7 @@
 //    price, paid to the confirmed beneficiary, for the confirmed number of uses, expiring no later than confirmed,
 //    open to anyone (no allow-list root) and with no external checks;
 //  - a meta-transaction NFT transfer: exactly the confirmed token of the confirmed collection, from the account to the
-//    confirmed recipient;
+//    confirmed recipient, by the confirmed call;
 //  - a meta-transaction that lets a marketplace move every token the account holds of a collection
 //    (`setApprovalForAll(operator, true)`): exactly the confirmed collection and the confirmed marketplace, one the chain
 //    has deployed, signed by the account. Only an exact revocation (`false`) grants nothing, so it is signed without one.
@@ -80,6 +80,8 @@ export type TransferIntent = {
   tokenId: bigint;
   /** The recipient, lowercase. */
   to: string;
+  /** The call the screen sends it with, and the only one signed. The safe one is refused by a contract that can't receive it. */
+  call: "safeTransferFrom" | "transferFrom";
 };
 
 export type OperatorGrantIntent = {
@@ -292,8 +294,8 @@ function checkTransfer(intent: TransferIntent, typedData: Record<string, unknown
   } catch {
     mismatch("call");
   }
-  // transferFrom only, as the flows send it: no data a receiver could act on, and nothing past the three words.
-  if (decoded.functionName !== "transferFrom" || data.length !== 2 + 8 + 64 * 3) mismatch("call");
+  // The confirmed call alone, as its flow sends it: no data a receiver could act on, and nothing past the three words.
+  if (decoded.functionName !== intent.call || data.length !== 2 + 8 + 64 * 3) mismatch("call");
   const [from, to, tokenId] = decoded.args as unknown as readonly [string, string, bigint];
   if (lower(from) !== intent.account.toLowerCase() || lower(to) !== intent.to.toLowerCase() || tokenId !== intent.tokenId) mismatch("call");
 }

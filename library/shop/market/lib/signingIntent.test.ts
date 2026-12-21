@@ -268,11 +268,11 @@ describe("a bid", () => {
 describe("a transfer", () => {
   const ERC721 = parseAbi([
     "function transferFrom(address from, address to, uint256 tokenId)",
-    "function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)",
+    "function safeTransferFrom(address from, address to, uint256 tokenId)",
   ]);
-  const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, to: FRIEND };
-  const call = (from = ACCOUNT, recipient = FRIEND, tokenId = 42n) =>
-    encodeFunctionData({ abi: ERC721, functionName: "transferFrom", args: [from as `0x${string}`, recipient as `0x${string}`, tokenId] });
+  const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, to: FRIEND, call: "safeTransferFrom" };
+  const call = (from = ACCOUNT, recipient = FRIEND, tokenId = 42n, functionName: TransferIntent["call"] = "safeTransferFrom") =>
+    encodeFunctionData({ abi: ERC721, functionName, args: [from as `0x${string}`, recipient as `0x${string}`, tokenId] });
   const metaTx = (data: string, opts: { field?: string; contract?: string; from?: string; salt?: string } = {}) => ({
     types: {
       EIP712Domain: TYPES.EIP712Domain,
@@ -301,16 +301,18 @@ describe("a transfer", () => {
     refused(transfer, metaTx(call(), { salt: `0x${CHAIN.AMOY.toString(16).padStart(64, "0")}` }));
   });
 
-  it("refuses safeTransferFrom, trailing bytes and a second call field", () => {
-    const safe = encodeFunctionData({ abi: ERC721, functionName: "safeTransferFrom", args: [ACCOUNT, FRIEND, 42n, "0x"] });
-    refused(transfer, metaTx(safe));
-    // The three-argument overload is as long as transferFrom, and still not what the flows send.
-    const safe3 = encodeFunctionData({
-      abi: parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId)"]),
-      functionName: "safeTransferFrom",
-      args: [ACCOUNT, FRIEND, 42n],
-    });
-    refused(transfer, metaTx(safe3));
+  it("signs the confirmed call and not the other one, which is as long and names the same", () => {
+    const plain: TransferIntent = { ...transfer, call: "transferFrom" };
+    const plainCall = call(ACCOUNT, FRIEND, 42n, "transferFrom");
+    expect(plainCall).toHaveLength(call().length);
+    refused(transfer, metaTx(plainCall));
+    ok(plain, metaTx(plainCall));
+    refused(plain, metaTx(call()));
+  });
+
+  it("refuses data beside the call, trailing bytes and a second call field", () => {
+    const WITH_DATA = parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)"]);
+    for (const data of ["0x", "0x01"] as const) refused(transfer, metaTx(encodeFunctionData({ abi: WITH_DATA, functionName: "safeTransferFrom", args: [ACCOUNT, FRIEND, 42n, data] })));
     refused(transfer, metaTx(`${call()}00`));
     // Both call fields, the confirmed call in either: the other one could be the one signed.
     for (const [confirmedIn, otherIn] of [
@@ -360,7 +362,7 @@ describe("an older venue's order, bid or purchase", () => {
 
   it("is bound, in either call field, and no intent signs it", () => {
     expect(calls.map((call) => call.slice(0, 10))).toEqual(["0x6f652e1a", "0xa1ba444d", "0x81281be8", "0xac063725", "0xae7b0333", "0x9b214f77"]);
-    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, to: FRIEND };
+    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, to: FRIEND, call: "safeTransferFrom" };
     for (const call of calls) {
       for (const field of ["functionData", "functionSignature"]) {
         const typed = { primaryType: "MetaTransaction", message: { [field]: call } };
