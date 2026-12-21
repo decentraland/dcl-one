@@ -8,6 +8,10 @@ import * as panelApi from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
 import { VideoControl } from './VideoControl';
 import { SharePresentationModal, SpeakerShowcase } from './VideoDialogs';
 import { selectedTrack } from './video';
+import { ModerationControl } from './ModerationControl';
+import { ModalUserList } from './UserListDialog';
+import { SmartItemsControl } from './SmartItemsControl';
+import { TextAnnouncements, TextAnnouncementsControl } from './Announcements';
 
 const {
   state,
@@ -26,27 +30,28 @@ const {
   isAllowedAdmin,
   getSceneAdminsCache,
   getSceneBansCache,
-  ModerationControl,
-  SmartItemsControl,
-  TextAnnouncementsControl,
-  TextAnnouncements,
-  ModalUserList,
-  UserListType,
 } = panelApi;
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // EDITABLE ADMIN PANEL
 //
 // This is the in-world admin panel's layout. It's plain @dcl/react-ecs and yours to change: add a
-// tab, rearrange the header, drop in clickable links, rebrand it. The video tab is drawn by the
-// files next to this one (VideoControl.tsx, VideoDialogs.tsx, controls.tsx, video.ts). The other
-// tabs (moderation, smart items, announcements) and the backend come from @dcl/asset-packs.
-// `AdminTools.ts` passes this to `createAdminToolkitUI`.
+// tab, rearrange the header, drop in clickable links, rebrand it. Every tab is drawn by the files
+// next to this one:
+//   moderation   ModerationControl.tsx, UserListDialog.tsx, moderation.ts
+//   video        VideoControl.tsx, VideoDialogs.tsx, video.ts
+//   smart items  SmartItemsControl.tsx
+//   announcements  Announcements.tsx
+//   shared controls (buttons, text field, dialog)  controls.tsx
+// The backend comes from @dcl/asset-packs: the panel's state and theme, the admin message bus
+// that sends every change to all players, the DCL Cast connection and the calls to the comms
+// gatekeeper. `AdminTools.ts` passes this to `createAdminToolkitUI`.
 //
-// Needs @dcl/asset-packs 3.1.0 or later. The video tab imports the panel's state, actions, admin
-// message bus and DCL Cast connection from the package's `dist/admin-toolkit-ui` modules
-// `panel-api`, `actions`, `admin-message-bus` and `cast`, as 3.1.0 publishes them. A scene on an
-// older release (2.x) does not compile with this version of the item.
+// Needs @dcl/asset-packs 3.1.0 or later, which scenes get from @dcl/sdk 7.36.0 (the item's
+// minSdkVersion). The tabs import from these modules of the package, as 3.1.0 publishes them:
+// `dist/admin-toolkit-ui/` `panel-api`, `actions`, `admin-message-bus`, `cast`, `index` and
+// `ModerationControl/api`, and `dist/definitions`. A scene on an older release (2.x) does not
+// compile with this version of the item.
 //
 // Example — add a link button in the header (import openExternalUrl from '~system/RestrictedActions'):
 //   <DCLButton value="Docs" onMouseDown={() => openExternalUrl({ url: 'https://decentraland.org' })} />
@@ -157,25 +162,14 @@ export function renderAdminPanel(
               }}
             >
               {state.activeTab === TabType.TEXT_ANNOUNCEMENT_CONTROL ? (
-                <TextAnnouncementsControl
-                  engine={engine}
-                  state={state}
-                  player={player}
-                />
+                <TextAnnouncementsControl player={player} />
               ) : null}
               {state.activeTab === TabType.VIDEO_CONTROL ? <VideoControl engine={engine} /> : null}
               {state.activeTab === TabType.SMART_ITEMS_CONTROL ? (
-                <SmartItemsControl
-                  engine={engine}
-                  state={state}
-                />
+                <SmartItemsControl engine={engine} />
               ) : null}
               {state.activeTab === TabType.MODERATION_CONTROL && (
-                <ModerationControl
-                  engine={engine}
-                  player={player}
-                  sceneAdmins={getSceneAdminsCache()}
-                />
+                <ModerationControl sceneAdmins={getSceneAdminsCache()} />
               )}
             </UiEntity>
           </UiEntity>
@@ -214,23 +208,20 @@ export function renderAdminPanel(
           </UiEntity>
         </UiEntity>
       ) : null}
-      <TextAnnouncements
-        engine={engine}
-        state={state}
-      />
+      <TextAnnouncements engine={engine} />
     </UiEntity>,
     state.moderationControl.showModalAdminList && (
       <ModalUserList
         users={getSceneAdminsCache() ?? []}
         engine={engine}
-        type={UserListType.ADMIN}
+        type="admin"
       />
     ),
     state.moderationControl.showModalBanList && (
       <ModalUserList
         users={getSceneBansCache() ?? []}
         engine={engine}
-        type={UserListType.BAN}
+        type="ban"
       />
     ),
     isPlayerAdmin &&

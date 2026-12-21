@@ -36,7 +36,8 @@ export function iconUrl(name: IconName) {
 
 // ── Button ─────────────────────────────────────────────────────────────────────
 
-export type ButtonVariant = 'primary' | 'secondary';
+// A text button has no border and no fill: only its label.
+export type ButtonVariant = 'primary' | 'secondary' | 'text';
 
 // Gap between the button's edge and its white hover ring.
 const HOVER_RING_GAP = 3;
@@ -61,7 +62,7 @@ export type ButtonProps = {
   onMouseDown?: () => void;
 };
 
-/** A filled (primary) or outlined (secondary) button with the panel's white hover ring. */
+/** A filled (primary), outlined (secondary) or bare (text) button with the panel's white hover ring. */
 export function Button({
   id,
   value,
@@ -89,7 +90,12 @@ export function Button({
   return (
     <UiEntity
       uiTransform={{
-        borderColor: primary ? COLORS.transparent : disabled ? COLORS.borderSubtle : COLORS.border,
+        borderColor:
+          primary || variant === 'text'
+            ? COLORS.transparent
+            : disabled
+              ? COLORS.borderSubtle
+              : COLORS.border,
         borderWidth: 2,
         borderRadius: RADIUS.sm,
         alignItems: 'center',

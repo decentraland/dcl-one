@@ -268,7 +268,7 @@ const PLAYBACK_BUTTON = {
   margin: { right: SPACING.md },
 };
 
-export function VideoUrl({ engine, entity, video }: ScreenProps) {
+function VideoUrl({ engine, entity, video }: ScreenProps) {
   // What the screen plays comes from the bus, never from `video.src`: a visitor can write the
   // component, and this text is what one click sends to every client. A screen that the bus keeps
   // no state for reads as a screen that plays nothing.
@@ -745,7 +745,7 @@ function readStreams(engine: IEngine): Promise<Track[] | undefined> {
 }
 
 /** Cancels any pending speakers read and stops refreshing the speakers list. */
-export function abortShowcase(): void {
+function abortShowcase(): void {
   showcaseGen += 1;
   openingShowcase = false;
   if (!showcase) return;

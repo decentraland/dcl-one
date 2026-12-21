@@ -2,11 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Engine, TextAlignMode, YGUnit, components, type Entity, type IEngine } from '@dcl/ecs';
 import ReactEcs, { createReactBasedUiSystem } from '@dcl/react-ecs';
 import { copyToClipboard } from '~system/RestrictedActions';
+import { getActiveVideoStreams } from '~system/CommsApi';
 import { clearAdminConfig, setAdminConfig } from '../src/admin-toolkit-ui/config';
 import { state } from '../src/admin-toolkit-ui/store';
 import { TabType } from '../src/admin-toolkit-ui/types';
 import { COLORS } from '../src/admin-toolkit-ui/theme';
-import { selectVideoPlayer, selectVideoSubTab } from '../src/admin-toolkit-ui/actions';
+import {
+  closeShowcase,
+  selectVideoPlayer,
+  selectVideoSubTab,
+} from '../src/admin-toolkit-ui/actions';
 import { VideoControl } from '../packs/smart_items/assets/admin_toolkit/VideoControl';
 import {
   SharePresentationModal,
@@ -26,6 +31,8 @@ const mocks = vi.hoisted(() => ({
   emitSetVideo: vi.fn(),
   // What the admins put on each screen. A write to the screen's component does not change it.
   src: new Map<unknown, string>(),
+  // The section that put a screen's stream on it, where it isn't the one its address implies.
+  source: new Map<unknown, string>(),
   cast: {
     // The Cast connection's state: undefined while it is not following the room.
     state: undefined as
@@ -58,6 +65,7 @@ vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui/admin-message-bus', () => ({
     source: (screen: unknown) => {
       const src = mocks.src.get(screen);
       if (!src) return undefined;
+      if (mocks.source.has(screen)) return mocks.source.get(screen);
       return src.startsWith('livekit-video://') ? 'live' : 'video-url';
     },
   }),
@@ -81,8 +89,10 @@ vi.mock('@dcl/asset-packs/dist/admin-toolkit-ui/cast', () => ({
     }
   },
 }));
+// The tests' `~system/*` modules are one stub file, so this mock is also `~system/CommsApi`.
 vi.mock('~system/RestrictedActions', async original => ({
   ...(await original<object>()),
+  getActiveVideoStreams: vi.fn(),
   copyToClipboard: vi.fn(),
   openExternalUrl: vi.fn(),
 }));
@@ -109,6 +119,7 @@ function render(
   const UiInputResult = components.UiInputResult(engine);
   const UiBackground = components.UiBackground(engine);
   mocks.src.clear();
+  mocks.source.clear();
   const screenEntities = screens.map(({ src }) => {
     const screen = engine.addEntity();
     VideoPlayer.create(screen, { src, playing: true });
@@ -199,6 +210,8 @@ function resetPanelState() {
   state.videoControl.keyShown = undefined;
   state.panelOpen = true;
   state.activeTab = TabType.VIDEO_CONTROL;
+  state.videoControl.participants = [];
+  closeShowcase();
 }
 
 beforeEach(() => {
@@ -581,5 +594,227 @@ describe('the track that the speakers dialog marks', () => {
     expect(selectedTrack(panel.engine)).toBe('livekit-video://TR_SCREEN');
     panel.setSource(0, STREAM);
     expect(selectedTrack(panel.engine)).toBeUndefined();
+  });
+});
+
+describe('the DCL Cast room section', () => {
+  const LINKS = { stream: 'https://cast.example/s/speak', watch: 'https://cast.example/w/watch' };
+  const KEY = { key: 'KEY-1', url: 'rtmp://node.test:1935/x', links: LINKS };
+
+  /** Opens the Cast room section of a screen that plays the room, or `src`. */
+  async function castTab(src = STREAM) {
+    panel = tab([{ src }]);
+    if (src) mocks.source.set(panel.screenEntities[0], 'dcl-cast');
+    await panel.frames();
+    selectVideoSubTab('dcl-cast');
+    await panel.frames();
+  }
+
+  function holdLinks(show: Record<string, unknown> = { tag: 'none' }) {
+    mocks.cast.view = {
+      tag: 'key',
+      key: KEY,
+      expires: '2 days',
+      soon: false,
+      notice: '',
+      error: '',
+    };
+    mocks.cast.state = { tag: 'following', show, key: { key: KEY } } as never;
+  }
+
+  it('should ask for Cast links when the place has none', async () => {
+    mocks.cast.state = { tag: 'following', show: { tag: 'none' } };
+    await castTab('');
+    panel!.press('Get Cast links');
+    expect(mocks.cast.sent).toEqual([{ do: 'link' }]);
+  });
+
+  describe('when the place has links', () => {
+    beforeEach(async () => {
+      holdLinks();
+      await castTab();
+    });
+
+    it('should say when the links expire and copy the speaker link it holds', () => {
+      expect(panel!.texts()).toContain('Expires in 2 days');
+      panel!.press('Copy');
+      expect(copyToClipboard).toHaveBeenCalledWith({ text: LINKS.stream });
+    });
+
+    it('should take the room off the screen that plays it', () => {
+      panel!.press('Deactivate room');
+      expect(mocks.emitSetVideo).toHaveBeenCalledWith(panel!.screenEntities[0], {
+        src: '',
+        playing: true,
+        source: 'dcl-cast',
+      });
+    });
+
+    it('should ask before it resets the room, then send one reset', async () => {
+      panel!.press('Reset room');
+      await panel!.frames();
+      expect(panel!.texts()).toContain('Reset room?');
+      expect(mocks.cast.sent).toEqual([]);
+      panel!.press('Reset');
+      expect(mocks.cast.sent).toEqual([{ do: 'reset' }]);
+    });
+
+    it('should open Share presentation', async () => {
+      panel!.press('Share presentation');
+      expect(state.videoControl.sharePresentation.show).toBe(true);
+    });
+  });
+
+  it('should put the room on a screen that plays something else', async () => {
+    holdLinks();
+    await castTab('');
+    panel!.press('Activate room');
+    expect(mocks.emitSetVideo).toHaveBeenCalledWith(panel!.screenEntities[0], {
+      src: STREAM,
+      playing: true,
+      source: 'dcl-cast',
+    });
+  });
+
+  describe('while a presentation shows its slides', () => {
+    beforeEach(async () => {
+      holdLinks({ tag: 'showing', slides: { slide: 1, count: 5, videos: 1, video: 'idle' } });
+      await castTab();
+    });
+
+    it('should show the slide and send the slide controls', () => {
+      expect(panel!.texts()).toContain('Presenting');
+      expect(panel!.texts()).toContain('Slide 2 of 5');
+      panel!.press('Next');
+      panel!.press('Prev');
+      panel!.press('Play video');
+      expect(mocks.cast.sent).toEqual([
+        { do: 'slide', to: 'next' },
+        { do: 'slide', to: 'prev' },
+        { do: 'play', video: 0 },
+      ]);
+    });
+
+    it('should offer Pause while the video plays', async () => {
+      holdLinks({ tag: 'showing', slides: { slide: 0, count: 5, videos: 1, video: 'playing' } });
+      await panel!.frames();
+      panel!.press('Pause video');
+      expect(mocks.cast.sent).toEqual([{ do: 'pause' }]);
+    });
+  });
+
+  describe('when an admin opens the speakers', () => {
+    const streams = [
+      { trackSid: 'TR_cam', identity: '0xspeaker', sourceType: 1, name: 'Speaker' },
+      { trackSid: 'TR_screen', identity: '0xspeaker', sourceType: 2, name: 'Speaker' },
+      { trackSid: 'TR_bot', identity: '0xbot', sourceType: 3, name: 'presentation-bot-1' },
+    ];
+
+    beforeEach(async () => {
+      vi.mocked(getActiveVideoStreams).mockResolvedValue({ streams } as never);
+      holdLinks();
+      await castTab();
+      panel!.press('Speakers');
+      await panel!.frames();
+    });
+
+    afterEach(() => state.videoControl.showcase.onClose?.());
+
+    it("should list the room's speakers with their tracks", () => {
+      expect(state.videoControl.showcase.show).toBe(true);
+      expect(state.videoControl.participants).toEqual([
+        expect.objectContaining({
+          identity: '0xspeaker',
+          tracks: [
+            expect.objectContaining({ sid: 'TR_cam', customName: 'Speaker - Camera' }),
+            expect.objectContaining({ sid: 'TR_screen', customName: 'Speaker - Screen' }),
+          ],
+        }),
+        expect.objectContaining({
+          identity: '0xbot',
+          tracks: [expect.objectContaining({ customName: 'Presentation - Presentation' })],
+        }),
+      ]);
+    });
+
+    it('should put the picked track on the screen, or the automatic showcase back', () => {
+      const { onSelectTrack, onSetDefault } = state.videoControl.showcase;
+      onSelectTrack!(state.videoControl.participants[0].tracks[1] as never);
+      onSetDefault!();
+      expect(mocks.emitSetVideo.mock.calls).toEqual([
+        [panel!.screenEntities[0], { src: 'TR_screen', playing: true, source: 'dcl-cast' }],
+        [panel!.screenEntities[0], { src: STREAM, playing: true, source: 'dcl-cast' }],
+      ]);
+    });
+
+    it('should close the list', () => {
+      state.videoControl.showcase.onClose!();
+      expect(state.videoControl.showcase.show).toBe(false);
+    });
+  });
+});
+
+describe('the speaker showcase dialog', () => {
+  const track = (sid: string, sourceType: number) => ({
+    sid,
+    identity: `0x${sid}`,
+    sourceType,
+    name: sid,
+    customName: `${sid} - Camera`,
+  });
+  const speakers = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      name: `Speaker ${i + 1}`,
+      identity: `0x${i}`,
+      tracks: [track(`TR_${i + 1}`, 1)],
+    }));
+  const bot = { name: 'presentation-bot-1', identity: '0xbot', tracks: [track('TR_bot', 3)] };
+
+  function showcase(count: number, activeTrackSid?: string, extra: (typeof bot)[] = []) {
+    const handlers = { onSelectTrack: vi.fn(), onSetDefault: vi.fn(), onClose: vi.fn() };
+    panel = render(() =>
+      ReactEcs.createElement(SpeakerShowcase, {
+        participants: [...speakers(count), ...extra],
+        activeTrackSid,
+        ...handlers,
+      }),
+    );
+    return handlers;
+  }
+
+  it('should say when nobody streams', async () => {
+    showcase(0);
+    await panel!.frames();
+    expect(panel!.texts()).toContain('No current active participants in the Cast');
+  });
+
+  it('should feature the presentation, and turn the automatic showcase back on', async () => {
+    const { onSelectTrack, onSetDefault } = showcase(1, 'TR_1', [bot]);
+    await panel!.frames();
+    expect(panel!.texts()).toContain('Presentation');
+    panel!.press('Turn On');
+    expect(onSetDefault).toHaveBeenCalledOnce();
+    panel!.press('Activate');
+    expect(onSelectTrack).toHaveBeenCalledWith(expect.objectContaining({ sid: 'TR_bot' }));
+  });
+
+  it('should mark the automatic showcase active while no track is picked', async () => {
+    const { onSetDefault } = showcase(1);
+    await panel!.frames();
+    expect(panel!.texts()).not.toContain('Turn On');
+    panel!.press('Active');
+    expect(onSetDefault).not.toHaveBeenCalled();
+  });
+
+  it('should show ten speakers a page', async () => {
+    showcase(12);
+    await panel!.frames();
+    expect(panel!.texts()).toContain('Page 1/2');
+    expect(panel!.texts()).toContain('Speaker 10');
+    expect(panel!.texts()).not.toContain('Speaker 11');
+    panel!.press('Next');
+    await panel!.frames();
+    expect(panel!.texts()).toContain('Page 2/2');
+    expect(panel!.texts()).toContain('Speaker 12');
   });
 });
