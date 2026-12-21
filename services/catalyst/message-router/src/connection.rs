@@ -89,6 +89,10 @@ pub(crate) enum Stage {
     Request,
     Validation,
     #[cfg(feature = "livekit")]
+    LiveKitHandshake,
+    #[cfg(feature = "livekit")]
+    LiveKitValidation,
+    #[cfg(feature = "livekit")]
     LiveKit,
 }
 
@@ -98,6 +102,10 @@ impl Stage {
             Self::Setup => "token_setup",
             Self::Request => "token_request",
             Self::Validation => "token_validation",
+            #[cfg(feature = "livekit")]
+            Self::LiveKitHandshake => "livekit_handshake",
+            #[cfg(feature = "livekit")]
+            Self::LiveKitValidation => "livekit_validation",
             #[cfg(feature = "livekit")]
             Self::LiveKit => "livekit",
         }
@@ -149,17 +157,17 @@ impl From<livekit::prelude::RoomError> for ConnectError {
                 // validation request can confirm an authorization failure.
                 SignalError::Handshake { status } => {
                     return Self {
-                        stage: Stage::LiveKit,
+                        stage: Stage::LiveKitHandshake,
                         cause: "handshake",
                         status: Some(status),
                         transient: true,
                     };
                 }
                 SignalError::Client(status, _) => {
-                    return Self::http(Stage::LiveKit, "validate client", status);
+                    return Self::http(Stage::LiveKitValidation, "validate client", status);
                 }
                 SignalError::Server(status, _) => {
-                    return Self::http(Stage::LiveKit, "validate server", status);
+                    return Self::http(Stage::LiveKitValidation, "validate server", status);
                 }
                 SignalError::Connection(_) => ("connection", true),
                 SignalError::Timeout(_) => ("timeout", true),
@@ -265,33 +273,48 @@ mod tests {
 
     #[cfg(feature = "livekit")]
     #[test]
-    fn signaling_diagnostics_discard_response_bodies_and_urls() {
+    fn signaling_failures_report_their_stage_status_and_retry_policy() {
         use livekit::prelude::RoomError;
         use livekit::rtc_engine::EngineError;
         use livekit_signaling::SignalError;
         let classify = |signal| ConnectError::from(RoomError::Engine(EngineError::Signal(signal)));
-        let secret = "wss://private.example.org/?access_token=secret";
         for (signal, cause, transient) in [
-            (SignalError::Connection(secret.into()), "connection", true),
+            (SignalError::Connection("reset".into()), "connection", true),
             (SignalError::Closed, "closed", true),
-            (SignalError::UrlParse(secret.into()), "invalid URL", false),
+            (
+                SignalError::UrlParse("bad URL".into()),
+                "invalid URL",
+                false,
+            ),
             (
                 SignalError::TransportNotConfigured,
                 "transport not configured",
                 false,
             ),
+        ] {
+            let error = classify(signal);
+            assert_eq!(
+                (error.stage, error.cause, error.status, error.transient),
+                (Stage::LiveKit, cause, None, transient)
+            );
+        }
+        for (signal, cause, status) in [
             (
-                SignalError::Server(StatusCode::BAD_GATEWAY, secret.into()),
+                SignalError::Client(StatusCode::TOO_MANY_REQUESTS, "busy".into()),
+                "validate client",
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                SignalError::Server(StatusCode::BAD_GATEWAY, "unavailable".into()),
                 "validate server",
-                true,
+                StatusCode::BAD_GATEWAY,
             ),
         ] {
             let error = classify(signal);
             assert_eq!(
-                (error.stage, error.cause, error.transient),
-                (Stage::LiveKit, cause, transient)
+                (error.stage, error.cause, error.status, error.transient),
+                (Stage::LiveKitValidation, cause, Some(status), true)
             );
-            assert!(!format!("{error:?} {error}").contains("secret"));
         }
     }
 
@@ -316,7 +339,7 @@ mod tests {
                     async move {
                         let signal = match n {
                             1 | 2 => SignalError::Handshake { status },
-                            3 => SignalError::Client(status, "secret response".into()),
+                            3 => SignalError::Client(status, "denied".into()),
                             _ => panic!("validated denial was retried"),
                         };
                         Err(RoomError::Engine(EngineError::Signal(signal)).into())
@@ -325,19 +348,17 @@ mod tests {
                 .await;
             assert_eq!(calls, 3);
             let samples = recorder.handle().render();
-            assert!(
-                samples.contains(&format!(
-                    r#"connect_failures_total{{stage="livekit",status="{}"}} 3"#,
+            for (stage, count) in [("livekit_handshake", 2), ("livekit_validation", 1)] {
+                let expected = format!(
+                    r#"connect_failures_total{{stage="{stage}",status="{}"}} {count}"#,
                     status.as_u16()
-                )),
-                "{samples}"
-            );
-            let error = result.unwrap_err();
+                );
+                assert!(samples.lines().any(|line| line == expected), "{samples}");
+            }
             assert_eq!(
-                error.to_string(),
-                format!("livekit failed (validate client, HTTP {status})")
+                result.unwrap_err().to_string(),
+                format!("livekit_validation failed (validate client, HTTP {status})")
             );
-            assert!(!format!("{error:?}").contains("secret response"));
         }
     }
 

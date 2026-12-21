@@ -295,13 +295,14 @@ async fn a_member_s_message_reaches_members_and_a_stranger_s_does_not() {
     let running = tokio::spawn(router.clone().run(async {
         let _ = stopped.await;
     }));
-    for _ in 0..300 {
-        if connection.get() {
-            break;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !connection.get() {
+            assert!(!running.is_finished(), "the router exited before joining");
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(connection.get(), "the router joined the room");
+    })
+    .await
+    .expect("the router should join within 60 seconds");
     {
         let seen = attempts.lock().unwrap();
         // A slow LiveKit startup can require additional grants after the two outages.

@@ -398,15 +398,20 @@ private address), `MESSAGE_ROUTER_KEY` or `MESSAGE_ROUTER_KEY_FILE`, and optiona
 `message_delivery_latency` (milliseconds), `livekit_connection_status` and
 `connect_failures_total{stage,status}`. The counter records one failure per unsuccessful
 router connection attempt, including terminal failures. It excludes internal SDK retries.
-The stage is `token_setup`, `token_request`, `token_validation` or `livekit`. The status is
-`401`, `403`, `408`, `429`, `500`, `503`, `other_4xx`, `other_5xx`, `other` or `none` when
-there is no HTTP error status.
+The stage is `token_setup`, `token_request`, `token_validation`, `livekit_handshake`
+(WebSocket upgrade), `livekit_validation` (SDK validation request) or `livekit` (other
+LiveKit failures). The status is `401`, `403`, `408`, `429`, `500`, `503`, `other_4xx`,
+`other_5xx`, `other` or `none` when there is no HTTP error status.
 
 Alert when `livekit_connection_status == 0` persists, for example for five minutes.
-Monitor missing scrapes separately. Check the failure counter and the cause in the router's
-retry logs. Prolonged DNS or TLS failures, missing LiveKit configuration on the gatekeeper
-(503) and token signing failures (500) can all keep the router retrying indefinitely.
-The router's connection diagnostics omit URLs, credentials and response bodies.
+Monitor missing scrapes separately. For confirmed denials, filter on
+`connect_failures_total{stage=~"token_request|livekit_validation",status=~"401|403"}`.
+The same statuses at `livekit_handshake` trigger retries and can indicate an outage.
+Check the cause in the router's retry logs. Prolonged DNS or TLS failures, missing
+LiveKit configuration on the gatekeeper (503) and token signing failures (500) can
+all keep the router retrying indefinitely.
+The router logs its service identity and room when connecting and after joining.
+Its connection diagnostics omit URLs, credentials and response bodies.
 Enabling dependency logs can expose upstream error text.
 
 Build it with `cargo build -p catalyst-message-router --features livekit`; without the

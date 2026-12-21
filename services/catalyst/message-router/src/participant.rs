@@ -76,6 +76,8 @@ impl Router {
                 let answer = self.tokens.fetch().await?;
                 let url = self.livekit_url.clone().unwrap_or(answer.url);
                 tracing::info!(
+                    identity = %answer.identity,
+                    room = %answer.room,
                     attempt,
                     fast_attempts = self.retry.attempts,
                     "connecting to the LiveKit room"
@@ -84,6 +86,11 @@ impl Router {
                 // the router reads data packets only
                 options.auto_subscribe = false;
                 let (room, events) = Room::connect(&url, &answer.token, options).await?;
+                tracing::info!(
+                    identity = %answer.identity,
+                    room = %answer.room,
+                    "connected to the LiveKit room"
+                );
                 Ok((Arc::new(LiveRoom(room)), events, answer.identity))
             })
             .await
@@ -197,7 +204,6 @@ impl Router {
                 connected = self.connect() => connected?,
                 _ = &mut shutdown => return Ok(()),
             };
-            tracing::info!("connected to the LiveKit room");
             self.connection.set(true);
             let ended = tokio::select! {
                 reason = self.serve(room.clone(), events, &identity, &mut in_flight) => Some(reason),

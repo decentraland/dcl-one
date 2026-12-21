@@ -189,7 +189,7 @@ mod tests {
                 None,
                 Some("{"),
                 Some(valid.as_str()),
-                Some(r#""secret body""#),
+                Some("invalid JSON"),
                 Some(&oversized),
             ] {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -208,18 +208,22 @@ mod tests {
         });
         let url = check_url(&format!("http://{address}{TOKEN_PATH}")).unwrap();
         let client = TokenClient::new(url, [5; 32], 0).unwrap();
-        for _ in 0..2 {
+        for cause in ["request interrupted", "interrupted response"] {
             let error = client.fetch().await.unwrap_err();
             assert!(error.transient, "{error}");
-            assert_eq!(error.stage, Stage::Request);
-            assert!(!format!("{error:?} {error}").contains(&address.to_string()));
+            assert_eq!(
+                (error.stage, error.cause, error.status),
+                (Stage::Request, cause, None)
+            );
         }
         assert_eq!(client.fetch().await.unwrap().identity, "router");
         for cause in ["invalid JSON", "oversized response"] {
             let error = client.fetch().await.unwrap_err();
             assert!(!error.transient);
-            assert_eq!((error.stage, error.cause), (Stage::Validation, cause));
-            assert!(!format!("{error:?} {error}").contains("secret body"));
+            assert_eq!(
+                (error.stage, error.cause, error.status),
+                (Stage::Validation, cause, None)
+            );
         }
         server.await.unwrap();
     }

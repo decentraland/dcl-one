@@ -49,8 +49,10 @@ are external. Explorer images: pipeline.
   command, one replica, restarted whenever it exits. During token or signaling outages the
   router retries with backoff. Use `/health/live` for liveness and `/health/ready` for room
   membership. Alert on sustained `livekit_connection_status == 0` and inspect
-  `connect_failures_total{stage,status}` to locate the failure. Terminal failures still
-  exit non-zero. It needs `DATABASE_URL` (after `schema`), `MESSAGE_ROUTER_TOKEN_URL`
+  `connect_failures_total{stage,status}` to locate the failure. A 401 or 403 at
+  `livekit_handshake` triggers a retry. At `token_request` or `livekit_validation` it
+  confirms a denial. Terminal failures exit non-zero.
+  It needs `DATABASE_URL` (after `schema`), `MESSAGE_ROUTER_TOKEN_URL`
   (`<serve>/internal/message-router/token/v1` at serve's private address: https, or http to a
   private IP or loopback), `MESSAGE_ROUTER_KEY` or `MESSAGE_ROUTER_KEY_FILE`,
   `MESSAGE_ROUTER_REPLICA=0`, and `MESSAGE_ROUTER_LIVEKIT_URL` when the SFU has a private
