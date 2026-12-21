@@ -2,13 +2,18 @@ use bevy::math::Vec3;
 
 use super::{
     curve::{sender_speed, CLOSING_SHARE},
-    delay::Tier,
     legacy_animation::Announced,
     wrap_angle, Sample, SampleKind,
 };
 
 /// Samples kept: three seconds at 10 Hz, enough for the far tier through a stall.
 pub(crate) const CAPACITY: usize = 32;
+/// The interval between an avatar's regular deltas until it is measured, server seconds: the
+/// sender's.
+pub(crate) const NOMINAL_INTERVAL_SECS: f64 = 0.1;
+/// A pair longer than this many of the avatar's delta intervals is a pause or a loss, not the
+/// regular stream: a single lost delta leaves a pair of two.
+const PAUSE_INTERVALS: f64 = 2.5;
 /// Two samples closer than this in server time are of one server tick (an emote's full state
 /// carries the tick of the delta before it): the later to arrive replaces the earlier.
 const DUPLICATE_SECS: f64 = 0.0005;
@@ -91,6 +96,9 @@ struct Entry {
     sample: Sample,
     /// The position after the quantization box.
     resolved: Vec3,
+    /// The longest pair ending at this sample that is still the regular stream, server seconds:
+    /// [`PAUSE_INTERVALS`] of the avatar's delta interval when the sample came.
+    pause_cap: f64,
 }
 
 /// One remote avatar's received samples, ordered by server time, and the path points they
@@ -108,7 +116,8 @@ struct Entry {
 /// for seconds; the buffer adds a point at rest shortly before the first moving sample, so the
 /// avatar stands still and then starts at the speed it was sent.
 pub(crate) struct SampleBuffer {
-    tier: Tier,
+    /// The pause cap of the samples taken in from now on ([`Entry::pause_cap`]).
+    pause_cap: f64,
     entries: Vec<Entry>,
     points: Vec<Point>,
     /// Server time of the newest sample dropped from the front; nothing at or before it is
@@ -118,9 +127,9 @@ pub(crate) struct SampleBuffer {
 }
 
 impl SampleBuffer {
-    pub(crate) fn new(tier: Tier) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            tier,
+            pause_cap: PAUSE_INTERVALS * NOMINAL_INTERVAL_SECS,
             entries: Vec::with_capacity(CAPACITY + 1),
             points: Vec::with_capacity(2 * CAPACITY),
             horizon: f64::NEG_INFINITY,
@@ -128,21 +137,20 @@ impl SampleBuffer {
         }
     }
 
-    /// Empties the buffer for a new clock, at `tier`, keeping its storage. The revision still
-    /// moves forward: a sampler that drew the old path sees the new one as a change.
-    pub(crate) fn reset(&mut self, tier: Tier) {
-        self.tier = tier;
+    /// Empties the buffer for a new clock, keeping its storage and the avatar's delta interval.
+    /// The revision still moves forward: a sampler that drew the old path sees the new one as a
+    /// change.
+    pub(crate) fn reset(&mut self) {
         self.entries.clear();
         self.horizon = f64::NEG_INFINITY;
         self.rebuild();
     }
 
-    /// The tier sets which pairs are the regular stream and which a pause.
-    pub(crate) fn set_tier(&mut self, tier: Tier) {
-        if self.tier != tier {
-            self.tier = tier;
-            self.rebuild();
-        }
+    /// The avatar's delta interval, server seconds, as measured so far: a pair of the samples
+    /// taken in from now on is the regular stream up to [`PAUSE_INTERVALS`] of it, and a pause
+    /// past that. The samples already taken in keep theirs, so no path drawn changes with it.
+    pub(crate) fn set_interval(&mut self, interval: f64) {
+        self.pause_cap = PAUSE_INTERVALS * interval;
     }
 
     /// The path, ordered by server time.
@@ -172,6 +180,7 @@ impl SampleBuffer {
         let mut entry = Entry {
             sample,
             resolved: sample.pose.position,
+            pause_cap: self.pause_cap,
         };
         let index = self
             .entries
@@ -264,7 +273,9 @@ impl SampleBuffer {
 
     /// The position of entry `k` after its quantization box.
     fn resolve(&self, k: usize) -> Vec3 {
-        let Entry { sample, .. } = self.entries[k];
+        let Entry {
+            sample, pause_cap, ..
+        } = self.entries[k];
         let observed = sample.pose.position;
         // A teleport's position owes nothing to the one before it.
         if k == 0 || sample.kind == SampleKind::Teleport || sample.pose.half_step == Vec3::ZERO {
@@ -280,7 +291,7 @@ impl SampleBuffer {
             // A stop: the velocities do not say where between the two states the body stopped.
             return observed;
         }
-        let predicted = if gap <= self.tier.interval_cap() || (rested && v1.length() < REST_SPEED) {
+        let predicted = if gap <= pause_cap || (rested && v1.length() < REST_SPEED) {
             previous.resolved + (v0 + v1) * (0.5 * gap as f32)
         } else if rested {
             // A start after a pause at rest: its first state is often millimetres from the rest
@@ -296,9 +307,9 @@ impl SampleBuffer {
         predicted.clamp(observed - half_step, observed + half_step)
     }
 
-    /// Whether entry `k`, the newest point built so far, followed by a pause longer than the tier's
-    /// interval, is at rest. Without a velocity the pause itself says so: a moving sender keeps
-    /// sending, and a standing one sends its stop once and then nothing.
+    /// Whether entry `k`, the newest point built so far, followed by a pause, is at rest. Without
+    /// a velocity the pause itself says so: a moving sender keeps sending, and a standing one
+    /// sends its stop once and then nothing.
     fn rests_before_pause(&self, k: usize) -> bool {
         self.entries[k]
             .sample
@@ -309,11 +320,14 @@ impl SampleBuffer {
 
     fn rebuild(&mut self) {
         self.points.clear();
-        let interval_cap = self.tier.interval_cap();
         // The fastest the sender moved over the points built so far, m/s.
         let mut fastest = 0.0f32;
         for k in 0..self.entries.len() {
-            let Entry { sample, resolved } = self.entries[k];
+            let Entry {
+                sample,
+                resolved,
+                pause_cap,
+            } = self.entries[k];
             let mut point = Point {
                 s: sample.server_secs,
                 position: resolved,
@@ -336,7 +350,7 @@ impl SampleBuffer {
                 let jump = resolved - previous.position;
                 point.yaw = previous.yaw + wrap_angle(sample.pose.yaw - previous.yaw);
                 point.snap = self.snaps(k);
-                point.continuous = gap <= interval_cap;
+                point.continuous = gap <= pause_cap;
                 if !point.snap && !point.continuous && self.rests_before_pause(k - 1) {
                     // The sender's speed by its packets: the points before, this one's velocity
                     // and the gap's chord over its length.
@@ -451,7 +465,7 @@ pub(super) mod tests {
 
     #[test]
     fn keeps_server_time_order_and_replaces_duplicates() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         assert_eq!(buffer.insert(at(0.1)), Inserted::Newest);
         assert_eq!(buffer.insert(at(0.3)), Inserted::Newest);
         assert_eq!(buffer.insert(at(0.2)), Inserted::Reordered);
@@ -470,7 +484,7 @@ pub(super) mod tests {
     /// lies between it and the delta's own state, and the change's position and velocity stand.
     #[test]
     fn a_change_keeps_the_movement_state_of_the_state_before_it() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let ground = |x: f32| moving(Vec3::new(x, 0.0, 0.0), Vec3::X, true);
         let jumped = Pose {
             jump_count: 1,
@@ -507,7 +521,7 @@ pub(super) mod tests {
     /// The later state of one tick replaces the earlier, a full state or a delta alike.
     #[test]
     fn a_state_of_the_same_tick_replaces_the_one_kept() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let first = Vec3::new(1.234, 0.0, 5.678);
         buffer.insert(sample(0.2, SampleKind::Full, moving(first, Vec3::X, true)));
         let second = first + 0.5 * Vec3::X;
@@ -527,7 +541,7 @@ pub(super) mod tests {
     /// it, however short the distance.
     #[test]
     fn a_teleport_keeps_its_flag_under_a_later_state_of_its_tick() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         buffer.insert(at(0.1));
         let landed = moving(Vec3::new(3.0, 0.0, 0.0), Vec3::X, true);
         buffer.insert(sample(0.2, SampleKind::Teleport, landed));
@@ -541,7 +555,7 @@ pub(super) mod tests {
 
     #[test]
     fn drops_the_oldest_past_capacity_and_refuses_what_it_dropped() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         for k in 0..CAPACITY + 3 {
             buffer.insert(at(0.1 * k as f64));
         }
@@ -555,7 +569,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_new_clock_epoch_starts_over() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         for k in 0..5 {
             buffer.insert(at(10.0 + 0.1 * k as f64));
         }
@@ -568,24 +582,25 @@ pub(super) mod tests {
 
     #[test]
     fn a_reset_empties_the_buffer_and_moves_the_revision_forward() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         buffer.insert(at(10.0));
         buffer.prune(10.5);
         let revision = buffer.revision();
-        buffer.reset(Tier::Far);
+        buffer.set_interval(0.2);
+        buffer.reset();
         assert!(buffer.points().is_empty());
         assert!(buffer.revision() > revision);
         // What was dropped before the reset is taken in again.
         assert_eq!(buffer.insert(at(0.5)), Inserted::Newest);
         assert!(buffer.revision() > revision + 1);
-        // A 300 ms pair is the far tier's regular stream.
+        // The interval stays: a 300 ms pair is a 200 ms stream's.
         buffer.insert(at(0.8));
         assert!(buffer.points()[1].continuous);
     }
 
     #[test]
     fn pruning_keeps_the_played_segment_and_its_neighbours() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         for k in 0..10 {
             buffer.insert(at(0.1 * k as f64));
         }
@@ -615,7 +630,7 @@ pub(super) mod tests {
         // of the box, which holds it within a step of the truth on each axis.
         let within_step = 2.0 * HALF_STEP + 1e-4;
         for (sent, tolerance) in [(velocity, Vec3::splat(1e-4)), (sent, within_step)] {
-            let mut boxed = SampleBuffer::new(Tier::Mid);
+            let mut boxed = SampleBuffer::new();
             let mut worst_boxed = Vec3::ZERO;
             let mut worst_grid = 0.0f32;
             for k in 0..30 {
@@ -643,7 +658,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_box_holds_a_standing_avatar_still_and_takes_an_exact_position_as_sent() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let standing = |position: Vec3| Pose {
             half_step: HALF_STEP,
             ..moving(position, Vec3::ZERO, true)
@@ -680,7 +695,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_start_after_rest_gets_a_rest_point_just_before_it() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let origin = Vec3::ZERO;
         buffer.insert(sample(
             0.0,
@@ -704,16 +719,16 @@ pub(super) mod tests {
         assert!(points[2].continuous);
 
         // Without a velocity: a run, the one sample that stops it, seconds of silence, 100 ms.
-        let mut far = SampleBuffer::new(Tier::Far);
+        let mut bare = SampleBuffer::new();
         let at_x = |x: f32| Pose {
             position: Vec3::new(x, 0.0, 0.0),
             ..Pose::default()
         };
-        far.insert(sample(0.0, SampleKind::Delta, at_x(0.0)));
-        far.insert(sample(0.2, SampleKind::Delta, at_x(0.8)));
-        far.insert(sample(0.4, SampleKind::Delta, at_x(1.2)));
-        far.insert(sample(5.0, SampleKind::Delta, at_x(1.3)));
-        let points = far.points();
+        bare.insert(sample(0.0, SampleKind::Delta, at_x(0.0)));
+        bare.insert(sample(0.2, SampleKind::Delta, at_x(0.8)));
+        bare.insert(sample(0.4, SampleKind::Delta, at_x(1.2)));
+        bare.insert(sample(5.0, SampleKind::Delta, at_x(1.3)));
+        let points = bare.points();
         assert_eq!(points.len(), 5);
         let rest = points[3];
         assert!(rest.synthetic);
@@ -721,16 +736,24 @@ pub(super) mod tests {
         assert!((5.0 - rest.s - START_MAX_SECS).abs() < 1e-9);
     }
 
+    /// A pair is the regular stream up to two and a half of the avatar's delta intervals: before
+    /// one is measured, the sender's 100 ms. A new interval sets the pairs that come after it and
+    /// leaves the ones taken in before alone.
     #[test]
-    fn the_tier_sets_what_is_the_regular_stream() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+    fn the_interval_sets_what_is_the_regular_stream() {
+        let mut buffer = SampleBuffer::new();
         buffer.insert(at(0.0));
-        buffer.insert(at(0.3));
-        assert!(!buffer.points()[1].continuous);
-        let revision = buffer.revision();
-        buffer.set_tier(Tier::Far);
-        assert!(buffer.points()[1].continuous);
-        assert_ne!(buffer.revision(), revision);
+        buffer.insert(at(0.2));
+        buffer.insert(at(0.5));
+        let continuous = |buffer: &SampleBuffer| -> Vec<bool> {
+            buffer.points().iter().map(|p| p.continuous).collect()
+        };
+        assert_eq!(continuous(&buffer), [false, true, false]);
+        buffer.set_interval(0.15);
+        assert_eq!(continuous(&buffer), [false, true, false]);
+        buffer.insert(at(0.85));
+        buffer.insert(at(1.25));
+        assert_eq!(continuous(&buffer), [false, true, false, true, false]);
     }
 
     fn snaps(buffer: &SampleBuffer) -> Vec<bool> {
@@ -743,7 +766,7 @@ pub(super) mod tests {
         // drawn, 11.4 m is 11 m off and cut.
         let walk = Vec3::X * 4.0;
         for (off, cut) in [(9.0, false), (11.0, true)] {
-            let mut buffer = SampleBuffer::new(Tier::Mid);
+            let mut buffer = SampleBuffer::new();
             buffer.insert(sample(
                 0.0,
                 SampleKind::Delta,
@@ -755,30 +778,29 @@ pub(super) mod tests {
         }
 
         // A teleport is cut at any distance, 11 m or 1 m.
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let at_x = |x: f32| moving(Vec3::new(x, 0.0, 0.0), walk, true);
         buffer.insert(sample(0.0, SampleKind::Delta, at_x(0.0)));
         buffer.insert(sample(0.1, SampleKind::Teleport, at_x(11.0)));
         buffer.insert(sample(0.2, SampleKind::Teleport, at_x(12.0)));
         assert_eq!(snaps(&buffer), [false, true, true]);
 
-        // Without velocities, as at the far tier of a server that does not send them, the length
-        // decides.
-        let mut far = SampleBuffer::new(Tier::Far);
+        // Without velocities the length decides.
+        let mut bare = SampleBuffer::new();
         let still = |x: f32| Pose {
             position: Vec3::new(x, 0.0, 0.0),
             ..Pose::default()
         };
         for (k, x) in [0.0, 9.0, 20.0].into_iter().enumerate() {
-            far.insert(sample(0.2 * k as f64, SampleKind::Delta, still(x)));
+            bare.insert(sample(0.2 * k as f64, SampleKind::Delta, still(x)));
         }
-        assert_eq!(snaps(&far), [false, false, true]);
+        assert_eq!(snaps(&bare), [false, false, true]);
     }
 
     #[test]
     fn fast_motion_its_velocities_explain_does_not_snap() {
         // 80 m/s along x, sent as the wire's 50 m/s: 8 m a pair, and the length decides.
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         for k in 0..10 {
             let s = 0.1 * k as f64;
             let pose = moving(Vec3::X * 80.0 * s as f32, Vec3::X * 50.0, true);
@@ -788,7 +810,7 @@ pub(super) mod tests {
 
         // 80 m/s within the wire's bound on each axis, a delta lost in between: 16 m pairs.
         let velocity = Vec3::new(46.0, -46.0, 46.0);
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         for k in 0..5 {
             let s = 0.2 * k as f64;
             let pose = moving(velocity * s as f32, velocity, false);
@@ -798,7 +820,7 @@ pub(super) mod tests {
 
         // A velocity the wire may have cut explains nothing on its axis: 14 m in 100 ms at a sent
         // 50 m/s is cut, although 5 m of it would be explained.
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let run = |x: f32| moving(Vec3::new(x, 0.0, 0.0), Vec3::X * 50.0, true);
         buffer.insert(sample(0.0, SampleKind::Delta, run(0.0)));
         buffer.insert(sample(0.1, SampleKind::Delta, run(14.0)));
@@ -806,7 +828,7 @@ pub(super) mod tests {
 
         // A start after twenty seconds at rest: the velocities would carry the start 40 m, and
         // the metre walked is drawn.
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         buffer.insert(sample(
             0.0,
             SampleKind::Delta,
@@ -822,7 +844,7 @@ pub(super) mod tests {
 
     #[test]
     fn yaw_is_unwrapped_along_the_buffer() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         for (k, degrees) in [170.0f32, -170.0, -150.0, 170.0].into_iter().enumerate() {
             let pose = Pose {
                 yaw: degrees.to_radians(),

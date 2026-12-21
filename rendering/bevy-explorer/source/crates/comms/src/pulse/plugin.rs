@@ -61,7 +61,7 @@ use super::{
 };
 use crate::global_crdt::{
     process_transport_updates, CrdtContexts, GlobalCrdtState, NetworkUpdate, PlayerMessage,
-    PlayerUpdate, PulseCarriesSceneAnimation, PulseSendsFarTierMotion, SceneRealms,
+    PlayerUpdate, PulseCarriesSceneAnimation, SceneRealms,
 };
 use crate::profile::CurrentUserProfile;
 use crate::room_connection::{FailureKind, RealmRoom, RoomRecovery};
@@ -673,8 +673,6 @@ impl Plugin for PulsePlugin {
                 // Ahead of the readers of this frame's joins: one in the same batch as the
                 // handshake response states a clip that is not reported again until it changes.
                 publish_scene_animation_carrier.before(process_transport_updates),
-                // ahead of the playback reading this frame's states
-                publish_far_tier_motion.before(process_transport_updates),
                 drain_pulse_outbox,
             )
                 .chain()
@@ -1105,18 +1103,6 @@ fn publish_scene_animation_carrier(
             && session.server_features & super::FEATURE_SCENE_ANIMATION != 0
     });
     carrier.set_if_neq(PulseCarriesSceneAnimation(carries));
-}
-
-/// Tell the engine whether the Pulse server sends velocity and movement blend at the far tier:
-/// only an accepted connection to a server that stated the capability does.
-fn publish_far_tier_motion(
-    session: Option<Res<PulseSession>>,
-    mut far_motion: ResMut<PulseSendsFarTierMotion>,
-) {
-    let sends = session.is_some_and(|session| {
-        session.accepted && session.server_features & super::FEATURE_FAR_TIER_MOTION != 0
-    });
-    far_motion.set_if_neq(PulseSendsFarTierMotion(sends));
 }
 
 /// Send the teleports and emotes the pacer allows at `now`. Only an `Established` connection sends;

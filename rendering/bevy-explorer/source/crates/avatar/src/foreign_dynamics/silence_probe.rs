@@ -8,25 +8,24 @@
 //! ([`comms::pulse::PulseDecoder::probe_at`]): the server answers with the newer state it holds, or
 //! with the same one, which the decoder drops.
 //!
-//! The playback raises a [`SilenceProbe`] every frame while the silence lasts, at any tier where
-//! the state carries its velocity (the far tier only from a server that states it sends it
-//! there). Comms decides which go: once a silence, one a second for an avatar, ten a second on
-//! average for the client, in bursts of up to ten, and while the whole connection is silent, none
-//! until it has been for a second (`send_silence_probes` in `comms::pulse::plugin`).
+//! The playback raises a [`SilenceProbe`] every frame while the silence lasts, from three of the
+//! avatar's measured delta intervals on; a state that carries no velocity is not probed. Comms
+//! decides which go: once a silence, one a second for an avatar, ten a second on average for the
+//! client, in bursts of up to ten, and while the whole connection is silent, none until it has
+//! been for a second (`send_silence_probes` in `comms::pulse::plugin`).
 
 use bevy::prelude::*;
 use common::structs::PlayerAddress;
 use comms::pulse::{plugin::SilenceProbe, REST_SPEED};
 
 use super::{RemoteTimeline, SENDER_CLOCK_EPOCH};
+use crate::remote_timeline::buffer::NOMINAL_INTERVAL_SECS;
 
 /// The silence that starts a probe, in delta intervals of the avatar's cadence: a single lost
 /// delta leaves a gap of two.
 const PROBE_SILENCE_INTERVALS: f64 = 3.0;
 /// The shortest silence that starts a probe, seconds.
 const PROBE_MIN_SILENCE_SECS: f64 = 0.3;
-/// The delta interval of an avatar whose cadence is not measured yet, seconds: the sender's.
-const NOMINAL_INTERVAL_SECS: f64 = 0.1;
 
 impl RemoteTimeline {
     /// The Pulse sequence of the avatar's newest state, when that is a Pulse state that moves, and
@@ -87,9 +86,7 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use common::structs::ForeignAvatar;
     use comms::{
-        global_crdt::{
-            position_event, PlayerPositionEvent, PlayerSceneAnimEvent, PulseSendsFarTierMotion,
-        },
+        global_crdt::{position_event, PlayerPositionEvent, PlayerSceneAnimEvent},
         pulse::{PulseReceipt, PulseSampleKind},
     };
     use dcl_component::proto_components::kernel::comms::rfc4;
@@ -277,12 +274,11 @@ mod tests {
     }
 
     /// In one run, a walking avatar whose last state moves is probed, and so is one whose last
-    /// state creeps at 0.1 m/s and one at the far tier's cadence of a server that sends its
-    /// velocity there; one that stands and one off Pulse are never.
+    /// state creeps at 0.1 m/s and one at the far tier's cadence; one that stands and one off
+    /// Pulse are never.
     #[test]
     fn only_a_moving_pulse_avatar_is_probed() {
         let (mut app, avatars) = app_with(5);
-        app.insert_resource(PulseSendsFarTierMotion(true));
         let pulse = Some(PulseSampleKind::Delta);
         let s0 = SERVER_AHEAD + 0.1;
         let mut states = walk(&app, avatars[0], s0, 10, 1.0, pulse);
@@ -305,14 +301,13 @@ mod tests {
         );
     }
 
-    /// A runner at the far tier of a server that sends its velocity there. Each far delta is
-    /// stamped at its input, up to 90 ms before the 200 ms tick that sends it, so one gap in four
-    /// is 110 ms. One lost delta leaves 400 ms without a state, two of the tier's intervals: it is
-    /// not probed. The silence after the last delta is.
+    /// A runner at the far tier. Each far delta is stamped at its input, up to 90 ms before the
+    /// 200 ms tick that sends it, so one gap in four is 110 ms. One lost delta leaves 400 ms
+    /// without a state, two of the measured intervals: it is not probed. The silence after the
+    /// last delta is.
     #[test]
     fn one_lost_far_delta_is_not_probed() {
         let (mut app, avatars) = app_with(1);
-        app.insert_resource(PulseSendsFarTierMotion(true));
         let avatar = avatars[0];
         let lead = |k: u32| [0.03, 0.0, 0.09, 0.03][k as usize % 4];
         let s0 = SERVER_AHEAD + 0.1;

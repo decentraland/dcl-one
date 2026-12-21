@@ -18,6 +18,9 @@ message PlayerProfileVersionsAnnounced {
   int32 version = 2;
 }
 
+// One subject's state change since `baseline_seq`, at any interest tier. The velocity and
+// movement_blend are sent at every tier whenever they change, so a velocity or movement_blend
+// field left out is unchanged.
 message PlayerStateDeltaTier0 {
   uint32 subject_id = 1;
 
@@ -51,10 +54,6 @@ message PlayerStateDeltaTier0 {
   // representable (a stopped peer reports an exact 0 instead of the linear quantizer's ±0.196
   // residual that drove foreign-avatar drift), and pow=2 concentrates resolution at the low speeds
   // where avatars actually move, leaving only the visually-irrelevant extremes coarse.
-  //
-  // The velocity and movement_blend are sent at every tier whenever they change by a server that
-  // states the far-tier-motion bit of `protocol_features` (1 << 6). A server without it may leave
-  // them out past the middle tier.
   optional uint32 velocity_x = 9 [(decentraland.common.quantized_power) = { max: 50, pow: 2, bits: 8 }];
   optional uint32 velocity_y = 10 [(decentraland.common.quantized_power) = { max: 50, pow: 2, bits: 8 }];
   optional uint32 velocity_z = 11 [(decentraland.common.quantized_power) = { max: 50, pow: 2, bits: 8 }];
