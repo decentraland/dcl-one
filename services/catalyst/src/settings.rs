@@ -25,15 +25,14 @@ pub fn storage_layout(settings: &StorageConfig) -> anyhow::Result<storage::Stora
                 .storage_report_evidence_dir
                 .clone()
                 .map(storage::TreeBinding::any),
-        );
-    let mut dirs = vec![
-        ("content", layout.content().dir.as_path()),
-        ("item-files", layout.item_files().dir.as_path()),
-        ("scratch", layout.scratch()),
-    ];
-    if let Some(evidence) = layout.report_evidence() {
-        dirs.push(("report-evidence", evidence.dir.as_path()));
-    }
+        )
+        .with_read_view_min_bytes_per_second(settings.storage_read_view_min_bytes_per_second)
+        .with_read_views(
+            settings.storage_content_read_views.clone(),
+            settings.storage_item_files_read_views.clone(),
+            settings.storage_report_evidence_read_views.clone(),
+        )?;
+    let dirs = layout.directories();
     for (i, (a, dir_a)) in dirs.iter().enumerate() {
         for (b, dir_b) in &dirs[i + 1..] {
             anyhow::ensure!(
@@ -131,6 +130,7 @@ pub(crate) fn profile_images_raw(
         godot_extra_args: config.social.profile_images_godot_extra_args.clone(),
         render_timeout_seconds: config.social.profile_images_render_timeout_seconds,
         render_batch: config.social.profile_images_render_batch,
+        render_jobs_per_process: config.social.profile_images_render_jobs_per_process,
         render_workdir: config.social.profile_images_render_workdir.clone(),
         content_public_url,
     }
@@ -138,16 +138,18 @@ pub(crate) fn profile_images_raw(
 
 /// Logs when the node's API processes can ask PostgreSQL for more connections
 /// than it admits. A failed read of the limit says nothing: startup goes on.
-pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool, own: u32) {
+pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool) {
     match crate::db::connection_limit(pool).await {
         Ok(admitted) => {
             tracing::info!(
-                own,
+                own = config.node.serve_pg_connections(),
                 admitted,
                 fleet_api_processes = config.node.fleet.api_processes,
+                peak_api_processes = config.node.peak_api_processes(),
+                peak_serve_connections = config.node.peak_serve_pg_connections(),
                 "PostgreSQL connections this process can open, and what the server admits"
             );
-            if let Some(warning) = config.node.pg_budget_warning(own, admitted) {
+            if let Some(warning) = config.node.pg_budget_warning(admitted) {
                 tracing::warn!("{warning}");
             }
         }
@@ -549,6 +551,8 @@ mod tests {
             "/srv/node",
             "--storage-report-evidence-dir",
             "/shared/report-evidence",
+            "--storage-report-evidence-read-views",
+            "/peer/evidence",
         ]))
         .unwrap();
         for dir in [
@@ -557,6 +561,8 @@ mod tests {
             "/srv/node/item-files/art",
             "/shared",
             "/shared/report-evidence/x",
+            "/peer",
+            "/peer/evidence/x",
         ] {
             assert!(
                 refuse_tree_overlap(&layout, "BADGES_ASSETS_DIR", Path::new(dir)).is_err(),
@@ -614,6 +620,9 @@ mod tests {
         ]);
         let single = FleetTopology {
             api_processes: 1,
+            api_surge: 0,
+            jobs_processes: None,
+            sync_processes: None,
             jobs_standby: false,
         };
         let fleet = FleetTopology {

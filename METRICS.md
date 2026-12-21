@@ -133,10 +133,11 @@ The partial receipt index occupied 872 KiB for 10,000 receipts. A separate singl
 
 ## Chain RPC attempts and refusals
 
-The index and serve processes expose two counters for `catalyst-chain-index` RPC reads.
+The index and serve processes register three counters for RPC reads and observation quality.
 
 - `catalyst_chain_rpc_sends_total{method}` counts each HTTP attempt when handed to the guarded client, including local refusals, retries, errors and cancellations. Methods are `eth_chainId`, `eth_blockNumber`, `eth_getBlockByNumber`, `eth_getLogs`, `eth_getTransactionReceipt`, `eth_call`, `batch` (one attempt for the whole batch) and `other`. The same request can appear in the portal attribution metrics. Use this counter alone for the total. Provider billing units and individual operations inside a batch are outside its scope.
 - `catalyst_chain_rpc_refusals_total{reason}` counts classified transport and single-call failures (`credentials`, `rate_limit`, `unavailable`, `log_transport`) and rejected log filters (`range`, `address`, `unknown`). The `land_log_coverage` reason counts rejected LAND windows or logs outside the accepted block range. Repeated increases warrant checking the provider before the cursor falls behind. Individual responses in a batch, malformed payloads and dropped futures can end without a classified refusal. The counters carry no endpoint or upstream message.
+- `catalyst_index_rpc_observation_drops_total{reason}` counts omitted [RPC observations](services/catalyst/docs/index-rpc-duplicates.md). `queue` and `filtered` count individual records. `unsupported` and `oversized` count rejected inputs, once per bounded read or window. One read can issue several requests. Treat intervals with drops as incomplete. Only the index process emits observations. The counter stays at zero in serve.
 
 For `eth_getLogs`, transport errors and unclassified HTTP 504 or 524 gateway timeouts count as `log_transport` without holding the URL. The reader checks JSON error bodies for endpoint failures and filter hints before treating a gateway timeout as opaque. Credential and throttling codes retain priority. An explicit range hint can mention plan rate limits without causing a hold.
 
@@ -223,11 +224,9 @@ out, so check hourly attempts and publication freshness as well.
 
 ## Marketplace sales indexing
 
-The index process records `catalyst_index_sales_transaction_seconds{network,outcome}` from the client's successful BEGIN until commit acknowledgement (`committed`) or the fold dropping the transaction (`abandoned`, including cancellation). Pool waits before BEGIN and server rollback after cancellation fall outside it. An unfinished transaction contributes no sample yet. Inspect `pg_stat_activity.xact_start` for work still open.
+The index process records `catalyst_index_sales_transaction_seconds{network,outcome}` from the client's successful BEGIN until commit acknowledgement (`committed`) or the fold dropping the transaction (`abandoned`, including cancellation). Provider reads, pool waits before BEGIN and server rollback after cancellation fall outside it. A cancellation or validation failure before BEGIN adds no transaction sample. An unfinished transaction contributes no sample yet. Inspect `pg_stat_activity.xact_start` for work still open.
 
-`catalyst_index_sales_deferred_receipts_total{network}` counts individual receipt retries that the sales fold leaves for another pass when a rejected batch would start them after the first 120 seconds of transaction work. Each index worker that configures the sales job registers the counter at zero for each enabled accounting network, even when the worker never contends for the lease. Prometheus needs a sample before the first deferral to observe that increase. This counts scheduling decisions even when the fold later rolls back. It excludes normal batched lookups and already running retries. Watch the transaction p95 alongside the deferral rate and the age of unread receipts. The [index alert](infra/monitoring/README.md#index-alerts) `CatalystIndexSalesReceiptsDeferred` warns about repeated deferrals on one network. A sustained backlog can indicate a provider that rejects batches or answers too slowly.
-
-A synthetic Polygon publication in a local debug build used PostgreSQL 18.7 and a loopback RPC with 50 ms per HTTP request. A single block held 102 sales in 101 transactions, including a store mint and an order in the same transaction. The fixture held receipt requests for overlap and applied each result in order. Seven passes on fresh databases measured transaction age at the publication trigger using `clock_timestamp() - transaction_timestamp()`. This excludes the final commit. Reusing opening and creator headers reduced the median from 651.071 ms (648.723–657.287) to 500.022 ms (481.118–577.640). Whole-pass HTTP requests fell from 16 to 10, including a change from seven header batches to one. The final witness and head remained separate reads. All payments and payouts matched the fixture. The shared machine and single-block workload limit the timing comparison. Windows where every receipt occupies a different height can save fewer reads.
+`catalyst_index_sales_deferred_receipts_total{network}` counts individual receipt retries that the sales fold leaves for another pass when a rejected batch would start them after the first 120 seconds of evidence preparation. Each index worker that configures the sales job registers the counter at zero for each enabled accounting network, even when the worker never contends for the lease. Prometheus needs a sample before the first deferral to observe that increase. This counts scheduling decisions even when the fold later rolls back. It excludes normal batched lookups and already running retries. Watch provider latency alongside the deferral rate and the age of unread receipts. Transaction p95 measures the database publication phase. The [index alert](infra/monitoring/README.md#index-alerts) `CatalystIndexSalesReceiptsDeferred` warns about repeated deferrals on one network. A sustained backlog can indicate a provider that rejects batches or answers too slowly.
 
 The first-purchase repair was measured on PostgreSQL 17.6 with 400,000 synthetic Polygon sales over 365 UTC days, including 80,000 trade bids. One buyer made 240,000 purchases and held 59,400 of the 219,400 distinct first-purchase relationships. On the full set of bid days, the per-relationship public-seller lookup exceeded a 15-second statement timeout. Grouping the raw-seller and payment-beneficiary candidates before resolving their sellers took 4.451 seconds for the same repair, and 0.828 seconds for one day. These are `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` execution times for the first-purchase statement alone. The fixture used the existing indexes and rolled each repair back to the same starting data.
 
@@ -2225,8 +2224,14 @@ expiry dispatcher. The lease holder reads `shop::credits::metrics::SNAPSHOT_SQL`
 every `CHECKOUT_WORKER_INTERVAL_SECS` (30 s by default). That statement sets
 `credits_pledges_live`, `credits_pledged_usd_cents`, `credits_usages_unpaid`
 and `credits_revocations_pending`. The gauges persist between passes and
-clear on lease loss or release. The separate `credits-settlement` job sends
-revocations and requires a configured revoker.
+clear on lease loss or release. The `credits-settlement` operation in
+`transaction-reconciliation` sends revocations on writers with a configured
+revoker. Its lease and retries are independent of the report and NAME recovery.
+
+Monitor `broker-reconcile` and `credits-settlement` by operation name.
+Grouped operations log `first pass done` even if the pass failed or panicked.
+Use each operation's successful passes, progress, errors and pending work
+for alerts. A startup log alone cannot establish success.
 
 The report has a 60 s deadline for the snapshot and the daily count of
 stale processing orders together. A timeout can defer the count to the
@@ -3725,7 +3730,13 @@ Before, the snapshot generator's schedule lived in one process's memory, so ever
 
 None of those passes found a late arrival: 0 in all 19 windows. A high-water mark (`max(local_timestamp)` against a generation) cannot answer instead, because rows land every hour; one combined read of every window cost 1.8 s and 70 k buffers, no real saving.
 
-Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), and a new process whose last completed pass is under one interval old, with every saved window's file in the store, waits out the rest of the interval. What a start costs instead: one primary key read and one stat per saved window. A window marked outdated, a requested pass, a missing file or an aged mark still runs a pass at the first tick. A process reads the mark once, before its first pass: one that held the lease before and takes it back keeps its own schedule.
+A pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md).
+A new process can wait out the rest of the interval after checking the key,
+the saved windows and their files. Local storage checks existence. With
+reader views each window requires comparing the writer and reader bytes.
+A pending rebuild skips that startup scan and verifies the new files at
+publication. A stale mark, an outdated window or a missing file still
+triggers a pass at the first tick.
 
 **After the deploy:**
 

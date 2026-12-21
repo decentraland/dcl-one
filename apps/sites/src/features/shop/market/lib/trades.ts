@@ -9,7 +9,6 @@ import { encodeFunctionData, type Hex } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isShopApiError } from "@shop/api/client";
 import { isPolygon, type ChainId } from "@shop/model/chain";
-import { requireChain } from "@shop/checkout/chain/wallet-network";
 import {
   COLLECTION_V2_ABI,
   collectionV2,
@@ -22,7 +21,7 @@ import {
 } from "@shop/market/lib/contracts";
 import { MetaTransactionError, sendMetaTransaction } from "./metaTx";
 import { readContract } from "./rpc";
-import { chainSalt, declined, READ_TIMEOUT_MS, sendCall, signTypedData, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "./tx";
+import { bounded, chainSalt, declined, READ_TIMEOUT_MS, sendCall, signTypedData, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "./tx";
 import { shopClient } from "@play/shop/api";
 
 export const TRADE_ASSET = { ERC20: 1, USD_PEGGED_MANA: 2, ERC721: 3, COLLECTION_ITEM: 4 } as const;
@@ -445,15 +444,29 @@ export class ApprovalNotShownError extends Error {
  * where a new listing is signed. `onPosted`: the relay was handed the approval, which may land whatever it answers.
  * `account`: the owner who confirmed it. Another account on the wallet is asked nothing, and a signature by another one
  * is never posted. `shown: false`: the owner wasn't told what the permission covers, so a missing one throws
- * `ApprovalNotShownError` instead of being asked for.
+ * `ApprovalNotShownError` instead of being asked for. `onAsk`: the permission is missing, and the wallet is about to be asked
+ * for it. Each read is bounded (`wait.readTimeoutMs`): a wallet or a node that never answers fails it, with nothing sent.
  */
-export async function ensureApproval(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; operator?: ContractData; wait?: WaitOptions; onPosted?: () => void; account?: string; shown?: boolean }): Promise<string | null> {
-  const owner = await walletAccount(opts.provider);
-  if (opts.account && owner !== opts.account.toLowerCase()) throw new WalletAccountChangedError();
-  const bound = opts.account ? { account: owner, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS } : {};
+export async function ensureApproval(opts: {
+  provider: Eip1193Provider;
+  review: ReviewToken;
+  contractAddress: string;
+  chainId: ChainId;
+  operator?: ContractData;
+  wait?: WaitOptions;
+  onPosted?: () => void;
+  onAsk?: () => void;
+  account?: string;
+  shown?: boolean;
+}): Promise<string | null> {
+  const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
+  const owner = await bounded(walletAccount(opts.provider), readTimeoutMs);
+  if (opts.account !== undefined && owner !== opts.account.toLowerCase()) throw new WalletAccountChangedError();
+  const bound = opts.account !== undefined ? { account: owner, readTimeoutMs } : {};
   const operator = (opts.operator ?? latestOffChainMarketplace(opts.chainId)).address;
-  if (await hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator })) return null;
+  if (await bounded(hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator }), readTimeoutMs)) return null;
   if (opts.shown === false) throw new ApprovalNotShownError();
+  opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   const hash = isPolygon(opts.chainId)
     ? await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data, fetchImpl: postingWith(opts.onPosted), ...bound })
@@ -479,8 +492,14 @@ export async function isMarketplaceMinter(opts: { contractAddress: string; chain
   })) as boolean;
 }
 
-export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; wait?: WaitOptions }): Promise<string | null> {
+/**
+ * Lets the marketplace mint the collection, unless it already can. `beforeEnable` runs once the write's own read finds
+ * that it can't, before anything is signed: a screen that told the user no approval was needed throws there, so the
+ * approval is never asked for on a confirmation that didn't show it.
+ */
+export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; wait?: WaitOptions; beforeEnable?: () => void }): Promise<string | null> {
   if (await isMarketplaceMinter(opts)) return null;
+  opts.beforeEnable?.();
   const marketplace = latestOffChainMarketplace(opts.chainId);
   const data = encodeFunctionData({ abi: COLLECTION_V2_ABI, functionName: "setMinters", args: [[marketplace.address], [true]] });
   const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data });
@@ -513,10 +532,11 @@ const postingWith =
 /** `onPosted`: the relay was handed the signed cancellation, which may land whatever it answers. */
 export async function cancelTrade(opts: { provider: Eip1193Provider; review: ReviewToken; trade: Trade; mode?: CancelMode; wait?: WaitOptions; onPosted?: () => void }): Promise<string> {
   const { provider, trade, mode = "auto" } = opts;
-  const signer = await walletAccount(provider);
+  const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
+  const signer = await bounded(walletAccount(provider), readTimeoutMs);
   if (signer !== trade.signer.toLowerCase()) throw new Error("Only the account that signed this can cancel it.");
   // Each send is that signer's, read again right before it: a wallet that moves to another account sends nothing.
-  const bound = { account: signer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS };
+  const bound = { account: signer, readTimeoutMs };
   const marketplace = tradeMarketplace(trade);
   const args = [[onChainTrade(trade, signer)]] as const;
   if (isPolygon(trade.chainId) && mode !== "direct") {
@@ -531,7 +551,7 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
       if (!(e instanceof MetaTransactionError && e.notSent)) throw e;
     }
   }
-  await requireChain(provider, trade.chainId);
+  // sendCall reads the wallet's network itself, within the read bound: a wallet that never answers ends the cancellation unsent.
   const hash = await sendCall(provider, { review: opts.review, chainId: trade.chainId, to: marketplace.address, abi: MARKETPLACE_ABI, functionName: "cancelSignature", args, ...bound });
   return waitForReceipt(trade.chainId, hash, "The cancellation", opts.wait);
 }

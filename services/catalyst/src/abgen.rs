@@ -394,6 +394,12 @@ pub fn start(
     // allowlist, by exact host match: a change of this node's public host reaches that
     // allowlist first, or sends are accepted and the conversions fail in the function.
     let own = config.node.own_url();
+    let denylist_urls = config.content.denylist_urls()?;
+    if !denylist.has_remote_sources(&denylist_urls) {
+        tracing::warn!(
+            "asset-bundle sends deferred until all configured remote denylists are available"
+        );
+    }
     let worker = Arc::new(Worker {
         pool: pool.clone(),
         invoker,
@@ -403,6 +409,7 @@ pub fn start(
         worlds_url: format!("{own}/worlds-content-server"),
         names,
         denylist,
+        denylist_urls,
         wake: Arc::new(Notify::new()),
         send_gap: SEND_GAP,
         verify_gap: VERIFY_GAP,
@@ -428,6 +435,8 @@ struct Worker {
     names: Arc<NameDenyList>,
     /// The content denylist the node's routes consult, remote lists included.
     denylist: Arc<Denylist>,
+    /// A failed first fetch delays sending until a later refresh loads that source.
+    denylist_urls: Vec<String>,
     /// The shared `job-wakes` session signals a deployment, world change or catch-up.
     wake: Arc<Notify>,
     /// The least time between two sends.
@@ -445,6 +454,20 @@ struct Pause {
     /// The last pause's length; zero after a send succeeded.
     delay: Duration,
     last_send: Option<Instant>,
+    last_denylist_warning: Option<Instant>,
+}
+
+impl Pause {
+    fn should_warn_missing_denylist(&mut self, now: Instant) -> bool {
+        if self
+            .last_denylist_warning
+            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(300))
+        {
+            return false;
+        }
+        self.last_denylist_warning = Some(now);
+        true
+    }
 }
 
 struct Claimed {
@@ -454,6 +477,13 @@ struct Claimed {
     /// The accepted sends when the row was claimed: with `attempts`, the claim's identity,
     /// since a resend starts the attempts over.
     sends: i32,
+}
+
+/// Whether this tick needs to check the CDN verification queue.
+#[derive(Debug, Eq, PartialEq)]
+enum VerifyPass {
+    Run,
+    Skip,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -545,18 +575,28 @@ impl Worker {
                 }
             }
             if ticked {
-                if let Err(e) = self.send_due(&ctx.cancel).await {
-                    tracing::error!(job = JOB, error = %e, "sending failed");
-                    ctx.error(format!("send: {e}"));
-                }
-                if let Err(e) = self.verify_due(&ctx.cancel).await {
-                    tracing::error!(job = JOB, error = %e, "verifying failed");
-                    ctx.error(format!("verify: {e}"));
-                }
-                if let Err(e) = self.record_open().await {
-                    tracing::warn!(job = JOB, error = %e, "the open rows were not counted");
-                }
+                self.tick(ctx).await;
             }
+        }
+    }
+
+    async fn tick(&self, ctx: &JobContext) {
+        let verification = match self.send_due(&ctx.cancel).await {
+            Ok(next) => next,
+            Err(e) => {
+                tracing::error!(job = JOB, error = %e, "sending failed");
+                ctx.error(format!("send: {e}"));
+                VerifyPass::Run
+            }
+        };
+        if verification == VerifyPass::Run
+            && let Err(e) = self.verify_due(&ctx.cancel).await
+        {
+            tracing::error!(job = JOB, error = %e, "verifying failed");
+            ctx.error(format!("verify: {e}"));
+        }
+        if let Err(e) = self.record_open().await {
+            tracing::warn!(job = JOB, error = %e, "the open rows were not counted");
         }
     }
 
@@ -567,17 +607,57 @@ impl Worker {
     /// all sending pauses ([`Worker::pause_sending`]). A send is bounded by the
     /// credentials and request timeouts, about 20 s, and the pacing wait is
     /// skipped once `cancel` fires.
-    async fn send_due(&self, cancel: &CancellationToken) -> sqlx::Result<()> {
+    ///
+    /// Skip verification only when a fresh read finds no due check and
+    /// sending cannot start. A pause or a send error still allows checks.
+    /// Recheck after sending because a deadline may pass during the work.
+    async fn send_due(&self, cancel: &CancellationToken) -> sqlx::Result<VerifyPass> {
         if self
             .pause
             .lock()
             .until
             .is_some_and(|until| until > Instant::now())
         {
-            return Ok(());
+            return Ok(VerifyPass::Run);
         }
-        for _ in 0..PASS_LIMIT {
-            if self.awaiting().await? >= MAX_AWAITING {
+        // Count the same rows as awaiting() while checking both queues in
+        // one statement on the first iteration. A later enqueue remains
+        // durable for the next tick. Only the claim below can authorize a send.
+        // Read the earliest deadline in index order. An existence check can
+        // scan converted history when many queued rows are waiting for retry.
+        let (awaiting, verify_due, due): (i64, bool, bool) = sqlx::query_as(
+            "SELECT count(*), COALESCE(bool_or(next_attempt_at <= $1), false), \
+                    COALESCE((SELECT next_attempt_at <= $1 FROM ops.abgen_conversion \
+                              WHERE status IN ('queued', 'sending') \
+                              ORDER BY next_attempt_at, entity_id LIMIT 1), false) \
+             FROM ops.abgen_conversion WHERE status = 'sent'",
+        )
+        .bind(now())
+        .fetch_one(&self.pool)
+        .await?;
+        let blocked = due
+            && awaiting < MAX_AWAITING
+            && !self.denylist.has_remote_sources(&self.denylist_urls);
+        if blocked
+            && self
+                .pause
+                .lock()
+                .should_warn_missing_denylist(Instant::now())
+        {
+            tracing::warn!(
+                job = JOB,
+                "due conversions are waiting for the first successful load of all configured remote denylists"
+            );
+        }
+        if !due || awaiting >= MAX_AWAITING || blocked {
+            return Ok(if verify_due {
+                VerifyPass::Run
+            } else {
+                VerifyPass::Skip
+            });
+        }
+        for index in 0..PASS_LIMIT {
+            if index > 0 && self.awaiting().await? >= MAX_AWAITING {
                 break;
             }
             self.wait_for_gap(cancel).await;
@@ -636,7 +716,7 @@ impl Worker {
             SENDS.handle([label]).increment(1);
             tracing::info!(job = JOB, entity_id = %row.entity_id, kind = %row.kind, attempts = row.attempts, state, "asset-bundle function invoked");
         }
-        Ok(())
+        Ok(VerifyPass::Run)
     }
 
     /// Waits out what is left of [`Worker::send_gap`] since the last send, or
@@ -1101,15 +1181,13 @@ pub(crate) struct Counts {
     pub failed: i64,
 }
 
-/// One statement, four counts, each over a partial index of its own states.
+/// The open count and oldest age share one scan of the open rows.
 pub(crate) async fn counts(pool: &PgPool) -> sqlx::Result<Counts> {
     let (open, oldest, awaiting, failed): (i64, Option<i64>, i64, i64) = sqlx::query_as(
-        "SELECT \
-           (SELECT count(*) FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')), \
-           (SELECT EXTRACT(EPOCH FROM ($1::timestamp - min(queued_at)))::bigint \
-              FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')), \
-           (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'), \
-           (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'failed')",
+        "SELECT count(*), EXTRACT(EPOCH FROM ($1::timestamp - min(queued_at)))::bigint, \
+                (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'), \
+                (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'failed') \
+         FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')",
     )
     .bind(now())
     .fetch_one(pool)
