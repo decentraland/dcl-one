@@ -728,12 +728,13 @@ mod tests {
         };
         let pool = &db.pool;
         let now = crate::shared::now_utc().trunc_subsecs(3);
+        // Insert tied coupons in descending ID order.
         let mut ids: Vec<Uuid> = sqlx::query_scalar(
-            "INSERT INTO shop.coupons (network, chain_id, signer, signature, hashed_signature, state_key, coupon_manager, coupon_address, checks, \
+            "INSERT INTO shop.coupons (id, network, chain_id, signer, signature, hashed_signature, state_key, coupon_manager, coupon_address, checks, \
                 discount_type, discount_ppm, root, collections, effective_since, expires_at, created_at) \
-             SELECT 'MATIC', 137, '0x00', k, k, k, '0x00', '0x00', '{}', 1, 100000, '0x00', '{}', \
+             SELECT lpad((5 - n)::text, 32, '0')::uuid, 'MATIC', 137, '0x00', k, k, k, '0x00', '0x00', '{}', 1, 100000, '0x00', '{}', \
                 $1::timestamp, $1 + CASE WHEN k='short' THEN interval '1 hour' ELSE interval '2 days' END, $1 \
-             FROM unnest(ARRAY['short','a','b','c']) k RETURNING id"
+             FROM unnest(ARRAY['short','a','b','c']) WITH ORDINALITY AS t(k,n) ORDER BY n RETURNING id"
         ).bind(now).fetch_all(pool).await.unwrap();
         let mut other = pool.begin().await.unwrap();
         let winner = now - D::milliseconds(1);
@@ -746,7 +747,7 @@ mod tests {
         .await
         .unwrap();
         ids.retain(|id| *id != short);
-        ids.sort();
+        ids.sort_unstable();
         let pending = {
             let pool = pool.clone();
             tokio::spawn(async move {
@@ -766,13 +767,19 @@ mod tests {
             loop {
                 if sqlx::query_scalar::<_, bool>(
                     "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted \
-                     AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
-                ).fetch_one(&mut *other).await.unwrap() {
+                     AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                )
+                .fetch_one(&mut *other)
+                .await
+                .unwrap()
+                {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-        }).await.expect("the closing insert must wait for the concurrent announcement");
+        })
+        .await
+        .expect("the closing insert must wait for the concurrent announcement");
         other.commit().await.unwrap();
         assert_eq!(pending.await.unwrap(), ids);
         let stamp: NaiveDateTime = sqlx::query_scalar(
