@@ -53,6 +53,15 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
     hold: false,
     /** The node takes each read of its newest block and never answers it. */
     stalled: false,
+    /** How long each next read of the node's newest block takes to answer, in order (Infinity: never). */
+    headDelays: [] as number[],
+    /** How long each read of the allowance as of a block takes to answer (Infinity: never). */
+    callDelayMs: 0,
+    /** The node tells each sent transaction's nonce and how many of the owner's mined by a block. */
+    nonces: false,
+    sentHashes: [] as string[],
+    /** Once the owner's count is read, the next reads reach a node this many blocks behind. */
+    lagAfterCount: 0n,
   };
   const allowanceAt = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!.allowance;
   const mine = (allowance: bigint) => {
@@ -64,6 +73,7 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
     async request(args: { method: string; params?: unknown[] }) {
       const hash = (await wallet.request(args)) as string;
       if (args.method === "eth_sendTransaction") {
+        state.sentHashes.push(hash);
         const amount = (decodeFunctionData({ abi: ERC20_ABI, data: wallet.sent.at(-1)!.data }).args as unknown as [string, bigint])[1];
         if (amount > 0n && allowanceAt(state.head) > 0n) state.reverted.push(amount);
         else {
@@ -86,6 +96,9 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
       case "eth_blockNumber": {
         state.heads += 1;
         if (state.stalled) return new Promise(() => {});
+        const delay = state.headDelays.shift() ?? 0;
+        if (delay === Infinity) return new Promise(() => {});
+        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
         if (opts.catchUpAfter !== undefined && state.heads >= opts.catchUpAfter) state.lag = 0n;
         return hex(node);
       }
@@ -93,6 +106,8 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
         const [call, tag] = params as [{ to: string }, string];
         if (call.to.toLowerCase() !== MANA) throw new Error(`no contract at ${call.to}`);
         state.calls.push(tag);
+        if (tag !== "latest" && state.callDelayMs === Infinity) return new Promise(() => {});
+        if (tag !== "latest" && state.callDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, state.callDelayMs));
         if (tag !== "latest" && state.failCallsAt > 0) {
           state.failCallsAt -= 1;
           throw new Error("header not found");
@@ -100,6 +115,21 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
         const block = tag === "latest" ? node : BigInt(tag);
         if (block > node) throw new Error("header not found");
         return encodeFunctionResult({ abi: ERC20_ABI, functionName: "allowance", result: allowanceAt(block) }) as Hex;
+      }
+      case "eth_getTransactionByHash": {
+        if (!state.nonces) throw new Error(`unexpected ${method}`);
+        const index = state.sentHashes.indexOf(params[0] as string);
+        return index < 0 ? null : { hash: params[0], from: wallet.address, nonce: hex(BigInt(index)) };
+      }
+      case "eth_getTransactionCount": {
+        if (!state.nonces) throw new Error(`unexpected ${method}`);
+        const block = BigInt(params[1] as string);
+        const count = state.sentHashes.filter((hash) => {
+          const mined = state.minedAt.get(hash);
+          return mined !== undefined && mined <= block;
+        }).length;
+        if (state.lagAfterCount > 0n) state.lag = state.lagAfterCount;
+        return hex(BigInt(count));
       }
       default:
         throw new Error(`unexpected ${method}`);
@@ -166,6 +196,65 @@ describe("an allowance read once an approval this page sent confirmed", () => {
     // Two reads spend the time of one whole try. Without that bound all five tries would wait.
     expect(state.heads).toBe(2);
     expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("reads the allowance within its whole limit once a slow node gave a head at the block it saw confirm", async () => {
+    const { state, ask, wallet } = chain();
+    await ask();
+    state.heads = 0;
+    // The first head never answers, the second takes most of the time left, and the allowance then half a limit.
+    state.headDelays = [Infinity, 150];
+    state.callDelayMs = 100;
+
+    vi.useFakeTimers();
+    try {
+      const outcome = ask().catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await outcome).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(state.heads).toBe(2);
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("gives up after two allowance reads in all, unsent, when the node answers its head but never the allowance", async () => {
+    const { state, ask, wallet } = chain();
+    await ask();
+    state.callDelayMs = Infinity;
+    state.calls = [];
+    const gaps: number[] = [];
+
+    vi.useFakeTimers();
+    try {
+      const unread = expect(ask(PRICE, { ...wait, sleep: async (ms) => void gaps.push(ms) })).rejects.toThrow(ALLOWANCE_UNREAD);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await unread;
+    } finally {
+      vi.useRealTimers();
+    }
+    // Each waits its whole limit, and the two spend the budget: no gap is waited after them.
+    expect(state.calls).toEqual([hex(100n), hex(100n)]);
+    expect(gaps).toHaveLength(1);
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("reads the allowance no earlier than the block by which the approval's nonce was used, when no receipt shows", async () => {
+    const { state, ask, wallet, mine } = chain({ catchUpAfter: 3 });
+    state.nonces = true;
+    state.hold = true;
+    await expect(ask(PRICE, { ...wait, timeoutMs: 0 })).rejects.toMatchObject({ name: "TxPendingError" });
+    // It mined at block 100 and no receipt shows. One block later its nonce reads used, by block 100; the reads after that
+    // reach a node two blocks behind until its third head.
+    mine(PRICE);
+    state.heads = 0;
+    state.lagAfterCount = 2n;
+    state.calls = [];
+
+    // A wait that ends at once: a second approval would come back pending instead of hanging on a receipt.
+    expect(await ask(PRICE, { ...wait, timeoutMs: 0 })).toBeNull();
+    expect([wallet.sent.length, state.reverted]).toEqual([1, []]);
+    expect(state.calls).toEqual([hex(101n)]);
   });
 
   it("asks again when the node it reached hasn't got the block it named yet", async () => {
