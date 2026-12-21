@@ -212,8 +212,9 @@ fn tiers() -> Vec<Step> {
     timed.into_iter().map(|(_, step)| step).collect()
 }
 
-/// A stalled uplink that delivers two seconds of inputs at once, past the input budget, each
-/// placed at most the window before its arrival and after the one before.
+/// A stalled uplink that delivers two seconds of inputs at once, four past the input budget, each
+/// placed at most the window before its arrival and after the one before: the server drops the
+/// four, publishes nothing for them and keeps the sender.
 fn burst() -> Vec<Step> {
     let mut steps = vec![Step::Observer {
         parcel: (0, 1),
@@ -414,8 +415,8 @@ fn the_server_sends_what_the_model_is_held_to() {
 }
 
 /// the cases reach what they are for: a delta dropped for a repeat, a resync and a teleport
-/// answered, every tier, the full state on a nearer tier, a sweep, a refused sender, a velocity
-/// sent at the far tier and a late input sent at its sample time
+/// answered, every tier, the full state on a nearer tier, a sweep, inputs past the budget dropped
+/// with the sender kept, a velocity sent at the far tier and a late input sent at its sample time
 #[test]
 fn the_cases_reach_what_they_are_for() {
     let kinds = |steps: &[Step]| -> Vec<String> {
@@ -449,10 +450,11 @@ fn the_cases_reach_what_they_are_for() {
     assert_eq!(count(&tiers, "left"), 1, "{tiers:?}");
     assert_eq!(count(&tiers, "full"), 1, "{tiers:?}");
     let burst = kinds(&burst());
-    assert_eq!(burst.last().map(String::as_str), Some("left"), "{burst:?}");
+    assert_eq!(count(&burst, "left"), 0, "{burst:?}");
 
-    // each delta a case sends: the tick that sends it, its time and whether it carries a velocity
-    let deltas = |steps: &[Step]| -> Vec<(u32, u32, bool)> {
+    // each delta a case sends: the tick that sends it, its time, whether it carries a velocity and
+    // how many states it moves the observer on
+    let deltas = |steps: &[Step]| -> Vec<(u32, u32, bool, u32)> {
         play(steps)
             .iter()
             .filter(|step| step["kind"] == "tick")
@@ -464,9 +466,12 @@ fn the_cases_reach_what_they_are_for() {
             .filter_map(|(now, sent)| {
                 let bytes = hex::decode(sent["message"].as_str().expect("hex")).expect("hex");
                 match ServerMessage::decode(&*bytes).expect("a message").message {
-                    Some(server_message::Message::PlayerStateDelta(delta)) => {
-                        Some((now, delta.server_tick, delta.velocity_x.is_some()))
-                    }
+                    Some(server_message::Message::PlayerStateDelta(delta)) => Some((
+                        now,
+                        delta.server_tick,
+                        delta.velocity_x.is_some(),
+                        delta.new_seq.wrapping_sub(delta.baseline_seq),
+                    )),
                     _ => None,
                 }
             })
@@ -477,7 +482,7 @@ fn the_cases_reach_what_they_are_for() {
     assert!(
         deltas(&self::tiers())
             .iter()
-            .any(|(now, _, velocity)| far.contains(now) && *velocity),
+            .any(|(now, _, velocity, _)| far.contains(now) && *velocity),
         "no far delta with a velocity"
     );
     // the input sampled 1.2 s in came 41 ms late, and goes out at its sample time
@@ -485,5 +490,18 @@ fn the_cases_reach_what_they_are_for() {
     assert!(
         times.contains(&(START + 1_200)) && !times.contains(&(START + 1_241)),
         "{times:?}"
+    );
+
+    // the tick after the burst moves the observer on by the 16 inputs the budget held, not the
+    // 20 that came, and the inputs after it are still sent
+    let burst = deltas(&self::burst());
+    let after = burst
+        .iter()
+        .find(|delta| delta.0 > START + 3_000)
+        .expect("a delta after the burst");
+    assert_eq!(after.3, 16, "{burst:?}");
+    assert!(
+        burst.iter().any(|delta| delta.0 > START + 3_100),
+        "{burst:?}"
     );
 }

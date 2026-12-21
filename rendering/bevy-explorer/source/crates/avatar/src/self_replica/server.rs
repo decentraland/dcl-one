@@ -43,11 +43,12 @@
 //!   default (`PULSE_RESYNC_WITH_DELTA` in `services/catalyst/comms/src/pulse/env.rs`);
 //!   `process_existing_subject`: a teleport goes out as the teleport's own state, and the inputs
 //!   after it in the next delta;
-//! - `services/catalyst/comms/src/pulse/hardening.rs`, `GameplayRateLimiter::try_accept_input` and
-//!   `DEFAULT_INPUT_MAX_HZ` / `DEFAULT_INPUT_BURST`, with `apply_gameplay` in
-//!   `services/catalyst/comms/src/pulse/server/mod.rs`: [`InputBudget`]. The first state is the
-//!   handshake's, which the budget does not charge; the teleport's and the registrations' budgets
-//!   are not modelled;
+//! - `services/catalyst/comms/src/pulse/hardening.rs`, `GameplayRateLimiter::admit_input`,
+//!   `DEFAULT_INPUT_MAX_HZ` / `DEFAULT_INPUT_BURST` and `INPUT_OVERFLOW_STREAK_GAP_MS` /
+//!   `INPUT_SUSTAINED_OVERFLOW_MS`, with `apply_gameplay` in
+//!   `services/catalyst/comms/src/pulse/server/mod.rs`: [`InputBudget::Drop`]. The first state is
+//!   the handshake's, which the budget does not charge; the teleport's and the registrations'
+//!   budgets are not modelled;
 //! - `services/catalyst/comms/src/pulse/simulation/mod.rs`, `send_delta` and `flush_delta_batch`:
 //!   the server batches deltas, with a sample age per subject, only for an observer whose
 //!   handshake asks for a batch feature. This client asks only for the scene-driven animation
@@ -104,7 +105,8 @@ const VIEW_STALE_TICKS: u32 = 60;
 const INPUT_MAX_HZ: u32 = 20;
 const INPUT_BURST: u8 = 16;
 /// With [`InputBudget::Drop`], the inputs dropped one within this of the last, milliseconds, for
-/// [`INPUT_SUSTAINED_OVERFLOW_MS`], disconnect the sender.
+/// [`INPUT_SUSTAINED_OVERFLOW_MS`], disconnect the sender: the server's
+/// `INPUT_OVERFLOW_STREAK_GAP_MS` and `INPUT_SUSTAINED_OVERFLOW_MS`.
 const INPUT_OVERFLOW_GAP_MS: u32 = 1_000;
 const INPUT_SUSTAINED_OVERFLOW_MS: u32 = 5_000;
 
@@ -163,18 +165,18 @@ impl Tier {
 
 /// What the server does with a movement input past its budget, which refills [`INPUT_MAX_HZ`]
 /// inputs a second up to [`INPUT_BURST`]: a sender whose uplink stalls and then delivers what it
-/// held at once overflows it. The server refuses the sender, by default; the other way drops the
-/// input. A sender refused, or disconnected, leaves the observer and sends nothing more: its
-/// reconnection is not modelled.
+/// held at once overflows it. By default the input is dropped, as the Pulse server drops it; the
+/// other way refuses the sender. A sender refused, or disconnected, leaves the observer and sends
+/// nothing more: its reconnection is not modelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum InputBudget {
-    /// Disconnect the sender at the first input past the budget.
+    /// Drop each input past the budget before anything reads it, publishing nothing for it, and
+    /// disconnect the sender only once its inputs have kept overflowing for
+    /// [`INPUT_SUSTAINED_OVERFLOW_MS`], each within [`INPUT_OVERFLOW_GAP_MS`] of the one before.
     #[default]
-    Refuse,
-    /// Drop each input past the budget, and disconnect the sender only once its inputs have kept
-    /// overflowing for [`INPUT_SUSTAINED_OVERFLOW_MS`], each within [`INPUT_OVERFLOW_GAP_MS`] of
-    /// the one before.
     Drop,
+    /// Disconnect the sender at the first input past the budget.
+    Refuse,
 }
 
 impl InputBudget {
@@ -1283,8 +1285,8 @@ mod tests {
     /// for byte, on the inputs the server's own test plays: moving, repeating itself and
     /// standing, a resync, a teleport with an input behind it, an observer that walks away
     /// through the tiers, the far one while the subject stops, and back, out of sight and back,
-    /// and an uplink that delivers more than the input budget at once; each input late by the
-    /// uplink and placed at its sample time
+    /// and an uplink that delivers more than the input budget at once, the inputs past it dropped
+    /// and the sender kept; each input late by the uplink and placed at its sample time
     #[test]
     fn the_model_sends_what_the_pulse_server_sends() {
         use prost::Message as _;

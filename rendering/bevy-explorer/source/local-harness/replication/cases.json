@@ -249,7 +249,7 @@
       "tier": "near",
       "distance_m": 17,
       "script": "s62",
-      "model_gap": "the link model repeats a stall at a fixed period from a set start; the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
+      "model_gap": "the link model repeats a stall at a fixed period from a set start"
     },
     {
       "name": "pause-0.5",
@@ -304,8 +304,7 @@
       "hold": { "hop": "up", "ms": 1700 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
+      "script": "j4p"
     },
     {
       "name": "pause-1.8",
@@ -316,8 +315,7 @@
       "hold": { "hop": "up", "ms": 1800 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
+      "script": "j4p"
     },
     {
       "name": "pause-2.0",
@@ -328,8 +326,7 @@
       "hold": { "hop": "up", "ms": 2000 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
+      "script": "j4p"
     },
     {
       "name": "pause-3.0",
@@ -340,8 +337,7 @@
       "hold": { "hop": "up", "ms": 3000 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
+      "script": "j4p"
     },
     {
       "name": "aoi-exit",
