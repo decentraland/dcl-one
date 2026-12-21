@@ -19542,7 +19542,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
-      "sha256": "c5664d7fd007a41f0692729f6c5b632122631750993c02137cf808ac19389984"
+      "sha256": "9377d5d611c92f613356a18a0adcfb409dae65f0d2688ca476c8dda88a75ed93"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",

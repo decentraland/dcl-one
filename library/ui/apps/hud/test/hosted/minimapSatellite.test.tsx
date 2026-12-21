@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { DETAIL_BASE_LEVEL, levelFor, tileRect } from '@explorer-core/features/map/atlas'
 import type { DetailTile, DetailView } from '@explorer-core/features/map/satelliteTiles'
-import { MIN_VISIBLE_METERS, saveZoom } from '@explorer-core/features/minimap/minimapPrefs'
+import { DEFAULT_VISIBLE_METERS, MIN_VISIBLE_METERS, loadZoom, saveZoom } from '@explorer-core/features/minimap/minimapPrefs'
 import { notifyHudScaleSubscribers } from '@explorer-core/lib/hudScale'
 import { Minimap } from '../../features/minimap/Minimap'
 import { fakeSession, renderSettled } from '../harness'
@@ -56,6 +56,8 @@ async function renderMinimap(session = fakeSession()): Promise<ReturnType<typeof
 let pixelRatio: PropertyDescriptor | undefined
 beforeEach(() => {
   localStorage.clear()
+  // a host may keep the HUD's prefs outside localStorage
+  saveZoom(DEFAULT_VISIBLE_METERS)
   detail.state.views = []
   detail.state.tiles = []
   pixelRatio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')
@@ -78,9 +80,9 @@ describe('the minimap satellite detail', () => {
     // each step eases, then commits its zoom, which re-renders the button
     const zoomIn = screen.getByRole<HTMLButtonElement>('button', { name: 'Zoom in' })
     for (let steps = 0; !zoomIn.disabled && steps < 10; steps++) {
-      const before = localStorage.getItem('dcl-minimap-zoom')
+      const before = loadZoom()
       fireEvent.click(zoomIn)
-      await waitFor(() => expect(localStorage.getItem('dcl-minimap-zoom')).not.toBe(before))
+      await waitFor(() => expect(loadZoom()).not.toBe(before))
     }
     expect(zoomIn.disabled).toBe(true)
     // 64 m over 240 px is 60 px a parcel, two levels finer. The last step reports that level while
