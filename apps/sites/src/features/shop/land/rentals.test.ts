@@ -840,6 +840,125 @@ describe("ensureAllowance with a set but short allowance", () => {
   });
 });
 
+describe("the next approval decision on a key while an earlier one confirms", () => {
+  const FIRST = `0x${"1".padStart(64, "0")}`;
+  const SECOND = `0x${"2".padStart(64, "0")}`;
+  /** An allowance the test sets, and a wallet whose transactions get a receipt only when the test gives one. */
+  const setup = (start: bigint) => {
+    const chain = { allowance: start };
+    const wallet = fakeWallet({ account: TENANT, chainId: CHAIN.ETHEREUM, reads: [{ abi: erc20Abi, name: "allowance", answer: () => chain.allowance }], writes: [erc20Abi], autoMine: false });
+    const pays = (required: bigint, more: Partial<Parameters<typeof ensureAllowance>[1]> = {}, provider: Parameters<typeof ensureAllowance>[0] = wallet) =>
+      ensureAllowance(provider, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required, review: reviewAttempt(), wait: pollCountedWait(2), ...more });
+    return { chain, wallet, pays };
+  };
+  /** Waits that keep polling until the test gives a receipt. */
+  const patient = { pollMs: 5, timeoutMs: 10_000 };
+
+  it("tells it at once by the earlier approval's hash, without waiting for that one's receipt", async () => {
+    const { wallet, pays } = setup(0n);
+    const first = pays(14n, { wait: patient });
+    await vi.waitFor(() => expect(wallet.sent).toHaveLength(1));
+    await expect(pays(14n, { queueTimeoutMs: 500 })).rejects.toMatchObject({ name: "TxPendingError", txHash: FIRST, clears: false, allows: 14n });
+    wallet.receipts.set(FIRST, 1);
+    await expect(first).resolves.toBe(FIRST);
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("keeps it waiting while a cleared allowance's new approval is still to be signed", async () => {
+    const { chain, wallet, pays } = setup(3n);
+    const request = wallet.request.bind(wallet);
+    let sends = 0;
+    let sign = () => {};
+    // The second prompt, the approval after the clearing, stays open until the test signs it.
+    wallet.request = (args) => (args.method === "eth_sendTransaction" && ++sends === 2 ? new Promise((resolve) => (sign = () => resolve(request(args)))) : request(args));
+    const first = pays(14n, { wait: patient });
+    await vi.waitFor(() => expect(wallet.sent).toHaveLength(1));
+    wallet.receipts.set(FIRST, 1);
+    chain.allowance = 0n;
+    await vi.waitFor(() => expect(sends).toBe(2));
+    await expect(pays(14n, { queueTimeoutMs: 100 })).rejects.toMatchObject({ name: "ApprovalBusyError" });
+    expect(wallet.sent).toHaveLength(1);
+    sign();
+    await vi.waitFor(() => expect(wallet.sent).toHaveLength(2));
+    wallet.receipts.set(SECOND, 1);
+    await expect(first).resolves.toBe(SECOND);
+  });
+
+  it("keeps an approval asked for after an earlier one reverted, also once the earlier decision ends", async () => {
+    const { wallet, pays } = setup(0n);
+    // The first decision's receipt reads wait for the test, so it ends only after the next decision asked for its own.
+    let open = () => {};
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const gated = { ...wallet, request: async (args: { method: string; params?: unknown[] }) => (args.method === "eth_getTransactionReceipt" ? gate.then(() => wallet.request(args)) : wallet.request(args)) };
+    const first = pays(14n, { wait: patient }, gated);
+    await vi.waitFor(() => expect(wallet.sent).toHaveLength(1));
+    wallet.receipts.set(FIRST, 0);
+    await expect(pays(14n)).rejects.toMatchObject({ name: "TxPendingError", txHash: SECOND });
+    open();
+    await expect(first).rejects.toMatchObject({ name: "TxRevertedError" });
+    // The one still confirming holds a third back.
+    await expect(pays(14n)).rejects.toMatchObject({ name: "TxPendingError", txHash: SECOND });
+    expect(wallet.sent).toHaveLength(2);
+  });
+
+  it("bounds each receipt read by the decision's read limit when the wait names none", async () => {
+    const { wallet, pays } = setup(0n);
+    const request = wallet.request.bind(wallet);
+    wallet.request = (args) => (args.method === "eth_getTransactionReceipt" ? new Promise(() => {}) : request(args));
+    await expect(pays(14n, { readTimeoutMs: 20, wait: { pollMs: 0, timeoutMs: 300, readTimeoutMs: undefined } })).rejects.toMatchObject({ name: "TxPendingError", txHash: FIRST });
+  });
+});
+
+describe("ACCEPT_RENTAL_LISTING when the wallet stops answering at the rental", () => {
+  it("ends the rental unsent once the wallet's account read takes longer than the read limit", async () => {
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }, ...rentableReads(listing())], writes: [rentalsAbi] });
+    const request = wallet.request.bind(wallet);
+    // A WalletConnect session that went to sleep.
+    wallet.request = (args) => (args.method === "eth_accounts" ? new Promise(() => {}) : request(args));
+    const rent = acceptRentalListing({
+      review: reviewAttempt(),
+      provider: wallet,
+      account: TENANT,
+      asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" },
+      rental: listing(),
+      periodIndex: 1,
+      operator: TENANT,
+      agreedWei: 30n * 10n ** 18n,
+      client: stubClient({}),
+      reader: { chainId: 1, call: (to: string, data: Hex) => wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex> },
+      poll: { retries: 2, delayMs: 0 },
+      wait: { pollMs: 0, timeoutMs: 50, readTimeoutMs: 20 },
+    });
+    await expect(rent).rejects.toMatchObject({ name: "ReadTimeoutError" });
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("ends the approval in front of the rental unsent once its allowance read takes longer than the rental's read limit", async () => {
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(listing())], writes: [rentalsAbi, erc20Abi] });
+    // The node never answers the allowance (`allowance(address,address)`), and answers everything else.
+    const allowance = "0xdd62ed3e";
+    const rent = acceptRentalListing({
+      review: reviewAttempt(),
+      provider: wallet,
+      account: TENANT,
+      asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" },
+      rental: listing(),
+      periodIndex: 1,
+      operator: TENANT,
+      agreedWei: 30n * 10n ** 18n,
+      client: stubClient({}),
+      reader: {
+        chainId: 1,
+        call: (to: string, data: Hex) => (data.startsWith(allowance) ? new Promise<Hex>(() => {}) : (wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex>)),
+      },
+      poll: { retries: 2, delayMs: 0 },
+      wait: { pollMs: 0, timeoutMs: 50, readTimeoutMs: 20 },
+    });
+    await expect(rent).rejects.toMatchObject({ name: "ReadTimeoutError" });
+    expect(wallet.sent).toHaveLength(0);
+  });
+});
+
 describe("CLAIM_ASSET and REMOVE_RENTAL", () => {
   const poll = { retries: 2, delayMs: 0 };
   const wait = pollCountedWait(50);

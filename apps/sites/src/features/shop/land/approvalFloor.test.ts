@@ -2,7 +2,7 @@
 import "../test-setup";
 import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ALLOWANCE_UNREAD } from "@shop/market/lib/allowance";
 import { resetSentForTests } from "@shop/market/lib/sent";
@@ -39,10 +39,29 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
     walletCalls: [] as string[],
     /** No receipt is shown yet for what mined. */
     hold: false,
+    /** The relay takes each read of its newest block and never answers it. */
+    stalled: false,
+    /** How long each next read of the relay's newest block takes to answer, in order (Infinity: never). */
+    headDelays: [] as number[],
+    /** How long each read of the allowance as of a block takes to answer (Infinity: never). */
+    callDelayMs: 0,
+    /** The wallet's node tells each sent transaction's nonce and how many of the owner's mined by a block. */
+    nonces: false,
+    sentHashes: [] as string[],
   };
   const allowanceAt = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!.allowance;
   const answer = (block: bigint) => encodeFunctionResult({ abi: erc20Abi, functionName: "allowance", result: allowanceAt(block) }) as Hex;
-  const nodeHead = () => {
+  const nodeHead = async () => {
+    if (state.stalled) {
+      state.heads += 1;
+      return new Promise<bigint>(() => {});
+    }
+    const delay = state.headDelays.shift() ?? 0;
+    if (delay === Infinity) {
+      state.heads += 1;
+      return new Promise<bigint>(() => {});
+    }
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
     const node = state.head - state.lag;
     state.heads += 1;
     if (opts.catchUpAfter !== undefined && state.heads >= opts.catchUpAfter) state.lag = 0n;
@@ -64,9 +83,27 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
           state.walletCalls.push(tag);
           return answer(tag === "latest" ? state.head : BigInt(tag));
         }
+        case "eth_getTransactionByHash": {
+          if (!state.nonces) break;
+          const index = state.sentHashes.indexOf((args.params as [string])[0]);
+          return index < 0 ? null : { hash: (args.params as [string])[0], from: wallet.address, nonce: hex(BigInt(index)) };
+        }
+        case "eth_getTransactionCount": {
+          if (!state.nonces) break;
+          const block = BigInt((args.params as [string, string])[1]);
+          return hex(
+            BigInt(
+              state.sentHashes.filter((hash) => {
+                const mined = state.minedAt.get(hash);
+                return mined !== undefined && mined <= block;
+              }).length,
+            ),
+          );
+        }
       }
       const hash = (await wallet.request(args)) as string;
       if (args.method === "eth_sendTransaction") {
+        state.sentHashes.push(hash);
         const amount = (decodeFunctionData({ abi: erc20Abi, data: wallet.sent.at(-1)!.data }).args as unknown as [string, bigint])[1];
         if (amount > 0n && allowanceAt(state.head) > 0n) state.reverted.push(amount);
         else {
@@ -93,13 +130,15 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
           },
           async callAt(_to: string, _data: Hex, block: bigint) {
             state.calls.push(hex(block));
+            if (state.callDelayMs === Infinity) return new Promise<Hex>(() => {});
+            if (state.callDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, state.callDelayMs));
             if (block > state.head - state.lag) throw new Error("header not found");
             return answer(block);
           },
         }),
   };
-  const ask = (wait: { pollMs?: number; timeoutMs?: number } = { pollMs: 0 }) =>
-    ensureAllowance(provider, { chainId: 1, token: MANA, owner: wallet.address, spender: RENTALS, required: PRICE, reader, review: reviewAttempt(), wait, readTimeoutMs: 200, floorReadGapMs: 0 });
+  const ask = (wait: { pollMs?: number; timeoutMs?: number } = { pollMs: 0 }, floorReadGapMs = 0) =>
+    ensureAllowance(provider, { chainId: 1, token: MANA, owner: wallet.address, spender: RENTALS, required: PRICE, reader, review: reviewAttempt(), wait, readTimeoutMs: 200, floorReadGapMs });
   const mine = (allowance: bigint) => {
     state.head += 1n;
     state.history.push({ block: state.head, allowance });
@@ -162,6 +201,84 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
 
     expect(await ask()).toMatch(/^0x/);
     expect([state.approved, state.reverted]).toEqual([[PRICE, PRICE], []]);
+  });
+
+  it("gives up within two read limits in all, unsent, when the relay stops answering", async () => {
+    const { state, ask, wallet } = chain();
+    await ask();
+    state.stalled = true;
+    state.heads = 0;
+
+    // On a fake clock each read waits exactly its limit (200 ms here), whatever else the machine is doing.
+    vi.useFakeTimers();
+    try {
+      const unread = expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await unread;
+    } finally {
+      vi.useRealTimers();
+    }
+    // Two reads spend the time of one whole try. Without that bound all five tries would wait.
+    expect(state.heads).toBe(2);
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("reads the allowance within its whole limit once a slow relay gave a head at the block it saw confirm", async () => {
+    const { state, ask, wallet } = chain();
+    await ask();
+    state.heads = 0;
+    // The first head never answers, the second takes most of the time left, and the allowance then half a limit.
+    state.headDelays = [Infinity, 150];
+    state.callDelayMs = 100;
+
+    vi.useFakeTimers();
+    try {
+      const outcome = ask().catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await outcome).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(state.heads).toBe(2);
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("gives up after two allowance reads in all, unsent, when the relay answers its head but never the allowance", async () => {
+    const { state, ask, wallet } = chain();
+    await ask();
+    state.callDelayMs = Infinity;
+    state.calls = [];
+
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const failed = ask({ pollMs: 0 }, 50).catch((e: unknown) => [e, Date.now() - start]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      // Each waits its whole limit, and the two spend the budget: no gap is waited after them.
+      expect(await failed).toEqual([new Error(ALLOWANCE_UNREAD), 450]);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(state.calls).toEqual([hex(100n), hex(100n)]);
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("reads the allowance no earlier than the block by which the approval's nonce was used, when no receipt shows", async () => {
+    const { state, ask, wallet, mine } = chain({ catchUpAfter: 2 });
+    state.nonces = true;
+    state.hold = true;
+    await expect(ask({ pollMs: 0, timeoutMs: 0 })).rejects.toMatchObject({ name: "TxPendingError" });
+    // It mined at block 100 and no receipt shows. One block later the wallet's node reads its nonce used, by block 100,
+    // while the relay is two blocks behind until its second head.
+    mine(PRICE);
+    state.heads = 0;
+    state.lag = 2n;
+    state.calls = [];
+
+    // A wait that ends at once: a second approval would come back pending instead of hanging on a receipt.
+    expect(await ask({ pollMs: 0, timeoutMs: 0 })).toBeNull();
+    expect([wallet.sent.length, state.reverted]).toEqual([1, []]);
+    expect(state.calls).toEqual([hex(101n)]);
   });
 
   it("reads through the wallet when the relay can't read as of a block", async () => {

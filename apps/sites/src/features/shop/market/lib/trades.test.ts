@@ -279,8 +279,8 @@ describe("signing listings and bids", () => {
     await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: bound(onItem), item, usdCents: 150, uses: 25, expiresAtMs }, deps);
     await expect(createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: bound(onItem), item, usdCents: 150, uses: 26, expiresAtMs }, deps)).rejects.toMatchObject({ code: 4100 });
     // TokenTransfer: the collection's meta-transaction, as sendMetaTransaction signs it.
-    const transfer = { kind: "transfer", account, chainId: CHAIN.POLYGON, contract: COLLECTION, tokenId: 42n, to: friend } as const;
-    const call = (to: string) => encodeFunctionData({ abi: ERC721_ABI, functionName: "transferFrom", args: [account as Hex, to as Hex, 42n] });
+    const transfer = { kind: "transfer", account, chainId: CHAIN.POLYGON, contract: COLLECTION, tokenId: 42n, to: friend, call: "safeTransferFrom" } as const;
+    const call = (to: string) => encodeFunctionData({ abi: ERC721_ABI, functionName: "safeTransferFrom", args: [account as Hex, to as Hex, 42n] });
     const metaTx = (to: string) => metaTransactionTypedData(collectionV2(CHAIN.POLYGON, COLLECTION), "collection", account, 3n, call(to));
     await signTypedData(bound(transfer), account, metaTx(friend), reviewAttempt());
     await expect(signTypedData(bound(transfer), account, metaTx(COLLECTION), reviewAttempt())).rejects.toMatchObject({ code: 4100 });
@@ -685,9 +685,9 @@ describe("a permission still confirming", () => {
       }) as unknown as typeof fetch;
       await expect(ask()).rejects.toBeInstanceOf(TypeError);
       globalThis.fetch = relay;
-      // The next call's reads of the nonce still find the first one's; any read after them would find the next one.
+      // The next call's read of the nonce still finds the first one's; any read after it would find the next one.
       let reads = 0;
-      Object.defineProperty(state, "nonce", { get: () => (reads++ < 2 ? 0n : 1n) });
+      Object.defineProperty(state, "nonce", { get: () => (reads++ < 1 ? 0n : 1n) });
       await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
       const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
       expect(nonces).toEqual(["0", "0"]);
@@ -741,8 +741,9 @@ describe("a permission still confirming", () => {
       expect([state.posts, wallet.signed.length]).toEqual([2, 2]);
     });
 
-    it("asks nothing when the permission shows by the time it is read again", async () => {
+    it("stays unknown, asking nothing, while a node behind reads the owner's nonce below the one it signed", async () => {
       const { state, wallet, ask } = confirming();
+      state.nonce = 5n;
       const relay = globalThis.fetch;
       globalThis.fetch = (async () => {
         state.posts += 1;
@@ -750,14 +751,27 @@ describe("a permission still confirming", () => {
       }) as unknown as typeof fetch;
       await expect(ask()).rejects.toBeInstanceOf(TypeError);
       globalThis.fetch = relay;
-      // The first one runs between the next call's two reads of the permission.
-      let reads = 0;
-      Object.defineProperty(state, "granted", { get: () => reads++ > 0 });
-      expect(await ask()).toBeNull();
+      state.nonce = 4n;
+      await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
       expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
+      state.nonce = 5n;
+      await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
+      const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
+      expect([state.posts, nonces]).toEqual([2, ["5", "5"]]);
     });
 
-    it("asks for it as any other once the owner's nonce is past it, even when the record ends between reads", async () => {
+    it.each<[string, (state: ReturnType<typeof confirming>["state"]) => void, string]>([
+      ["its receipt reverts", (s) => Object.assign(s, { pending: false, reverted: true }), RELAYED],
+      [
+        "the relay refuses it",
+        (s) =>
+          void (globalThis.fetch = (async () => {
+            s.posts += 1;
+            return new Response(JSON.stringify({ ok: false, message: "nonce already used" }), { status: 400 });
+          }) as unknown as typeof fetch),
+        "",
+      ],
+    ])("says the permission is there, and that the wallet was asked, when the second signature at that nonce fails because the first ran: %s", async (_, fail, asked) => {
       const { state, wallet, ask } = confirming();
       const relay = globalThis.fetch;
       globalThis.fetch = (async () => {
@@ -766,9 +780,155 @@ describe("a permission still confirming", () => {
       }) as unknown as typeof fetch;
       await expect(ask()).rejects.toBeInstanceOf(TypeError);
       globalThis.fetch = relay;
-      // Another meta-transaction of the owner's runs right after the next call's first read: the first can never run now.
+      fail(state);
+      // The first one runs while the second is asked for: the permission shows after the next call's first read.
       let reads = 0;
-      Object.defineProperty(state, "nonce", { get: () => (reads++ < 1 ? 0n : 1n) });
+      Object.defineProperty(state, "granted", { get: () => reads++ > 0 });
+      // Not null: the wallet was asked, so a caller reads again what the wait may have changed.
+      expect(await ask()).toBe(asked);
+      expect([state.posts, wallet.signed.length]).toEqual([2, 2]);
+    });
+
+    it.each<[string, (state: ReturnType<typeof confirming>["state"]) => void, Record<string, unknown>]>([
+      ["its receipt reverts", (s) => Object.assign(s, { pending: false, reverted: true }), { name: "TxRevertedError" }],
+      [
+        "the relay refuses it",
+        (s) =>
+          void (globalThis.fetch = (async () => {
+            s.posts += 1;
+            return new Response(JSON.stringify({ ok: false, message: "refused" }), { status: 400 });
+          }) as unknown as typeof fetch),
+        { name: "MetaTransactionError", notSent: false },
+      ],
+    ])("fails as it failed when the second signature at that nonce fails and the permission doesn't show: %s", async (_, fail, failure) => {
+      const { state, wallet, ask } = confirming();
+      const relay = globalThis.fetch;
+      globalThis.fetch = (async () => {
+        state.posts += 1;
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof fetch;
+      await expect(ask()).rejects.toBeInstanceOf(TypeError);
+      globalThis.fetch = relay;
+      fail(state);
+      await expect(ask()).rejects.toMatchObject(failure);
+      expect([state.posts, wallet.signed.length]).toEqual([2, 2]);
+    });
+
+    it("keeps the nonce it signed when the relay refuses the second signature without saying it sent nothing", async () => {
+      const { state, wallet, ask } = confirming();
+      state.nonce = 5n;
+      globalThis.fetch = (async () => {
+        state.posts += 1;
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof fetch;
+      await expect(ask()).rejects.toBeInstanceOf(TypeError);
+      globalThis.fetch = (async () => {
+        state.posts += 1;
+        return new Response(JSON.stringify({ ok: false, message: "refused" }), { status: 400 });
+      }) as unknown as typeof fetch;
+      await expect(ask()).rejects.toMatchObject({ name: "MetaTransactionError", notSent: false });
+      // It may still run at that nonce: a node behind it tells nothing, and nothing is asked.
+      state.nonce = 4n;
+      await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
+      const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
+      expect([state.posts, nonces]).toEqual([2, ["5", "5"]]);
+    });
+
+    it("keeps the first one's nonce when the relay says it sent nothing of the second signature", async () => {
+      const { state, wallet, ask } = confirming();
+      state.nonce = 5n;
+      globalThis.fetch = (async () => {
+        state.posts += 1;
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof fetch;
+      await expect(ask()).rejects.toBeInstanceOf(TypeError);
+      globalThis.fetch = (async () => {
+        state.posts += 1;
+        return new Response(JSON.stringify({ ok: false, not_sent: true, message: "refused" }), { status: 400 });
+      }) as unknown as typeof fetch;
+      await expect(ask()).rejects.toMatchObject({ name: "MetaTransactionError", notSent: true });
+      // The first may still run at that nonce: a node behind it tells nothing, and nothing is asked.
+      state.nonce = 4n;
+      await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
+      const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
+      expect([state.posts, nonces]).toEqual([2, ["5", "5"]]);
+    });
+
+    it("asks for it as any other once the owner's nonce stayed below the one it signed for longer than a node lags", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const { state, wallet, ask } = confirming();
+        state.nonce = 5n;
+        const relay = globalThis.fetch;
+        globalThis.fetch = (async () => {
+          state.posts += 1;
+          throw new TypeError("Failed to fetch");
+        }) as unknown as typeof fetch;
+        await expect(ask()).rejects.toBeInstanceOf(TypeError);
+        globalThis.fetch = relay;
+        // A nonce the chain never reached (read from a node ahead, or reorganized away): the chain stays below it.
+        state.nonce = 4n;
+        vi.advanceTimersByTime(119_000);
+        await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
+        vi.advanceTimersByTime(1_000);
+        await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
+        const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
+        expect([state.posts, nonces]).toEqual([2, ["5", "4"]]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each<[string, (state: ReturnType<typeof confirming>["state"]) => void, string]>([
+      ["its receipt reverts", (s) => Object.assign(s, { pending: false, reverted: true }), RELAYED],
+      [
+        "the relay refuses it",
+        (s) =>
+          void (globalThis.fetch = (async () => {
+            s.posts += 1;
+            return new Response(JSON.stringify({ ok: false, message: "nonce already used" }), { status: 400 });
+          }) as unknown as typeof fetch),
+        "",
+      ],
+    ])("says the permission is there when it is asked for afresh at the lost one's nonce and fails because the first ran: %s", async (_, fail, asked) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const { state, wallet, ask } = confirming();
+        state.nonce = 5n;
+        const relay = globalThis.fetch;
+        globalThis.fetch = (async () => {
+          state.posts += 1;
+          throw new TypeError("Failed to fetch");
+        }) as unknown as typeof fetch;
+        await expect(ask()).rejects.toBeInstanceOf(TypeError);
+        globalThis.fetch = relay;
+        fail(state);
+        // Past the limit the nonce reads 4, and 5 again by the time it is signed. The first runs at 5 meanwhile: the
+        // permission shows once the second has failed.
+        vi.advanceTimersByTime(120_000);
+        let nonceReads = 0;
+        Object.defineProperty(state, "nonce", { get: () => (nonceReads++ === 0 ? 4n : 5n) });
+        let grantReads = 0;
+        Object.defineProperty(state, "granted", { get: () => grantReads++ > 1 });
+        expect(await ask()).toBe(asked);
+        const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
+        expect([state.posts, nonces]).toEqual([2, ["5", "5"]]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("asks for it as any other once the owner's nonce is past it", async () => {
+      const { state, wallet, ask } = confirming();
+      const relay = globalThis.fetch;
+      globalThis.fetch = (async () => {
+        state.posts += 1;
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof fetch;
+      await expect(ask()).rejects.toBeInstanceOf(TypeError);
+      globalThis.fetch = relay;
+      // Another meta-transaction of the owner's ran: the first can never run now.
+      state.nonce = 1n;
       await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
       const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
       expect(nonces).toEqual(["0", "1"]);
@@ -849,6 +1009,18 @@ describe("a permission still confirming", () => {
       await ask().catch(() => {});
       expect([sends, wallet.sent.length]).toEqual([2, 1]);
     });
+  });
+
+  it.each<[string, () => Promise<void>]>([
+    ["throws", () => Promise.reject(new Error("The listing changed."))],
+    ["never answers", () => new Promise<void>(() => {})],
+  ])("asks nothing when the read before asking %s, and lets the next decision on the permission ask", async (_, beforeAsk) => {
+    const { state, wallet, ask } = confirming();
+    const wait = { ...noWait, readTimeoutMs: 20 };
+    await expect(ensureApproval({ review: reviewAttempt(), provider: wallet, contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait, account: wallet.address, beforeAsk })).rejects.toBeInstanceOf(Error);
+    expect([state.posts, wallet.signed.length]).toEqual([0, 0]);
+    await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
+    expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
   });
 
   it("binds the send to the owner it read first, with no account given, and keeps nothing under that owner", async () => {
