@@ -142,6 +142,29 @@ describe('wearables domain', () => {
     }
   })
 
+  it('hides category actions during a fresh lookup even if a late reply filled the previous look', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      act(() => h.session().backpack.toggle())
+      act(() => vi.advanceTimersByTime(BRIDGE_CALL_TIMEOUT_MS))
+      expect(h.session().backpack.failed).toBe(true)
+      const hat = wearable('urn:hat', true)
+      h.driver.emit({ kind: 'wearables', equipped: [hat] })
+      expect(h.session().backpack).toMatchObject({ failed: false, equipped: [hat] })
+      act(() => h.session().backpack.toggle())
+      act(() => h.session().backpack.toggle())
+      expect(h.driver.sentOf('getWearables')).toHaveLength(2)
+      expect(h.session().backpack).toMatchObject({ loading: true, equipped: [], list: [] })
+      const mask = wearable('urn:mask', true)
+      h.driver.emit({ kind: 'wearables', equipped: [mask] })
+      expect(h.session().backpack).toMatchObject({ loading: false, equipped: [mask] })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a fresh Backpack open after sign-out leaves the failed look behind', async () => {
     const h = renderSession()
     await enterAsGuest(h)

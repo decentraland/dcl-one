@@ -107,7 +107,9 @@ navigation, the reminder, the detail, share and jump), `eventsStore.test.ts` and
 
 Not yet baselined: the Backpack's failed wearables page (`features/backpack/BackpackPage.tsx`:
 `Couldn't load your wearables` with Retry, while a page that loaded empty says the category has no
-items). `?mock=1&mockWearables=error` fails every page and `mockWearables=once` only the first, so
+items). A failed worn look or a 30-second timeout on either request shows the same Retry action.
+Retry repeats both requests if both failed. `?mock=1&mockWearables=error` fails every catalog page
+and `mockWearables=once` only the first, so
 Retry then loads the grid. Its contract is tier-1: `backpackStates.test.tsx` and
 `wearables.test.tsx` in `library/ui/apps/hud/test/hosted`; the bridge's answer is in
 `src/test/bridgeCatalog.test.ts`.

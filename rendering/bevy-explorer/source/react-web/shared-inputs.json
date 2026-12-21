@@ -14426,7 +14426,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeResolveWearables.test.ts",
-      "sha256": "89a38681c8ada81ee299eee7634bc7388ab6e01f1736fa0eac2dd3d2956cff45"
+      "sha256": "70caa60f1c31d47f9d9ae43a9f785dc2426d89757d91c0c27c8d22cdc1e24c2b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSceneBan.test.ts",
@@ -18630,7 +18630,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "d1ba63727238a66e07c62ebb9e4a1a9c9aa398d550496c3f8b75249bc4a9f34a"
+      "sha256": "dceb19651c5cc9512b1cb1ea7dfc68dbb095903e6a1d2c7f20b66cd32a4d302a"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19726,7 +19726,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
-      "sha256": "81eb4e277f282c69412870c8664ded991b3246670ebfb17294c509ab054685db"
+      "sha256": "3bf5d7d5e7cfcf20381104172720595877104c3e54e88f7ba42600d7a7a15e0b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",

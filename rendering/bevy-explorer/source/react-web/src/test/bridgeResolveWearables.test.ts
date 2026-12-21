@@ -1,9 +1,10 @@
 import type { Ctx } from '../../bridge-scene/src/bridge'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+const catalystBase = vi.fn(async () => 'https://catalyst.example')
 const getJson = vi.fn<(url: string) => Promise<unknown>>()
 vi.mock('../../bridge-scene/src/http', () => ({
-  catalystBase: async () => 'https://catalyst.example',
+  catalystBase: () => catalystBase(),
   getJson: (url: string) => getJson(url)
 }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
@@ -25,6 +26,17 @@ async function load() {
 }
 
 describe('equipped look replies', () => {
+  it('reports only the current lookup failure when a newer look supersedes a pending one', async () => {
+    const { sendEquipped } = await load()
+    const ctx: Ctx = { send: vi.fn(), on: vi.fn(), push: vi.fn() }
+    catalystBase.mockRejectedValueOnce(new Error('old lookup')).mockRejectedValueOnce(new Error('new lookup'))
+    const old = sendEquipped(ctx)
+    const current = sendEquipped(ctx)
+    await expect(old).resolves.toBeUndefined()
+    await expect(current).rejects.toThrow('new lookup')
+    expect(ctx.send).not.toHaveBeenCalled()
+  })
+
   it.each(['sign-out', 'account change', 'retry'])('drops a slow look after %s', async (change) => {
     const { sendEquipped } = await load()
     const { identity } = await import('../../bridge-scene/src/identity')

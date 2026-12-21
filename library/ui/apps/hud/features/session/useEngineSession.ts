@@ -264,18 +264,20 @@ export interface CatalogQuery {
   smartOnly?: boolean
 }
 
+const NO_WEARABLES: Wearable[] = []
+
 export interface BackpackState {
   /** The current catalog page (server-side paginated; drives the grid). */
   list: Wearable[]
   /** Total matching items for the active filters (drives the pager). */
   total: number
-  /** True while a catalog page is in flight. */
+  /** Waiting for the catalog page or the worn look. */
   loading: boolean
-  /** The newest page could not be read, so its empty list says nothing about the inventory. */
+  /** The page or the look failed to load. */
   failed: boolean
   /** Request a catalog page (page + filters); the newest response wins (stale ones are dropped). */
   query: (q: CatalogQuery) => void
-  /** Ask again for the page last requested. */
+  /** Repeat the failed look or page request, or both. */
   retry: () => void
   equipped: Wearable[]
   /** Asks the engine for the look (equipped, body shape, colours, forced categories) once a session, without opening
@@ -6745,10 +6747,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     emotes: { list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote },
     queryGifting,
     backpack: {
-      list: lookRequest == null ? catalogItems : [], total: catalogTotal,
+      list: lookRequest == null ? catalogItems : NO_WEARABLES, total: catalogTotal,
+      equipped: lookRequest == null ? equippedWearables : NO_WEARABLES,
       loading: catalogLoading || lookRequest === 'loading', failed: catalogFailed || lookRequest === 'failed',
       query: queryCatalog, retry: retryCatalog,
-      equipped: equippedWearables, loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
+      loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
       outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 10 : 5, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
