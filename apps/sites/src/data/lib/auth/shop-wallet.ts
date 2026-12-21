@@ -9,13 +9,14 @@ import type { WalletKind } from "@dcl/one-ui/apps/shop/session";
 import { registerBoundSender, registerBoundSigner, typedDataSnapshot, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import { isEthereumChain, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
 import { boundKind, checkSigningIntent, type BidIntent } from "@shop/market/lib/signingIntent";
+import { ReviewEndedError } from "@shop/model/review";
 
 import { landChainId } from "../shop/land-chain";
 import { magicSigningKeyFor } from "./magic-session";
 import { signInKindFor, type SignInKind } from "./signin-kind";
 import { getThirdwebSession, type ThirdwebSession } from "./thirdweb/session";
 import type { ManagedTypedDataCheck } from "./managed-typed-data";
-import { signTypedData } from "./typed-data";
+import { managedSignIn, sameSignIn, signTypedData, type ManagedSignIn } from "./typed-data";
 import { hasWallet, walletProvider, WalletError, type Eip1193Provider } from "./wallet";
 
 /**
@@ -105,8 +106,8 @@ const managedCheck: ManagedTypedDataCheck = async (typedData) => {
  * through the in-app signer, which is all the relayed rails (credits, approvals) ask of it. It holds
  * no gas and sends nothing itself, so every other request is refused; reads go over the Shop's RPC.
  * Nothing asks the account before it signs, so `check` decides what it signs: Decentraland's contracts
- * on Polygon (`managed-typed-data.ts`). A trade or an NFT transfer moves the account's assets on terms
- * only its screen knows, so it is signed only through the screen's confirmed intent
+ * on Polygon (`managed-typed-data.ts`). A trade, an NFT transfer or a marketplace's permission over a collection hands the
+ * account's assets on terms only its screen knows, so it is signed only through the screen's confirmed intent
  * (`@shop/market/lib/intentProvider`), never on a plain request. Likewise it sends nothing on a plain request: a
  * purchase on Ethereum paid from the account's own ETH and MANA is sent only through the screen's confirmed intent, by
  * `send`, a step at a time, which the host hands it (none: it sends nothing). And an offer on a token there is signed only
@@ -114,16 +115,28 @@ const managedCheck: ManagedTypedDataCheck = async (typedData) => {
  */
 export function managedShopProvider(
   account: string,
-  sign: (typedData: TypedData, from: string) => Promise<string> = signTypedData,
+  sign: (typedData: TypedData, from: string, live?: () => boolean, signIn?: ManagedSignIn | null) => Promise<string> = signTypedData,
   check: ManagedTypedDataCheck = managedCheck,
   send: EthereumSend = noSend,
   signOffer: EthereumOfferSign = noOffer,
 ): Eip1193Provider {
   const self = account.toLowerCase();
-  const signChecked = async (from: unknown, typed: unknown): Promise<string> => {
+  // `live`: the confirmation a bound signature is for, signed by the sign-in there when it was asked. The check may wait (a
+  // collection's lookup), and so may the signer (Magic's login proof): both are read after each, and once more before the
+  // signature is handed back, so an attempt that ended, or a sign-in that changed (even to a new one of this account),
+  // gets nothing.
+  const signChecked = async (from: unknown, typed: unknown, live?: () => boolean): Promise<string> => {
     if (typeof from !== "string" || from.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
+    const signIn = live ? managedSignIn(self) : undefined;
+    const held = () => {
+      if (live && !live()) throw new ReviewEndedError();
+      if (signIn !== undefined && !sameSignIn(managedSignIn(self), signIn)) throw new WalletError("Your wallet sign-in has ended. Sign in again.", 4100);
+    };
     await check(typed);
-    return sign(typed as TypedData, self);
+    held();
+    const signature = await (live ? sign(typed as TypedData, self, live, signIn) : sign(typed as TypedData, self));
+    held();
+    return signature;
   };
   const provider: Eip1193Provider = {
     async request({ method, params }) {
@@ -149,7 +162,7 @@ export function managedShopProvider(
     checkSigningIntent(intent, typed);
     if (intent.account.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
     if (intent.kind === "bid" && isEthereumChain(intent.chainId) && from.toLowerCase() === self) return signOffer(self, typed, intent, live);
-    return signChecked(from, typed);
+    return signChecked(from, typed, live);
   });
   registerBoundSender(
     provider,

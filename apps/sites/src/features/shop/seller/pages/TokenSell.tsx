@@ -18,13 +18,15 @@ import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { fetchToken } from "@shop/market/lib/api";
+import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { sameAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
-import { assertReviewLive } from "@shop/model/review";
+import { assertReviewLive, liveWhile } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { signedInAs } from "@/data/lib/auth/typed-data";
 import {
   DialogBody,
   DialogButton,
@@ -199,7 +201,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     if (!provider || !account || !ready || amount === null || busy) return;
     // The date was checked as the form drew: a dialog left open past it lists nothing.
     if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
-    const review = attempts.begin();
+    // The confirmation, under the sign-in it was given with: another one since signs and relays nothing of it.
+    const review = liveWhile(attempts.begin(), signedInAs(account));
     let step = "approve" as Step;
     let down = removed;
     const go = (next: Step) => {
@@ -239,7 +242,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         if (!(expiresAtMs > now())) throw new ListingDatePassedError();
         await checkToken();
       };
-      const approval = await guardStep(provider, (to) => ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, beforeAsk }));
+      // The permission as confirmed here: this collection, to the marketplace a new listing is signed on, by this seller.
+      const permission = confirmIntent({ kind: "operatorGrant", account, chainId, registry: token.contractAddress.toLowerCase(), operator: latestOffChainMarketplace(chainId).address });
+      const approval = await guardStep(intentProvider(provider, permission, () => review.live()), (to) =>
+        ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, beforeAsk }),
+      );
       if (approval !== null) {
         // The permission waited for the wallet and the network: the date, the token and its listing are read again.
         if (!(expiresAtMs > now())) return setPhase({ kind: "form" });

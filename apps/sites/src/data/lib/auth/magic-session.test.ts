@@ -13,7 +13,7 @@ vi.mock("magic-sdk", () => ({
 }));
 vi.mock("@magic-ext/oauth2", () => ({ OAuthExtension: class {} }));
 
-import { endMagicSession, markMagicSession } from "./magic-session";
+import { endMagicSession, magicSessionMark, markMagicSession } from "./magic-session";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
@@ -38,11 +38,24 @@ describe("ending Magic's session on sign-out", () => {
 
   it("tries again on the next sign-out when Magic could not be reached", async () => {
     markMagicSession();
+    const mark = magicSessionMark();
     sdk.logout.mockRejectedValueOnce(new Error("offline"));
     await expect(endMagicSession()).resolves.toBeUndefined();
-    expect(localStorage.getItem("dcl:auth:magic-session")).toBe("1");
+    expect(magicSessionMark()).toBe(mark);
     await endMagicSession();
     expect(sdk.logout).toHaveBeenCalledTimes(2);
     expect(localStorage.getItem("dcl:auth:magic-session")).toBeNull();
+  });
+});
+
+describe("the mark of a sign-in through Magic", () => {
+  it("is new for each sign-in, the same account's included, and gone once Magic logs out", async () => {
+    markMagicSession();
+    const first = magicSessionMark();
+    expect(first).toMatch(/./);
+    markMagicSession();
+    expect(magicSessionMark()).not.toBe(first);
+    await endMagicSession();
+    expect(magicSessionMark()).toBeNull();
   });
 });

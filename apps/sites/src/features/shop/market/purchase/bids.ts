@@ -13,12 +13,14 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { LEGACY_ACCEPT_BID_ABI, LEGACY_BID, LEGACY_BID_ABI, latestOffChainMarketplace, manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readContract } from "../lib/rpc";
 import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { signedInAs } from "@/data/lib/auth/typed-data";
 import { guardStep } from "./outcome";
 import { approvingOnly, offerTotal, OfferTermsChangedError, oneOfferAtATime, readOpenOffers, type OfferTerms } from "./offerAllowance";
 
@@ -290,7 +292,8 @@ export async function acceptBid(opts: {
     // out meanwhile asks for no permission over the collection, and isn't sent, as it would revert.
     let permissionAnswered = false;
     const expired = () => new OfferClosedError(permissionAnswered);
-    const { review, closing } = whileOpen(opts.review, closed, expired);
+    // The owner's confirmation, under the sign-in it was given with: another one since signs and relays nothing of it.
+    const { review, closing } = whileOpen(liveWhile(opts.review, signedInAs(opts.account)), closed, expired);
     let askedForPermission = false;
     const ask = () => {
       if (closed()) throw expired();
@@ -303,8 +306,10 @@ export async function acceptBid(opts: {
       if ((isTxPending(e) || e instanceof OutcomeUnknownError) && !askedForPermission) opts.onStep?.("approve");
       throw e;
     };
+    // The permission as its owner confirmed it: this collection, to the marketplace that takes this offer, by this account.
+    const permission = confirmIntent({ kind: "operatorGrant", account: opts.account, chainId: bid.chainId, registry: bid.contractAddress.toLowerCase(), operator: marketplace.address });
     await guardStep(
-      opts.provider,
+      intentProvider(opts.provider, permission, () => review.live()),
       (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, onAsk: ask }).catch(pendingIsThePermission)),
       () => void (permissionAnswered = true),
     );

@@ -25,7 +25,8 @@ import { ensureManaAllowance, resetUnconfirmedApprovalsForTests } from "../lib/m
 import { MetaTransactionError, metaTransactionTypedData } from "../lib/metaTx";
 import { APPROVAL_REVERTED, purchaseFailure, TxPendingError, TxRevertedError, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { confirmIntent, intentProvider, registerBoundSigner, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
+import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/market/lib/intentReports";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { OutcomeUnknownError } from "./outcome";
 import { transferItem, transferProblem } from "./transfer";
@@ -522,7 +523,7 @@ describe("bids are MANA only", () => {
      */
     async function accept(
       over: (trade: Trade) => unknown,
-      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend }: { chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown } = {},
+      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend, bound }: { chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown; bound?: (intent: ConfirmedIntent) => void } = {},
     ) {
       const asked: string[] = [];
       relayed = [];
@@ -555,6 +556,8 @@ describe("bids are MANA only", () => {
       setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => (over(trade) === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: over(trade) } }) }]).client);
       // Each request the owner's wallet is asked, as it starts.
       const provider: Eip1193Provider = { request: (request) => (onWallet?.(request.method), owner.request(request)) };
+      // `bound`: a wallet with a bound entry, as the in-app one has, which only a confirmed operation reaches.
+      if (bound) registerBoundSigner(provider, async (from, typed, intent) => (bound(intent), (await owner.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as string));
       const hash = await acceptBid({ review: reviewAttempt(), approvalShown: true, provider, account: owner.address, bid: offer, token: { ...TOKEN, chainId }, wait: noWait, onStep: (step) => steps?.push(step) })
         .then((h) => ({ hash: h }), (error: unknown) => ({ error }))
         .finally(() => setShopClient(null));
@@ -761,10 +764,25 @@ describe("bids are MANA only", () => {
       expect([owner.sent, owner.signed, relayed]).toEqual([[], [], []]);
     });
 
+    it("asks the permission of the marketplace the offer names, as its owner confirmed it", async () => {
+      for (const market of [NEWEST, OLDER]) {
+        const intents: unknown[] = [];
+        const done = await accept((t) => t, { market, approved: [], bound: (intent) => void intents.push({ ...intent }) });
+        expect(done).not.toHaveProperty("error");
+        expect(intents).toEqual([{ kind: "operatorGrant", account: expect.stringMatching(/^0x/), chainId: CHAIN.POLYGON, registry: BOOK.collection.toLowerCase(), operator: market }]);
+        expect(done.approvals).toEqual([[market, true]]);
+      }
+    });
+
     it("asks about, approves and accepts on the marketplace an older offer was signed for", async () => {
+      // The permission the owner confirmed is that marketplace's: a browser wallet asked for it reports no mismatch.
+      const reports: IntentMismatchReport[] = [];
+      setIntentMismatchReporter((report) => void reports.push(report));
+      onTestFinished(() => setIntentMismatchReporter(null));
       // Letting the newest one move the tokens is no use to it.
       const done = await accept((t) => t, { market: OLDER, approved: [NEWEST] });
       expect(done).not.toHaveProperty("error");
+      expect(reports).toEqual([]);
       expect(done.asked).toEqual([OLDER]);
       expect(done.approvals).toEqual([[OLDER, true]]);
       expect(done.acceptedOn).toEqual([OLDER]);
