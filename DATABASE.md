@@ -2654,7 +2654,8 @@ are suppressed before delivery. Each event wake checks starts and reminders
 because approval or a schedule edit can make a short occurrence eligible.
 Cleanup and ended-event accounting run at the one-minute deadline, including
 during a backlog. Early wakes preserve the deadline. A new lease holder runs
-both checks on its first pass. Claims rotate queue order durably before page
+cleanup and ended-event accounting on its first pass. The first pass after
+a failure or cancellation also runs both maintenance steps. Claims rotate queue order durably before page
 work; transaction-local database timeouts bound slow queries and lock waits.
 Recipient branches are bounded before merging the page. Notification timestamps
 use the delivery clock so incremental polling sees catch-up deliveries; source

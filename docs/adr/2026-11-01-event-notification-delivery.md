@@ -34,8 +34,11 @@ Stable occurrence identifiers and a unique occurrence constraint retain durable
 scan progress, including due-time ties and late arrivals; there is no separate
 timestamp cursor that could permanently skip a newly approved event.
 
-The worker drains recipient pages within a five-second dispatch budget. Cleanup runs
-first with its own bounded opportunity, independent of dispatch backlog. Reminder
+The worker drains recipient pages within a five-second dispatch budget. At the one-minute
+maintenance deadline, cleanup runs first with its own budget. An early wake
+processes reminders, starts and queued delivery while preserving the deadline
+for cleanup and ended-event accounting. Both maintenance steps run on lease
+acquisition and after a failed or cancelled pass. Reminder
 and start scans receive separate three-second budgets so one cannot starve the other;
 scan statements have a two-second server timeout. Scan timeouts and budget
 exhaustion emit error-level diagnostics and defer remaining discovery without
@@ -127,8 +130,8 @@ deployment's log alerting to match error-level events from
 `reason="budget_exhausted"`. The corresponding messages are
 `event occurrence scan deferred; retaining normal delivery cadence` or
 `event occurrence scan exceeded budget; retaining normal delivery cadence`.
-Group by occurrence `kind` and alert when deferrals persist across three normal
-one-minute passes. Monitor `event intent cleanup deferred` and
+Group by occurrence `kind` and alert when deferrals persist across three consecutive
+one-minute maintenance passes. Monitor `event intent cleanup deferred` and
 `event intent cleanup exceeded budget` independently; delivery can succeed while
 retention is failing. Alert routing is deployment configuration and is not
 installed by this PR.

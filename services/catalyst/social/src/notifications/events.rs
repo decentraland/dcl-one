@@ -656,6 +656,24 @@ fn maintenance_deadline(
     cached.and_then(|(held, due)| (held == owner && due > now).then_some(due))
 }
 
+type Deadline = parking_lot::Mutex<Option<(Option<u64>, tokio::time::Instant)>>;
+
+async fn scheduled_pass(
+    deadline: &Deadline,
+    owner: Option<u64>,
+    run: impl AsyncFnOnce(bool) -> anyhow::Result<u64>,
+) -> anyhow::Result<(u64, Duration)> {
+    let started = tokio::time::Instant::now();
+    let pending = maintenance_deadline(deadline.lock().take(), owner, started);
+    let emitted = run(pending.is_none()).await?;
+    let due = pending.unwrap_or(started + INTERVAL);
+    *deadline.lock() = Some((owner, due));
+    Ok((
+        emitted,
+        due.saturating_duration_since(tokio::time::Instant::now()),
+    ))
+}
+
 pub fn spawn(pool: PgPool, links: Links, jobs: &crate::jobs::Jobs) {
     let deadline = std::sync::Arc::new(parking_lot::Mutex::new(None));
     jobs.register_delivery_with_delay(
@@ -668,19 +686,14 @@ pub fn spawn(pool: PgPool, links: Links, jobs: &crate::jobs::Jobs) {
             let deadline = deadline.clone();
             async move {
                 let owner = ctx.lease().map(|lease| lease.acquisition());
-                let started = tokio::time::Instant::now();
-                let pending = maintenance_deadline(deadline.lock().take(), owner, started);
-                let now = Utc::now().naive_utc();
-                let emitted = match pending {
-                    Some(_) => deliver(&pool, &links, now, false).await?,
-                    None => run_once(&pool, &links, now).await?,
-                };
-                let due = pending.unwrap_or(started + INTERVAL);
-                *deadline.lock() = Some((owner, due));
+                let (emitted, delay) = scheduled_pass(&deadline, owner, async |maintenance| {
+                    deliver(&pool, &links, Utc::now().naive_utc(), maintenance).await
+                })
+                .await?;
                 if emitted > 0 {
                     ctx.progress(format!("{emitted} event notices emitted"));
                 }
-                Ok(due.saturating_duration_since(tokio::time::Instant::now()))
+                Ok(delay)
             }
         },
     );
@@ -782,15 +795,46 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn burst_wakes_keep_the_deadline_and_failed_or_cancelled_passes_forget_it() {
+        let deadline = Deadline::default();
+        let run = async |maintenance: bool| Ok(u64::from(maintenance));
+        let owner = Some(1);
+        for second in 0..=60 {
+            let (maintenance, delay) = scheduled_pass(&deadline, owner, run).await.unwrap();
+            assert_eq!(maintenance, u64::from(second % 60 == 0));
+            assert_eq!(delay, Duration::from_secs(60 - second % 60));
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        let failed = scheduled_pass(&deadline, owner, async |maintenance| {
+            assert!(!maintenance);
+            anyhow::bail!("failed delivery")
+        })
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(scheduled_pass(&deadline, owner, run).await.unwrap().0, 1);
+        let cancelled = scheduled_pass(&deadline, owner, async |maintenance| {
+            assert!(!maintenance);
+            std::future::pending().await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), cancelled)
+                .await
+                .is_err()
+        );
+        assert_eq!(scheduled_pass(&deadline, owner, run).await.unwrap().0, 1);
+        assert_eq!(scheduled_pass(&deadline, Some(2), run).await.unwrap().0, 1);
+    }
+
     #[tokio::test]
-    async fn an_early_wake_drains_intents_without_taking_the_ended_lock() {
+    async fn an_early_wake_drains_intents_and_defers_cleanup_and_ended_accounting() {
         let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
             return;
         };
         let now = Utc::now().naive_utc();
         let links = test_links(CDN);
         let event = Uuid::new_v4().to_string();
-        super::super::event_ended::run_once(&pool, now)
+        super::super::event_ended::run_once(&pool, now - Span::minutes(5))
             .await
             .unwrap();
         sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) VALUES($1,$2,'event_rejected',$3,false,$4)")
@@ -805,15 +849,28 @@ mod tests {
             .bind(old)
             .fetch_one(&pool)
         };
-        let mut other = pool.begin().await.unwrap();
-        sqlx::query("SELECT * FROM social.event_ended_activation FOR UPDATE")
-            .execute(&mut *other)
-            .await
-            .unwrap();
+        let end = now - Span::minutes(1);
+        let start = (end - Span::hours(2)).and_utc().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO explore.event (id,name,approved,origin,duration_ms,raw,finish_at)
+                     VALUES ('ended','Past event',true,'local',7200000,$1,$2)",
+        )
+        .bind(json!({"start_at": start}))
+        .bind(end)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let accounted = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM social.event_ended_occurrences WHERE event_id='ended')",
+            )
+            .fetch_one(&pool)
+        };
         assert_eq!(deliver(&pool, &links, now, false).await.unwrap(), 1);
-        other.rollback().await.unwrap();
+        assert!(!accounted().await.unwrap());
         assert!(retained().await.unwrap());
         assert_eq!(run_once(&pool, &links, now).await.unwrap(), 0);
+        assert!(accounted().await.unwrap());
         assert!(!retained().await.unwrap());
         assert_eq!(count(&pool, &event, "event_rejected", HOST).await, 1);
     }
