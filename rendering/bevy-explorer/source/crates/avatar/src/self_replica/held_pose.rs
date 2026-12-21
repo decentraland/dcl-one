@@ -27,7 +27,7 @@ use crate::animate::{BUILT_IDLE, URN_IDLE};
 /// On an avatar held in its idle's first frame: the holder its bones are animated by, once its
 /// idle is known.
 #[derive(Component, Default)]
-pub(crate) struct HeldPose {
+pub(super) struct HeldPose {
     holder: Option<Entity>,
 }
 
