@@ -168,7 +168,8 @@ pub enum SystemApi {
     },
     LiveSceneInfo(RpcResultSender<Vec<LiveSceneInfo>>),
     GetHomeScene(RpcResultSender<HomeScene>),
-    /// The self-preview launch lists; the session saves no profile or outfits while any is set.
+    /// The self-preview launch lists; the session saves no profile or outfits while the wearable or
+    /// emote list is set.
     GetSelfPreview(RpcResultSender<SelfPreviewOptions>),
     SetHomeScene(HomeScene),
     ClearHomeScene,

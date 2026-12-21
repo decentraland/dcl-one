@@ -85,11 +85,9 @@ describe('self preview domain', () => {
     ])
     const h = renderSession()
     await enterAsGuest(h)
-    previewing(h, true)
+    // the page's own session read has not answered: the bridge's refusal still stands
     act(() => h.driver.emit({ kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: Not saved.', refusal: 'Not saved.' }))
     expect(h.session().backpack.outfitError).toBe('Not saved.')
-    previewing(h, false)
-    expect(h.session().backpack.outfitError).toBe(OUTFIT_FAILED_MESSAGE.save)
     previewing(h, true)
     act(() => h.driver.emit({ kind: 'outfitSaveFailed', slot: 1, action: 'save', message: 'Error: HTTP 503: unavailable' }))
     expect(h.session().backpack.outfitError).toBe(OUTFIT_FAILED_MESSAGE.save)

@@ -17,6 +17,11 @@ pub struct SelfPreview(pub SelfPreviewOptions);
 /// Checks one launch value, returning its normal form, or `None` to skip it.
 type Check<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+/// Whether a launch list names any value, valid or not: a list of only commas and blanks names none.
+pub fn names_a_value(list: &str) -> bool {
+    list.split(',').any(|value| !value.trim().is_empty())
+}
+
 /// The lists from the three launch options, each read up to [`MAX_ENTRIES`] values, with a warning
 /// for each value left out. A wearable or emote list of only invalid values still makes the session active.
 pub fn parse(
@@ -26,7 +31,7 @@ pub fn parse(
     wearable: Check,
     emote: Check,
 ) -> (SelfPreview, Vec<String>) {
-    let named = |raw: &&str| raw.split(',').any(|value| !value.trim().is_empty());
+    let named = |raw: &&str| names_a_value(raw);
     let (wearables, emotes) = (wearables.filter(named), emotes.filter(named));
     let mut warnings = Vec::new();
     let mut skipped = Vec::new();
@@ -79,6 +84,15 @@ pub fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_of_blanks_and_commas_names_no_value() {
+        for blank in ["", " ", ",", " , ,"] {
+            assert!(!names_a_value(blank), "{blank:?}");
+        }
+        assert!(names_a_value(" ,x"));
+        assert!(names_a_value("not-a-urn"));
+    }
 
     fn any(value: &str) -> Option<String> {
         Some(value.to_owned())

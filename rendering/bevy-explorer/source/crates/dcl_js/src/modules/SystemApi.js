@@ -279,11 +279,11 @@ module.exports.getHomeScene = async function() {
 // {
 //   active: bool, // the session saves nothing: the wearable or emote list named a value
 //   builderCollections: string[], // builder collection ids, lowercase UUIDs
-//   wearables: string[], // wearable item urns
-//   emotes: string[], // emote item urns
+//   wearables: string[] | null, // wearable item urns; null when the launch named no wearable list
+//   emotes: string[] | null, // emote item urns; null when the launch named no emote list
 //   skipped: string[], // launch values left out
 // }
-// Inactive and empty when no self-preview option was given.
+// Inactive, with null lists, when no self-preview option was given.
 module.exports.getSelfPreview = async function() {
     return await Deno.core.ops.op_get_self_preview()
 }
