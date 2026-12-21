@@ -593,6 +593,29 @@ describe("a transfer on Ethereum", () => {
       expect(records.show(account).map((r) => r.step)).toEqual(["approve", "buy"]);
     });
 
+    it("should give a NAME to a recipient that estimates near the ceiling, its margin stopping there, with no new fee", async () => {
+      code.set(ANA, "0x6001");
+      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 450_000n);
+      const s = store(name());
+      await s.refresh();
+      expect(await s.confirm()).toBe(true);
+      expect(s.snapshot()).toMatchObject({ done: { kind: "transferred" }, send: null });
+      expect(raws.map(isRecord)).toEqual([true, false]);
+      // Estimated with the review, before the record: the record doesn't change what the NAME's own step takes.
+      expect(parseTransaction(raws[1]!).gas).toBe(500_000n);
+    });
+
+    it("should stop when the recipient estimates past the ceiling only once the record went, with the NAME still the account's", async () => {
+      code.set(ANA, "0x6001");
+      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : controller === ANA ? 520_000n : 450_000n);
+      const s = store(name());
+      await s.refresh();
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected" }, stillHeld: true });
+      expect(raws.map(isRecord)).toEqual([true]);
+      expect([controller, owner]).toEqual([ANA, account]);
+    });
+
     it("should leave the NAME theirs when the second one is turned down, and take one step to try again", async () => {
       const s = store(name());
       await s.refresh();
