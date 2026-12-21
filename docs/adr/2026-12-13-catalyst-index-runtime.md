@@ -124,16 +124,26 @@ flowchart TB
 - [Historical backfill](../../services/catalyst/shop/src/market/chain_walk.rs)
   checks log ordering and agreement between logs at each height. When a
   cursor witness is available, it checks the cursor header before and
-  after the read. It does not fetch a separate header for each backfill
-  window end, so the end-header check above applies only to forward walks.
+  after the read. When the last covered block contains logs, the reader
+  checks their hashes and times against that block's header. It uses the
+  cursor header at the same height or charges one additional header read.
+  A matching hash lets both walks fill missing timestamps from the end
+  header, including when the provider shortens the window.
 - The [solo](../../services/catalyst/shop/src/market/chain_walk.rs) and
   [grouped](../../services/catalyst/shop/src/market/chain_group.rs) Shop
   passes choose the target, verify chain identity, recover from branch
   changes and commit each projection's rows under its ownership fence.
 - [LAND](../../services/catalyst/land-authz/src/indexer.rs) uses its own
   leased job, registry identities, checkpoint recovery, timestamp repair and
-  rights fold. It consumes the same range and budget primitives as Shop.
-  Its scheduler and authorization SQL stay in LAND.
+  rights fold. It shares the range, budget and block evidence checks with
+  Shop. LAND keeps evidence per height because replies can be unordered.
+  Supplied times must agree with hydrated times. The opening header can
+  fill missing times at its height when retained logs name its hash.
+  A fresh closing header still verifies the read. Under the fold lock,
+  LAND skips the three rights updates if no event follows the previous
+  fold. Rank repair, publication and the lease check still run.
+  The pass reports HTTP sends separately from the allowance for logs,
+  hydration and repairs. Head and fork checks remain outside that allowance.
 - [Shared RPC](2026-11-13-shared-chain-rpc.md) handles provider calls.
   Shop can also use its configured Portal admission or shadow path. A shadow
   comparison cannot advance the writer. Mirrors, derived jobs and financial
@@ -154,6 +164,9 @@ The supervisor keeps one scheduling slot per projection. In a fleet, a
 `ShopDriver` requests leases independently. The supervisor wakes when a projection
 is due, a task finishes or a lease is lost. With leases disabled, the
 process runs all its configured projections and still checks cursor ownership.
+Before the next dispatch, the supervisor collects peers that have already
+finished. This lets compatible projections run together without waiting
+for a slower peer or moving a due time.
 
 - A projection has at most one attempt in flight. Different projections
   can run concurrently. By default the next regular attempt starts five
@@ -448,11 +461,14 @@ authorization decision unavailable.
 ## Performance and alternatives
 
 With `MARKETPLACE_INDEX_SHARE_TIMESTAMPS=true` a Shop supervisor can
-share each in-flight batch of up to 100 missing timestamps independently between
-walks on the same endpoint. Every height and log hash must match and the
-returned headers must confirm those hashes. Direct reads and fallback retries
-also verify the requested heights and every available log hash.
-A second walk waits up to 250 ms before using its own provider request.
+share overlapping timestamp reads between walks on the same endpoint.
+Every block in a batch of up to 100 must have a log hash to participate.
+A follower subscribes to matching heights and hashes with one 250 ms
+deadline across all leaders. It requests the remaining heights in one
+batch, including any missing replies. Two simultaneous requests for
+blocks [9, 10] and [10, 11] can therefore send three RPC methods in two
+HTTP requests. Full overlap can save an HTTP request too. Direct reads
+and fallback retries also check every height and available log hash.
 Cancellation or an error also releases waiters. No completed result is
 cached. Each walk reads its own opening, checkpoint and closing evidence.
 Only the sender is charged, so compare network totals across projections.

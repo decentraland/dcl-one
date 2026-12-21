@@ -287,15 +287,14 @@ pub(crate) async fn fetch_window(
     sent: &AtomicUsize,
     budget: usize,
 ) -> Result<Window, RpcError> {
-    let (Ok(from_i), Ok(to_i)) = (i64::try_from(from), i64::try_from(to)) else {
+    let (Ok(from_i), Ok(_)) = (i64::try_from(from), i64::try_from(to)) else {
         return Err(RpcError::Rpc(format!(
             "log window {from}..={to} is past i64"
         )));
     };
     let before = sent.load(Ordering::SeqCst);
     let rpc = rpc.also_counting(sent);
-    // `out.reached` as i64: it starts at `to` and only drops to a checked `upper`.
-    let mut reached_i = to_i;
+    let mut ordered = true;
     let mut out = Window {
         logs: Vec::new(),
         reached: to,
@@ -337,26 +336,12 @@ pub(crate) async fn fetch_window(
                             "invalid log window bounds or position".into(),
                         ));
                     };
-                    if logs.iter().any(|l| {
-                        let (block, index) = log_position(l);
-                        block < from_i
-                            || block > upper_i
-                            || index < 0
-                            || index > i64::from(i32::MAX)
-                    }) {
-                        return Err(RpcError::Rpc(
-                            "invalid log window bounds or position".into(),
-                        ));
-                    }
                     if upper < out.reached {
                         out.shortening = cause;
                         out.reached = upper;
-                        reached_i = upper_i;
                         out.logs.retain(|l| log_position(l).0 <= upper_i);
                     }
-                    let cut = reached_i;
-                    out.logs
-                        .extend(logs.into_iter().filter(|l| log_position(l).0 <= cut));
+                    append_chunk(&mut out.logs, logs, from_i, upper_i, &mut ordered)?;
                     i = end;
                 }
                 Err(RpcError::Budget { upper, .. }) => {
@@ -378,8 +363,47 @@ pub(crate) async fn fetch_window(
     }
     out.requests = sent.load(Ordering::SeqCst) - before;
     out.charge = out.requests;
-    normalize_logs(&mut out.logs)?;
+    if !ordered {
+        normalize_logs(&mut out.logs)?;
+    }
     Ok(out)
+}
+
+/// Validate every position once, including across address groups. Narrowing
+/// has already removed any discarded suffix. Equal positions always go
+/// through normalization, even if the duplicate came from another chunk.
+fn append_chunk(
+    out: &mut Vec<RpcLog>,
+    logs: Vec<RpcLog>,
+    from: i64,
+    upper: i64,
+    ordered: &mut bool,
+) -> Result<(), RpcError> {
+    let mut previous = out.last().map(log_position);
+    for log in &logs {
+        let Some(block) = hex_to_i64(&log.block_number).filter(|b| (from..=upper).contains(b))
+        else {
+            return Err(RpcError::Rpc(
+                "invalid log window bounds or position".into(),
+            ));
+        };
+        let Some(index) =
+            hex_to_i64(&log.log_index).filter(|i| (0..=i64::from(i32::MAX)).contains(i))
+        else {
+            return Err(RpcError::Rpc(
+                "invalid log window bounds or position".into(),
+            ));
+        };
+        let position = (block, index);
+        *ordered &= previous.is_none_or(|last| last < position);
+        previous = Some(position);
+    }
+    if out.is_empty() {
+        *out = logs;
+    } else {
+        out.extend(logs);
+    }
+    Ok(())
 }
 
 /// A missing observation contributes no evidence. Retain any supplied value
@@ -431,7 +455,7 @@ fn merge_repeat(kept: &mut RpcLog, incoming: &mut RpcLog) -> bool {
 /// metadata. Compare each repeat with the accumulated evidence at its position.
 fn normalize_logs(logs: &mut Vec<RpcLog>) -> Result<(), RpcError> {
     use crate::normalization::{REJECT, REPEAT, advance};
-    logs.sort_by_key(log_position);
+    logs.sort_by_cached_key(log_position);
     let mut conflict = None;
     logs.dedup_by(|next, previous| {
         let at = log_position(next);
@@ -480,7 +504,6 @@ pub(crate) async fn block_times(
     let pins = timestamps::Pins::collect(logs, &wanted)?;
     let mut requests = 0;
     for batch in wanted.chunks(crate::rpc::HEADER_BATCH) {
-        let read = rpc.block_headers(batch);
         let (headers, sends) = match rpc.timestamp_flights() {
             Some(flights) => {
                 flights
@@ -489,11 +512,11 @@ pub(crate) async fn block_times(
                         batch,
                         &pins,
                         |outcome| rpc.timestamp_outcome(outcome),
-                        read,
+                        async |missing| rpc.block_headers(missing).await,
                     )
                     .await?
             }
-            None => pins.checked(batch, read.await?)?,
+            None => pins.checked(batch, rpc.block_headers(batch).await?)?,
         };
         requests += sends;
         for (number, header) in headers {
@@ -508,6 +531,44 @@ pub(crate) async fn block_times(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carry_order_across_chunks_and_normalize_repeats_after_narrowing() {
+        let mut out = Vec::new();
+        let mut ordered = true;
+        let at = |n| RpcLog {
+            block_number: format!("0x{n:x}"),
+            ..observed_log()
+        };
+        append_chunk(&mut out, vec![at(5), at(6)], 5, 9, &mut ordered).unwrap();
+        append_chunk(&mut out, vec![at(9)], 5, 9, &mut ordered).unwrap();
+        assert!(ordered);
+        out.retain(|log| log_position(log).0 <= 7);
+        append_chunk(&mut out, vec![at(6), at(7)], 5, 7, &mut ordered).unwrap();
+        assert!(!ordered);
+        append_chunk(&mut out, vec![], 5, 7, &mut ordered).unwrap();
+        assert!(!ordered);
+        normalize_logs(&mut out).unwrap();
+        assert_eq!(out, vec![at(5), at(6), at(7)]);
+        let conflict = RpcLog {
+            data: "0xcc".into(),
+            ..at(5)
+        };
+        ordered = true;
+        append_chunk(&mut out, vec![conflict], 5, 7, &mut ordered).unwrap();
+        assert!(!ordered);
+        assert!(normalize_logs(&mut out).is_err());
+        for invalid in [
+            at(4),
+            at(8),
+            RpcLog {
+                log_index: "0x80000000".into(),
+                ..at(6)
+            },
+        ] {
+            assert!(append_chunk(&mut out, vec![invalid], 5, 7, &mut ordered).is_err());
+        }
+    }
 
     #[test]
     fn normalization_matches_a_position_map_for_short_histories() {
@@ -540,10 +601,20 @@ mod tests {
                     }
                     logs.push(event.clone());
                 }
-                let result = normalize_logs(&mut logs);
-                assert_eq!(result.is_err(), conflict);
-                if !conflict {
-                    assert!(logs.iter().eq(seen.into_values()));
+                for split in 0..=logs.len() {
+                    let mut out = Vec::new();
+                    let mut ordered = true;
+                    for part in [&logs[..split], &logs[split..]] {
+                        append_chunk(&mut out, part.to_vec(), 1, 2, &mut ordered).unwrap();
+                    }
+                    if ordered {
+                        assert!(!conflict);
+                    } else {
+                        assert_eq!(normalize_logs(&mut out).is_err(), conflict);
+                    }
+                    if !conflict {
+                        assert!(out.iter().eq(seen.values().copied()));
+                    }
                 }
             }
         }

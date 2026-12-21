@@ -8265,6 +8265,43 @@ async fn concurrent_timestamp_fallbacks_share_multiple_http_batches_only_when_en
         assert_eq!(sends, if enabled { 2 } else { 6 });
         assert_eq!(fresh.requests, 2);
         assert_eq!(chain.batches.load(Ordering::SeqCst), sends + fresh.requests);
+
+        // The overlap removes one method from the second batch, even though
+        // both callers still need to send an HTTP request.
+        chain.calls.lock().clear();
+        let started = std::time::Instant::now();
+        let (first, second) = tokio::select! {
+            reads = async {
+                tokio::join!(biased;
+                    walker::window_times(&source, &logs[..2], &header),
+                    walker::window_times(&source, &logs[1..3], &header)
+                )
+            } => reads,
+            () = async {
+                while started.elapsed() < std::time::Duration::from_secs(10) {
+                    tokio::task::yield_now().await;
+                }
+            } => panic!("overlapping timestamp fixture stalled"),
+        };
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert_eq!((first.requests, second.requests), (1, 1));
+        assert_eq!(
+            first.value,
+            HashMap::from([(0, time_of(0)), (1, time_of(1))])
+        );
+        assert_eq!(
+            second.value,
+            HashMap::from([(1, time_of(1)), (2, time_of(2))])
+        );
+        let calls = chain.calls.lock();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| call.matches("header ").count())
+                .sum::<usize>(),
+            if enabled { 3 } else { 4 }
+        );
     }
 }
 
@@ -10349,6 +10386,84 @@ async fn a_backfill_stops_between_narrowed_windows_on_cancel_or_budget() {
     let mut edge = Backfill::new(&source, 3, &mut chunk, cursor, None);
     let (window, _) = edge.read(9, 10, &groups).await.unwrap().unwrap();
     assert_eq!(window.reached, 10);
+}
+
+#[tokio::test]
+async fn a_populated_backfill_end_needs_matching_independent_evidence() {
+    use chain_walk::{Backfill, LogGroup, RpcSource};
+    let chain = FakeChain::new(50, vec![log_at(ALICE, vec![], vec![], 6, 0)], 2, 100);
+    let url = serve(chain.clone()).await;
+    let http = crate::http::Outbound::for_tests();
+    let source = RpcSource::new(Rpc::at(&http, &url));
+    let groups = [LogGroup {
+        addresses: vec![ALICE.into()],
+        topics: json!([]),
+    }];
+    let hash = chain.hash_of(10);
+    let cursor = Some((10, hash.as_str()));
+    let mut chunk = 100;
+    for (field, message) in [
+        ("hash", "end log hash mismatch"),
+        ("time", "end log timestamp mismatch"),
+        ("height", "backfill end header mismatch"),
+    ] {
+        let recording = Recording {
+            bad_header: (field == "height").then_some(6),
+            bad_prefix: false,
+            inner: RpcSource::new(Rpc::at(&http, &url)),
+            offers: Mutex::default(),
+        };
+        if field == "hash" {
+            chain.first_header_hash.lock().insert(6, chain.hash_of(5));
+        } else if field == "time" {
+            chain.first_header_time.lock().insert(6, time_of(5));
+        }
+        let mut reader = Backfill::new(&recording, 100, &mut chunk, cursor, None);
+        let error = reader.read(5, 8, &groups).await.err().unwrap();
+        assert!(error.to_string().contains(message), "{error:#}");
+    }
+
+    chain.strip_timestamps.store(true, Ordering::SeqCst);
+    chain.calls.lock().clear();
+    let mut reader = Backfill::new(&source, 5, &mut chunk, cursor, None);
+    let (prefix, times) = reader.read(5, 8, &groups).await.unwrap().unwrap();
+    assert_eq!((prefix.reached, times[&6]), (6, time_of(6)));
+    assert!(reader.read(7, 8, &groups).await.unwrap().is_none());
+    assert_eq!(
+        *chain.calls.lock(),
+        [
+            "header 10",
+            "logs 5..8 x1",
+            "logs 5..6 x1",
+            "header 6",
+            "header 10"
+        ]
+    );
+
+    chain.calls.lock().clear();
+    let hash = chain.hash_of(6);
+    let mut reader = Backfill::new(&source, 3, &mut chunk, Some((6, &hash)), None);
+    reader.read(5, 6, &groups).await.unwrap().unwrap();
+    assert_eq!(
+        *chain.calls.lock(),
+        ["header 6", "logs 5..6 x1", "header 6"]
+    );
+
+    chain.calls.lock().clear();
+    let verified = walker::read_window(&source, 5, 8, &groups, &mut chunk, &mut None, None)
+        .await
+        .unwrap();
+    assert_eq!((verified.requests, verified.times[&6]), (5, time_of(6)));
+    assert_eq!(
+        *chain.calls.lock(),
+        [
+            "header 8",
+            "logs 5..8 x1",
+            "logs 5..6 x1",
+            "header 6",
+            "header 8"
+        ]
+    );
 }
 
 /// A source recording every window the walk accepts.

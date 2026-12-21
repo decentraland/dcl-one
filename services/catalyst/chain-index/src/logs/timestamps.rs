@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
+use tokio::time::{Instant, timeout_at};
 
 const FOLLOWER_WAIT: Duration = Duration::from_millis(250);
 
@@ -13,6 +14,7 @@ const FOLLOWER_WAIT: Duration = Duration::from_millis(250);
 pub(crate) enum Outcome {
     Leader,
     Shared,
+    Partial,
     Timeout,
     Closed,
     Bypass,
@@ -23,6 +25,7 @@ impl Outcome {
         match self {
             Self::Leader => "leader",
             Self::Shared => "shared",
+            Self::Partial => "partial",
             Self::Timeout => "timeout",
             Self::Closed => "closed",
             Self::Bypass => "bypass",
@@ -37,7 +40,7 @@ type Reply = Result<(Headers, usize), RpcError>;
 /// One table per network supervisor. Endpoint strings remain private.
 #[derive(Default)]
 pub struct TimestampFlights {
-    active: Mutex<HashMap<Key, broadcast::Sender<Headers>>>,
+    active: Mutex<HashMap<Key, broadcast::Sender<Arc<Headers>>>>,
 }
 
 #[derive(Default)]
@@ -69,7 +72,10 @@ impl<'a> Pins<'a> {
     }
 
     fn key(&self, url: &str, heights: &[u64]) -> Option<Key> {
-        if heights.is_empty() || heights.len() > HEADER_BATCH {
+        if heights.is_empty()
+            || heights.len() > HEADER_BATCH
+            || !heights.windows(2).all(|pair| pair[0] < pair[1])
+        {
             return None;
         }
         let blocks = heights
@@ -109,6 +115,7 @@ impl<'a> Pins<'a> {
 struct Leader<'a> {
     table: &'a TimestampFlights,
     key: Key,
+    sender: broadcast::Sender<Arc<Headers>>,
 }
 
 impl Drop for Leader<'_> {
@@ -121,55 +128,122 @@ impl Drop for Leader<'_> {
     }
 }
 
+struct Follower {
+    heights: Vec<u64>,
+    receiver: broadcast::Receiver<Arc<Headers>>,
+}
+
 impl TimestampFlights {
+    // Claim only the pins no earlier batch owns. One critical section keeps the
+    // claims disjoint and prevents cycles between partially overlapping reads.
+    fn claim(&self, mut key: Key) -> (Option<Leader<'_>>, Vec<Follower>) {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (url, blocks) = Arc::make_mut(&mut key);
+        let mut followers = Vec::new();
+        for (peer, sender) in active.iter() {
+            if peer.0 != *url {
+                continue;
+            }
+            let mut heights = Vec::new();
+            blocks.retain(|block| {
+                if peer.1.binary_search(block).is_ok() {
+                    heights.push(block.0);
+                    return false;
+                }
+                true
+            });
+            if !heights.is_empty() {
+                followers.push(Follower {
+                    heights,
+                    receiver: sender.subscribe(),
+                });
+            }
+            if blocks.is_empty() {
+                return (None, followers);
+            }
+        }
+        let sender = broadcast::channel(1).0;
+        active.insert(key.clone(), sender.clone());
+        (
+            Some(Leader {
+                table: self,
+                key,
+                sender,
+            }),
+            followers,
+        )
+    }
+
     pub(super) async fn read(
         &self,
         url: &str,
         heights: &[u64],
         pins: &Pins<'_>,
         observe: impl FnOnce(Outcome),
-        request: impl Future<Output = Reply>,
+        request: impl AsyncFnOnce(&[u64]) -> Reply,
     ) -> Reply {
-        let request = async { pins.checked(heights, request.await?) };
         let Some(key) = pins.key(url, heights) else {
             observe(Outcome::Bypass);
-            return request.await;
+            return pins.checked(heights, request(heights).await?);
         };
-        let receiver = {
-            let mut active = self
-                .active
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(sender) = active.get(&key) {
-                Some(sender.subscribe())
+        let (leader, followers) = self.claim(key);
+        let (headers, sends) = if followers.is_empty() {
+            observe(Outcome::Leader);
+            pins.checked(heights, request(heights).await?)?
+        } else {
+            // Wait concurrently against one deadline. Keep successful replies
+            // even when another owner stalls, fails or loses its lease.
+            let deadline = Instant::now() + FOLLOWER_WAIT;
+            let replies =
+                futures::future::join_all(followers.into_iter().map(|mut follower| async move {
+                    let received = timeout_at(deadline, follower.receiver.recv()).await;
+                    (follower.heights, received)
+                }))
+                .await;
+            let mut headers = Headers::new();
+            let mut outcome = if leader.is_some() {
+                Outcome::Partial
             } else {
-                active.insert(key.clone(), broadcast::channel(1).0);
-                None
-            }
-        };
-        if let Some(mut receiver) = receiver {
-            match tokio::time::timeout(FOLLOWER_WAIT, receiver.recv()).await {
-                Ok(Ok(headers)) => {
-                    observe(Outcome::Shared);
-                    return Ok((headers, 0));
+                Outcome::Shared
+            };
+            for (matched, received) in replies {
+                match received {
+                    Ok(Ok(batch)) => {
+                        for n in matched {
+                            headers.insert(n, batch[&n].clone());
+                        }
+                    }
+                    Ok(Err(_)) if !matches!(outcome, Outcome::Timeout) => outcome = Outcome::Closed,
+                    Ok(Err(_)) => {}
+                    Err(_) => outcome = Outcome::Timeout,
                 }
-                Ok(Err(_)) => observe(Outcome::Closed),
-                Err(_) => observe(Outcome::Timeout),
             }
-            return request.await;
-        }
-        let leader = Leader { table: self, key };
-        observe(Outcome::Leader);
-        let (headers, sends) = request.await?;
-        let sender = self
-            .active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&leader.key)
-            .cloned();
-        // Avoid copying the batch on uncontended reads.
-        if let Some(sender) = sender.filter(|s| s.receiver_count() > 0) {
-            let _ = sender.send(headers.clone());
+            observe(outcome);
+            // Own pins and any failed subscriptions fit in one original batch.
+            let missing: Vec<_> = heights
+                .iter()
+                .copied()
+                .filter(|n| !headers.contains_key(n))
+                .collect();
+            let sends = if missing.is_empty() {
+                0
+            } else {
+                let (fresh, sends) = pins.checked(&missing, request(&missing).await?)?;
+                headers.extend(fresh);
+                sends
+            };
+            pins.checked(heights, (headers, sends))?
+        };
+        if let Some(leader) = leader {
+            let sender = leader.sender.clone();
+            // Stop accepting subscribers before sending the only reply.
+            drop(leader);
+            if sender.receiver_count() > 0 {
+                let _ = sender.send(Arc::new(headers.clone()));
+            }
         }
         Ok((headers, sends))
     }
@@ -206,6 +280,21 @@ mod tests {
         )
     }
 
+    fn batch(heights: &[u64], pins: &Pins<'_>) -> (Headers, usize) {
+        let headers = heights
+            .iter()
+            .map(|&number| {
+                let header = BlockHeader {
+                    number,
+                    hash: pins.hashes[&number].into(),
+                    timestamp: i64::try_from(number).unwrap() + 42,
+                };
+                (number, header)
+            })
+            .collect();
+        (headers, 1)
+    }
+
     #[test]
     fn direct_reads_require_the_exact_heights_and_available_hashes() {
         let logs = [log(A)];
@@ -234,7 +323,7 @@ mod tests {
                 &[9],
                 &logs,
                 |outcome| outcomes.lock().unwrap().push(outcome.label()),
-                async {
+                async |_| {
                     tokio::task::yield_now().await;
                     Ok(reply(A))
                 },
@@ -248,6 +337,104 @@ mod tests {
         }
         assert_eq!(*outcomes.lock().unwrap(), ["leader", "shared", "shared"]);
         assert_eq!(call().await.unwrap().1, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn overlapping_batches_share_only_matching_pins_across_multiple_owners() {
+        let table = TimestampFlights::default();
+        let pins = Pins {
+            hashes: HashMap::from([(9, A), (10, B), (11, C)]),
+        };
+        let (first, second, third) = tokio::join!(biased;
+            table.read("a", &[9, 10], &pins, |o| assert_eq!(o.label(), "leader"), async |missing| {
+                assert_eq!(missing, &[9, 10]);
+                tokio::task::yield_now().await;
+                Ok(batch(missing, &pins))
+            }),
+            table.read("a", &[10, 11], &pins, |o| assert_eq!(o.label(), "partial"), async |missing| {
+                assert_eq!(missing, &[11]);
+                Ok(batch(missing, &pins))
+            }),
+            table.read("a", &[9, 11], &pins, |o| assert_eq!(o.label(), "shared"), async |_| {
+                panic!("both owners supplied their pins")
+            })
+        );
+        assert_eq!(first.unwrap(), batch(&[9, 10], &pins));
+        assert_eq!(second.unwrap(), batch(&[10, 11], &pins));
+        assert_eq!(third.unwrap(), (batch(&[9, 11], &pins).0, 0));
+        assert!(table.active.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_residual_read_must_return_exactly_the_requested_heights_and_hashes() {
+        let table = TimestampFlights::default();
+        let pins = Pins {
+            hashes: HashMap::from([(9, A), (10, B)]),
+        };
+        let fork = Pins {
+            hashes: HashMap::from([(9, A), (10, C)]),
+        };
+        for extra in [false, true] {
+            let (first, second) = tokio::join!(biased;
+                table.read("a", &[9, 10], &pins, |_| {}, async |missing| {
+                    tokio::task::yield_now().await;
+                    Ok(batch(missing, &pins))
+                }),
+                table.read("a", &[9, 10], &fork, |_| {}, async |missing| {
+                    assert_eq!(missing, &[10]);
+                    if extra {
+                        Ok(batch(&[9, 10], &fork))
+                    } else {
+                        Ok(batch(missing, &pins))
+                    }
+                })
+            );
+            assert!(first.is_ok());
+            assert!(second.is_err());
+            assert!(table.active.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_owners_share_one_deadline_and_one_fallback_with_new_pins() {
+        let table = TimestampFlights::default();
+        let pins = Pins {
+            hashes: HashMap::from([(9, A), (10, B), (11, C), (12, A)]),
+        };
+        let mut slow = Box::pin(table.read(
+            "a",
+            &[9],
+            &pins,
+            |_| {},
+            async |_| std::future::pending().await,
+        ));
+        let mut slower = Box::pin(table.read(
+            "a",
+            &[11],
+            &pins,
+            |_| {},
+            async |_| std::future::pending().await,
+        ));
+        assert!(futures::poll!(&mut slow).is_pending());
+        assert!(futures::poll!(&mut slower).is_pending());
+        let start = Instant::now();
+        let (fast, follower) = tokio::join!(biased;
+            table.read("a", &[10], &pins, |_| {}, async |missing| {
+                tokio::task::yield_now().await;
+                Ok(batch(missing, &pins))
+            }),
+            table.read("a", &[9, 10, 11, 12], &pins, |o| assert_eq!(o.label(), "timeout"), async |missing| {
+                assert_eq!(missing, &[9, 11, 12]);
+                Ok(batch(missing, &pins))
+            })
+        );
+        assert!(
+            (FOLLOWER_WAIT..=FOLLOWER_WAIT + Duration::from_millis(2)).contains(&start.elapsed())
+        );
+        assert_eq!(fast.unwrap(), batch(&[10], &pins));
+        assert_eq!(follower.unwrap(), batch(&[9, 10, 11, 12], &pins));
+        drop((slow, slower));
+        assert!(table.active.lock().unwrap().is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -269,11 +456,11 @@ mod tests {
         assert!(logs.key("a", &[9, 10]).is_none());
         for (url, peer, returned) in [("b", &logs, A), ("a", &different, A), ("a", &logs, B)] {
             let (first, second) = tokio::join!(biased;
-                table.read("a", &[9], &logs, |_| {}, async {
+                table.read("a", &[9], &logs, |_| {}, async |_| {
                     tokio::task::yield_now().await;
                     Ok(reply(returned))
                 }),
-                table.read(url, &[9], peer, |_| {}, async { Ok(reply(C)) }),
+                table.read(url, &[9], peer, |_| {}, async |_| { Ok(reply(C)) }),
             );
             assert_eq!(first.is_ok(), returned == A);
             assert!(second.is_err());
@@ -299,19 +486,21 @@ mod tests {
         };
         let observe = |outcome| rpc.timestamp_outcome(outcome);
         table
-            .read("a", &[9], &Pins::default(), observe, async { Ok(reply(A)) })
+            .read("a", &[9], &Pins::default(), observe, async |_| Ok(reply(A)))
             .await
             .unwrap();
         for delay in [10, 500] {
-            let leader = table.read("a", &[9], &pins, observe, std::future::pending());
-            let follower = table.read("a", &[9], &pins, observe, async { Ok(reply(A)) });
+            let leader = table.read("a", &[9], &pins, observe, async |_| {
+                std::future::pending().await
+            });
+            let follower = table.read("a", &[9], &pins, observe, async |_| Ok(reply(A)));
             let (expired, retried) = tokio::join!(biased;
                 tokio::time::timeout(Duration::from_millis(delay), leader), follower);
             assert!(expired.is_err());
             assert_eq!(retried.unwrap().1, 1);
         }
         let call = || {
-            table.read("a", &[9], &pins, observe, async {
+            table.read("a", &[9], &pins, observe, async |_| {
                 tokio::task::yield_now().await;
                 Ok(reply(A))
             })
@@ -343,9 +532,9 @@ mod tests {
         let logs = Pins {
             hashes: HashMap::from([(9, A)]),
         };
-        let call = || table.read("a", &[9], &logs, |_| {}, async { Ok(reply(A)) });
+        let call = || table.read("a", &[9], &logs, |_| {}, async |_| Ok(reply(A)));
         let (error, other) = tokio::join!(biased;
-            table.read("a", &[9], &logs, |_| {}, async {
+            table.read("a", &[9], &logs, |_| {}, async |_| {
                 tokio::task::yield_now().await;
                 Err(RpcError::Rpc("unavailable".into()))
             }),
@@ -354,7 +543,13 @@ mod tests {
         assert!(error.is_err());
         assert_eq!(other.unwrap().1, 1);
         for delay in [10, 500] {
-            let stalled = table.read("a", &[9], &logs, |_| {}, std::future::pending());
+            let stalled = table.read(
+                "a",
+                &[9],
+                &logs,
+                |_| {},
+                async |_| std::future::pending().await,
+            );
             let start = tokio::time::Instant::now();
             let (timeout, elapsed) = tokio::join!(biased;
                 tokio::time::timeout(Duration::from_millis(delay), stalled),

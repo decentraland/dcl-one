@@ -105,7 +105,11 @@ unselected required definitions. [Decisions.lean](Decisions.lean) connects
 the same specification functions to position order, coverage, checkpoint
 membership and LAND readiness. The connection assumes the standard library sorting and deduplication
 contracts, faithful decoding, equality and the callback's argument binding.
-A Rust test compares the callback with a position map on 5,461 histories.
+Strictly increasing positions already satisfy this order and contain no
+duplicates. The RPC reader checks each chunk against the retained prefix
+before skipping the sort and callback. Otherwise it uses a stable sort
+with cached position keys. A Rust test checks both paths against a position
+map on 5,461 histories at every chunk boundary.
 
 [extract.py](extract.py) copies the two production time functions and
 network rates verbatim. Kani checks both against widened formulas for
