@@ -582,7 +582,10 @@ class Rule:
 # reference's own value (position P95 on lossy links, the longest hole, a bimodal stop overshoot), the
 # metric is only reported there.
 AGREE = (
-    Rule('dv_p99_steady', 'tol', 1.4, 0.30),
+    # on wifi-spike and dl-burst a few loss episodes of a run make the pooled P99: the 90 % bootstrap over the
+    # production reference's runs spans -29/+23 % and -53/+25 % there, against -9/+8 % on n3 and -25/+13 % on
+    # mobile-4g-both
+    Rule('dv_p99_steady', 'tol', 1.4, 0.30, cases={c: {'frac': 0.45} for c in ('wifi-spike', 'dl-burst')}),
     # headless observers draw fewer frames over 20 ms than headed ones (see b_frames20), so on the lossy links
     # with little jitter their jumps run lower by about that share
     Rule('jumps04_pm', 'tol', 8.0, 0.20, cases={('headless', c): {'frac': 0.35} for c in ('n3', 'dl-burst')}),
@@ -598,7 +601,9 @@ AGREE = (
     # asks for no exact 0 here
     Rule('stop_over_share20', 'tol', 0.50),
     Rule('back_pm', 'tol', 5.0, 0.50),
-    Rule('back_straight_pm', 'zero', 3.0),
+    # a cell holds 0-3 such runs in its 2-6 minutes of straight motion, so a headed 0 asks for no exact 0: two
+    # headed observers of one case differ by up to 0.92 a minute
+    Rule('back_straight_pm', 'tol', 1.0, 0.50),
     Rule('back_max_cm_med', 'diag', 30.0, 0.60),
     Rule('corr025_pm', 'tol', 2.5, 0.30, cases={'n3': {'frac': 0.50}}),
     Rule('tier_pm', 'tol', 4.0, 0.35),

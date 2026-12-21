@@ -265,7 +265,9 @@ class AgreeTest(unittest.TestCase):
         ('stop_over_max_cm_med', None, 3.0, 4.0), ('stop_over_max_cm_med', None, 10.0, 5.0),
         ('stop_over_share20', None, 0.25, 0.50), ('stop_over_share20', None, 0.0, 0.50),
         ('back_pm', None, 6.0, 5.0), ('back_pm', None, 20.0, 10.0),
-        ('back_straight_pm', 'j30-up-far', 2.6, 3.0),
+        ('back_straight_pm', None, 0.0, 1.0), ('back_straight_pm', 'j30-up-far', 2.6, 1.3),
+        ('dv_p99_steady', 'wifi-spike', 6.0, 2.7), ('dv_p99_steady', 'dl-burst', 6.0, 2.7),
+        ('dv_p99_steady', 'n3', 6.0, 1.8), ('dv_p99_steady', 'mobile-4g-both', 6.0, 1.8),
         ('corr025_pm', None, 2.0, 2.5), ('corr025_pm', None, 10.0, 3.0), ('corr025_pm', 'n3', 10.0, 5.0),
         ('tier_pm', 'j30-up-far', 10.0, 4.0), ('tier_pm', 'j30-up-far', 20.0, 7.0),
         ('resyncs', None, 1.0, 2.0), ('resyncs', None, 30.0, 9.0),
@@ -310,10 +312,22 @@ class AgreeTest(unittest.TestCase):
                 self.check('jumps04_pm', case, 100.0, 120.0 + past, False, layer_name='headless')
 
     def test_a_headed_zero_asks_for_zero(self):
-        for metric in ('hole300_pm', 'back_straight_pm'):
-            with self.subTest(metric=metric):
-                self.check(metric, None, 0.0, 0.0, True)
-                self.check(metric, None, 0.0, 0.01, False)
+        self.check('hole300_pm', None, 0.0, 0.0, True)
+        self.check('hole300_pm', None, 0.0, 0.01, False)
+
+    def test_straight_back_steps_and_lossy_velocity_changes_on_measured_cells(self):
+        # (metric, case, headed, layer, agrees): cells of the production reference against headed, self-replica
+        # and rig layers. A cell holds 0-3 straight back-step runs, so a headed 0 or 0.69 a minute agrees with a
+        # layer's 0.46 or 0; the self replica's 1.73 over 3.5 minutes stays out. On wifi-spike and dl-burst the
+        # pooled P99 of a few loss episodes spreads by up to half of itself; on n3 and mobile-4g-both it does not
+        for metric, case, headed, layer, ok in (
+                ('back_straight_pm', 'n3', 0.0, 0.46, True), ('back_straight_pm', 'dl-burst', 0.0, 0.92, True),
+                ('back_straight_pm', 'wifi-spike', 0.69, 0.0, True), ('back_straight_pm', 'n3', 0.0, 1.73, False),
+                ('dv_p99_steady', 'wifi-spike', 4.95, 2.93, True), ('dv_p99_steady', 'wifi-spike', 4.95, 2.58, False),
+                ('dv_p99_steady', 'dl-burst', 7.80, 5.39, True), ('dv_p99_steady', 'n3', 9.40, 6.68, True),
+                ('dv_p99_steady', 'mobile-4g-both', 7.21, 9.91, False), ('dv_p99_steady', 'clean', 4.95, 2.93, False)):
+            with self.subTest(metric=metric, case=case, layer=layer):
+                self.check(metric, case, headed, layer, ok)
 
     def test_one_run_overshooting_a_stop_agrees_with_a_headed_none(self):
         # five runs' share moves in steps of 0.2: one run in ten past 20 cm against none in five is noise
