@@ -38,7 +38,7 @@ use crate::chain_index::runtime::walker::BlockEvidence;
 use crate::chain_index::runtime::{Budget, ScanRange};
 use anyhow::{Context, bail};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 
 use super::events::{
@@ -151,49 +151,27 @@ async fn timestamp_headers(
     }
     debug_assert!(numbers.len() <= HEADER_BATCH);
     let start = *requests;
-    let mut conflicts = [false; HEADER_BATCH];
     let retry_batch = singles
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
             remaining.checked_sub(1)
         })
         .is_err();
     if retry_batch {
-        let body: Vec<Value> = numbers
-            .iter()
-            .enumerate()
-            .map(|(i, n)| {
-                crate::http::jsonrpc::request(
-                    i as u64,
-                    "eth_getBlockByNumber",
-                    json!([format!("0x{n:x}"), false]),
-                )
-            })
-            .collect();
         *requests += 1;
-        match rpc.batch(&body).await {
-            Ok(items) => {
-                for item in items {
-                    let Some(id) = item["id"]
-                        .as_u64()
-                        .and_then(|id| usize::try_from(id).ok())
-                        .filter(|id| *id < numbers.len())
-                    else {
-                        continue;
-                    };
-                    let Some(header) = timestamp_header(&item["result"], numbers[id]) else {
-                        continue;
-                    };
-                    if out
-                        .get(&header.number)
-                        .is_some_and(|old| !old.same_block(&header))
-                    {
-                        // A later reply for this id cannot erase the contradiction.
-                        conflicts[id] = true;
-                        out.remove(&numbers[id]);
-                    } else if !conflicts[id] {
+        match rpc.block_header_batch(numbers).await {
+            Ok(headers) => {
+                for header in headers {
+                    if valid_header_time(header.timestamp) {
                         out.insert(header.number, header);
                     }
                 }
+            }
+            Err(RpcError::Malformed(error)) => {
+                // A single read cannot settle a conflict under the same
+                // opening witness. Retry on a fresh pass.
+                tracing::warn!(%error, "land-authz: ambiguous timestamp batch");
+                singles.store(HEADER_BATCH_RETRY_FETCHES, Ordering::SeqCst);
+                return out;
             }
             Err(error) => {
                 tracing::warn!(%error, "land-authz: timestamp batch unavailable; using budgeted single headers")
@@ -203,10 +181,7 @@ async fn timestamp_headers(
             singles.store(HEADER_BATCH_RETRY_FETCHES, Ordering::SeqCst);
         }
     }
-    for (id, number) in numbers.iter().enumerate() {
-        if conflicts[id] {
-            break;
-        }
+    for number in numbers {
         if out.contains_key(number) {
             continue;
         }
@@ -350,31 +325,6 @@ pub async fn insert_estate_data(
 
 fn valid_header_time(time: i64) -> bool {
     time > 0 && time <= Utc::now().timestamp() + HEADER_CLOCK_SKEW_SECONDS
-}
-
-fn timestamp_header(block: &Value, expected: u64) -> Option<BlockHeader> {
-    let number = block["number"]
-        .as_str()
-        .and_then(hex_to_i64)
-        .and_then(|n| u64::try_from(n).ok())?;
-    if number != expected {
-        return None;
-    }
-    let hash = block["hash"]
-        .as_str()
-        .filter(|h| {
-            h.len() == 66 && h.starts_with("0x") && h[2..].bytes().all(|c| c.is_ascii_hexdigit())
-        })?
-        .to_ascii_lowercase();
-    let timestamp = block["timestamp"]
-        .as_str()
-        .and_then(hex_to_i64)
-        .filter(|t| valid_header_time(*t))?;
-    Some(BlockHeader {
-        number,
-        hash,
-        timestamp,
-    })
 }
 
 /// LAND receives unsorted logs. Keep the evidence for each height until the
