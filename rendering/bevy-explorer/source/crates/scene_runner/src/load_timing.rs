@@ -50,8 +50,7 @@ fn count_arrivals(
         .count() as u64;
 }
 
-/// When the lifecycle spawned the scene: for a scene loaded again after failures
-/// (`SceneLoadRetried`), when it spawned its first attempt.
+/// When the lifecycle spawned the scene.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct SpawnedAt(pub Instant);
 
@@ -155,8 +154,9 @@ pub fn report_scene_load_times(
             if let Ok((_, hash, spawned, context, (_, retried), _)) = scenes.get(current) {
                 if retried && timing.arrival_scene.as_ref() == Some(&hash.0) {
                     // the arrival's scene loading again after a failure: the same arrival, timed
-                    // from the first attempt and reported once
-                    timing.arrival = Some((current, spawned.0));
+                    // from where it started and reported once
+                    let started = timing.arrival.map_or(spawned.0, |(_, started)| started);
+                    timing.arrival = Some((current, started));
                 } else {
                     let loading = context.is_none_or(|context| !scene_is_ready(context));
                     timing.arrival = loading.then_some((current, spawned.0));
@@ -212,7 +212,8 @@ pub fn report_scene_load_times(
         let started = context
             .is_some_and(|context| !context.inspected && context.tick_number >= STARTUP_TICKS);
         // one failure is reported for a scene, its first attempt's: one loaded again after a
-        // failure reports only a success, counted from the first attempt (`SceneLoadRetried`)
+        // failure (`SceneLoadRetried`) reports only a success, timed from its own spawn, as every
+        // event times one attempt
         let reported_already = retried && (failed || broken);
         if !portable && !reported_already && (failed || broken || started) {
             analytics.write(RuntimeAnalytics::SceneLoadFinished {

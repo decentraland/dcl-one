@@ -60,22 +60,26 @@ the spawn order was left to this decision.
   started and broke) stays final while the scene is kept.
 - **The failed scene stays until its replacement spawns.** The failed entity is kept and listed
   until a lifecycle pass spawns the new one in its place. The new entity takes over the count of
-  failures in a row and the first attempt's spawn time. A scene that leaves the keep range, or
+  failures in a row. A scene that leaves the keep range, or
   is reloaded by `/reload`, is spawned afresh with no count. A failed or reloading scene shows no
   content, so a stand-in it has within its band stays over its parcels meanwhile.
 - **A scene loading again holds back less.** It does not hold back the other scenes as the
   player's own scene or a startup scene does on its first load, since it may keep failing, but
-  one that is not exempt still takes a wave slot, after the scenes loading for the first time when
-  slots are short. It does not hold the player either, unlike `/reload --current`.
-- **A scene reports at most one failure.** A scene reports one failed load, its first attempt's. Loaded
-  again, it reports only a success, its load time counted from the first attempt. When it is
-  the scene of the latest arrival, it continues that arrival for the first ring's timing.
+  one that is not exempt still takes a wave slot. When slots are short it comes after the scenes
+  of its own ring loading for the first time, and before those of farther rings. It does not hold
+  the player either, unlike `/reload --current`. The portables list shows a portable that loads
+  again as loading.
+- **A scene reports at most one failure.** A scene reports one failed load, its first
+  attempt's. Loaded again, it reports only a success, its load time counted from its own spawn,
+  as every report times one attempt. When it is the scene of the latest arrival, it continues
+  that arrival for the first ring's timing, timed from when the arrival started.
 - **Where it does not apply.** A portable spawned on request that fails before the request is
   answered is not loaded again: the request is answered with the failure and the portable is
   dropped. Once answered (its renderer context exists), its main js failing is loaded again like
   any scene's. A settling wait (`/teleport --wait`, `/reload --wait`) still ends on the failed
-  entity, and its reply says that the scene loads again (`loadsAgain`). The orchestrated headless server turns loading
-  again off: its orchestrator removes and re-adds a scene that failed, within its restart budget.
+  entity, and its reply says that the scene loads again (`loadsAgain`). The orchestrated
+  headless server turns loading again off: its orchestrator removes and re-adds a scene that
+  failed, within its restart budget.
 
 How many scenes are live stays set by the live ring and the two distance settings; this decision
 adds no cap on the total and no memory reaction.

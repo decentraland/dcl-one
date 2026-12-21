@@ -181,12 +181,11 @@ pub struct SceneEntityDefinitionHandle(pub Handle<EntityDefinition>);
 pub struct SceneLoadMayPass;
 
 /// On a scene the lifecycle spawned in place of a failed one ([`SceneLoadMayPass`]), with how
-/// many attempts failed in a row before it. The failed entity hands the count and its
-/// `SpawnedAt` over as this one spawns, so the count lives and ends with the scene's entities: a
-/// scene spawned for any other reason (coming into range, `/reload`) starts from none. A scene
-/// loading again does not hold back the other scenes as the player's own scene or a startup
-/// scene does on its first load, and its load reports as the scene's: a success counts from the
-/// first attempt's spawn, and a failure is not reported again (`load_timing`).
+/// many attempts failed in a row before it. The failed entity hands the count over as this one
+/// spawns, so the count lives and ends with the scene's entities: a scene spawned for any other
+/// reason (coming into range, `/reload`) starts from none. A scene loading again does not hold
+/// back the other scenes as the player's own scene or a startup scene does on its first load. Its
+/// load time counts from its own spawn, and a failure is not reported again (`load_timing`).
 #[derive(Component)]
 pub struct SceneLoadRetried(pub(crate) u32);
 
@@ -216,8 +215,9 @@ impl SceneLoadRetry {
 
     /// Whether the lifecycle loads a scene entity in the state `loading`, whose failure may pass
     /// ([`SceneLoadMayPass`]) or not, again: once its wait is over, while the scene is required.
-    /// The one rule the lifecycle, the settling waits and the debug panel read.
-    pub(crate) fn loads_again(&self, loading: Option<&SceneLoading>, may_pass: bool) -> bool {
+    /// The one rule the lifecycle, the settling waits, the debug panel and the portables list
+    /// read.
+    pub fn loads_again(&self, loading: Option<&SceneLoading>, may_pass: bool) -> bool {
         self.enabled && may_pass && matches!(loading, Some(SceneLoading::Failed))
     }
 }
@@ -2286,7 +2286,6 @@ pub fn process_scene_lifecycle(
                 Has<SceneLoadMayPass>,
                 Option<&SceneLoadRetryAt>,
                 Option<&SceneLoadRetried>,
-                Option<&crate::load_timing::SpawnedAt>,
             ),
         ),
         Or<(With<SceneLoading>, With<RendererSceneContext>)>,
@@ -2434,8 +2433,7 @@ pub fn process_scene_lifecycle(
     let mut removed_hashes = Vec::default();
     // the failed scenes to load again this pass, by hash: the failed entity, the count it hands
     // over and its spawn time. It stays live until a pass spawns its replacement
-    let mut due_retries: HashMap<&String, (Entity, u32, Option<web_time::Instant>)> =
-        HashMap::new();
+    let mut due_retries: HashMap<&String, (Entity, u32)> = HashMap::new();
 
     // despawn any no-longer required entities
     let mut current_scene_loading = false;
@@ -2449,19 +2447,9 @@ pub fn process_scene_lifecycle(
         maybe_loading,
         is_super,
         slot_since,
-        (may_pass, retry_at, retried, spawned_at),
+        (may_pass, retry_at, retried),
     ) in &scene_entities
     {
-        // a failed load gets no further on this entity, so it must not defer other scenes. a
-        // frozen scene never advances its tick, so it's as loaded as it's going to get;
-        // without the exemption a scene frozen before tick 7 defers other scenes (and
-        // imposters) forever
-        let failed = matches!(maybe_loading, Some(SceneLoading::Failed));
-        let still_loading = !failed
-            && maybe_ctx.is_none_or(|ctx| {
-                ctx.tick_number <= 6 && !ctx.broken() && !ctx.blocked.contains(FROZEN_BLOCK)
-            });
-
         // the entity is kept while in range, so the scene isn't spawned again; after a failure
         // that may pass, once its wait is over and while the scene is required, the scene is
         // spawned again below, in its place
@@ -2493,8 +2481,7 @@ pub fn process_scene_lifecycle(
         let kept = match kept_hash {
             Some(hash) => {
                 if due {
-                    due_retries
-                        .insert(&scene_hash.0, (entity, failures, spawned_at.map(|at| at.0)));
+                    due_retries.insert(&scene_hash.0, (entity, failures));
                 } else {
                     existing_ids.insert(hash);
                 }
@@ -2509,6 +2496,17 @@ pub fn process_scene_lifecycle(
                 false
             }
         };
+
+        // a failed load gets no further on this entity (the scene may be spawned again in its
+        // place, above), so it must not defer other scenes. a
+        // frozen scene never advances its tick, so it's as loaded as it's going to get;
+        // without the exemption a scene frozen before tick 7 defers other scenes (and
+        // imposters) forever
+        let failed = matches!(maybe_loading, Some(SceneLoading::Failed));
+        let still_loading = !failed
+            && maybe_ctx.is_none_or(|ctx| {
+                ctx.tick_number <= 6 && !ctx.broken() && !ctx.blocked.contains(FROZEN_BLOCK)
+            });
 
         // check if the current scene is still loading
         let is_current = current_scene
@@ -2620,13 +2618,14 @@ pub fn process_scene_lifecycle(
         }
         let camera = camera_facing(&camera);
         // a scene loading again after a failure, which may keep failing, comes after the scenes
-        // loading for the first time: a host that fails many scenes at once does not fill the
-        // wave with their reloads
+        // of its own ring loading for the first time, so a host that fails many scenes at once
+        // does not fill the wave with their reloads; it still comes before farther rings
         wave.sort_by_cached_key(|((hash, _), _)| {
             let parcels = parcels_by_hash.get(hash.as_str()).into_iter().flatten();
             let priority = scene_partition(focus.translation(), camera, parcels.copied())
                 .load_priority(Tier::Scene);
-            (due_retries.contains_key(hash), priority)
+            let is_retry = due_retries.contains_key(hash);
+            (priority.tier, priority.parcel_distance, is_retry, priority)
         });
     }
     wave.truncate(free);
@@ -2635,21 +2634,20 @@ pub fn process_scene_lifecycle(
     let wave = wave.into_iter().map(|scene| (scene, true));
     for (((required_scene_hash, maybe_urn), super_user), takes_slot) in exempt.chain(wave) {
         // a scene loaded again replaces its failed entity, despawned first so that the hash is
-        // released before the new entity registers it, and takes over its count and spawn time
+        // released before the new entity registers it, and takes over its count
         let retry = due_retries.get(required_scene_hash).copied();
-        if let Some((failed, ..)) = retry {
+        if let Some((failed, _)) = retry {
             debug!("loading scene {required_scene_hash} again in place of {failed:?}");
             if let Ok(mut failed) = commands.get_entity(failed) {
                 failed.despawn();
             }
         }
-        let spawned_at = retry.and_then(|(_, _, spawned_at)| spawned_at);
         let mut scene = commands.spawn((
             SceneHash(required_scene_hash.clone()),
             SceneLoading::SceneSpawned,
-            crate::load_timing::SpawnedAt(spawned_at.unwrap_or_else(web_time::Instant::now)),
+            crate::load_timing::SpawnedAt(web_time::Instant::now()),
         ));
-        if let Some((_, failures, _)) = retry {
+        if let Some((_, failures)) = retry {
             scene.insert(SceneLoadRetried(failures));
         }
         if takes_slot {

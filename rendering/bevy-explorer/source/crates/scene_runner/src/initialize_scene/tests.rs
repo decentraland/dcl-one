@@ -645,7 +645,7 @@ fn a_scene_load_retry_waits_longer_each_time_up_to_a_bound() {
         .collect();
     assert_eq!(waits, [10, 20, 40, 60, 60, 60]);
     // never sooner than the downloader answers the same failure from memory
-    assert_eq!(scene_load_retry_delay(0), ipfs::DOWNLOAD_RETRY_AFTER);
+    assert_eq!(scene_load_retry_delay(1), ipfs::DOWNLOAD_RETRY_AFTER);
     assert_eq!(
         scene_load_retry_delay(u32::MAX),
         ::platform::http::MAX_RETRY_AFTER
@@ -660,7 +660,7 @@ fn advance(world: &mut World, by: Duration) {
 fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
     let mut world = lifecycle_world();
     let failed = spawn_current_scene(&mut world, SceneLoading::Failed);
-    let first_spawned = web_time::Instant::now();
+    let first_spawned = web_time::Instant::now() - Duration::from_secs(30);
     world.entity_mut(failed).insert((
         SceneLoadMayPass,
         crate::load_timing::SpawnedAt(first_spawned),
@@ -684,14 +684,11 @@ fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
     );
     let again = world.resource::<LiveScenes>().scenes["current"];
     assert_ne!(again, failed);
-    // it takes over the failure count, and its load time counts from the first attempt
+    // it takes over the failure count; its load time counts from its own spawn
     assert_eq!(world.get::<SceneLoadRetried>(again).map(|r| r.0), Some(1));
-    assert_eq!(
-        world
-            .get::<crate::load_timing::SpawnedAt>(again)
-            .map(|spawned| spawned.0),
-        Some(first_spawned)
-    );
+    assert!(world
+        .get::<crate::load_timing::SpawnedAt>(again)
+        .is_some_and(|spawned| spawned.0 > first_spawned));
 
     // it fails again in a way that may pass: the next wait is twice as long
     world
@@ -953,22 +950,40 @@ fn a_startup_scene_loading_again_does_not_hold_the_world() {
 }
 
 #[test]
-fn a_scene_loading_again_takes_a_wave_slot_after_the_scenes_loading_first() {
+fn a_scene_loading_again_yields_its_wave_slot_only_within_its_ring() {
     let mut world = first_wave_world();
-    // the nearest scene fails in a way that may pass, the rest of the wave still loads: one slot
+    // the nearest scene fails in a way that may pass, the rest of the wave still loads: one slot.
+    // another scene of its ring comes into range meanwhile
     let s1 = world.resource::<LiveScenes>().scenes["s1"];
     world
         .entity_mut(s1)
         .insert((SceneLoading::Failed, SceneLoadMayPass));
     world.resource_mut::<LiveScenes>().block_new_scenes = true;
     world.run_system_once(process_scene_lifecycle).unwrap();
+    world.resource_mut::<ScenePointers>().insert(
+        IVec2::new(0, 1),
+        PointerResult::Exists {
+            hash: "ring1".to_owned(),
+            urn: None,
+        },
+    );
     world.resource_mut::<LiveScenes>().block_new_scenes = false;
     advance(&mut world, scene_load_retry_delay(1));
 
-    // s1, due and nearest, waits for the farther scenes loading for the first time
+    // s1, due, waits for the scene of its ring loading for the first time
     world.run_system_once(process_scene_lifecycle).unwrap();
-    assert_eq!(later_hashes(&world), hashes(7..=7));
+    assert_eq!(later_hashes(&world), HashSet::from(["ring1".to_owned()]));
     assert_eq!(world.resource::<LiveScenes>().scenes["s1"], s1);
+
+    // and comes before the scenes of farther rings
+    let ring1 = world.resource::<LiveScenes>().scenes["ring1"];
+    world.entity_mut(ring1).insert(SceneLoading::Failed);
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert_eq!(
+        later_hashes(&world),
+        HashSet::from(["ring1".to_owned(), "s1".to_owned()])
+    );
+    assert_ne!(world.resource::<LiveScenes>().scenes["s1"], s1);
 }
 
 #[test]
