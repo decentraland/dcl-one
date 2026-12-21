@@ -38,7 +38,11 @@ function users(name: string, definedIn: string | readonly string[]): string[] {
   return [...FILES].filter(([path, code]) => !own.includes(path) && word.test(code)).map(([path]) => path).sort();
 }
 
-/** Whether `code` calls `name` with a second argument of its own: a comma inside a nested call, array or object is not one. */
+/**
+ * Whether `code` calls `name` directly, by that name, with a second argument of its own: a comma inside a nested call,
+ * array or object is not one. It reads direct calls only: a call through an alias, a spread or a reference passed on is
+ * not seen, which is why the modules allowed to make a client are also held to direct calls (`indirectUses`).
+ */
 function callsWithTwoArguments(code: string, name: string): boolean {
   for (const match of code.matchAll(new RegExp(`\\b${name}\\s*\\(`, "g"))) {
     let depth = 0;
@@ -50,6 +54,39 @@ function callsWithTwoArguments(code: string, name: string): boolean {
         depth--;
       } else if (c === "," && depth === 0) return true;
     }
+  }
+  return false;
+}
+
+/**
+ * Where `code` names `name` other than to import it, to call it directly by that name with arguments of its own, or in a
+ * comment: an alias, a spread, a property read, a reference handed on. Each is a way to call it unseen.
+ */
+function indirectUses(code: string, name: string): string[] {
+  const word = new RegExp(`\\b${name}\\b`, "g");
+  const plain = code
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|\s)\/\/.*$/gm, "$1")
+    .replace(/import\s+(?:type\s+)?\{[^}]*\}\s*from\s*["'][^"']+["'];?/g, (line) => line.replace(word, ""));
+  const uses: string[] = [];
+  for (const match of plain.matchAll(word)) {
+    const after = plain.slice(match.index + name.length);
+    const direct = /^\s*\(/.test(after) && !spreadsArguments(after.slice(after.indexOf("(") + 1));
+    if (!direct) uses.push(plain.slice(Math.max(0, match.index - 20), match.index + name.length + 20).trim());
+  }
+  return uses;
+}
+
+/** Whether the arguments that open `code` (what follows a call's parenthesis) spread one of their own. */
+function spreadsArguments(code: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      if (depth === 0) return false;
+      depth--;
+    } else if (depth === 0 && code.startsWith("...", i)) return true;
   }
   return false;
 }
@@ -195,13 +232,42 @@ describe("signing intents", () => {
     const networked = [...FILES].filter(([path, code]) => path !== magicSession && callsWithTwoArguments(code, "magicClient")).map(([path]) => path);
     expect(networked).toEqual([`${SHOP}/market/ethereum/magic.ts`]);
     // Every other client is made with the key alone. A new module that makes one is added here on purpose.
-    expect(users("magicClient", magicSession)).toEqual([
+    const makers = users("magicClient", magicSession);
+    expect(makers).toEqual([
       `${SITES}/data/lib/auth/typed-data.ts`,
       `${SITES}/features/account/DeleteMagicAccount.tsx`,
       `${SITES}/features/auth/login/magic.ts`,
       `${SHOP}/market/ethereum/magic.ts`,
       `${SITES}/routes/routes/auth.requests.$id.tsx`,
     ]);
+    // Each of them only imports it and calls it by name, so that the check above sees every client it makes.
+    expect(Object.fromEntries(makers.map((path) => [path, indirectUses(FILES.get(path)!, "magicClient")]))).toEqual(Object.fromEntries(makers.map((path) => [path, []])));
+  });
+
+  it("tell a client made by a direct call from one made some other way", () => {
+    const imported = 'import { magicClient, markMagicSession } from "@/data/lib/auth/magic-session";\n';
+    // As the modules allowed to make a client do.
+    expect(indirectUses(`${imported}// a comment naming magicClient\nconst c = await magicClient(key);\n/* magicClient */`, "magicClient")).toEqual([]);
+    expect(indirectUses(`${imported}const c = await magicClient(key, { rpcUrl, chainId });`, "magicClient")).toEqual([]);
+    // A call through the module's namespace is a direct call by name, and the direct-call check sees it.
+    expect(indirectUses(`${imported}const c = await session.magicClient(key);`, "magicClient")).toEqual([]);
+    expect(callsWithTwoArguments("const c = await session.magicClient(key, network);", "magicClient")).toBe(true);
+    // A spread inside an argument of its own is still a direct call.
+    expect(indirectUses(`${imported}const c = await magicClient(pick(...keys), { ...network });`, "magicClient")).toEqual([]);
+    // Ways to make one the direct-call check doesn't see.
+    for (const code of [
+      "const make = magicClient;\nconst c = make(key, network);",
+      "const c = magicClient(...args);",
+      "const c = magicClient(key, ...rest);",
+      "const c = magicClient.call(null, key, network);",
+      "const c = session[\"magicClient\"](key, network);",
+      "const c = session.magicClient(...args);",
+      "const c = magicClient(\n  key,\n  ...rest,\n);",
+      "connectWith(magicClient);",
+      "export { magicClient as connect };",
+    ]) {
+      expect(indirectUses(`${imported}${code}`, "magicClient"), code).not.toEqual([]);
+    }
   });
 
   it("tell a client made on a network from one made with the key alone", () => {
