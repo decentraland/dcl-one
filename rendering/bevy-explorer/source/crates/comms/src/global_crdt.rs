@@ -51,6 +51,11 @@ use kira::sound::streaming::StreamingSoundData;
 #[cfg(target_arch = "wasm32")]
 pub struct StreamingSoundData<T>(std::marker::PhantomData<fn() -> T>);
 
+/// How many players a crdt context draws without a scene slot. The slots used to bound every
+/// context's players; a room server can report any number of addresses, and per-frame avatar
+/// work walks them all.
+pub(crate) const MAX_PLAYERS_WITHOUT_SCENE_SLOT: usize = 1000;
+
 /// Allocates foreign-player entity ids within `SceneEntityId::FOREIGN_PLAYER_RANGE` for a
 /// single crdt context. Freed ids are re-issued with a bumped generation so scenes treat
 /// the recycled id as a fresh entity.
@@ -328,8 +333,13 @@ pub struct GlobalCrdtState {
     next_arrival: u64,
     /// Whether `despawn_players` freed a slot this frame, for `grant_freed_scene_slots`.
     slots_freed: bool,
-    /// Whether running out of slots was logged since the last player waiting for one got it.
+    /// How many of the context's players hold no scene slot.
+    players_without_slot: usize,
+    /// Whether running out of slots was logged since no player last waited for one.
     slots_exhaustion_reported: bool,
+    /// Whether refusing a player past [`MAX_PLAYERS_WITHOUT_SCENE_SLOT`] was logged since no
+    /// player last waited for a slot.
+    player_cap_reported: bool,
     store: CrdtStore,
     lookup: BiMap<Address, Entity>,
     pub(crate) realm_bounds: (IVec2, IVec2),
@@ -349,7 +359,9 @@ impl GlobalCrdtState {
             allocator: Default::default(),
             next_arrival: 0,
             slots_freed: false,
+            players_without_slot: 0,
             slots_exhaustion_reported: false,
+            player_cap_reported: false,
             store: Default::default(),
             lookup: Default::default(),
             realm_bounds: (IVec2::MAX, IVec2::MIN),
@@ -551,6 +563,16 @@ impl GlobalCrdtState {
         );
     }
 
+    /// One of the context's players without a scene slot took one or left. With none left
+    /// waiting, the next shortage of slots is logged again.
+    fn player_stops_waiting(&mut self) {
+        self.players_without_slot = self.players_without_slot.saturating_sub(1);
+        if self.players_without_slot == 0 {
+            self.slots_exhaustion_reported = false;
+            self.player_cap_reported = false;
+        }
+    }
+
     pub fn delete_entity(&mut self, id: SceneEntityId) {
         self.store.clean_up(&HashSet::from_iter(Some(id)));
         let crdt_message = delete_entity(&id);
@@ -602,8 +624,8 @@ pub struct ForeignPlayer {
     pub profile_version: u32,
     /// Stamp of the newest movement applied: an older one leaves the transform alone.
     newest_movement: f64,
-    /// The pose scenes read from the newest movement applied: a player without a scene slot is
-    /// placed there when it is granted one.
+    /// While the player has no scene slot, the pose scenes would read from the newest movement
+    /// applied: it is placed there when it is granted one.
     newest_pose: Option<DclTransformAndParent>,
     /// The order the player arrived in its context: freed slots go to players without one in
     /// this order.
@@ -1146,13 +1168,29 @@ pub fn process_transport_updates(
                             let next_free = state.allocator.alloc();
                             if let Some(next_free) = next_free {
                                 state.write_player_identity(next_free, update.address, true);
-                            } else if !state.slots_exhaustion_reported {
-                                state.slots_exhaustion_reported = true;
-                                warn!(
-                                    "all {} scene slots for players are taken: new players are \
-                                     drawn but no scene sees them until a slot frees",
-                                    SceneEntityId::FOREIGN_PLAYER_RANGE.count()
-                                );
+                            } else if state.players_without_slot >= MAX_PLAYERS_WITHOUT_SCENE_SLOT {
+                                // A room server reports whom it likes: past the cap, a player
+                                // is not created, as when the slots alone bounded players. Its
+                                // next update tries again.
+                                if !state.player_cap_reported {
+                                    state.player_cap_reported = true;
+                                    warn!(
+                                        "{MAX_PLAYERS_WITHOUT_SCENE_SLOT} players already wait \
+                                         for a scene slot: further players are not drawn until \
+                                         some leave"
+                                    );
+                                }
+                                continue;
+                            } else {
+                                state.players_without_slot += 1;
+                                if !state.slots_exhaustion_reported {
+                                    state.slots_exhaustion_reported = true;
+                                    warn!(
+                                        "all {} scene slots for players are taken: new players \
+                                         are drawn but no scene sees them until a slot frees",
+                                        SceneEntityId::FOREIGN_PLAYER_RANGE.count()
+                                    );
+                                }
                             }
 
                             let (audio_sender, audio_receiver) =
@@ -1325,7 +1363,8 @@ pub fn process_transport_updates(
                                 &mut state,
                                 &mut position_events,
                             );
-                            if pose.is_some() {
+                            // only a player without a slot needs it: the store holds the others'
+                            if pose.is_some() && scene_id.is_none() {
                                 if let Some((.., newest_pose)) =
                                     created_this_frame.get_mut(&update.address)
                                 {
@@ -1823,6 +1862,8 @@ fn despawn_players(
                     state.delete_entity(scene_id);
                     state.allocator.free(scene_id);
                     state.slots_freed = true;
+                } else {
+                    state.player_stops_waiting();
                 }
                 state.lookup.remove_by_right(&entity);
             }
@@ -1854,13 +1895,12 @@ fn grant_freed_scene_slots(
             .map(|(entity, player, _)| (player.arrival, entity))
             .collect::<Vec<_>>();
         waiting.sort_unstable();
-        let mut granted = 0;
         for (_, entity) in &waiting {
-            let Some(slot) = state.allocator.alloc() else {
-                break;
-            };
             let Ok((_, mut player, profile)) = players.get_mut(*entity) else {
                 continue;
+            };
+            let Some(slot) = state.allocator.alloc() else {
+                break;
             };
             state.write_player_identity(
                 slot,
@@ -1868,16 +1908,13 @@ fn grant_freed_scene_slots(
                 profile.is_none_or(crate::profile::profile_is_guest),
             );
             // a player that has not moved yet is placed by its first movement
-            if let Some(pose) = &player.newest_pose {
-                state.update_crdt(SceneComponentId::TRANSFORM, CrdtType::LWW_ANY, slot, pose);
+            if let Some(pose) = player.newest_pose.take() {
+                state.update_crdt(SceneComponentId::TRANSFORM, CrdtType::LWW_ANY, slot, &pose);
             }
             info!("player {:#x} takes freed scene slot {slot}", player.address);
             player.scene_id = Some(slot);
             commands.entity(*entity).try_insert(SceneSlotGranted);
-            granted += 1;
-        }
-        if granted == waiting.len() {
-            state.slots_exhaustion_reported = false;
+            state.player_stops_waiting();
         }
     }
 }
@@ -3260,6 +3297,88 @@ mod tests {
             .scene_id
             .is_some());
         assert_eq!(scene_identities(&app, context).len(), slots);
+    }
+
+    /// A room server can report any number of players: past the slots, at most
+    /// `MAX_PLAYERS_WITHOUT_SCENE_SLOT` of them are drawn, and a refused one is drawn once one of
+    /// those leaves and it is heard from again.
+    #[test]
+    fn players_beyond_the_scene_slots_are_capped() {
+        let (mut app, context) = presence_app();
+        let address = |n: u32| {
+            let mut bytes = [0u8; 20];
+            bytes[16..].copy_from_slice(&n.to_be_bytes());
+            Address::from(bytes)
+        };
+        let room = spawn_transport(&mut app, context);
+        let drawn = SceneEntityId::FOREIGN_PLAYER_RANGE.count() + MAX_PLAYERS_WITHOUT_SCENE_SLOT;
+        for n in 1..=drawn as u32 {
+            queue_joined(&mut app, context, room, address(n));
+        }
+        app.update();
+        let refused = address(drawn as u32 + 1);
+        queue_joined(&mut app, context, room, refused);
+        app.update();
+
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        assert!(state.player(&refused).is_none());
+        assert_eq!(state.players_without_slot, MAX_PLAYERS_WITHOUT_SCENE_SLOT);
+        let mut players = app.world_mut().query::<&ForeignPlayer>();
+        assert_eq!(players.iter(app.world()).count(), drawn);
+
+        // a waiting player leaves: the refused one is drawn when it is next heard from
+        app.world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender()
+            .send(NetworkUpdate::PlayerLeft {
+                transport_id: room,
+                address: address(drawn as u32),
+            })
+            .unwrap();
+        app.update();
+        queue_joined(&mut app, context, room, refused);
+        app.update();
+
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        let player = state
+            .player(&refused)
+            .expect("drawn once a waiting player left");
+        assert_eq!(
+            app.world().get::<ForeignPlayer>(player).unwrap().scene_id,
+            None
+        );
+        assert_eq!(state.players_without_slot, MAX_PLAYERS_WITHOUT_SCENE_SLOT);
+    }
+
+    /// The exhaustion warning is logged again once no player is left waiting, whether the last
+    /// one took a slot or left.
+    #[test]
+    fn the_last_waiting_player_leaving_rearms_the_slot_warning() {
+        let (mut app, context) = presence_app();
+        let slots = SceneEntityId::FOREIGN_PLAYER_RANGE.count();
+        let room = spawn_transport(&mut app, context);
+        for ix in 0..slots {
+            queue_joined(
+                &mut app,
+                context,
+                room,
+                Address::with_last_byte(ix as u8 + 1),
+            );
+        }
+        let waiting = spawn_transport(&mut app, context);
+        queue_joined(&mut app, context, waiting, Address::repeat_byte(0xee));
+        app.update();
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        assert!(state.slots_exhaustion_reported);
+        assert_eq!(state.players_without_slot, 1);
+
+        app.world_mut().despawn(waiting);
+        app.update();
+
+        let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+        assert_eq!(state.players_without_slot, 0);
+        assert!(!state.slots_exhaustion_reported);
     }
 
     /// A clip released by a late key comes as a movement stamped before ones already applied:

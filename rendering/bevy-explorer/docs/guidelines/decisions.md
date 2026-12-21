@@ -2448,14 +2448,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   unity-explorer's error popup with its connection-lost icon.
 - **A freed scene slot goes to the remote player that has waited longest.** A crdt context has
   224 scene entity ids for remote players (32 to 255). A player arriving while all are taken is
-  drawn, heard and picked like any other, and no scene sees it: no player entity, identity,
-  avatar data, transform, emote, collider or pointer result. When a slot frees, the player
-  without one that arrived first takes it in that frame, under the id's next generation.
-  unity-explorer hands it to the first such player in its ECS query order, which no player can
-  predict; arrival order is deterministic and testable, and nearest-first would move slots every
-  time someone walks. The legacy player lists (`getConnectedPlayers`, `getPlayersInScene` and the
-  player connected, disconnected, entered and left events) still name such a player, as
-  unity-explorer's do: both answer them from who is connected, not from scene slots.
+  drawn, heard and picked like any other, and scenes get no slot-keyed data for it: no player
+  entity, identity, avatar data, transform, emote, collider or pointer event. When a slot frees,
+  the player without one that arrived first takes it in that frame, under the id's next
+  generation. unity-explorer hands it to the first such player in its ECS query order, which no
+  player can predict; arrival order is deterministic and testable, and nearest-first would move
+  slots every time someone walks. What scenes reach by address still names such a player: the
+  legacy player lists (`getConnectedPlayers`, `getPlayersInScene` and the player connected,
+  disconnected, entered and left events), which unity-explorer also answers from who is
+  connected rather than from scene slots; `onPlayerClicked`, which unity-explorer does not
+  support; and `AvatarAttach` by address. At most 1,000 players per context wait for a slot
+  (`MAX_PLAYERS_WITHOUT_SCENE_SLOT`): the slots used to bound how many players a context draws, a
+  room server can report any number of addresses, and per-frame avatar work walks them all. A
+  player past that is not created until one of them leaves and it is heard from again.
 - **An untrusted start-up realm stops on the launch gate, not on a dialog of its own.** The rule
   follows unity-explorer's: loopback on any scheme; over https the named `decentraland.org` hosts,
   any host under `decentraland.zone` and a custom base domain; the catalyst server list. Kept

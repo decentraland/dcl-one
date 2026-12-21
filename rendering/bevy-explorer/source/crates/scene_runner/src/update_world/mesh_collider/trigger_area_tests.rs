@@ -356,7 +356,7 @@ fn a_trigger_area_reacting_to_every_layer_does_not_see_a_pointer_only_avatar() {
         &mut world,
         shared,
         SceneEntityId::ROOT,
-        1 << 31,
+        POINTER_ONLY_AVATAR_LAYER,
         AREA_CENTRE,
     );
 

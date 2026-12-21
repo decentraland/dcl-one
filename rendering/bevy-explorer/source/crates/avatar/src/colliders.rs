@@ -19,7 +19,7 @@ use rapier3d_f64::{
 use scene_material::highlight::Highlight;
 use scene_runner::{
     update_scene::pointer_results::{AvatarColliderSet, PointerTarget},
-    update_world::mesh_collider::ColliderId,
+    update_world::mesh_collider::{ColliderId, POINTER_ONLY_AVATAR_LAYER},
 };
 use serde_json::json;
 use system_bridge::{AvatarModifierState, SystemApi};
@@ -86,10 +86,6 @@ fn update_avatar_colliders(
 }
 
 type PlayerPositions<'a> = HashMap<ColliderId, (Entity, &'a GlobalTransform)>;
-
-/// The collider layer of a player no scene sees: one no scene's collision mask names, so only the
-/// local pointer, which casts against every layer, finds it.
-const POINTER_ONLY_LAYER: u32 = 1 << 31;
 
 /// The collider of a player without a scene slot, keyed by its entity: no scene knows an id for
 /// it, and the root never holds an avatar collider.
@@ -158,7 +154,7 @@ fn sync_avatar_colliders(colliders: &mut AvatarColliderSet, positions: PlayerPos
             let collision_layers = if id.entity == SceneEntityId::PLAYER {
                 ColliderLayer::ClPlayer as u32 | ColliderLayer::ClMainPlayer as u32
             } else if id.entity == SceneEntityId::ROOT {
-                POINTER_ONLY_LAYER
+                POINTER_ONLY_AVATAR_LAYER
             } else {
                 ColliderLayer::ClPlayer as u32
             };
@@ -404,6 +400,73 @@ mod tests {
             .0;
         app.world_mut().entity_mut(player).insert(transform);
         player
+    }
+
+    /// A player whose profile arrived while it waited for a scene slot has its avatar data sent
+    /// to scenes when it takes one, without a later profile change.
+    #[test]
+    fn a_player_granted_a_scene_slot_late_has_its_avatar_data_sent() {
+        use comms::profile::UserProfile;
+        use dcl_component::{proto_components::sdk::components::PbAvatarBase, DclReader};
+
+        let mut app = app();
+        app.add_systems(Update, crate::update_avatar_info);
+        let context = app.world().resource::<CrdtContexts>().shared();
+        let pulse = spawn_transport(&mut app, context, TransportType::Pulse);
+        for ix in 0..SceneEntityId::FOREIGN_PLAYER_RANGE.count() {
+            join(&app, context, pulse, Address::with_last_byte(ix as u8 + 1));
+        }
+        let extra = Address::repeat_byte(0xee);
+        join(&app, context, pulse, extra);
+        app.update();
+        let player = place(&mut app, extra, GlobalTransform::IDENTITY);
+        app.world_mut().entity_mut(player).insert(UserProfile {
+            content: common::profile::SerializedProfile {
+                name: "waiting".to_owned(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        app.update();
+        let avatar_names = |app: &App| {
+            let state = app.world().get::<GlobalCrdtState>(context).unwrap();
+            let (store, _) = state.subscribe(Vec3::ZERO);
+            store
+                .lww
+                .get(&dcl_component::SceneComponentId::AVATAR_BASE)
+                .map(|bases| {
+                    bases
+                        .last_write
+                        .iter()
+                        .filter(|(_, entry)| entry.is_some)
+                        .map(|(id, entry)| {
+                            let base: PbAvatarBase = DclReader::new(&entry.data).read().unwrap();
+                            (*id, base.name)
+                        })
+                        .collect::<HashMap<_, _>>()
+                })
+                .unwrap_or_default()
+        };
+        assert!(!avatar_names(&app).values().any(|name| name == "waiting"));
+
+        app.world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender()
+            .send(NetworkUpdate::PlayerLeft {
+                transport_id: pulse,
+                address: Address::with_last_byte(1),
+            })
+            .unwrap();
+        app.update();
+        app.update();
+
+        let slot = app.world().get::<ForeignPlayer>(player).unwrap().scene_id;
+        let slot = slot.expect("the waiting player took the freed slot");
+        assert_eq!(
+            avatar_names(&app).get(&slot).map(String::as_str),
+            Some("waiting")
+        );
     }
 
     /// A player beyond the scene slots holds a collider in the shared context that only the
