@@ -1,4 +1,4 @@
-# s62 on Genesis parcel -117,-124, the path of the moving player of a production session (two
+# s62 from the centre of Genesis parcel -115,-122, the path of the moving player of a production session (two
 # headed web clients, no impairment): its own drawn position on each of its frames, on the key
 # script's timeline, each moving stretch starting at the script's start of it. One line every
 # 1/30 s from the start: the move since the line before, millimetres east, up and south (x y z).

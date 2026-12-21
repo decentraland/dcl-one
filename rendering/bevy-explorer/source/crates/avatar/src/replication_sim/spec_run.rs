@@ -22,10 +22,10 @@
 //! leave it and the observer's uplink over the path alone ([`Case::net_live`]).
 //!
 //! `REPLICATION_SIM_SCRIPT=s62-genesis` plays `s62` over the ground the live sessions on a
-//! deployed server play it on, Genesis parcel -117,-124 ([`GENESIS`]): its player moves along the
-//! path a production session's player took there ([`Scenario::on_track`]), up and down its
-//! terrain at the speeds that gives, where the plain `s62` moves on flat ground at the movement
-//! scene's speeds exactly.
+//! deployed server play it on, from the centre of Genesis parcel -115,-122 ([`GENESIS`]): its
+//! player moves along the path a production session's player took there
+//! ([`Scenario::on_track`]), up and down its terrain at the speeds that gives, where the plain
+//! `s62` moves on flat ground at the movement scene's speeds exactly.
 
 use std::sync::{Arc, LazyLock};
 
@@ -111,15 +111,16 @@ fn expand(
     Ok(())
 }
 
-/// The source that plays `s62` over Genesis parcel -117,-124, where the live sessions on a
-/// deployed server play it: the key script's keys and clips, along the path its player took there
-/// in a production session ([`GENESIS_TRACK`]).
+/// The source that plays `s62` from the centre of Genesis parcel -115,-122, where the live
+/// sessions on a deployed server play it: the key script's keys and clips, along the path its
+/// player took there in a production session ([`GENESIS_TRACK`]).
 pub(super) const GENESIS: &str = "s62-genesis";
 
-/// The path of the moving player of a production session of `s62` on Genesis parcel -117,-124,
-/// two headed web clients and no impairment: its own position on each of its frames, on the key
-/// script's timeline, 30 points a second. Over its steady motion its velocity changes by 0.48 m/s
-/// over a tenth of a second at the 90th percentile, where the flat `s62` changes by none.
+/// The path of the moving player of a production session of `s62` from the centre of Genesis
+/// parcel -115,-122, two headed web clients and no impairment: its own position on each of its
+/// frames, on the key script's timeline, 30 points a second. Over its steady motion its velocity
+/// changes by 0.48 m/s over a tenth of a second at the 90th percentile, where the flat `s62`
+/// changes by none.
 pub(super) static GENESIS_TRACK: LazyLock<Arc<Track>> = LazyLock::new(|| {
     const TRACK: &str = include_str!(concat!(
         env!("DCL_ONE_ROOT"),
@@ -684,11 +685,11 @@ mod tests {
         values[values.len() * 9 / 10]
     }
 
-    /// `s62-genesis` plays `s62` along the path a production session's player took over Genesis
-    /// parcel -117,-124: up and down its terrain its speed changes over its steady motion, by
-    /// 0.4 m/s or more over a tenth of a second at the 90th percentile (the production players',
-    /// 0.43 to 0.48), where on the flat ground of `s62` it changes by none. Each moving stretch
-    /// starts with the script's, and the player stands still between them.
+    /// `s62-genesis` plays `s62` along the path a production session's player took from the
+    /// centre of Genesis parcel -115,-122: up and down its terrain its speed changes over its
+    /// steady motion, by 0.4 m/s or more over a tenth of a second at the 90th percentile (the
+    /// production players', 0.43 to 0.48), where on the flat ground of `s62` it changes by none.
+    /// Each moving stretch starts with the script's, and the player stands still between them.
     #[test]
     fn the_genesis_source_moves_over_the_parcels_terrain() {
         let clean = link_cases::find("clean").unwrap();
@@ -722,7 +723,7 @@ mod tests {
         assert!(top.terrain > 3.0 && (top.pos.y - top.terrain).abs() < 1e-6);
     }
 
-    /// Without impairment the production sessions on Genesis parcel -117,-124 counted 15.3
+    /// Without impairment the production sessions from Genesis parcel -115,-122 counted 15.3
     /// velocity jumps a minute where the source's own velocity held and 124 where it changed,
     /// 58.6 over all their steady motion (18 runs, 26 to 99 each), with 0.60 of it held. The
     /// headed sessions on a local server there: 4.0, 107 and 47.4, with 0.58 held.
