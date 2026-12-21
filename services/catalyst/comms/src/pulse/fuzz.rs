@@ -235,7 +235,6 @@ mod tests {
             })
             .count();
         assert_eq!(applied, DEFAULT_INPUT_BURST as usize);
-        // The surplus is dropped; a flood within one instant is no sustained overflow.
         assert_eq!(
             server.peers[&FUZZ_PEER].connection_state,
             PeerConnectionState::Authenticated

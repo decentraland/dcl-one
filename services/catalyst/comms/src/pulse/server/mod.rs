@@ -1062,8 +1062,6 @@ impl PulseServer {
 
     fn apply_gameplay(&mut self, peer: u32, now: u32, msg: client_message::Message) -> Action {
         let accepted = match &msg {
-            // Over the budget an input is dropped, the next one carrying the whole state again;
-            // only a sustained overflow refuses the peer (`InputVerdict`).
             client_message::Message::Input(_) => {
                 match self.gameplay_limiter.admit_input(peer, now) {
                     InputVerdict::Accept => true,

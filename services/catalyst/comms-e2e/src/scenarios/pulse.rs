@@ -698,13 +698,12 @@ async fn auth_timeout(ctx: Ctx) -> Result<()> {
 // pulse-rate-limits
 
 /// How long a steady rate is held: long enough for the burst to be spent and the refill rate to
-/// be what is tested, and longer than an input overflow must last before the server refuses the
-/// sender (`INPUT_SUSTAINED_OVERFLOW_MS`), so a server that limits too hard ends a bot sending
-/// at the budget within it.
+/// be what is tested, and longer than `INPUT_SUSTAINED_OVERFLOW_MS`, so that a server that limits
+/// too hard ends a bot sending at the budget inside the window.
 const STEADY_WINDOW: Duration = Duration::from_secs(6);
 
-/// How long past `INPUT_SUSTAINED_OVERFLOW_MS` a sender kept over the input budget may stay
-/// connected: the burst it spends first, and scheduling.
+/// Extra time past `INPUT_SUSTAINED_OVERFLOW_MS` for the burst that a flooding bot spends first,
+/// and for scheduling.
 const FLOOD_MARGIN: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -814,8 +813,7 @@ impl Probe<'_> {
         }
     }
 
-    /// A bot that keeps sending `rate_hz` events a second until the server ends it with `reason`,
-    /// which it must within `INPUT_SUSTAINED_OVERFLOW_MS` and [`FLOOD_MARGIN`].
+    /// A bot that sends `rate_hz` events a second and must be ended with `reason`.
     async fn flood(&self, rate_hz: f64, reason: DisconnectReason) -> Result<()> {
         let bot = self.bot().await?;
         let period = Duration::from_secs_f64(1.0 / rate_hz);
@@ -879,7 +877,7 @@ async fn rate_limits(ctx: Ctx) -> Result<()> {
         probes[0].steady(input_hz * 0.8),
         probes[1].steady(input_hz),
         probes[2].at_once(input_burst, None),
-        // a stalled uplink delivered at once: the surplus is dropped, the sender kept
+        // a burst over the input bucket, as after an uplink stall, must keep the connection
         probes[8].at_once(input_burst * 2 + limits.input_max_hz, None),
         probes[3].flood(input_hz * 3.0, DisconnectReason::InputRateExceeded),
         probes[4].steady(discrete_hz * 0.8),

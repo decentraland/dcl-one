@@ -2518,7 +2518,6 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
 #[test]
 fn baseline_input_boundaries_rate_rejections_are_terminal() {
     use crate::protocol::pulse::decentraland::pulse::EmoteStart;
-    // Movement inputs over the budget are dropped instead; see the two tests below.
     for (message, reason) in [
         (
             client_message::Message::Teleport(teleport_request(0, "realm")),
@@ -2558,7 +2557,7 @@ fn baseline_input_boundaries_rate_rejections_are_terminal() {
     }
 }
 
-/// A movement input at `x` metres into parcel 0, so consecutive ones differ.
+// a position that differs for each `x`, so that no input is suppressed as a duplicate
 fn input_at(x: u32) -> Vec<u8> {
     let mut state = valid_state(0);
     state.set_position_x_f(1.0 + f32::from((x % 140) as u16) * 0.1);
@@ -2567,9 +2566,6 @@ fn input_at(x: u32) -> Vec<u8> {
     }))
 }
 
-/// An uplink stall (Wi-Fi, mobile handover) holds a moving player's inputs for 2 s and then
-/// delivers them at once: the explorer's own burst of 3 plus 10 a second, 23 inputs, over the
-/// bucket's 16. The surplus is dropped and the player stays connected; the next input is applied.
 #[test]
 fn an_uplink_stall_delivered_at_once_drops_inputs_and_keeps_the_player() {
     let mut srv = PulseServer::new();
@@ -2601,8 +2597,6 @@ fn an_uplink_stall_delivered_at_once_drops_inputs_and_keeps_the_player() {
     assert_eq!(srv.dispatch(1, 0, &input_at(x), 0, now), Action::Applied);
 }
 
-/// A sender that stays over the budget is refused once its inputs have overflowed for
-/// `INPUT_SUSTAINED_OVERFLOW_MS`, and nothing it sends after is applied.
 #[test]
 fn a_sustained_input_flood_is_refused_after_the_window() {
     use crate::pulse::hardening::INPUT_SUSTAINED_OVERFLOW_MS;
@@ -2612,7 +2606,6 @@ fn a_sustained_input_flood_is_refused_after_the_window() {
     let mut now = start;
     let mut first_drop = None;
     let mut x = 0;
-    // 100 inputs a second, five times the cap.
     let refused_at = loop {
         now += 10;
         x += 1;
