@@ -63,6 +63,7 @@ def lean():
         if fold.count(term) != 1:
             raise ValueError("Review sales guard " + term)
     scheduling()
+    progress()
     return translated + generation(fold)
 
 
@@ -105,3 +106,23 @@ def scheduling():
              'expires: now + previous.idle,', 'let limit = idle * 5;', 'let stop = start + limit;',
              'expires.min(stop)', 'biased;', 'result = &mut gate => return result,',
              'sleep_until(wake)', 'if now >= stop', 'if now >= expires')
+
+
+def progress():
+    sequence((MARKET / 'committee_index.rs').read_text(),
+             'const IDLE_DELAY_CAP: Option<std::time::Duration> = Some(std::time::Duration::from_secs(15));')
+    sequence((MARKET / 'chain_jobs.rs').read_text(),
+             'let shared = matches!(done, Done::SharedMember(..));',
+             'network_config.settings.idle_backoff && !shared && !alone && idle_publication(&o)',
+             'slot.due = now + slot.cadence.next_delay(cfg.interval, idle);')
+    sequence((RUNTIME / 'schedule.rs').read_text(),
+             'let Some((head, cap)) = idle else { *self = Self::default(); return base; };',
+             'if self.head.replace(head) != Some(head) { self.repeats = 0; } else { self.repeats = self.repeats.saturating_add(1); }',
+             '0 | 1 => 1, 2 => 2, _ => 4,', 'base.saturating_mul(factor).min(cap.max(base))')
+    sequence((RUNTIME.parent / 'observe.rs').read_text(), 'fn enqueue(',
+             '.try_send((seq.fetch_add(1, Ordering::Relaxed), event))',
+             '.is_err() { DROPS.handle(["queue"]).increment(1); }')
+    sequence((RUNTIME.parent / 'rpc.rs').read_text(), 'crate::observe::begin(self, address, topics)',
+             'if requests >= budget', 'requests += 1;', 'o.attempt(from, upper, requests)',
+             'attempt.success(logs.len());', 'return Ok((logs, upper, requests));')
+    sequence((RUNTIME.parent / 'logs.rs').read_text(), 'crate::observe::accepted(&self.rpc, read);')

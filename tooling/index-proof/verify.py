@@ -161,6 +161,8 @@ def models():
         "Admission": {"Admission.endEvidence", "Admission.locked", "Admission.serial",
                       "Admission.settlement", "Admission.interrupted", "Admission.takeover"},
         "Recovery": {"Recovery.atTip", "Recovery.replay"},
+        "Progress": {"Progress.converge", "Progress.capped", "Progress.reset",
+                     "Progress.noninterference", "Progress.withheld", "Progress.upgrade", "Progress.blocked"},
         "Persistence": {"Persistence.refused", "Persistence.atomic", "Persistence.snapshot",
                         "Persistence.takeover", "Persistence.migration", "Persistence.write",
                         "Persistence.rewind", "Persistence.branch", "Persistence.stale", "Persistence.cap",

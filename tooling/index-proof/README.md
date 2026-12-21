@@ -569,3 +569,32 @@ representable durations and cooperative scheduling.
 ordered scheduler fragments. The proof assumes distinct fresh UUIDs on conflict
 updates. The source checks and chain job tests complement the abstraction. They
 do not provide a semantics for Rust futures or the PostgreSQL executor.
+
+### Progress, observations and rolling upgrades
+
+`Progress.converge` quantifies over reachable states of one projection after
+the chain stabilizes. From every point behind the tip, some later successful
+pass must extend the prefix. At the tip a fold and acknowledgement must
+eventually complete there. The remaining block count decreases between such
+passes, even with unbounded retries. The result is eventual equality with
+clean replay. It supplies neither a wall-clock bound nor a guarantee that an
+unavailable provider or an unfair scheduler will recover.
+
+Committee idle delay returns to base on shared completion, a solo hint,
+ineligibility or a new head. The repeat counter saturates at 255. The bound
+uses the larger of the base and the configured cap, with a maximum factor of
+four. Durations are modeled in integer ticks within the representable range.
+
+For a fixed input stream including RPC failures, timeouts and budget decisions,
+erasing observer events preserves the application result. The queue may drop
+events. The theorem abstracts sequence numbers as naturals and does not
+predict the effect of logging overhead on the timing of RPC responses.
+
+The rolling upgrade checks assume all writer versions use the installed
+triggers. They cover a required marker missing before first publication,
+a same-height renewal, an unchanged cursor, and arbitrary writes and
+acknowledgements while the legacy rebuild gate is active. The SQL replay
+installs production trigger bodies on production cursor and marker tables
+with minimal order and rebuild fixtures. It checks network isolation and
+release at cleanup. Acknowledgement relies on the writer completing its
+fold and readers using a consistent snapshot, as in `Reader.safeRead`.
