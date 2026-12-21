@@ -243,11 +243,39 @@ describe('MyPlacesTab', () => {
       expect(metricsApi.fetchMetrics).not.toHaveBeenCalled();
     });
 
-    it('should give a place that did not earn in the cycle no stats', async () => {
+    it('should give a place that was not eligible in the cycle no stats', async () => {
       await openClosedCycle();
 
       const entry = await screen.findByRole('article', { name: 'Example World b' });
       expect(entry.querySelector('dl')).toBeNull();
+    });
+
+    it('should keep the stats of a place that was replaced', async () => {
+      await openClosedCycle([
+        place('r', {
+          status: 'replaced',
+          cycle_metrics: cycleMetrics({ new_decentraland_players: 77 }),
+        }),
+      ]);
+
+      const entry = await screen.findByRole('article', { name: 'Example Place r' });
+      expect(within(entry).getByText('Replaced')).toBeTruthy();
+      expect(await within(entry).findByText('77')).toBeTruthy();
+      expect(within(entry).getByText('25%')).toBeTruthy();
+      expect(within(entry).getByText('1,020 minutes')).toBeTruthy();
+    });
+
+    it('should show "No data" for totals the service summed over other days than the cycle\'s', async () => {
+      await openClosedCycle([
+        place('a', {
+          cycle_metrics: cycleMetrics({ from: '2026-10-16', to: '2026-10-31', final: false }),
+        }),
+      ]);
+
+      const entry = await screen.findByRole('article', { name: 'Example Place a' });
+      expect(within(entry).getAllByText('No data')).toHaveLength(3);
+      expect(within(entry).queryByText('321')).toBeNull();
+      expect(screen.queryByText(/^Last updated /)).toBeNull();
     });
 
     it('should show no last update once every total is final', async () => {
@@ -261,6 +289,25 @@ describe('MyPlacesTab', () => {
       await openClosedCycle([place('a', { cycle_metrics: cycleMetrics({ final: false }) })]);
 
       expect(await screen.findByText('Last updated Oct 20, 2026')).toBeTruthy();
+    });
+
+    it('should date the last update by the latest of several totals that can still change, whatever their format', async () => {
+      await openClosedCycle([
+        place('a', {
+          cycle_metrics: cycleMetrics({ final: false, exported_at: '2026-10-21T06:00:00.5Z' }),
+        }),
+        // The latest instant, though it sorts before the next one as text.
+        place('c', {
+          cycle_metrics: cycleMetrics({ final: false, exported_at: '2026-10-23T00:30:00Z' }),
+        }),
+        // 20:00 UTC on Oct 22.
+        place('d', {
+          cycle_metrics: cycleMetrics({ final: false, exported_at: '2026-10-23T01:00:00+05:00' }),
+        }),
+        place('e', { cycle_metrics: cycleMetrics({ exported_at: '2026-10-25T06:00:00Z' }) }),
+      ]);
+
+      expect(await screen.findByText('Last updated Oct 23, 2026')).toBeTruthy();
     });
 
     it('should show "No data" for every metric when the service kept nothing for the place', async () => {

@@ -4,7 +4,7 @@ import type { CreatorFundPlace, CycleMetrics } from '/shared/types/creator-fund'
 
 import { analytics } from '#preload';
 import { useDispatch, useSelector } from '#store';
-import type { LocationMetrics } from '/@/lib/metricsApi';
+import type { DayRange, LocationMetrics } from '/@/lib/metricsApi';
 import { actions, selectors } from '/@/modules/store/creatorFund';
 import { cycleDayRange, formatCycleLabel } from '/@/modules/store/creatorFund/utils';
 import { t } from '/@/modules/store/translation/utils';
@@ -66,8 +66,17 @@ const rangeValues = (location: LocationMetrics | undefined): PlaceStatValues => 
   playtimeSeconds: metricValue(location, 'active_playtime_seconds_range'),
 });
 
+/**
+ * The totals the Creator Fund service stored for a place, only when they were summed over `days`,
+ * the shown cycle's own. Totals over any other days are not this cycle's, so they read as none.
+ */
+const storedFor = (place: CreatorFundPlace, days: DayRange | null): CycleMetrics | null => {
+  const stored = place.cycle_metrics;
+  return stored && days && stored.from === days.from && stored.to === days.to ? stored : null;
+};
+
 /** A closed cycle's totals, as the Creator Fund service stored them. */
-const storedValues = (metrics: CycleMetrics | null | undefined): PlaceStatValues => ({
+const storedValues = (metrics: CycleMetrics | null): PlaceStatValues => ({
   newPlayers: metrics?.new_decentraland_players ?? null,
   d3Retention: metrics?.d3_retention_rate ?? null,
   playtimeSeconds: metrics?.active_playtime_seconds ?? null,
@@ -75,15 +84,20 @@ const storedValues = (metrics: CycleMetrics | null | undefined): PlaceStatValues
 
 /**
  * When a closed cycle's stored totals were last summed, while any can still change; `null` once
- * every one is final, or when none is stored.
+ * every one is final, or when none is stored. The latest is picked by instant, not by text, so it
+ * holds whatever precision or offset each timestamp is written with.
  */
-const latestUnsettled = (places: CreatorFundPlace[]) =>
+const latestUnsettled = (places: CreatorFundPlace[], days: DayRange | null) =>
   places
-    .map(place => place.cycle_metrics)
+    .map(place => storedFor(place, days))
     .filter((metrics): metrics is CycleMetrics => !!metrics && !metrics.final)
     .map(metrics => metrics.exported_at)
-    .sort()
-    .at(-1) ?? null;
+    .filter(exportedAt => !Number.isNaN(Date.parse(exportedAt)))
+    .reduce<string | null>(
+      (latest, exportedAt) =>
+        latest === null || Date.parse(exportedAt) > Date.parse(latest) ? exportedAt : latest,
+      null,
+    );
 
 /**
  * Each stat is the shown cycle's total: so far for the running cycle, the whole cycle for a closed
@@ -273,8 +287,10 @@ export function MyPlacesTab() {
   const runningCycle = shown?.cycle?.status === 'running' ? shown.cycle : null;
   const running = !!runningCycle;
   const closed = shown?.cycle?.status === 'closed';
-  const storedUpdate = closed && shown ? latestUnsettled(shown.places) : null;
-  const cycleDays = useMemo(() => runningCycle && cycleDayRange(runningCycle), [runningCycle]);
+  const shownCycle = shown?.cycle ?? null;
+  const shownDays = useMemo(() => shownCycle && cycleDayRange(shownCycle), [shownCycle]);
+  const cycleDays = running ? shownDays : null;
+  const storedUpdate = closed && shown ? latestUnsettled(shown.places, shownDays) : null;
 
   useEffect(() => {
     if (!cycleDays || !shown?.places.length) return;
@@ -293,6 +309,20 @@ export function MyPlacesTab() {
   const metricsFailed = metricsLoaded && placeMetrics.status === 'failed';
   const metricsPending = !metricsLoaded || (!metricsFailed && !metricsCoverShown);
   const metrics = running && !metricsPending && !metricsFailed ? placeMetrics.data : null;
+
+  const readingFor = (place: CreatorFundPlace): PlaceMetricsReading => {
+    if (closed) return { status: 'ready', values: storedValues(storedFor(place, shownDays)) };
+    if (metricsPending) return { status: 'loading' };
+    return { status: 'ready', values: rangeValues(metrics?.byPlaceId[place.id]) };
+  };
+
+  /** The running cycle's export time, or the day a closed cycle's unsettled totals were summed. */
+  let lastUpdate: string | null = null;
+  if (running && !!shown?.places.length && metrics) {
+    lastUpdate = formatTime(metrics.exported_at, locale);
+  } else if (storedUpdate) {
+    lastUpdate = formatDate(storedUpdate, locale);
+  }
 
   const sceneCounts = useWorldSceneCounts(shown?.places ?? []);
 
@@ -354,13 +384,7 @@ export function MyPlacesTab() {
           >
             {(running || closed) && hasStats(place) && (
               <PlaceStats
-                reading={
-                  closed
-                    ? { status: 'ready', values: storedValues(place.cycle_metrics) }
-                    : metricsPending
-                      ? { status: 'loading' }
-                      : { status: 'ready', values: rangeValues(metrics?.byPlaceId[place.id]) }
-                }
+                reading={readingFor(place)}
                 closed={closed}
                 locale={locale}
               />
@@ -386,16 +410,9 @@ export function MyPlacesTab() {
             {t('earn.joined.my_places.sentence')}
           </p>
           <div className={parts.filterGroup}>
-            {running && !!shown?.places.length && metrics && (
+            {lastUpdate && (
               <span className={parts.filterNote}>
-                {t('earn.joined.my_places.last_update', {
-                  time: formatTime(metrics.exported_at, locale),
-                })}
-              </span>
-            )}
-            {storedUpdate && (
-              <span className={parts.filterNote}>
-                {t('earn.joined.my_places.last_update', { time: formatDate(storedUpdate, locale) })}
+                {t('earn.joined.my_places.last_update', { time: lastUpdate })}
               </span>
             )}
             {cycles.status === 'succeeded' && (
