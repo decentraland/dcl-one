@@ -1649,8 +1649,8 @@ impl PulseServer {
             .await
     }
 
-    /// One simulation pass per due tick: after an overrun the next deadline is
-    /// a full base tick later, never a burst of missed ticks.
+    /// Missed ticks are not replayed: a pass only sends the latest states,
+    /// so a burst adds load and nothing else.
     fn simulation_ticker(tick_ms: u64) -> tokio::time::Interval {
         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(tick_ms));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

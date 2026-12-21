@@ -3566,13 +3566,11 @@ async fn simulation_ticker_runs_one_pass_after_an_overrun() {
     let mut ticker = PulseServer::simulation_ticker(50);
     ticker.tick().await;
 
-    // A pass that overruns four periods.
     tokio::time::advance(period * 4 + Duration::from_millis(10)).await;
     let stalled = tokio::time::Instant::now();
     ticker.tick().await;
     assert_eq!(stalled.elapsed(), Duration::ZERO);
 
-    // The missed ticks are not replayed: the next one is a full period later.
     ticker.tick().await;
     assert_eq!(stalled.elapsed(), period);
 }
