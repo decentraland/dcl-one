@@ -1,21 +1,21 @@
-// Grass tufts, flowers and reeds. Each vertex stands on the terrain under its instance's root,
+// Grass tufts, flowers and reeds. Each tuft follows the slope under its root,
 // leans with the wind by its height above the root, and shrinks toward the root with distance
 // from the camera, so far instances need no blending. A tuft is two crossed cards, cut out by
 // the blade mask and coloured as its patch of ground (landscape_ground.wgsl's `scatter_colour`);
 // flowers and reeds are solid and keep their own colours, blended toward that colour at the root.
 //
 // Mesh: uv is the instance's root (x/z from the parcel's centre), uv_b its height share (0 at the
-// root, 1 at the top) and its part (grass/geometry.rs PART_*), colour (x, y) where it reads the
-// blade mask. To the fragment, uv carries the mask position, uv_b the height share and the part,
-// and colour its patch of ground's colour: the vertex stage reads the ground's textures, which
-// the fragment stage has no binding left for.
+// root, 1 at the top) and its part (grass/geometry.rs PART_*), colour (x, y) for the blade mask
+// and z for the patch weight. To the fragment, uv carries the mask position, uv_b the height
+// share and the part, and colour the ground RGB and a tip tint weight. The vertex stage reads
+// the ground textures, which the fragment stage has no binding left for.
 
 #import bevy_pbr::{
     mesh_functions,
     mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 }
-#import "embedded://visuals/terrain_height.wgsl"::{terrain_height, terrain_slope_normal}
+#import "embedded://visuals/terrain_height.wgsl"::{terrain_height, terrain_slope_normal, NORMAL_EPSILON}
 
 #ifdef PREPASS_PIPELINE
     #import bevy_pbr::prepass_io::{Vertex, VertexOutput}
@@ -71,11 +71,19 @@ const FLUTTER_SHARE: f32 = 0.25;
 const TAU: f32 = 6.2831855;
 // a grass card shows where the mask reaches the texel value the mask's mips keep the coverage at
 const MASK_CUTOFF: f32 = f32(#{GRASS_MASK_CUT}) / 255.0;
-// An instance is lit by the terrain's slope across this many metres to each side of its root.
-// The ground's own normal turns so much from one metre to the next that neighbouring tufts lit
-// by it stand out from each other as light and dark patches.
+// The tips take the light of the wider hillside so neighbouring tufts share it.
 const NORMAL_REACH: f32 = 4.0;
-// The view the grass is lit from lies along its normal, this much short of it: bevy raises
+// Inset at full size in metres. This reduces small gaps on the nearby 1 m grid.
+const ROOT_DEPTH: f32 = 0.04;
+// Blend from root to tip across this fraction of the blade height.
+const TIP_BLEND = vec2(0.2, 0.92);
+// Mix patch colour with per-tuft variation, then vary brightness along each card.
+const TUFT_TINT_SHARE: f32 = 0.55;
+const TIP_GAIN_LOW = vec3(0.96, 0.94, 0.98);
+const TIP_GAIN_HIGH = vec3(1.6, 1.95, 1.25);
+const STREAKS_PER_CARD: f32 = 13.0;
+const STREAK_GAIN = vec2(0.86, 1.14);
+// Keep the lighting view vector just short of unit length. Bevy raises
 // 1 - N.V to a power without clamping it, and along the normal itself rounding puts N.V a hair
 // above 1 on some pixels, which that power turns into a NaN, drawn black.
 const VIEW_ALONG_NORMAL: f32 = 0.9999;
@@ -113,13 +121,9 @@ fn lean(root: vec2<f32>, random: f32, time: f32) -> vec2<f32> {
     return (WIND_DIRECTION * push + across * flutter) * wind_scale.x;
 }
 
-// World position of a vertex `offset` from its instance's root at `root` (bevy x/z) on the
-// ground at height `ground`: shrunk with distance, then leant by its height, keeping its
-// distance from the root.
-fn placed(root: vec2<f32>, ground: f32, offset: vec3<f32>, random: f32, time: f32) -> vec3<f32> {
+// The offset already includes the distance fade. Only the wind changes between frames.
+fn placed(root: vec2<f32>, ground: f32, rest: vec3<f32>, random: f32, time: f32) -> vec3<f32> {
     let base = vec3(root.x, ground, root.y);
-    let size = 1.0 - smoothstep(FADE.x, FADE.y, distance(base, view.world_position));
-    let rest = offset * size;
     let tilt = lean(root, random, time);
     let height = rest.y * inverseSqrt(1.0 + dot(tilt, tilt));
     return base + vec3(rest.x + tilt.x * rest.y, height, rest.z + tilt.y * rest.y);
@@ -138,8 +142,21 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         vec4(vertex.position, 1.0),
     ).xyz - root;
     let random = instance_random(root.xz);
-    let ground = root.y + terrain_height(root.xz);
-    let world = placed(root.xz, ground, offset, random, globals.time);
+    let blade = vertex.uv_b.y == 0.0;
+    let foot = blade && vertex.uv_b.x == 0.0;
+    // One 3D distance at the root shrinks both cards and their sampling footprint together.
+    let centre = root.y + terrain_height(root.xz);
+    let base = vec3(root.x, centre, root.z);
+    let size = 1.0 - smoothstep(FADE.x, FADE.y, distance(base, view.world_position));
+    let rest = offset * size;
+    var xz = root.xz;
+    var ground = centre;
+    if blade {
+        xz += rest.xz;
+        ground = root.y + terrain_height(xz) - ROOT_DEPTH * size;
+    }
+    let world = placed(root.xz, ground, rest, random, globals.time);
+    let reach = select(NORMAL_REACH, NORMAL_EPSILON, foot);
 
     out.world_position = vec4(world, 1.0);
     out.position = position_world_to_clip(world);
@@ -149,11 +166,11 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 
 #ifdef PREPASS_PIPELINE
 #ifdef NORMAL_PREPASS_OR_DEFERRED_PREPASS
-    out.world_normal = terrain_slope_normal(root.xz, NORMAL_REACH);
+    out.world_normal = terrain_slope_normal(xz, reach);
 #endif
 #ifdef MOTION_VECTOR_PREPASS
     out.previous_world_position = vec4(
-        placed(root.xz, ground, offset, random, globals.time - globals.delta_time),
+        placed(root.xz, ground, rest, random, globals.time - globals.delta_time),
         1.0,
     );
 #endif
@@ -162,10 +179,9 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     out.position.z = min(out.position.z, 1.0);
 #endif
 #else
-    // lit as the slope the instance stands on, the same over the whole instance
-    out.world_normal = terrain_slope_normal(root.xz, NORMAL_REACH);
-    // the root is the same over an instance: one colour per instance, its patch of ground's
-    out.color = vec4(scatter_colour(root.xz), 1.0);
+    out.world_normal = terrain_slope_normal(xz, reach);
+    let tint = mix(vertex.color.z, random, TUFT_TINT_SHARE);
+    out.color = vec4(scatter_colour(xz, blade), select(1.0, tint, blade));
 #endif
 
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
@@ -193,7 +209,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 
     var out: FragmentOutput;
 #ifdef NORMAL_PREPASS
-    out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);
+    out.normal = vec4(normalize(in.world_normal) * 0.5 + vec3(0.5), 1.0);
 #endif
 #ifdef MOTION_VECTOR_PREPASS
     out.motion_vector = calculate_motion_vector(in.world_position, in.previous_world_position);
@@ -241,7 +257,6 @@ override fn ambient::ambient_light(world_position: vec4<f32>, world_normal: vec3
 }
 #endif
 
-// The colours. A tuft is its patch of ground's colour from root to tip.
 // a flower's or reed's colour blends this far toward the ground's at its root, fading out by
 // this share of its height
 const FLOWER_COLOUR_MAP_STRENGTH: f32 = 0.241;
@@ -267,9 +282,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     let height = in.uv_b.x;
     let part = u32(in.uv_b.y);
+    let tip = smoothstep(TIP_BLEND.x, TIP_BLEND.y, height);
     var albedo: vec3<f32>;
     if part == 0u {
-        albedo = ground;
+        // Vary the albedo across a card as well as between tufts, leaving the roots untouched.
+        let streak = abs(fract(in.uv.x * STREAKS_PER_CARD + in.color.a) * 2.0 - 1.0);
+        let gain = mix(TIP_GAIN_LOW, TIP_GAIN_HIGH, in.color.a)
+            * mix(STREAK_GAIN.x, STREAK_GAIN.y, streak);
+        albedo = min(ground * mix(vec3(1.0), gain, tip), vec3(1.0));
     } else {
         let colour_map = FLOWER_COLOUR_MAP_STRENGTH
             * (1.0 - smoothstep(0.0, FLOWER_COLOUR_MAP_HEIGHT, height));
@@ -282,10 +302,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let normal = normalize(in.world_normal);
     pbr_input.N = normal;
     pbr_input.world_normal = normal;
-    // Lit as seen from straight above its slope, wherever the camera is: bevy's diffuse light
-    // and its highlight both change with the view direction, which shows on the flat cards as a
-    // sheen coming and going as the camera turns.
-    pbr_input.V = normal * VIEW_ALONG_NORMAL;
+    // Match the ground's view at the roots. Keep the tips, flowers and reeds lit
+    // along the slope normal so the cards don't flash as the camera turns.
+    let along = select(1.0, tip, part == 0u);
+    let direction = mix(pbr_input.V, normal, along);
+    pbr_input.V = direction * (VIEW_ALONG_NORMAL * inverseSqrt(max(dot(direction, direction), 1e-6)));
 
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr_input, apply_pbr_lighting(pbr_input));
