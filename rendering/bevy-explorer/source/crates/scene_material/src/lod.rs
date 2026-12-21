@@ -81,10 +81,14 @@ struct Member {
 
 /// Keep ownership on the group so streaming another group never scans this one.
 #[derive(Component, Default)]
-struct BoundRenderers(Vec<Entity>);
+struct BoundRenderers {
+    entities: Vec<Entity>,
+    level_sizes: Vec<usize>,
+}
 
 fn clear(owner: Entity, bound: &mut BoundRenderers, members: &mut Query<&mut Member>) {
-    for entity in bound.0.drain(..) {
+    bound.level_sizes.clear();
+    for entity in bound.entities.drain(..) {
         if let Ok(mut m) = members.get_mut(entity) {
             if m.owner == owner {
                 m.levels.clear();
@@ -110,21 +114,49 @@ fn detach(
 
 fn bind(
     mut commands: Commands,
-    mut changed: Query<(Entity, &LodGroup, &mut BoundRenderers), Changed<LodGroup>>,
+    mut changed: Query<
+        (Entity, Ref<LodGroup>, &mut BoundRenderers, &mut LodState),
+        Changed<LodGroup>,
+    >,
     renderers: Query<(Option<&Visibility>, Has<MeshMaterial3d<SceneMaterial>>)>,
     mut members: Query<&mut Member>,
 ) {
     // Release the old claims first so a renderer can move between groups in one frame.
     let mut claims = HashMap::<Entity, (Entity, Vec<usize>)>::default();
-    for (owner, group, mut bound) in &mut changed {
+    for (owner, group, mut bound, mut state) in &mut changed {
+        // Check the active indices before releasing their previous membership.
+        // The sizes also catch a removed renderer that has already despawned.
+        let unchanged = |i: usize| {
+            let Some(level) = group.levels.get(i) else {
+                return i == group.levels.len() && i == bound.level_sizes.len();
+            };
+            bound.level_sizes.get(i) == Some(&level.renderers.len())
+                && level.renderers.iter().all(|&entity| {
+                    members
+                        .get(entity)
+                        .is_ok_and(|m| m.owner == owner && m.levels.contains(&i))
+                })
+        };
+        // A new or reinserted group has no previous binding to validate.
+        // Keep its seed when one side was already on screen.
+        let keep = group.is_added()
+            || match *state {
+                LodState::Inactive => true,
+                LodState::Showing(i) => unchanged(i),
+                LodState::Fading { fine, .. } => unchanged(fine) && unchanged(fine + 1),
+            };
+        if !keep {
+            *state = LodState::Inactive;
+        }
         clear(owner, &mut bound, &mut members);
         if !group.enabled {
             continue;
         }
         for (i, level) in group.levels.iter().enumerate() {
+            bound.level_sizes.push(level.renderers.len());
             for &entity in &level.renderers {
                 let (claimed, levels) = claims.entry(entity).or_insert_with(|| {
-                    bound.0.push(entity);
+                    bound.entities.push(entity);
                     (owner, Vec::new())
                 });
                 if *claimed == owner {
@@ -176,7 +208,6 @@ struct Selection {
     origin: Vec3,
     radius_squared: f32,
     target: usize,
-    level_count: usize,
 }
 
 fn select(
@@ -237,7 +268,6 @@ fn select(
             }
             _ => (View::Missing, Vec3::ZERO),
         };
-        let mut removed_level = false;
         if group.is_changed()
             || root.is_changed()
             || settings.is_changed()
@@ -255,7 +285,6 @@ fn select(
                     origin: position,
                     radius_squared: f32::INFINITY,
                     target: 0,
-                    level_count: group.levels.len(),
                 };
                 state.set_if_neq(LodState::Showing(0));
                 continue;
@@ -265,15 +294,11 @@ fn select(
                     group.measure(&root, transform, projection, &settings)
                 })
                 .unwrap_or((f32::MAX, f32::INFINITY));
-            // Removing a level can renumber both meshes and the culled index.
-            // A newly paired group may already have a valid starting level.
-            removed_level = !group.is_added() && group.levels.len() < cache.level_count;
             *cache = Selection {
                 view,
                 origin: position,
                 radius_squared: radius * radius,
                 target: group.select(height),
-                level_count: group.levels.len(),
             };
         } else if !matches!(*state, LodState::Fading { .. }) {
             continue;
@@ -281,7 +306,7 @@ fn select(
         let duration = group
             .fade_seconds
             .unwrap_or(settings.cross_fade_animation_duration);
-        let next = if removed_level || group.forced_level.is_some() || duration == 0. {
+        let next = if group.forced_level.is_some() || duration == 0. {
             LodState::Showing(cache.target)
         } else {
             state.advance(cache.target, time.delta_secs() / duration)
@@ -313,7 +338,7 @@ impl Member {
 // events. Keep the original visibility separate from our last override.
 fn apply(
     mut commands: Commands,
-    changed: Query<(&LodGroup, Ref<FadeSlot>), Or<(Changed<LodState>, Changed<FadeSlot>)>>,
+    changed: Query<(&BoundRenderers, Ref<FadeSlot>), Or<(Changed<LodState>, Changed<FadeSlot>)>>,
     groups: Query<(&LodState, &FadeSlot), With<LodGroup>>,
     mut removed: RemovedComponents<MeshMaterial3d<SceneMaterial>>,
     mut dirty: Local<HashSet<Entity>>,
@@ -325,7 +350,7 @@ fn apply(
                 Or<(
                     Changed<Member>,
                     Changed<Visibility>,
-                    Added<MeshTag>,
+                    Changed<MeshTag>,
                     Added<Mesh3d>,
                     Added<MeshMaterial3d<SceneMaterial>>,
                 )>,
@@ -342,13 +367,11 @@ fn apply(
 ) {
     dirty.extend(draws.p0().iter());
     dirty.extend(removed.read());
-    for (group, slot) in &changed {
+    for (bound, slot) in &changed {
         if !slot.inline() && !slot.is_changed() {
             continue;
         }
-        for level in &group.levels {
-            dirty.extend(level.renderers.iter().copied());
-        }
+        dirty.extend(bound.entities.iter().copied());
     }
     let mut draws = draws.p1();
     for entity in dirty.drain() {
@@ -513,7 +536,7 @@ mod tests {
         remove_coarse_level(true);
     }
 
-    fn remove_coarse_level(mid_fade: bool) {
+    fn editable_group() -> (App, Entity, [Entity; 3]) {
         let mut app = App::new();
         app.add_plugins((TransformPlugin, LodPlugin))
             .init_resource::<Time<Real>>();
@@ -525,7 +548,7 @@ mod tests {
             PrimaryCamera::default(),
             Transform::from_xyz(0., 0., 8.),
         ));
-        let [fine, coarse] = std::array::from_fn(|_| {
+        let meshes = std::array::from_fn(|_| {
             w.spawn((
                 Mesh3d::default(),
                 MeshMaterial3d::<SceneMaterial>::default(),
@@ -533,12 +556,16 @@ mod tests {
             ))
             .id()
         });
-        let root = w
-            .spawn(LodGroup::new(
-                1.,
-                [Lod::new(0.5, [fine]), Lod::new(0., [coarse])],
-            ))
-            .id();
+        let root = w.spawn_empty().id();
+        (app, root, meshes)
+    }
+
+    fn remove_coarse_level(mid_fade: bool) {
+        let (mut app, root, [fine, coarse, _]) = editable_group();
+        app.world_mut().entity_mut(root).insert(LodGroup::new(
+            1.,
+            [Lod::new(0.5, [fine]), Lod::new(0., [coarse])],
+        ));
         app.update();
         let state = |app: &App| *app.world().get::<LodState>(root).unwrap();
         assert_eq!(state(&app), LodState::Showing(1));
@@ -566,6 +593,132 @@ mod tests {
         );
         assert_eq!(app.world().get::<MeshTag>(fine).unwrap().0, 0);
         assert!(app.world().get::<FadeSlot>(root).unwrap().inline());
+    }
+
+    #[test]
+    fn appending_a_level_cannot_reveal_a_culled_group() {
+        let (mut app, root, [a, b, c]) = editable_group();
+        app.world_mut()
+            .entity_mut(root)
+            .insert(LodGroup::new(1., [Lod::new(0.5, [a]), Lod::new(0.25, [b])]));
+        app.update();
+        assert_eq!(
+            app.world().get::<LodState>(root),
+            Some(&LodState::Showing(2))
+        );
+        app.world_mut()
+            .get_mut::<LodGroup>(root)
+            .unwrap()
+            .levels
+            .push(Lod::new(0.125, [c]));
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(c), Some(&Visibility::Hidden));
+        assert_eq!(
+            app.world().get::<LodState>(root),
+            Some(&LodState::Showing(3))
+        );
+    }
+
+    #[test]
+    fn renumbering_a_draw_cannot_fade_from_its_replacement() {
+        // At 8 m the group covers about 11% of the screen.
+        for seed in [LodState::Inactive, LodState::Showing(1)] {
+            // Insert before A, swap A and B, or replace A with C.
+            for order in [[2, 0, 1].as_slice(), &[1, 0], &[2, 1]] {
+                let (mut app, root, meshes) = editable_group();
+                let [a, b, _] = meshes;
+                let group = LodGroup::new(1., [Lod::new(0.05, [a]), Lod::new(0., [b])]);
+                app.world_mut().entity_mut(root).insert((group, seed));
+                // A is either settled or halfway through a fade from B.
+                for _ in 0..3 {
+                    app.update();
+                }
+                app.world_mut().get_mut::<LodGroup>(root).unwrap().levels = order
+                    .iter()
+                    .zip([0.5, 0.05, 0.])
+                    .map(|(&i, cut)| Lod::new(cut, [meshes[i]]))
+                    .collect();
+                app.update();
+                assert_eq!(
+                    app.world().get::<LodState>(root),
+                    Some(&LodState::Showing(1))
+                );
+                assert_eq!(
+                    app.world().get::<Visibility>(meshes[order[0]]),
+                    Some(&Visibility::Hidden)
+                );
+                assert_eq!(app.world().get::<MeshTag>(meshes[order[1]]).unwrap().0, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn appending_during_a_fade_from_cull_keeps_the_new_mesh_hidden() {
+        let (mut app, root, [a, b, c]) = editable_group();
+        app.world_mut()
+            .entity_mut(root)
+            .insert(LodGroup::new(1., [Lod::new(0., [a])]));
+        app.update();
+        // Reinsert with a seed at the culling index, then replace that index with C.
+        let group = LodGroup::new(1., [Lod::new(0.5, [a]), Lod::new(0.05, [b])]);
+        app.world_mut()
+            .entity_mut(root)
+            .remove::<LodGroup>()
+            .insert((group, LodState::Showing(2)));
+        app.update();
+        assert_ne!(app.world().get::<MeshTag>(b).unwrap().0 & FADE, 0);
+        app.world_mut()
+            .get_mut::<LodGroup>(root)
+            .unwrap()
+            .levels
+            .push(Lod::new(0., [c]));
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(c), Some(&Visibility::Hidden));
+        assert_eq!(app.world().get::<MeshTag>(b).unwrap().0, 0);
+    }
+
+    #[test]
+    fn editing_an_unrelated_level_preserves_a_seeded_fade() {
+        let (mut app, root, [a, b, c]) = editable_group();
+        let group = LodGroup::new(
+            1.,
+            [Lod::new(0.5, [a]), Lod::new(0.05, [b]), Lod::new(0., [c])],
+        );
+        app.world_mut()
+            .entity_mut(root)
+            .insert((group, LodState::Showing(0)));
+        app.update();
+        app.world_mut()
+            .get_mut::<LodGroup>(root)
+            .unwrap()
+            .levels
+            .pop();
+        app.update();
+        assert_eq!(
+            app.world().get::<LodState>(root),
+            Some(&LodState::Fading {
+                fine: 0,
+                fine_weight: 0.75
+            })
+        );
+    }
+
+    #[test]
+    fn restoring_an_old_mesh_tag_cannot_revive_a_released_fade() {
+        let (mut app, root, [a, b, _]) = editable_group();
+        let group = LodGroup::new(1., [Lod::new(0.5, [a]), Lod::new(0., [b])]);
+        app.world_mut()
+            .entity_mut(root)
+            .insert((group, LodState::Showing(0)));
+        app.update();
+        let saved = app.world().get::<MeshTag>(b).unwrap().0;
+        assert_ne!(saved & FADE, 0);
+        for _ in 0..6 {
+            app.update();
+        }
+        app.world_mut().get_mut::<MeshTag>(b).unwrap().0 = saved | 7;
+        app.update();
+        assert_eq!(app.world().get::<MeshTag>(b).unwrap().0, 7);
     }
 
     #[test]
