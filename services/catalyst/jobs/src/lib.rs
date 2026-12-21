@@ -633,7 +633,7 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Finish)
+        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Finish, None)
     }
 
     /// A fallback worker may finish a term voluntarily when a preferred
@@ -648,7 +648,32 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Standby)
+        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Standby, None)
+    }
+
+    /// As [`Self::spawn_leased_fallback`], with a cancellable local readiness
+    /// wait before each SQL attempt. The callback receives true on the first
+    /// attempt after a voluntary yield, so a worker can require stable recovery.
+    /// Return None to contend immediately. Recheck dependencies after acquisition.
+    pub fn spawn_leased_fallback_when<F, Fut, Wait>(
+        &self,
+        name: impl Into<String>,
+        wait: impl Fn(bool) -> Option<Wait> + Send + Sync + 'static,
+        body: F,
+    ) -> CancellationToken
+    where
+        Wait: Future<Output = ()> + Send + 'static,
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        self.spawn_leased_boxed(
+            name.into(),
+            boxed_body(body),
+            OnSuccess::Standby,
+            Some(Box::new(move |yielded| {
+                wait(yielded).map(|wait| Box::pin(wait) as ReadinessWait)
+            })),
+        )
     }
 
     fn eligible_for_lease(&self, name: &str) -> bool {
@@ -660,6 +685,7 @@ impl Jobs {
         name: String,
         mut body: JobBody,
         on_success: OnSuccess,
+        ready: Option<Box<LeaseReadiness>>,
     ) -> CancellationToken {
         let lease_name = name.clone();
         let leases = self.leases.clone();
@@ -678,10 +704,12 @@ impl Jobs {
                 return body(ctx).await;
             };
             let mut failures: u32 = 0;
+            let mut yielded = false;
             loop {
-                let Some(guard) = wait_for_lease(&leases, &lease_name, &ctx).await else {
+                let Some(guard) = wait_for_lease(&leases, &lease_name, &ctx, ready.as_deref(), yielded).await else {
                     return Ok(());
                 };
+                yielded = false;
                 ctx.set_state(None);
                 ctx.progress("lease acquired");
                 tracing::info!(job = %lease_name, "lease acquired");
@@ -709,8 +737,9 @@ impl Jobs {
                             return Ok(());
                         }
                         failures = 0;
+                        yielded = true;
                         ctx.set_state(Some(JobState::Standby));
-                        ctx.progress("standby: yielded to preferred worker");
+                        ctx.progress("standby: yielded lease");
                         if !sleep_or_cancel(&ctx.cancel, leases.settings.standby_wait(&lease_name)).await {
                             return Ok(());
                         }
@@ -959,6 +988,7 @@ impl Jobs {
                 )
             }),
             OnSuccess::Finish,
+            None,
         )
     }
 
@@ -1022,6 +1052,9 @@ enum OnSuccess {
     Finish,
     Standby,
 }
+
+type ReadinessWait = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+type LeaseReadiness = dyn Fn(bool) -> Option<ReadinessWait> + Send + Sync;
 
 type JobFuture<T = ()> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
 type JobBody<T = ()> = Box<dyn FnMut(JobContext) -> JobFuture<T> + Send>;
@@ -1159,9 +1192,24 @@ async fn run_periodic(
 }
 
 /// Polls for the lease until it is taken (`Some`) or the job is cancelled (`None`).
-async fn wait_for_lease(leases: &Arc<Leases>, name: &str, ctx: &JobContext) -> Option<LeaseGuard> {
+async fn wait_for_lease(
+    leases: &Arc<Leases>,
+    name: &str,
+    ctx: &JobContext,
+    ready: Option<&LeaseReadiness>,
+    mut yielded: bool,
+) -> Option<LeaseGuard> {
     let mut announced = false;
     loop {
+        if let Some(wait) = ready.and_then(|check| check(yielded)) {
+            ctx.set_state(Some(JobState::Standby));
+            ctx.progress("standby: waiting for local readiness");
+            ctx.cancel.run_until_cancelled(wait).await?;
+        }
+        yielded = false;
+        if ctx.cancel.is_cancelled() {
+            return None;
+        }
         match leases.try_acquire(name).await {
             Ok(Some(guard)) => return Some(guard),
             Ok(None) => {
@@ -1406,6 +1454,19 @@ impl std::error::Error for LeaseSessionMoved {}
 
 const SESSION_MOVED: &str = "the lease session moved to another backend: job leases need a direct \
      connection or a pooler in session mode";
+
+// A session lock is reentrant. Evaluate the attempt once and keep both keys
+// on a miss, but look up the backend start only for a new holder.
+const TRY_LEASE: &str = "
+    WITH attempt AS MATERIALIZED (
+        SELECT pg_try_advisory_lock(hashtext($1), hashtext($2)) AS won
+    )
+    SELECT won, pg_backend_pid(),
+           CASE WHEN won THEN (
+               SELECT backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()
+           ) END,
+           hashtext($1), hashtext($2)
+    FROM attempt";
 
 /// One held lease: its loss token and the acquisition that took it. Every
 /// release and control operation names the acquisition, so one that ended
@@ -1756,8 +1817,7 @@ impl Leases {
         let conn = slot.as_mut().expect("connected above");
         let taken: Result<(bool, i32, Option<String>, i32, i32), sqlx::Error> = self
             .bounded(
-                sqlx::query_as("SELECT pg_try_advisory_lock(hashtext($1), hashtext($2)), pg_backend_pid(), \
-                    (SELECT backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()), hashtext($1), hashtext($2)")
+                sqlx::query_as(TRY_LEASE)
                     .bind(&self.settings.namespace)
                     .bind(name)
                     .fetch_one(&mut *conn),
@@ -3396,6 +3456,64 @@ mod lease_tests {
     }
 
     #[tokio::test]
+    async fn leased_fallback_waits_for_readiness_before_every_attempt() {
+        use std::sync::atomic::AtomicBool;
+
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        let settings = unhurried("yield-unready");
+        let peer = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let jobs = Jobs::with_leases(pool, settings);
+        let (ready, eligible) = tokio::sync::watch::channel(false);
+        let observed_yield = Arc::new(AtomicBool::new(false));
+        let observed = observed_yield.clone();
+        let after_term = ready.clone();
+        jobs.spawn_leased_fallback_when(
+            "fallback",
+            move |yielded| {
+                observed.store(yielded, Ordering::SeqCst);
+                let mut state = eligible.clone();
+                if *state.borrow() {
+                    return None;
+                }
+                Some(async move {
+                    state.wait_for(|value| *value).await.unwrap();
+                })
+            },
+            move |_| {
+                after_term.send(false).unwrap();
+                async { Ok(()) }
+            },
+        );
+        let waiting = || {
+            progress_of(&jobs, "fallback").as_deref()
+                == Some("standby: waiting for local readiness")
+        };
+        wait_until("waiting before first term", waiting).await;
+        let guard = peer.try_acquire("fallback").await.unwrap().unwrap();
+        assert_eq!(guard.fence().generation(), 1);
+        ready.send(true).unwrap();
+        wait_until("healthy candidate contends", || {
+            progress_of(&jobs, "fallback").as_deref()
+                == Some("standby: another process holds the lease")
+        })
+        .await;
+        ready.send(false).unwrap();
+        wait_until("unready candidate stops contending", waiting).await;
+        guard.release().await;
+        ready.send(true).unwrap();
+        wait_until("unready after yielding", || {
+            observed_yield.load(Ordering::SeqCst) && waiting()
+        })
+        .await;
+        let guard = peer.try_acquire("fallback").await.unwrap().unwrap();
+        assert_eq!(guard.fence().generation(), 3, "only one candidate term");
+        guard.release().await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn leased_fallback_releases_on_success_and_cancels_during_standby() {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
@@ -3956,6 +4074,111 @@ mod lease_tests {
             .unwrap();
         assert!(same, "{first} and {second} no longer share a key");
         (first.to_string(), second.to_string())
+    }
+
+    #[tokio::test]
+    async fn standby_keeps_both_lock_keys_and_reads_backend_start_only_on_takeover() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        let (name, collision) = colliding_names(&pool).await;
+        let settings = unhurried("handoff");
+        let namespace = &settings.namespace;
+        let standby = Arc::new(Leases::new(pool.clone(), settings.clone()));
+
+        // Another worker holds the same two-integer key on a dedicated session.
+        let incumbent = Leases::new(pool.clone(), settings.clone());
+        let mut owner = incumbent.connect().await.unwrap();
+        let locked: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1), hashtext($2))")
+                .bind(namespace)
+                .bind(&name)
+                .fetch_one(&mut owner)
+                .await
+                .unwrap();
+        assert!(locked);
+        let generation = incumbent.claim(&mut owner, &name).await.unwrap();
+        assert!(standby.try_acquire(&name).await.unwrap().is_none());
+        assert!(standby.observations().is_empty());
+        let refused = standby
+            .try_acquire(&collision)
+            .await
+            .err()
+            .expect("same key");
+        let sqlx::Error::Configuration(source) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(source.is::<LeaseNameCollision>());
+
+        let pid = standby.backend_pid().await.unwrap();
+        let (start, namespace_hash, name_hash): (String, i32, i32) = sqlx::query_as(
+            "SELECT backend_start::text, hashtext($1), hashtext($2) FROM pg_stat_activity WHERE pid = $3",
+        )
+        .bind(namespace)
+        .bind(&name)
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let miss: (bool, i32, Option<String>, i32, i32) = sqlx::query_as(TRY_LEASE)
+            .bind(namespace)
+            .bind(&name)
+            .fetch_one(standby.session().await.as_mut().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(miss, (false, pid, None, namespace_hash, name_hash));
+
+        let released: bool =
+            sqlx::query_scalar("SELECT pg_advisory_unlock(hashtext($1), hashtext($2))")
+                .bind(namespace)
+                .bind(&name)
+                .fetch_one(&mut owner)
+                .await
+                .unwrap();
+        assert!(released);
+        let current = standby.try_acquire(&name).await.unwrap().expect("free");
+        let observed = &standby.observations()[0];
+        assert_eq!(observed.backend_pid, pid);
+        assert_eq!(observed.backend_started_at, Some(start));
+        assert_eq!(
+            (observed.namespace_hash, observed.name_hash),
+            (namespace_hash, name_hash)
+        );
+        assert_eq!(observed.generation, generation + 1);
+        current.release().await;
+
+        // A duplicate successful attempt would leave a reentrant hold here.
+        let free: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1), hashtext($2))")
+                .bind(namespace)
+                .bind(&name)
+                .fetch_one(&mut owner)
+                .await
+                .unwrap();
+        assert!(free);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_guard_is_released_by_the_keeper_once() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        let settings = unhurried("dropped-guard");
+        let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let peer = Arc::new(Leases::new(pool, settings));
+        let result = leases.try_acquire("job").await.unwrap().expect("free");
+        assert_eq!(result.fence().generation(), 1);
+        drop(result);
+        assert!(peer.try_acquire("job").await.unwrap().is_none());
+        leases.keepalive_once().await;
+        assert_eq!(leases.held_count(), 0);
+        let next = peer
+            .try_acquire("job")
+            .await
+            .unwrap()
+            .expect("released once");
+        assert_eq!(next.fence().generation(), 2);
+        next.release().await;
     }
 
     #[tokio::test]

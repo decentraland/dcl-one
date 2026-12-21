@@ -42,7 +42,8 @@
 //!   before any broadcast) + chain, behind the admin bearer
 //!   (`CATALYRST_ECONOMY_ADMIN_TOKEN`; the old loopback exemption is gone
 //!   with the per-service listener) and the write gate.
-//! - `broker-reconcile` job: the two NAME ledgers' unsettled rows -> receipts.
+//! - `broker-reconcile` in `transaction-reconciliation` checks receipts
+//!   for the two NAME ledgers.
 //! - `relayer-accounts` job (every process): the OZ relayer's account list,
 //!   which `POST /v1/transactions` refuses as the user.
 //!

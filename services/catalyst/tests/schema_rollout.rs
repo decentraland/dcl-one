@@ -113,7 +113,21 @@ async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
         status(&db.pool, &prior, &ledger).await.unwrap().exit_code(),
         0
     );
+    // A legacy request can already be signed when the receipt columns and
+    // trigger arrive. The old binary must still be able to claim that row.
+    sqlx::query("INSERT INTO explore_api.auth_requests
+        (request_id, method, params, code, challenge, created_at, expiration, status, outcome)
+        VALUES ('incumbent','sign','[]',0,'challenge',now(), now()+interval '5 minutes','signed','{}')")
+        .execute(&db.pool).await.unwrap();
     check_relay_expansion(&db, &[]).await;
+    let outcome = sqlx::query_scalar::<_, String>(
+        "UPDATE explore_api.auth_requests AS r
+         SET status='fulfilled', outcome=NULL, params='[]', challenge=''
+         FROM (SELECT request_id,outcome FROM explore_api.auth_requests
+               WHERE request_id='incumbent' AND status='signed' AND expiration >= now() FOR UPDATE) AS signed
+         WHERE r.request_id=signed.request_id RETURNING signed.outcome::text",
+    ).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(outcome, "{}");
     assert_eq!(
         status(&db.pool, &prior, &ledger).await.unwrap().exit_code(),
         0

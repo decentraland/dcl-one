@@ -383,7 +383,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .await
     .context("connecting to DATABASE_URL")?;
     check_database(&pool).await?;
-    crate::settings::warn_over_pg_budget(&config, &pool, config.node.serve_pg_connections()).await;
+    crate::settings::warn_over_pg_budget(&config, &pool).await;
     let self_hosts = content::own_hosts(&config);
     let market_settings = crate::settings::market_settings(&config, &self_hosts)?;
     if config.writes.social_writes_enabled {
@@ -1025,7 +1025,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_flags(market.dapps_flags()),
     );
     shop::evm::spawn_jobs(&economy_state, &jobs);
-    shop::checkout::spawn_jobs(&economy_state, &jobs);
 
     let price = Arc::new(price::State::new(
         pool.clone(),

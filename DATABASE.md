@@ -9354,7 +9354,35 @@ The accounting job reads three mainnet cursors per network. Step `0064_shop_sale
 
 `shop.sale_execution` stores one row per store purchase, accepted bid, successful order, off-chain execution or NAME fee. `shop.sale_asset` and `shop.sale_payment` store the ordered asset and consideration legs. The asset ID combines the network, transaction hash, execution number in that transaction and asset ordinal. A block or log position can change when the same transaction is included on a replacement branch. Store line prices and single-asset prices with one currency support per-item counts. A catalogue-only bundle without per-asset prices retains the ordered assets and consideration for reconciliation. Its payments and payouts are excluded from public sales totals. Trades containing foreign NFTs remain in the primary trade event log. NAME fees have their own payment and no asset sale.
 
-`shop.sale_payout` records the integer amount and recipient of each matched payment leg. Receipts are checked against their transaction, block hash and venue log. The split covers seller, creator royalty, venue fee, store fee and any division remainder retained by an off-chain payer. A missing receipt or ambiguous match leaves `settled` false. A missing receipt is retried. A trade consisting only of existing ERC-721 tokens has its token IDs in the trade event and needs no receipt. A trade that mints an item still reads the receipt for its issued token ID, even when there is no payment. Store mints read collection creatorship at the receipt block and reverse later changes in the same block to identify the seller separately from the payee. The fold reads creatorship, then the receipts with the headers of their blocks, inside its transaction, keeping at most two reads of each in flight (`sale_fold::RPC_READS_IN_FLIGHT`). The opening read before the transaction supplies headers for the cursor tips and the window end. Creator reads fetch only missing heights. Receipt checks reuse those headers and fetch any remaining heights in their batch. Each pass discards its header map at the end. The fold applies answers one at a time in batch order. After a batch refusal it retries individual receipts while the transaction is under 120 seconds old. Reads already in flight finish. Each deferred hash was attempted in a batch and remains unread, so the five-minute retry path can recover it. After all those reads the fold verifies the window end's header, then samples the head for publication lag. The fold's transaction sets its own `idle_in_transaction_session_timeout` of 5 minutes (`SET LOCAL`, `sale_fold::FOLD_IDLE_TIMEOUT`; the pool's is 30 s), so a slow RPC answer between two of its statements does not end the session: with every request answered, such a gap is at most two requests at the 60 s RPC timeout, and the bound leaves room for a few headers read alone. A longer gap, as an endpoint that times out every receipt call, ends the session and the pass, and a later pass retries. The bound applies to each gap, not to the transaction: a slow fold keeps its transaction id until it commits, and meanwhile the Account listings settle (see the recompute job) waits and the vacuum horizon stays behind it.
+`shop.sale_payout` records the integer amount and recipient of each matched payment leg. Receipts are checked against their transaction, block hash and venue log. The split covers seller, creator royalty, venue fee, store fee and any division remainder retained by an off-chain payer. A missing receipt or ambiguous match leaves `settled` false. A missing receipt is retried. A trade consisting only of existing ERC-721 tokens has its token IDs in the trade event and needs no receipt. A trade that mints an item still reads the receipt for its issued token ID, even when there is no payment. Store mints read collection creatorship at the receipt block and reverse later changes in the same block to identify the seller separately from the payee.
+
+The sales worker reads creator and receipt evidence before opening the publication
+transaction. Its queries cover the proposed window and pending checks in the
+retained prefix. Each pass reuses the opening header and any creator headers
+by block height. Up to two batches of a kind can be in flight. The worker
+retains seller assignments, transfers, issued tokens and prices for this
+window and discards the original responses. It checks the closing block hash
+after those reads, then samples the chain head.
+
+The transaction derives the execution list from the same source query.
+The worker compares that list with the staged receipt requests, checks the
+store lines for seller updates and classifies the payments against the
+transaction's rows. Before committing the rows and publication together it
+rechecks the locked cursor identities, revisions, coverage, pending changes
+and previous publication. A changed input aborts the pass. The head sample
+dates the publication. Time waiting for the sample, the pool and SQL consumes
+the remaining lag allowance using the network's minimum block interval.
+
+Provider waits leave the pool available to other jobs. The transaction uses the
+pool's ordinary idle limit. SQL can still hold a transaction ID while account
+listings wait for older transactions to finish. Lease loss, shutdown or the
+five-minute deadline interrupt preparation. Once writing, the worker checks
+for cancellation and timeout between phases and validates its lease generation
+before commit. It lets an in-flight statement or commit finish.
+After a batch refusal, the worker starts individual
+receipt retries only within the first 120 seconds of evidence preparation.
+Hashes deferred past that budget remain unread for the five-minute retry path.
+
 
 The fold groups payments by currency. UTC-day rows keep gross volume, counts, NAME fees, creator earnings, venue fees, store fees and burns. The original NAME controller and fees paid to the registered Ethereum MANA burners contribute to burns separately from venue fees. Item and wallet rows keep priced activity per day. Wallet totals use the wallet's days, and first-purchase rows date the first buyer, seller and item relationship for cumulative distinct counts. Recomputing a day replaces its rows and recomputes all affected wallets. A rewind or same-height repair records the earliest affected block. The fold keeps the preceding executions and replaces groups for both removed and replacement UTC days. A newly backfilled collection keeps the prefix before the earliest late collection. Changes to covered collections bound the replay at the earliest old or new collection start.
 
@@ -10873,11 +10901,18 @@ itself only once `drained_at` is a minute old
 scheduler checks this timestamp before skipping an idle drain. An older
 version stands down for ten minutes after this timestamp (below).
 
-The index worker's `market-listings` scheduler polls three offer and trade
-operations plus the account listing build and recompute on mainnet.
+The index worker's `market-listings` scheduler runs the three offer and trade
+operations, account listing build and recompute on mainnet, and receipt
+accounting for each enabled mainnet network with an RPC endpoint. The
+`sales-accounting-ethereum` and `sales-accounting-matic` leases stay separate.
+Chain ingestion and category cleanup run outside that scheduler.
+The `market-listings` report shows the first outstanding operation error.
+A sales RPC failure can appear there while listings continue to advance.
+Track each network's operation name for alerts and check both operation
+reports for concurrent failures. A shutdown timeout names the scheduler.
+
 The `market-imports` scheduler runs the configured trades, collection and item
-mirrors. The `sales-accounting` scheduler runs receipt accounting for each
-enabled mainnet network. Serving processes group coupon import and refresh
+mirrors. Serving processes group coupon import and refresh
 under `market-coupons`. Each operation keeps its own eligibility, lease,
 retry delay, cancellation and metrics.
 Older replicas running the operations separately still contend for those
@@ -13244,10 +13279,66 @@ request data. With no bindings the observer ignores remote hints and checks
 the local registry once a minute without SQL. An insertion wakes it early.
 Idle time falls outside the measured pass, so the job reports completed
 checks without recording an idle minute as work.
-The socket and HTTP poll share a row-locked outcome claim.
+By default the socket and HTTP poll share a row-locked outcome claim.
 If the socket cannot queue the event, the claim rolls back for HTTP pickup.
 Shutdown can interrupt a page read, pool wait or uncommitted claim before
 delivery. Once an event is enqueued, the observer finishes the commit.
+
+To resume a signing request across connections, add `outcomeAck=1` or
+`outcomeAck=true` to the Socket.IO handshake or `POST /auth-api/requests`
+query. A supporting replica returns a private receipt (`resumeToken`) in
+the create reply. Anyone holding this token can resume and acknowledge
+that request from any IP. This allows the requester to change networks.
+Keep it in the initiating client only, out of URLs, wallet links and logs.
+An absent token means the original one-time delivery contract applies.
+
+- On reconnect, emit `resume` with `requestId` and `resumeToken`. A matching
+  receipt binds that socket to the still-live request on its replica.
+  The socket receives the same `outcome` event as before. Emit
+  `acknowledge` with the same fields after receiving it. Creator Hub
+  also rebinds every 15–16 seconds while waiting, with shorter retries
+  on a failed bind. Each resume looks up the receipt by primary key.
+  A new binding wakes the watcher for a batched read of request status.
+  Rebinding an existing socket preserves validation status and skips the
+  wakeup. Signed results incur the delivery queries described below.
+  These events never initiate a new signature or send another transaction.
+- HTTP clients can instead `POST /auth-api/v2/requests/{id}/resume` with
+  `resumeToken` in the JSON body. It returns 204 while pending, 200 with
+  the original outcome while signed or 404 without a valid live receipt.
+  Send the same body to `POST /auth-api/v2/requests/{id}/acknowledge`.
+  An acknowledgment returns 204 even when there was nothing to clear.
+- The token must contain 64 lowercase hexadecimal characters. HTTP clients
+  can include a `requestId` matching the path. Malformed fields, mismatched
+  IDs and extra fields get HTTP 400 or a socket error.
+- Each replica limits both operations together before accessing PostgreSQL.
+  A socket can burst to 30 calls with a refill of one every two seconds.
+  Across both HTTP routes each replica allows a burst of 1,200 calls and
+  refills 1,200 per second. A known source network also has a burst of
+  120 and refills 12 per second. Requests without a peer address or from
+  an unlisted private gateway use only the replica limit. To limit each
+  client network behind a gateway, list the gateway in the API's
+  `HTTP_TRUSTED_PROXY_CIDRS` and have it overwrite `X-Real-IP` with the
+  client address. Without that header a trusted gateway counts as one source.
+  Excess calls receive a socket error with `retryAfter: 2` or HTTP 429
+  with `Retry-After: 1` (seconds).
+- The initiating client applies the outcome once by request ID. A lost
+  response can be read again. An in-flight duplicate can arrive after
+  acknowledgment. The original five-minute expiry never extends. The
+  wallet's `recover` still returns request metadata only. Identity pickup
+  and the transaction relay's claim protocol are unchanged.
+
+For deployment, run `catalyst schema migrate` first. Step 0143 takes an
+`ACCESS EXCLUSIVE` lock on `explore_api.auth_requests` to add
+`resume_hash` and `resume_read`. The runner's subsequent schema pass
+in that command installs the `auth_requests_receipt` trigger. It suppresses
+an older replica's ID-only claim on a protected request.
+
+Upgrade all API replicas before deploying clients that opt in. Each
+upgraded replica issues tokens immediately on opt-in, with no server-side
+switch. A client that reconnects to an older replica cannot resume there
+and may time out before reaching an upgraded one. During rollback, keep
+upgraded replicas available until outstanding receipts expire, up to five
+minutes after clients stop opting in.
 
 Workload: a sign-in is one create, one or two recover reads, a validation mark
 at most, one outcome and a poll about once a second until the outcome lands;
@@ -13261,7 +13352,18 @@ identities (100 per network). No production rate is measured.
   only forward, `pending` -> `signed` -> `fulfilled`; `outcome` is set exactly
   while it is `signed` (a `CHECK`). The outcome is stored by
   `UPDATE ... WHERE status = 'pending'`, so of two answers the second finds it
-  signed (400). It is delivered once: the poll's `UPDATE ... FROM (SELECT ...
+  signed (400). With a receipt the row holds its 32-byte SHA-256 digest
+  until the holder acknowledges the signed result. The first delivery
+  atomically sets `resume_read` under the request row lock and returns the
+  stored outcome. A pending poll or repeat read follows the conditional
+  update with one primary key select. The socket watcher commits the
+  transaction after queuing the event and rolls back a failed enqueue.
+  An acknowledgment locks the row before checking `resume_read` so it
+  waits for a concurrent delivery to commit. One guarded update
+  clears the digest and outcome, empties params and challenge, and
+  moves the status to `fulfilled`. An unacknowledged result continues to
+  count against pending caps until expiry. Without a receipt the poll's
+  `UPDATE ... FROM (SELECT ...
   WHERE status = 'signed' FOR UPDATE) RETURNING` moves it to `fulfilled` and
   clears `outcome`, `params` and `challenge`, so a concurrent poller on any
   replica waits on the row, finds it fulfilled and answers 410. A request
@@ -13362,10 +13464,12 @@ identities (100 per network). No production rate is measured.
     `unknown`, and only a hash changes it. The timer only ever writes
     the indeterminate outcome, never a decline or a hash, so it never
     contradicts what was relayed. A late `sent` from the session that took
-    the claim (it was still sending) replaces that outcome while the app has
-    not read it (`signed`, under the request's lock); once the app read it
-    (`fulfilled`), the hash goes on the row only, and the 410 of
-    `GET /v2/requests/{id}` shows it as `relay`.
+    the claim (it was still sending) replaces that outcome until the first
+    delivery. Once the request is `fulfilled` or `resume_read` is true,
+    only the relay record changes. The receipt trigger preserves the
+    first result during replay, including on older settling replicas.
+    `GET /v2/requests/{id}` shows the late hash as `relay` before and
+    after the acknowledgment.
   - `GET /v2/requests/{id}` shows the row as `relay`, read with the request
     in one statement. One row per relayed request, a few hundred bytes.
 - `auth_identities`: one row per parked identity, keyed by its UUID, holding
@@ -15478,6 +15582,16 @@ per chain, and the availability watcher 500 distinct pending item keys. A
 pending receipt or unknown mirrored item remains an obligation; it must not
 permanently occupy a bounded query's first page.
 
+NAME recovery checks the receipt once per row each pass. The interactive
+request still waits for mining. Recorded transfer retries retain their
+separate nonce, receipt and finality checks before resending the same bytes.
+On lease loss a worker interrupts a receipt read and stops before starting
+another row or ledger. An in-flight resend finishes its nonce bookkeeping.
+Each ledger saves the last selected ID before processing its batch of up to
+100 rows. This lets later rows make progress when an earlier receipt blocks.
+After an interruption the next owner continues past the selected batch.
+Unfinished rows remain due and return when the sweep wraps at its ceiling.
+
 `shop.worker_progress` stores each worker's position and a frozen upper key
 for its current sweep, scoped by chain where applicable. The workers use
 indexed bigint ids, credit hashes, or `(contract_address, item_id)` pairs
@@ -15639,7 +15753,13 @@ is. Drop an invalid index before retrying.
 
 ### Credit revocation sends
 
-The `credits-settlement` job is leased, but two passes can overlap while a
+Serving processes schedule `credits-settlement` and `broker-reconcile` under
+`transaction-reconciliation`. Each operation retains its own lease, interval
+and retry delay. Credit revocations require a writer with a revoker. NAME
+purchase and transfer recovery requires the NAMEs signer. Neither operation
+depends on the other being enabled. Credit reporting remains on expiry dispatch.
+
+Two `credits-settlement` passes can overlap while a
 lease changes hands or a pass outlives its lease, and both can read the same
 `credits.revocations` page. The row itself is therefore the send's claim.
 Invariants:
