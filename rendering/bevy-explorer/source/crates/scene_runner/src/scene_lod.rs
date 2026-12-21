@@ -56,7 +56,8 @@ use serde_json::json;
 
 use crate::{
     initialize_scene::{
-        LiveScenes, PointerResult, SceneEntityDefinitionHandle, ScenePointers, PARCEL_SIZE,
+        LiveScenes, NoParcelScene, PointerResult, SceneEntityDefinitionHandle, ScenePointers,
+        PARCEL_SIZE,
     },
     renderer_context::RendererSceneContext,
     scene_partition::Partition,
@@ -164,17 +165,20 @@ pub struct SceneHandoff {
 // Unresolved parcels are common on a large footprint. A known change to
 // any parcel invalidates the snapshot, which cannot be clipped again.
 fn changed_parcel(pointers: &ScenePointers, hash: &str, parcel: IVec2) -> bool {
-    match pointers.get(parcel) {
-        None => false,
-        Some(PointerResult::Nothing) => true,
-        Some(PointerResult::Exists { hash: other, .. }) => other != hash,
+    match pointers.scene_hash(parcel) {
+        Ok(other) => other != hash,
+        Err(NoParcelScene::Empty) => true,
+        Err(_) => false,
     }
 }
 
 /// Queued immediately before the live root's despawn. Copy only drawing data. The
 /// scene's entities, scripts and colliders still go away on the original frame.
 pub(crate) fn keep_scene_draws(
-    In((scene, origin)): In<(Entity, Vec3)>,
+    In(scene): In<Entity>,
+    focus: Single<&GlobalTransform, With<PrimaryUser>>,
+    preview: Res<PreviewMode>,
+    bans: comms::SceneBanGate,
     mut commands: Commands,
     contexts: Query<&RendererSceneContext>,
     children: Query<&Children>,
@@ -194,7 +198,9 @@ pub(crate) fn keep_scene_draws(
     config: Res<AppConfig>,
 ) {
     let Ok(ctx) = contexts.get(scene) else { return };
-    if existing.iter().any(|(_, h)| h.hash == ctx.hash.as_ref())
+    if preview.is_preview
+        || bans.is_banned(&ctx.hash)
+        || existing.iter().any(|(_, h)| h.hash == ctx.hash.as_ref())
         || ctx
             .parcels
             .iter()
@@ -202,9 +208,29 @@ pub(crate) fn keep_scene_draws(
     {
         return;
     }
+    let origin = focus.translation();
+    let mut known = ctx
+        .parcels
+        .iter()
+        .copied()
+        .filter(|&parcel| pointers.scene_hash(parcel) == Ok(ctx.hash.as_ref()))
+        .peekable();
+    // An empty partition means nearest, but no listed parcel can start a stand-in.
+    if known.peek().is_none() {
+        return;
+    }
+    let incoming = Partition(scene_partition(origin, None, known));
+    if !may_start(LodLevel::Near, Some(&incoming), &config.rings()) {
+        return;
+    }
+    // Texture cameras can reuse their scene's layers immediately after despawn.
+    // Retain only draws visible on the default layer and leave them on that layer.
+    let main = bevy::render::view::RenderLayers::default();
     let mut visible = draws
         .iter_many(children.iter_descendants(scene))
-        .filter(|(_, _, _, visibility, ..)| visibility.get())
+        .filter(|(_, _, _, visibility, layers, _)| {
+            visibility.get() && layers.is_none_or(|layers| layers.intersects(&main))
+        })
         .peekable();
     if visible.peek().is_none() {
         return;
@@ -212,7 +238,6 @@ pub(crate) fn keep_scene_draws(
     // Bound this extra residency independently so it cannot take the slot
     // needed to load its own replacement. Prefer the closest departures.
     if existing.iter().len() >= config.near_lods_cap() {
-        let incoming = scene_partition(origin, None, ctx.parcels.iter().copied());
         let farthest = existing
             .iter()
             .map(|(entity, h)| {
@@ -220,7 +245,7 @@ pub(crate) fn keep_scene_draws(
                 (entity, distance.parcel_distance)
             })
             .max_by_key(|(_, ring)| *ring);
-        let Some((old, _)) = farthest.filter(|(_, ring)| *ring > incoming.parcel_distance) else {
+        let Some((old, _)) = farthest.filter(|(_, ring)| *ring > incoming.0.parcel_distance) else {
             return;
         };
         commands.entity(old).despawn();
@@ -235,16 +260,13 @@ pub(crate) fn keep_scene_draws(
             Visibility::Inherited,
         ))
         .id();
-    for (mesh, material, transform, _, layers, no_shadow) in visible {
+    for (mesh, material, transform, _, _, no_shadow) in visible {
         let mut draw = commands.spawn((
             ChildOf(parent),
             mesh.clone(),
             material.clone(),
             transform.compute_transform(),
         ));
-        if let Some(layers) = layers {
-            draw.insert(layers.clone());
-        }
         if no_shadow {
             draw.insert(bevy::pbr::NotShadowCaster);
         }
@@ -747,7 +769,7 @@ fn update_scene_lods(
     ipfs: Res<IpfsResource>,
     config: Res<AppConfig>,
     mut in_range: Local<ScenesInRange>,
-    handoffs: Query<(Entity, &SceneHandoff)>,
+    handoffs: Query<(Entity, Ref<SceneHandoff>)>,
     realm: Res<common::structs::CurrentRealm>,
 ) {
     let Ok(focus) = focus.single() else {
@@ -778,22 +800,19 @@ fn update_scene_lods(
             .and_then(|entity| contexts.get(*entity).ok())
             .is_some_and(|(context, was_shown)| was_shown || context.content_shown())
     };
-    for (entity, handoff) in &handoffs {
-        let hash = handoff.hash.as_str();
-        if realm.is_changed()
-            || shown(hash)
-            || bans.is_banned(hash)
-            || scenes.get(hash).is_none_or(|s| s.ring > rings.near_keep)
-            || (pointers.is_changed()
-                && handoff
-                    .parcels
-                    .iter()
-                    .any(|&p| changed_parcel(&pointers, hash, p)))
-        {
-            commands.entity(entity).despawn();
-        }
-    }
-    let mut existing: HashSet<(&str, LodLevel)> = HashSet::new();
+    let handoffs_changed = handoffs.iter().any(|(_, h)| h.is_changed());
+    // A far mesh is clipped to its initial parcels. A partial mesh cannot
+    // replace the handoff, so don't reserve a download or visual slot for it.
+    let covers_handoff = |hash: &str, parcels: &[IVec2]| {
+        handoffs.iter().all(|(_, h)| {
+            h.hash != hash
+                || (h.parcels.len() <= parcels.len()
+                    && h.parcels.iter().all(|p| parcels.contains(p)))
+        })
+    };
+    // Record whether each level could still supply geometry. When both
+    // fail, return the parcels to imposters instead of freezing them forever.
+    let mut existing: HashMap<(&str, LodLevel), bool> = HashMap::new();
     for (entity, mut lod) in &mut lods {
         let scene = scenes.get_key_value(lod.hash.as_str());
         let keep = !shown(&lod.hash)
@@ -803,6 +822,8 @@ fn update_scene_lods(
                 LodLevel::Far => {
                     !far_off
                         && scene.is_some_and(|(_, scene)| scene.ring <= rings.far && scene.far_fits)
+                        && ((!handoffs_changed && !lod.is_changed())
+                            || covers_handoff(&lod.hash, &lod.parcels))
                 }
             };
         if let (true, Some((hash, scene))) = (keep, scene) {
@@ -815,7 +836,9 @@ fn update_scene_lods(
                     lod.parcels = parcels;
                 }
             }
-            existing.insert((hash.as_str(), lod.level));
+            let can_draw =
+                !matches!(lod.state, LodState::Nothing) && !matches!(lod.visuals, Visuals::Nothing);
+            existing.insert((hash.as_str(), lod.level), can_draw);
             continue;
         }
         // its containers go with it, and release their models (`gltf_container`'s observers)
@@ -829,13 +852,15 @@ fn update_scene_lods(
         let near = scene.ring <= rings.near_keep;
         let far = !far_off && scene.ring <= rings.far && scene.far_fits;
         for (level, wanted) in [(LodLevel::Near, near), (LodLevel::Far, far)] {
-            if !wanted || existing.contains(&(hash.as_str(), level)) {
+            if !wanted || existing.contains_key(&(hash.as_str(), level)) {
                 continue;
             }
             let parcels = match level {
                 LodLevel::Near => near_parcels(&scene.parcels, center, rings.near_keep),
+                LodLevel::Far if !covers_handoff(hash, &scene.parcels) => continue,
                 LodLevel::Far => scene.parcels.clone(),
             };
+            existing.insert((hash.as_str(), level), true);
             commands.spawn((
                 SceneLod {
                     hash: hash.clone(),
@@ -852,6 +877,38 @@ fn update_scene_lods(
                 SceneResourceLookup::default(),
                 ComponentTracker::default(),
             ));
+        }
+    }
+
+    // A smaller near ring can lower the budget without another scene leaving.
+    let cap = config.near_lods_cap();
+    let trim = handoffs.iter().len() > cap;
+    let mut retained = Vec::new();
+    for (entity, handoff) in &handoffs {
+        let hash = handoff.hash.as_str();
+        let ring = scenes.get(hash).map_or(u16::MAX, |s| s.ring);
+        let no_replacement = existing.get(&(hash, LodLevel::Near)) == Some(&false)
+            && existing.get(&(hash, LodLevel::Far)) != Some(&true);
+        if realm.is_changed()
+            || shown(hash)
+            || bans.is_banned(hash)
+            || ring > rings.near_keep
+            || no_replacement
+            || (pointers.is_changed()
+                && handoff
+                    .parcels
+                    .iter()
+                    .any(|&p| changed_parcel(&pointers, hash, p)))
+        {
+            commands.entity(entity).despawn();
+        } else if trim {
+            retained.push((ring, entity));
+        }
+    }
+    if retained.len() > cap {
+        retained.sort_unstable();
+        for &(_, entity) in &retained[cap..] {
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -1496,7 +1553,7 @@ fn show_scene_lods(
         &SceneResourceLookup,
     )>,
     containers: Query<(&GltfPart, Option<&GltfProcessed>)>,
-    hierarchy: Query<&Children>,
+    children: Query<&Children>,
     meshes: Query<(), (With<Mesh3d>, With<MeshMaterial3d<SceneMaterial>>)>,
     handoffs: Query<(Entity, &SceneHandoff)>,
     parts: Query<&GltfPart>,
@@ -1506,6 +1563,15 @@ fn show_scene_lods(
 ) {
     // scenes whose near LOD is drawn from this frame on
     let mut near_shown: Vec<String> = Vec::new();
+    let renderers = |root| {
+        children
+            .get(root)
+            .into_iter()
+            .flat_map(|list| list.iter())
+            .filter(|&entity| matches!(parts.get(entity), Ok(GltfPart::Visuals)))
+            .flat_map(|container| children.iter_descendants(container))
+            .filter(|&entity| meshes.contains(entity))
+    };
     for (root, mut lod, children, lookup) in lods.iter_mut() {
         if !matches!(lod.visuals, Visuals::Loading) {
             continue;
@@ -1527,24 +1593,9 @@ fn show_scene_lods(
         if !processed {
             continue;
         }
-        let handoff = handoffs.iter().find(|(_, h)| h.hash == lod.hash);
-        if let Some((_, h)) = handoff {
-            // The far mesh is clipped to the parcels known when it started.
-            // A partial footprint must not replace a complete view.
-            if lod.level == LodLevel::Far && !h.parcels.iter().all(|p| lod.parcels.contains(p)) {
-                continue;
-            }
-        }
-        let drawable = || {
-            children
-                .iter()
-                .filter(|&entity| matches!(parts.get(entity), Ok(GltfPart::Visuals)))
-                .flat_map(|container| hierarchy.iter_descendants(container))
-                .any(|entity| meshes.contains(entity))
-        };
-        if any_model && (handoff.is_none() || drawable()) {
+        if any_model && renderers(root).next().is_some() {
             // Both levels may finish in the same command flush.
-            if let Some((entity, _)) = handoff {
+            if let Some((entity, _)) = handoffs.iter().find(|(_, h)| h.hash == lod.hash) {
                 commands.entity(entity).try_despawn();
             }
             lod.visuals = Visuals::Shown;
@@ -2390,7 +2441,7 @@ mod tests {
 
     fn handoff_app() -> (App, Entity) {
         use crate::initialize_scene::{
-            process_scene_lifecycle, CurrentImposterScene, CurrentSceneLoading, PortableScenes,
+            realm_lifecycle_systems, CurrentImposterScene, CurrentSceneLoading, PortableScenes,
             RequiredScenes, SceneHash,
         };
         use common::structs::SceneLoadDistance;
@@ -2422,10 +2473,9 @@ mod tests {
             Update,
             (mark_shown_scenes, update_scene_lods, show_scene_lods).chain(),
         )
-        .add_systems(
-            PostUpdate,
-            process_scene_lifecycle.before(bevy::transform::TransformSystem::TransformPropagate),
-        );
+        .insert_resource(common::structs::WorldHold)
+        .insert_resource(ipfs::RealmInitialLocation::None)
+        .add_systems(PostUpdate, realm_lifecycle_systems());
         let world = app.world_mut();
         let scene = setup_live_scene(world);
         world
@@ -2503,6 +2553,122 @@ mod tests {
     }
 
     #[test]
+    fn handoff_gate_also_rejects_empty_instances_without_a_handoff() {
+        let mut world = World::new();
+        world.init_resource::<LodTint>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<SceneMaterial>>();
+        let root = world
+            .spawn((
+                lod(LodState::Ready(Vec::new()), Visuals::Loading),
+                Visibility::Hidden,
+                SceneResourceLookup::default(),
+            ))
+            .id();
+        container(
+            &mut world,
+            root,
+            Some(GltfProcessed {
+                instance_id: Some(SceneSpawner::default().spawn(Handle::default())),
+                ..default()
+            }),
+        );
+        world.run_system_once(show_scene_lods).unwrap();
+        assert!(matches!(
+            world.get::<SceneLod>(root).unwrap().visuals,
+            Visuals::Nothing
+        ));
+        assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Hidden));
+    }
+
+    #[test]
+    fn handoff_keeps_only_main_camera_draws_and_drops_texture_layers() {
+        use bevy::render::view::RenderLayers;
+        let (mut app, scene) = handoff_app();
+        let world = app.world_mut();
+        let mixed = world.get::<Children>(scene).unwrap()[0];
+        world
+            .entity_mut(mixed)
+            .insert(RenderLayers::from_layers(&[0, 9]));
+        world.spawn((
+            ChildOf(scene),
+            Transform::from_xyz(8., 0., 0.),
+            Mesh3d::default(),
+            MeshMaterial3d::<SceneMaterial>::default(),
+            RenderLayers::layer(9),
+        ));
+        app.update();
+        walk_to(&mut app, -3);
+        assert_eq!(visible_buildings(&mut app), [Vec3::new(5., 1., -2.)]);
+        let world = app.world_mut();
+        assert!(world
+            .query_filtered::<&RenderLayers, With<Mesh3d>>()
+            .iter(world)
+            .all(|layers| layers == &RenderLayers::default()));
+    }
+
+    #[test]
+    fn handoff_uses_the_player_position_even_if_lifecycle_focus_is_overridden() {
+        let (mut app, _) = handoff_app();
+        app.world_mut().resource_mut::<PreviewMode>().preview_parcel = Some(IVec2::new(-3, 0));
+        walk_to(&mut app, -8);
+        assert!(visible_buildings(&mut app).is_empty());
+    }
+
+    #[test]
+    fn handoff_releases_the_parcels_when_both_levels_have_failed() {
+        let (mut app, _) = handoff_app();
+        walk_to(&mut app, -3);
+        app.update();
+        for level in [LodLevel::Near, LodLevel::Far] {
+            let world = app.world_mut();
+            let mut lod = world
+                .query::<&mut SceneLod>()
+                .iter_mut(world)
+                .find(|lod| lod.level == level)
+                .unwrap();
+            lod.state = LodState::Nothing;
+            app.update();
+            assert_eq!(
+                visible_buildings(&mut app).is_empty(),
+                level == LodLevel::Far
+            );
+        }
+    }
+
+    #[test]
+    fn handoff_trims_the_farthest_scene_when_the_near_count_drops() {
+        let (mut app, _) = handoff_app();
+        let world = app.world_mut();
+        world.resource_mut::<AppConfig>().near_lod_ring = 2;
+        let cap = world.resource::<AppConfig>().near_lods_cap();
+        let far = IVec2::new(3, 0);
+        for (i, p) in std::iter::once(far)
+            .chain(crate::ring_parcels(IVec2::ZERO, 2).filter(|p| *p != IVec2::ZERO))
+            .take(cap + 1)
+            .enumerate()
+        {
+            let hash = format!("slot-{i}");
+            world.resource_mut::<ScenePointers>().insert(
+                p,
+                PointerResult::Exists {
+                    hash: hash.clone(),
+                    urn: None,
+                },
+            );
+            world.spawn(SceneHandoff {
+                hash,
+                parcels: vec![p],
+            });
+        }
+        app.update();
+        let world = app.world_mut();
+        let mut handoffs = world.query::<&SceneHandoff>();
+        assert_eq!(handoffs.iter(world).count(), cap);
+        assert!(!handoffs.iter(world).any(|h| h.parcels.contains(&far)));
+    }
+
+    #[test]
     fn handoff_waits_for_geometry_even_if_the_instance_finished() {
         let (mut app, _) = handoff_app();
         walk_to(&mut app, -3);
@@ -2514,7 +2680,7 @@ mod tests {
     }
 
     #[test]
-    fn handoff_rejects_a_partial_far_mesh_until_it_covers_the_scene() {
+    fn handoff_partial_far_mesh_leaves_the_slot_for_another_scene() {
         let (mut app, _) = handoff_app();
         walk_to(&mut app, -3);
         app.update();
@@ -2526,11 +2692,54 @@ mod tests {
             .clear();
         app.update();
         assert_eq!(visible_buildings(&mut app), [Vec3::new(5., 1., -2.)]);
+
+        let world = app.world_mut();
+        let mut other = rows(world, &[(2, false, false), (2, false, false)]);
+        other[0].1.hash = "other".into();
+        other[1].1.hash = "other".into();
+        other[1].1.level = LodLevel::Far;
+        let rings = AppConfig::default().rings();
+        let far_partition = at_ring(3, false);
+        other[0].1.visuals = Visuals::Nothing;
+        let mut candidates = as_rows(&other);
+        if let Some(lod) = world.get::<SceneLod>(far) {
+            candidates.push((far, lod, Some(&far_partition)));
+        }
+        let (starts, _) = lod_visual_changes(&candidates, &rings, (1, 1), usize::MAX);
+        assert_eq!(starts, [other[1].0]);
+
+        // The far mesh is clipped to the parcels it was created with. Once
+        // a complete one is available it can take over in a single frame.
+        finished_lod(app.world_mut(), LodLevel::Far);
+        app.update();
+        assert_eq!(visible_buildings(&mut app), [Vec3::new(6., 1., -2.)]);
+    }
+
+    #[test]
+    fn handoff_waits_for_missing_parcels_before_starting_a_far_mesh() {
+        let (mut app, scene) = handoff_app();
         app.world_mut()
-            .get_mut::<SceneLod>(far)
+            .get_mut::<RendererSceneContext>(scene)
             .unwrap()
             .parcels
-            .push(IVec2::ZERO);
+            .insert(IVec2::Y);
+        walk_to(&mut app, -3);
+        app.update();
+        assert_eq!(visible_buildings(&mut app), [Vec3::new(5., 1., -2.)]);
+        let world = app.world_mut();
+        assert!(world
+            .query::<&SceneLod>()
+            .iter(world)
+            .all(|lod| lod.level != LodLevel::Far));
+        world.resource_mut::<ScenePointers>().insert(
+            IVec2::Y,
+            PointerResult::Exists {
+                hash: "scene".into(),
+                urn: None,
+            },
+        );
+        app.update();
+        finished_lod(app.world_mut(), LodLevel::Far);
         app.update();
         assert_eq!(visible_buildings(&mut app), [Vec3::new(6., 1., -2.)]);
     }

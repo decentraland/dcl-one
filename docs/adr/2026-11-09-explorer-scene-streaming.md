@@ -155,12 +155,17 @@ the GPU.
   meshes at their last positions, sharing their mesh and material handles. The
   original hierarchy, scripts and colliders still unload together. Imposters skip
   the covered parcels until the near models, a far mesh covering the whole scene
-  or returning live content takes over. A finished instance without a drawable
-  mesh cannot take over. A refusal, a changed deployment, a realm change or
-  leaving the near keep ring releases the draws even if loading failed.
+  or returning live content takes over. A partial far mesh cannot replace the
+  retained scene, so it gives up its slot and waits for the missing parcels
+  before starting. A finished instance without a drawable mesh cannot take
+  over. The draws use only the main camera layer. Texture camera layers
+  return to the pool with the live scene. A refusal, a changed deployment,
+  a realm change or leaving the near keep ring releases the draws. If
+  neither level can supply geometry, imposters may cover the parcels again.
   Temporary roots use a separate allowance equal to the near count so they
   cannot block the stand-ins they await. At capacity, a closer departure can
-  replace a farther one. The Scene stand-ins panel reports the number waiting.
+  replace a farther one. Reducing the near count retires the farthest excess
+  roots first. The Scene stand-ins panel reports the number waiting.
 - **Collisions.** The colliders part's collider nodes become colliders on its root's
   `SceneColliderData` through the live collider systems as soon as each model is processed,
   whether or not anything is drawn: player movement, collision resolution and foot IK cast
