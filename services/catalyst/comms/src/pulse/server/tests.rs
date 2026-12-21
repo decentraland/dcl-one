@@ -216,6 +216,7 @@ fn gameplay_from_unauthenticated_peer_is_ignored() {
         .insert(7, PeerState::new(PeerConnectionState::PendingAuth, 0));
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(PlayerState::default()),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 0),
@@ -255,6 +256,7 @@ fn early_reserved_and_oversized_application_rejection_is_terminal_for_queued_gam
         authed(&mut srv, 7, "wallet");
         let input = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(5)),
+            sample_ms: None,
         }));
         assert_eq!(srv.dispatch(7, 1, &input, 0, 100), Action::Applied);
         let before = srv.board.try_read(7).unwrap().clone();
@@ -271,6 +273,7 @@ fn early_reserved_and_oversized_application_rejection_is_terminal_for_queued_gam
         );
         let queued = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(6)),
+            sample_ms: None,
         }));
         assert_eq!(srv.dispatch(7, 1, &queued, 0, 300), Action::Ignore);
         let teleport = client_msg(client_message::Message::Teleport(teleport_request(
@@ -290,6 +293,7 @@ fn authenticated_input_publishes_snapshot_with_real_sequence() {
     assert_eq!(srv.board.last_seq(7), crate::pulse::snapshot::NO_SEQ);
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(5)),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 100),
@@ -304,6 +308,7 @@ fn authenticated_input_publishes_snapshot_with_real_sequence() {
 
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(6)),
+        sample_ms: None,
     }));
     srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 150);
     assert_eq!(srv.board.last_seq(7), 1);
@@ -710,6 +715,7 @@ fn input_with_out_of_range_code_is_rejected() {
     state.rotation_y = 128;
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(state),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 100),
@@ -2306,6 +2312,7 @@ mod model_conformance;
 mod population;
 mod scene_animation;
 mod scene_listener;
+mod sender_time;
 mod socket_errors;
 
 #[tokio::test]
@@ -2361,6 +2368,7 @@ fn baseline_observer_round_trip_reseeds_once_after_history_eviction() {
         state.position_x = now - 300;
         let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(state),
+            sample_ms: None,
         }));
         srv.dispatch(
             0,
@@ -2439,6 +2447,7 @@ fn baseline_input_boundaries_duplicate_history() {
         state.position_x = seq;
         let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(state),
+            sample_ms: None,
         }));
         srv.dispatch(1, 0, &bytes, 0, seq * 100);
         let before = srv.board.try_read(1).unwrap().clone();
@@ -2459,12 +2468,16 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
     invalid.position_x = 256;
     for (message, reason) in [
         (
-            client_message::Message::Input(PlayerStateInput { state: None }),
+            client_message::Message::Input(PlayerStateInput {
+                state: None,
+                sample_ms: None,
+            }),
             DisconnectReason::InvalidInputField,
         ),
         (
             client_message::Message::Input(PlayerStateInput {
                 state: Some(invalid.clone()),
+                sample_ms: None,
             }),
             DisconnectReason::InvalidInputField,
         ),
@@ -2510,6 +2523,7 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
         );
         let next = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(1)),
+            sample_ms: None,
         }));
         assert_eq!(srv.dispatch(1, 0, &next, 0, 1000), Action::Ignore);
         assert!(srv.board.try_read(1).is_none());
@@ -2523,6 +2537,7 @@ fn baseline_input_boundaries_rate_rejections_are_terminal() {
         (
             client_message::Message::Input(PlayerStateInput {
                 state: Some(valid_state(0)),
+                sample_ms: None,
             }),
             DisconnectReason::InputRateExceeded,
         ),
@@ -2634,6 +2649,7 @@ fn baseline_input_boundaries_raw_fields_and_pointing_aggregate() {
         let input = |state: &PlayerState| {
             client_msg(client_message::Message::Input(PlayerStateInput {
                 state: Some(state.clone()),
+                sample_ms: None,
             }))
         };
         srv.dispatch(1, 0, &input(&state), 0, 0);
@@ -2649,6 +2665,7 @@ fn baseline_input_boundaries_raw_fields_and_pointing_aggregate() {
     let input = |state: &PlayerState| {
         client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(state.clone()),
+            sample_ms: None,
         }))
     };
     state.state_flags = PlayerAnimationFlags::PointingAt as u32;
@@ -2705,6 +2722,7 @@ fn baseline_input_boundaries_first_post_teleport_is_published() {
         crate::protocol::pulse::decentraland::pulse::PlayerAnimationFlags::Grounded as u32;
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(state),
+        sample_ms: None,
     }));
     srv.dispatch(1, 0, &bytes, 0, 100);
     assert_eq!(srv.board.last_seq(1), 1);
@@ -2772,6 +2790,7 @@ fn baseline_input_boundaries_duplicate_has_no_outbound_and_resync_respects_histo
         let input = |state: &PlayerState| {
             client_msg(client_message::Message::Input(PlayerStateInput {
                 state: Some(state.clone()),
+                sample_ms: None,
             }))
         };
         srv.dispatch(1, 0, &input(&valid_state(0)), 0, 1100);
@@ -2854,6 +2873,7 @@ fn baseline_input_boundaries_history_preserves_retained_stop_reason() {
             state.position_x += n + 1;
             let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
                 state: Some(state),
+                sample_ms: None,
             }));
             srv.dispatch(1, 0, &bytes, 0, 1300 + n * 100);
             let before = srv.board.last_seq(1);
@@ -3284,6 +3304,7 @@ fn assert_corruption_rejection_blocks_gameplay(srv: &mut PulseServer, peer: u32)
             1,
             client_message::Message::Input(PlayerStateInput {
                 state: Some(valid_state(6)),
+                sample_ms: None,
             }),
         ),
         (
@@ -3328,6 +3349,7 @@ fn decode_corruption_rejection_is_terminal_for_queued_gameplay() {
     authed(&mut srv, 7, "wallet");
     let input = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(5)),
+        sample_ms: None,
     }));
     assert_eq!(srv.dispatch(7, 1, &input, 0, 100), Action::Applied);
     for _ in 0..5 {
@@ -3356,6 +3378,7 @@ async fn native_corruption_rejection_is_terminal_before_transport_disconnect() {
         let (mut server, mut transports, mut client, peer) = envelope_rig().await;
         let input = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(5)),
+            sample_ms: None,
         }));
         assert_eq!(server.dispatch(peer, 1, &input, 0, 100), Action::Applied);
         // Decode failures and oversize native envelopes share one corruption budget.

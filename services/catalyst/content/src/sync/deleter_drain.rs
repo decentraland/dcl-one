@@ -573,32 +573,60 @@ impl Schedule {
     }
 }
 
-/// Chunks until the queue is empty and the repair of older rows is done or
-/// not allowed yet, or until `budget` of work is spent. After each chunk it
-/// waits as long as the chunk took, so it uses at most half of a connection's
-/// time. Returns false once cancelled. A database error ends the pass: the
-/// caller tries again at its next tick.
-///
-/// The caller exports the queue's gauges before and after a pass. A pass
-/// that runs longer than a tick (the repair of older rows runs for many
-/// minutes) exports them again before its next chunk once a tick has passed
-/// since the last export. Each chunk is followed by a pause as long as it
-/// took, so two exports are at most a tick, one chunk, its pause and the
-/// queue read apart.
-pub async fn drain_pass(
+#[derive(Debug, PartialEq, Eq)]
+enum Pass {
+    Cancelled,
+    Idle,
+    Worked,
+}
+
+/// Sample before the first potentially slow chunk. Only a quick, empty
+/// first step can reuse an empty sample. Errors and repair work always
+/// get a fresh observation. The caller clears gauges on cancellation.
+pub(super) async fn observed_pass(
     ctx: &JobContext,
     drain: &DeleterDrain,
     schedule: &mut Schedule,
     budget: Option<Duration>,
 ) -> Result<bool, sqlx::Error> {
+    let started = Instant::now();
+    let empty = report_queue(drain).await;
+    let result = drain_pass(ctx, drain, schedule, budget).await;
+    if matches!(result, Ok(Pass::Cancelled)) {
+        return Ok(false);
+    }
+    if !empty || !matches!(result, Ok(Pass::Idle)) || started.elapsed() >= schedule.report_every {
+        report_queue(drain).await;
+    }
+    result.map(|_| true)
+}
+
+/// Chunks until the queue is empty and the repair of older rows is done or
+/// not allowed yet, or until `budget` of work is spent. After each chunk it
+/// waits as long as the chunk took, so it uses at most half of a connection's
+/// time. Returns the reason the pass ended. A database error ends the pass: the
+/// caller tries again at its next tick.
+///
+/// A pass that runs longer than a tick exports the queue gauges before
+/// its next chunk once a tick has passed
+/// since the last export. Each chunk is followed by a pause as long as it
+/// took, so two exports are at most a tick, one chunk, its pause and the
+/// queue read apart.
+async fn drain_pass(
+    ctx: &JobContext,
+    drain: &DeleterDrain,
+    schedule: &mut Schedule,
+    budget: Option<Duration>,
+) -> Result<Pass, sqlx::Error> {
+    let mut first = true;
     let mut worked = Duration::ZERO;
     let mut reported = Instant::now();
     loop {
         if ctx.is_cancelled() {
-            return Ok(false);
+            return Ok(Pass::Cancelled);
         }
         if budget.is_some_and(|budget| worked >= budget) {
-            return Ok(true);
+            return Ok(Pass::Worked);
         }
         if reported.elapsed() >= schedule.report_every {
             report_queue(drain).await;
@@ -608,8 +636,9 @@ pub async fn drain_pass(
         let started = Instant::now();
         let step = drain.step(older_rows).await?;
         let took = started.elapsed();
+        let initial = std::mem::take(&mut first);
         match step {
-            Step::Idle => return Ok(true),
+            Step::Idle => return Ok(if initial { Pass::Idle } else { Pass::Worked }),
             Step::OlderDone { recorded } => {
                 schedule.older_rows_done = true;
                 if recorded {
@@ -658,7 +687,7 @@ pub async fn drain_pass(
         worked += took;
         tokio::select! {
             () = tokio::time::sleep(took) => {}
-            () = ctx.cancel.cancelled() => return Ok(false),
+            () = ctx.cancel.cancelled() => return Ok(Pass::Cancelled),
         }
     }
 }
@@ -684,14 +713,18 @@ fn record(chunk: &Chunk, source: &'static str) {
         .increment(crate::shared::casts::count_u64(chunk.superseded));
 }
 
-/// Exports the queue's depth and oldest entry's age.
-pub async fn report_queue(drain: &DeleterDrain) {
+/// Returns true only when the queue was observed empty.
+async fn report_queue(drain: &DeleterDrain) -> bool {
     match drain.queue_state().await {
         Ok((depth, age)) => {
             crate::metrics::DELETER_PENDING.handle([]).set(depth);
             crate::metrics::DELETER_PENDING_AGE.handle([]).set(age);
+            depth == 0.0
         }
-        Err(e) => tracing::warn!(error = %e, "deleter drain: could not read the queue's depth"),
+        Err(e) => {
+            tracing::warn!(error = %e, "deleter drain: could not read the queue's depth");
+            false
+        }
     }
 }
 
@@ -708,8 +741,7 @@ pub fn forget_queue() {
 pub async fn run(ctx: &JobContext, drain: DeleterDrain, settings: LoopSettings) {
     let mut schedule = Schedule::new(&settings);
     loop {
-        report_queue(&drain).await;
-        match drain_pass(ctx, &drain, &mut schedule, None).await {
+        match observed_pass(ctx, &drain, &mut schedule, None).await {
             Ok(false) => break,
             Ok(true) => ctx.pass_done(),
             Err(e) => {
@@ -717,7 +749,6 @@ pub async fn run(ctx: &JobContext, drain: DeleterDrain, settings: LoopSettings) 
                 ctx.error(format!("deleter drain: {e}"));
             }
         }
-        report_queue(&drain).await;
         tokio::select! {
             () = tokio::time::sleep(settings.tick) => {}
             () = ctx.cancel.cancelled() => break,

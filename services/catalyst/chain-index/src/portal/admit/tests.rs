@@ -2451,3 +2451,24 @@ async fn a_hold_another_reader_set_ends_with_one_probe() {
     );
     assert_eq!(portal.page_count(), 1, "one probe");
 }
+
+#[tokio::test]
+async fn observations_record_each_log_retry_and_the_final_empty_success() {
+    let http = crate::http::Outbound::for_tests();
+    let mut script = vec![json!({"error":{"message":"unrecognized"}}); 3];
+    script.push(json!({"result":[]}));
+    let (url, _) = scripted_rpc(script).await;
+    let cost = crate::rpc::RpcCost::new("shared", "matic", "group");
+    let rpc = crate::rpc::Rpc::at(&http, &url).with_cost(&cost);
+    let rows = crate::observe::capture(async {
+        rpc.get_logs_bounded(100, 10_099, &json!([A]), &json!([T0]), 4)
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(rows.len(), 4);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["ordinal"], i + 1);
+        assert_eq!(row["logs"], if i == 3 { json!(0) } else { Value::Null });
+    }
+}

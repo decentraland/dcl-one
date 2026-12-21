@@ -3498,6 +3498,67 @@
         }
       }
     },
+    "mk_action_failed": {
+      "loose": false,
+      "props": {
+        "account": {
+          "kind": "enum-string",
+          "values": [
+            "unknown",
+            "web2",
+            "web3"
+          ],
+          "optional": false
+        },
+        "chain_id": {
+          "kind": "number",
+          "optional": false
+        },
+        "error_code": {
+          "kind": "string",
+          "optional": false
+        },
+        "error_name": {
+          "kind": "string",
+          "optional": false
+        },
+        "flow": {
+          "kind": "enum-string",
+          "values": [
+            "creator_discount",
+            "end_sale",
+            "import_listings",
+            "issue_copies",
+            "list_delete",
+            "list_save",
+            "make_offer",
+            "put_on_sale",
+            "save_to_list",
+            "store_settings"
+          ],
+          "optional": false
+        },
+        "reason": {
+          "kind": "enum-string",
+          "values": [
+            "account_changed",
+            "api_error",
+            "listing_changed",
+            "network",
+            "relay_failed",
+            "relay_refused",
+            "service_unavailable",
+            "timeout",
+            "tx_pending",
+            "tx_reverted",
+            "unknown",
+            "user_rejected",
+            "wrong_network"
+          ],
+          "optional": false
+        }
+      }
+    },
     "page_not_found": {
       "loose": false,
       "props": {
