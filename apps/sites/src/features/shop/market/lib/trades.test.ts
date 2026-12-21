@@ -685,9 +685,9 @@ describe("a permission still confirming", () => {
       }) as unknown as typeof fetch;
       await expect(ask()).rejects.toBeInstanceOf(TypeError);
       globalThis.fetch = relay;
-      // The next call's reads of the nonce still find the first one's; any read after them would find the next one.
+      // The next call's read of the nonce still finds the first one's; any read after it would find the next one.
       let reads = 0;
-      Object.defineProperty(state, "nonce", { get: () => (reads++ < 2 ? 0n : 1n) });
+      Object.defineProperty(state, "nonce", { get: () => (reads++ < 1 ? 0n : 1n) });
       await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
       const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
       expect(nonces).toEqual(["0", "0"]);
@@ -741,7 +741,36 @@ describe("a permission still confirming", () => {
       expect([state.posts, wallet.signed.length]).toEqual([2, 2]);
     });
 
-    it("asks nothing when the permission shows by the time it is read again", async () => {
+    it("stays unknown, asking nothing, while a node behind reads the owner's nonce below the one it signed", async () => {
+      const { state, wallet, ask } = confirming();
+      state.nonce = 5n;
+      const relay = globalThis.fetch;
+      globalThis.fetch = (async () => {
+        state.posts += 1;
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof fetch;
+      await expect(ask()).rejects.toBeInstanceOf(TypeError);
+      globalThis.fetch = relay;
+      state.nonce = 4n;
+      await expect(ask()).rejects.toBeInstanceOf(OutcomeUnknownError);
+      expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
+      state.nonce = 5n;
+      await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
+      const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
+      expect([state.posts, nonces]).toEqual([2, ["5", "5"]]);
+    });
+
+    it.each<[string, (state: ReturnType<typeof confirming>["state"]) => void]>([
+      ["its receipt reverts", (s) => Object.assign(s, { pending: false, reverted: true })],
+      [
+        "the relay refuses it",
+        (s) =>
+          void (globalThis.fetch = (async () => {
+            s.posts += 1;
+            return new Response(JSON.stringify({ ok: false, message: "nonce already used" }), { status: 400 });
+          }) as unknown as typeof fetch),
+      ],
+    ])("says the permission is there when the second signature at that nonce fails because the first ran: %s", async (_, fail) => {
       const { state, wallet, ask } = confirming();
       const relay = globalThis.fetch;
       globalThis.fetch = (async () => {
@@ -750,14 +779,15 @@ describe("a permission still confirming", () => {
       }) as unknown as typeof fetch;
       await expect(ask()).rejects.toBeInstanceOf(TypeError);
       globalThis.fetch = relay;
-      // The first one runs between the next call's two reads of the permission.
+      fail(state);
+      // The first one runs while the second is asked for: the permission shows after the next call's first read.
       let reads = 0;
       Object.defineProperty(state, "granted", { get: () => reads++ > 0 });
       expect(await ask()).toBeNull();
-      expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
+      expect([state.posts, wallet.signed.length]).toEqual([2, 2]);
     });
 
-    it("asks for it as any other once the owner's nonce is past it, even when the record ends between reads", async () => {
+    it("asks for it as any other once the owner's nonce is past it", async () => {
       const { state, wallet, ask } = confirming();
       const relay = globalThis.fetch;
       globalThis.fetch = (async () => {
@@ -766,9 +796,8 @@ describe("a permission still confirming", () => {
       }) as unknown as typeof fetch;
       await expect(ask()).rejects.toBeInstanceOf(TypeError);
       globalThis.fetch = relay;
-      // Another meta-transaction of the owner's runs right after the next call's first read: the first can never run now.
-      let reads = 0;
-      Object.defineProperty(state, "nonce", { get: () => (reads++ < 1 ? 0n : 1n) });
+      // Another meta-transaction of the owner's ran: the first can never run now.
+      state.nonce = 1n;
       await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
       const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
       expect(nonces).toEqual(["0", "1"]);
@@ -849,6 +878,18 @@ describe("a permission still confirming", () => {
       await ask().catch(() => {});
       expect([sends, wallet.sent.length]).toEqual([2, 1]);
     });
+  });
+
+  it.each<[string, () => Promise<void>]>([
+    ["throws", () => Promise.reject(new Error("The listing changed."))],
+    ["never answers", () => new Promise<void>(() => {})],
+  ])("asks nothing when the read before asking %s, and lets the next decision on the permission ask", async (_, beforeAsk) => {
+    const { state, wallet, ask } = confirming();
+    const wait = { ...noWait, readTimeoutMs: 20 };
+    await expect(ensureApproval({ review: reviewAttempt(), provider: wallet, contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait, account: wallet.address, beforeAsk })).rejects.toBeInstanceOf(Error);
+    expect([state.posts, wallet.signed.length]).toEqual([0, 0]);
+    await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: RELAYED });
+    expect([state.posts, wallet.signed.length]).toEqual([1, 1]);
   });
 
   it("binds the send to the owner it read first, with no account given, and keeps nothing under that owner", async () => {
