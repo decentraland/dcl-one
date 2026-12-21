@@ -2209,7 +2209,7 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel();
         jobs.spawn("idle-cadence", move |ctx| async move {
             let mut delays = Vec::new();
-            for (enabled, grouped, alone, registry) in [
+            for (enabled, shared, alone, registry) in [
                 (true, false, false, false),
                 (false, false, false, false),
                 (true, true, false, false),
@@ -2256,7 +2256,7 @@ mod tests {
                     tokio::time::sleep_until(slot.due).await;
                     delay.as_secs()
                 };
-                let finish = if grouped {
+                let finish = if shared {
                     Done::SharedMember
                 } else {
                     Done::Attempted
@@ -2265,7 +2265,7 @@ mod tests {
                 for _ in 0..4 {
                     series.push(poll(&mut slot, finish(idle(), Some(checkpoint(99)), alone)).await);
                 }
-                if enabled && !grouped && !alone && !registry {
+                if enabled && !shared && !alone && !registry {
                     // Start each interruption at the cap. Check the next idle passes
                     // too: the interruption alone can set due without clearing cadence.
                     // Real hints are paused today. Dispatch an otherwise idle
