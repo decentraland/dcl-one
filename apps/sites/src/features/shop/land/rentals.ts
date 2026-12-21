@@ -26,6 +26,7 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { type ShopClient } from "@shop/api/shop";
 import { requireChain } from "@shop/checkout/chain/wallet-network";
+import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { landCategoryOf, landNetwork, RENTALS_DOMAIN } from "@shop/land/contracts";
 import { readEstateAsShown, ZERO_FINGERPRINT } from "@shop/land/estate";
 import {
@@ -398,7 +399,14 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
   const listed = () => now() < rental.expiration;
   // Read right before each wallet prompt, as the review is.
   const review = liveWhile(input.review, listed);
-  const expired = (e: unknown, unsent: string) => (e instanceof ReviewEndedError && input.review.live() && !listed() ? new RentalUnavailableError(`${LISTING_EXPIRED} ${unsent}`) : e);
+  // The listing's own expiry, not the tenant closing the review.
+  const lapsed = (e: unknown) => e instanceof ReviewEndedError && input.review.live() && !listed();
+  const expired = (e: unknown, unsent: string) => {
+    if (lapsed(e)) return new RentalUnavailableError(`${LISTING_EXPIRED} ${unsent}`);
+    // An approval that the expiry stopped after its clearing still says so itself; it holds the expiry, not a review's end.
+    if (e instanceof AllowanceClearedError && lapsed(e.cause)) return new AllowanceClearedError(new RentalUnavailableError(`${LISTING_EXPIRED} Nothing was sent.`));
+    return e;
+  };
   await rentable("Nothing was sent.");
   const approval = await ensureAllowance(provider, {
     chainId: asset.chainId,
