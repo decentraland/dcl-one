@@ -217,6 +217,12 @@ describe("an offer on Ethereum signed through Magic", () => {
     },
   );
 
+  it("should not be handed back, and keep it the wallet's failure, when Magic's account is no address", async () => {
+    magic.state.accounts = ["not-an-address"];
+    await expect(make(magic.state.address)).rejects.toMatchObject({ reason: "signer" });
+    expect(magic.state.asked).not.toContain("eth_signTypedData_v4");
+  });
+
   it("should not be handed back, and say the sign-in ended, when Magic is logged in as another account", async () => {
     const other = privateKeyToAccount(generatePrivateKey()).address.toLowerCase();
     await expect(make(other)).rejects.toMatchObject({ reason: "capability" });

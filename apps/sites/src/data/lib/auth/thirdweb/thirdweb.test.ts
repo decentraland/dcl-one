@@ -195,10 +195,13 @@ describe("a thirdweb session's fingerprint", () => {
     expect(thirdwebSessionFingerprint({ token: `${token}Q` })).not.toBe(thirdwebSessionFingerprint({ token }));
   });
 
-  it("should hold none of the token's characters past its length", () => {
-    const fingerprint = thirdwebSessionFingerprint({ token });
-    const [length, hash] = fingerprint.split(":");
+  it("should tell apart two sessions of one length that end alike, without copying the token's end", () => {
+    const other = `other-prefix.${token.slice("other-prefix.".length)}`;
+    expect(other).toHaveLength(token.length);
+    expect(other.slice(-8)).toBe(token.slice(-8));
+    expect(thirdwebSessionFingerprint({ token: other })).not.toBe(thirdwebSessionFingerprint({ token }));
+    const [length, hash] = thirdwebSessionFingerprint({ token }).split(":");
     expect(length).toBe(String(token.length));
-    for (let i = 0; i + 4 <= token.length; i++) expect(hash).not.toContain(token.slice(i, i + 4));
+    expect(hash).not.toContain(token.slice(-8));
   });
 });

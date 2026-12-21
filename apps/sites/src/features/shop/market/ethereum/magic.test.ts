@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { clearIdentity } from "@/data/lib/auth/session";
+import { WalletError } from "@/data/lib/auth/wallet";
 import { DeadlineError } from "./deadline";
 import { forgetMagicExcept, MAGIC_RPC, magicSigner, magicSignTypedData, resetMagicForTests, setMagicConnectForTests, signedBytes } from "./magic";
 import { signedExactly } from "./sender";
@@ -142,6 +143,24 @@ describe("the Magic signer on Ethereum", () => {
       const unreachable = await magicSigner(magic.state.address, TEST_CHAIN, KEY).catch((e: unknown) => e);
       expect(unreachable).toBeInstanceOf(Error);
       expect(unreachable).not.toBeInstanceOf(SignInEndedError);
+      expect(magic.state.asked).not.toContain("eth_signTransaction");
+    });
+
+    it.each<[string, (state: ReturnType<typeof fakeMagic>) => void]>([
+      ["no list of accounts", (m) => void (m.state.accounts = null as unknown as string[])],
+      ["an account that is no address", (m) => void (m.state.accounts = ["not-an-address"])],
+      [
+        "a refused read of the accounts, with the code of an ended sign-in",
+        (m) => {
+          const request = m.client.rpcProvider.request;
+          m.client.rpcProvider.request = async (args) => (args.method === "eth_accounts" ? Promise.reject(new WalletError("refused", 4100)) : request(args));
+        },
+      ],
+    ])("should not take %s for an ended sign-in, and ask for no signature", async (_, answer) => {
+      answer(magic);
+      const error = await magicSigner(magic.state.address, TEST_CHAIN, KEY).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(SignInEndedError);
       expect(magic.state.asked).not.toContain("eth_signTransaction");
     });
 

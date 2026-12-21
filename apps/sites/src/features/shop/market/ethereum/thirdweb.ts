@@ -60,9 +60,10 @@ export class InAppSignerUnavailableError extends Error {
 }
 
 /**
- * The account's sign-in here ended or changed while it signed: shown by the page's own reads (the wallet picked for it is
- * no longer the one it would pick, or the page let its client go) or by Magic proving no login for it. Only those: a wallet
- * that fails, times out or answers badly is an `InAppSignerUnavailableError` of its own.
+ * The attempt's wallet is no longer the account's to sign with: the page's own reads show it (the wallet picked for the
+ * account is no longer the one it would pick, because of a sign-out, another sign-in or a switch that went off, or the
+ * page let its client go), or Magic plainly answers that the account isn't logged in. Only those: a wallet that fails,
+ * times out or answers badly is an `InAppSignerUnavailableError` of its own.
  */
 export class SignInEndedError extends InAppSignerUnavailableError {
   override name = "SignInEndedError";

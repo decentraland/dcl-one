@@ -10,9 +10,9 @@
 // forgot (another account signed in, a sign-out) answers nothing more: what it signs late is dropped.
 import type { Hex } from "viem";
 
-import { magicClient, requireMagicAccount, type MagicClient } from "@/data/lib/auth/magic-session";
+import { magicAccountState, magicClient, type MagicClient } from "@/data/lib/auth/magic-session";
 import { getIdentity, subscribe as subscribeIdentity } from "@/data/lib/auth/session";
-import { signTypedData, WalletError } from "@/data/lib/auth/wallet";
+import { signTypedData } from "@/data/lib/auth/wallet";
 import { CHAIN } from "@shop/model/chain";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { withDeadline } from "./deadline";
@@ -68,13 +68,11 @@ function chainIdOf(answer: unknown): number {
 
 /** The client must still be logged in as `account`, on `chainId`. */
 async function prove(client: MagicClient, account: string, chainId: EthereumChainId): Promise<void> {
-  try {
-    await requireMagicAccount(client, account);
-  } catch (e) {
-    // Magic answered that it holds no login for this account. A request that failed is not that, and stays as it came.
-    if (e instanceof WalletError && e.code === 4100) throw new SignInEndedError("Magic's sign-in for this account ended.");
-    throw e;
-  }
+  // Only Magic's plain answer that the account isn't logged in ends the sign-in. An answer that says neither refuses as
+  // the wallet's failure, and a read that failed stays as it came.
+  const state = await magicAccountState(client, account);
+  if (state === "ended") throw new SignInEndedError("Magic's sign-in for this account ended.");
+  if (state !== "current") throw unavailable("Magic's answer about this account's login couldn't be read.");
   if (chainIdOf(await client.rpcProvider.request({ method: "eth_chainId" })) !== chainId) throw unavailable("Magic answered for another chain.");
 }
 
