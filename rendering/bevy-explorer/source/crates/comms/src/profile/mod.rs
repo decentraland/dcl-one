@@ -1506,15 +1506,7 @@ fn request_missing_profiles(
                         if let (Some(scene_id), Ok(mut global_crdt)) =
                             (player.scene_id, contexts.get_mut(player.context))
                         {
-                            global_crdt.update_crdt(
-                                SceneComponentId::PLAYER_IDENTITY_DATA,
-                                CrdtType::LWW_ANY,
-                                scene_id,
-                                &PbPlayerIdentityData {
-                                    address: format!("{:#x}", player.address),
-                                    is_guest,
-                                },
-                            );
+                            global_crdt.write_player_identity(scene_id, player.address, is_guest);
                         }
                     }
                     commands
@@ -1549,15 +1541,7 @@ fn request_missing_profiles(
             if let (Some(scene_id), Ok(mut global_crdt)) =
                 (player.scene_id, contexts.get_mut(player.context))
             {
-                global_crdt.update_crdt(
-                    SceneComponentId::PLAYER_IDENTITY_DATA,
-                    CrdtType::LWW_ANY,
-                    scene_id,
-                    &PbPlayerIdentityData {
-                        address: format!("{:#x}", player.address),
-                        is_guest: profile_is_guest(data),
-                    },
-                );
+                global_crdt.write_player_identity(scene_id, player.address, profile_is_guest(data));
             }
             commands
                 .entity(ent)
@@ -1823,15 +1807,7 @@ pub fn process_profile_events(
                         if let (Some(scene_id), Ok(mut global_crdt)) =
                             (player.scene_id, contexts.get_mut(player.context))
                         {
-                            global_crdt.update_crdt(
-                                SceneComponentId::PLAYER_IDENTITY_DATA,
-                                CrdtType::LWW_ANY,
-                                scene_id,
-                                &PbPlayerIdentityData {
-                                    address: format!("{:#x}", player.address),
-                                    is_guest,
-                                },
-                            );
+                            global_crdt.write_player_identity(scene_id, player.address, is_guest);
                         }
                     }
 

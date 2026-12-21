@@ -85,11 +85,23 @@ fn update_avatar_colliders(
     }
 }
 
-type PlayerPositions<'a> = HashMap<SceneEntityId, (Entity, &'a GlobalTransform)>;
+type PlayerPositions<'a> = HashMap<ColliderId, (Entity, &'a GlobalTransform)>;
+
+/// The collider layer of a player no scene sees: one no scene's collision mask names, so only the
+/// local pointer, which casts against every layer, finds it.
+const POINTER_ONLY_LAYER: u32 = 1 << 31;
+
+/// The collider of a player without a scene slot, keyed by its entity: no scene knows an id for
+/// it, and the root never holds an avatar collider.
+fn pointer_only_collider(player: Entity) -> ColliderId {
+    ColliderId::new(SceneEntityId::ROOT, None, player.index())
+}
 
 /// The players each crdt context's colliders hold, by the scene entity id that context gave them.
-/// The primary user is in the shared context, unless `server`: a server's primary user is a
-/// placeholder standing at its scene, which must not enter trigger areas.
+/// A player without a scene slot gets a pointer-only collider in the shared context, the one the
+/// local pointer picks players from, unless `server`. The primary user is in the shared context,
+/// unless `server`: a server's primary user is a placeholder standing at its scene, which must not
+/// enter trigger areas.
 fn players_by_context<'a>(
     remote: impl Iterator<Item = (Entity, &'a ForeignPlayer, &'a GlobalTransform)>,
     primary: Option<(Entity, &'a GlobalTransform)>,
@@ -97,21 +109,22 @@ fn players_by_context<'a>(
     server: bool,
 ) -> HashMap<Entity, PlayerPositions<'a>> {
     let mut players = HashMap::<Entity, PlayerPositions>::new();
-    // a player without a scene slot is in no scene's colliders
     for (entity, player, transform) in remote {
-        let Some(scene_id) = player.scene_id else {
-            continue;
+        let id = match player.scene_id {
+            Some(scene_id) => ColliderId::new(scene_id, None, 0),
+            None if player.context == shared && !server => pointer_only_collider(entity),
+            None => continue,
         };
         players
             .entry(player.context)
             .or_default()
-            .insert(scene_id, (entity, transform));
+            .insert(id, (entity, transform));
     }
     if let Some((entity, transform)) = primary.filter(|_| !server) {
-        players
-            .entry(shared)
-            .or_default()
-            .insert(SceneEntityId::PLAYER, (entity, transform));
+        players.entry(shared).or_default().insert(
+            ColliderId::new(SceneEntityId::PLAYER, None, 0),
+            (entity, transform),
+        );
     }
     players
 }
@@ -123,7 +136,7 @@ fn sync_avatar_colliders(colliders: &mut AvatarColliderSet, positions: PlayerPos
         .iter()
         .filter(|id| {
             positions
-                .get(&id.entity)
+                .get(*id)
                 .is_none_or(|(ent, _)| colliders.lookup.get(*id) != Some(ent))
         })
         .cloned()
@@ -134,11 +147,6 @@ fn sync_avatar_colliders(colliders: &mut AvatarColliderSet, positions: PlayerPos
     }
 
     for (id, (ent, transform)) in positions {
-        let id = ColliderId {
-            entity: id,
-            name: None,
-            index: 0,
-        };
         if colliders.lookup.contains_key(&id) {
             let transform = transform.mul_transform(Transform::from_translation(
                 PLAYER_COLLIDER_HEIGHT * 0.5 * Vec3::Y,
@@ -149,6 +157,8 @@ fn sync_avatar_colliders(colliders: &mut AvatarColliderSet, positions: PlayerPos
         } else {
             let collision_layers = if id.entity == SceneEntityId::PLAYER {
                 ColliderLayer::ClPlayer as u32 | ColliderLayer::ClMainPlayer as u32
+            } else if id.entity == SceneEntityId::ROOT {
+                POINTER_ONLY_LAYER
             } else {
                 ColliderLayer::ClPlayer as u32
             };
@@ -396,6 +406,71 @@ mod tests {
         player
     }
 
+    /// A player beyond the scene slots holds a collider in the shared context that only the
+    /// pointer's all-layer cast finds; once it takes a freed slot it holds a player collider.
+    #[test]
+    fn a_player_without_a_scene_slot_is_picked_by_the_pointer_alone() {
+        let mut app = app();
+        let context = app.world().resource::<CrdtContexts>().shared();
+        let pulse = spawn_transport(&mut app, context, TransportType::Pulse);
+        let slots = SceneEntityId::FOREIGN_PLAYER_RANGE.count();
+        for ix in 0..slots {
+            join(&app, context, pulse, Address::with_last_byte(ix as u8 + 1));
+        }
+        let extra = Address::repeat_byte(0xee);
+        join(&app, context, pulse, extra);
+        app.update();
+        // the slotted players stand at the origin; this one well aside
+        let aside = Vec3::new(10.0, 0.0, 0.0);
+        let player = place(&mut app, extra, GlobalTransform::from_translation(aside));
+        app.update();
+
+        let cast = |app: &mut App, mask: u32| {
+            let mut set = app
+                .world_mut()
+                .get_mut::<AvatarColliderSet>(context)
+                .unwrap();
+            let hit = set.collider_data.cast_ray_nearest(
+                aside + Vec3::new(0.0, 1.0, 5.0),
+                Vec3::NEG_Z,
+                f32::MAX,
+                mask,
+                true,
+                false,
+                std::iter::empty(),
+            )?;
+            set.lookup
+                .get(&hit.id)
+                .copied()
+                .map(|entity| (hit.id, entity))
+        };
+        let player_layers = ColliderLayer::ClPlayer as u32 | ColliderLayer::ClMainPlayer as u32;
+        assert_eq!(
+            cast(&mut app, u32::MAX),
+            Some((pointer_only_collider(player), player))
+        );
+        assert_eq!(cast(&mut app, player_layers), None);
+
+        // a slotted player leaves: the waiting one takes its slot and a player collider
+        app.world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender()
+            .send(NetworkUpdate::PlayerLeft {
+                transport_id: pulse,
+                address: Address::with_last_byte(1),
+            })
+            .unwrap();
+        app.update();
+        app.update();
+        let slot = app.world().get::<ForeignPlayer>(player).unwrap().scene_id;
+        let slot = slot.expect("the waiting player took the freed slot");
+        assert_eq!(
+            cast(&mut app, player_layers),
+            Some((ColliderId::new(slot, None, 0), player))
+        );
+    }
+
     #[test]
     fn pulse_departure_leaves_picking_and_moderation_is_reported() {
         let mut app = app();
@@ -598,13 +673,20 @@ mod tests {
             id: 32,
             generation: 0,
         };
+        let key = ColliderId::new(id, None, 0);
         let mut set = AvatarColliderSet::default();
         let transform = GlobalTransform::IDENTITY;
-        sync_avatar_colliders(&mut set, [(id, (old, &transform))].into_iter().collect());
+        sync_avatar_colliders(
+            &mut set,
+            [(key.clone(), (old, &transform))].into_iter().collect(),
+        );
 
-        sync_avatar_colliders(&mut set, [(id, (new, &transform))].into_iter().collect());
+        sync_avatar_colliders(
+            &mut set,
+            [(key.clone(), (new, &transform))].into_iter().collect(),
+        );
 
-        assert_eq!(set.lookup.get(&ColliderId::new(id, None, 0)), Some(&new));
+        assert_eq!(set.lookup.get(&key), Some(&new));
     }
 
     /// A server's primary user is a placeholder, so only a client's gets a collider.
