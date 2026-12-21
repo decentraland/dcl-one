@@ -942,6 +942,8 @@ describe("what is at the address a token goes to", () => {
     ["a contract only on Ethereum", { elsewhere: "0x6001" }, { contract: false, refuses: false, onOtherChain: true }],
     ["a contract on both", { code: "0x6001", elsewhere: "0x6001" }, { contract: true, refuses: false, onOtherChain: false }],
     ["an account that borrows code on Ethereum", { elsewhere: `0xef0100${"11".repeat(20)}` }, { contract: false, refuses: false, onOtherChain: false }],
+    // Nothing says this side is empty, so nothing is told of the other.
+    ["a contract on Ethereum, with no answer here", { code: null, elsewhere: "0x6001" }, { contract: null, refuses: false, onOtherChain: false }],
     // Neither call goes: it is the token, or who has it.
     ["a contract, for a token that can't move", { code: "0x6001", safe: reverts, plain: reverts }, { contract: true, refuses: false, onOtherChain: false }],
   ])("tells %s", async (_, answers, expected) => {
@@ -965,7 +967,7 @@ describe("what is at the address a token goes to", () => {
   });
 
   it("doesn't wait for the other chain before it sends: the review told that already", async () => {
-    const calls: { chainId: number; method: string }[] = [];
+    const calls: { chainId: number; method: string; params: unknown[] }[] = [];
     restore = fakeChain({ chainId: CHAIN.POLYGON, code: {}, calls, contracts: { [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: () => 0n } } });
     const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
     await transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: TO, wait: noWait });

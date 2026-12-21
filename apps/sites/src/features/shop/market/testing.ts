@@ -138,10 +138,13 @@ export function fakeChain(opts: {
       if (result === STALL) return new Promise(() => {});
       return encodeFunctionResult({ abi: stub.abi, functionName: decoded.functionName, result } as never);
     }
-    if (method === "eth_getCode" && opts.code) {
+    if (method === "eth_getCode" && (opts.code || opts.elsewhere)) {
       const asked = (params[0] as string).toLowerCase();
       const here = opts.chainId === undefined || chainId === opts.chainId;
-      return (here ? opts.code[asked] : opts.elsewhere?.[asked]) ?? "0x";
+      // A chain with no map of its own doesn't answer what is at an address.
+      const map = here ? opts.code : opts.elsewhere;
+      if (!map) throw new Error(`unsupported ${method}`);
+      return map[asked] ?? "0x";
     }
     if (method === "eth_getTransactionReceipt") {
       const [hash] = params as [string];
