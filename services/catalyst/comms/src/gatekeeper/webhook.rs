@@ -590,27 +590,21 @@ async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result
     Ok(())
 }
 
-pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    let pool = state.pool.clone();
+pub(super) fn register_compaction(pool: sqlx::PgPool, jobs: &crate::jobs::Jobs) {
     let cadence = crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5));
     let compact = move |ctx: crate::jobs::JobContext| {
         let pool = pool.clone();
         async move { durable::compact_pass(&pool, ctx.fence()).await }
     };
     if jobs.leases().is_some() {
-        jobs.register_expiry_with_delay(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), compact);
+        jobs.register_expiry_with_delay(super::WEBHOOK_COMPACTION_JOB, cadence, compact);
     } else {
-        // Unleased reader-only deployments still need to reclaim their admission budget.
-        jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), move |ctx| {
+        // Reclaim admission capacity independently of room work. Only the
+        // lease holder retries early after four full batches.
+        jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence, move |ctx| {
             let pass = compact(ctx);
             async move { pass.await.map(drop) }
         });
-    }
-    // Configured replicas subscribe through the room group. Recovery also
-    // handles durable receipts admitted before a role change.
-    if !state.livekit.configured {
-        let state = state.clone();
-        jobs.spawn_periodic(RECOVERY, cadence, move |_| recover(state.clone()));
     }
 }
 

@@ -59,7 +59,7 @@ describe('TermsModal', () => {
   });
 
   describe('when the terms load', () => {
-    it('should render the backend title, version line and sections in a focusable region', async () => {
+    it('should render the terms sections in a focusable region', async () => {
       renderModal(
         <TermsModal
           variant="read"
@@ -67,8 +67,7 @@ describe('TermsModal', () => {
         />,
       );
 
-      expect(await screen.findByRole('heading', { name: TERMS.title })).toBeTruthy();
-      expect(screen.getByText(/Version 1/)).toBeTruthy();
+      await screen.findByText('First paragraph.');
       const region = screen.getByRole('region', { name: 'Program Terms' });
       expect(region.getAttribute('tabindex')).toBe('0');
       expect(screen.getByRole('heading', { name: '1. About the Program' })).toBeTruthy();
@@ -77,7 +76,7 @@ describe('TermsModal', () => {
   });
 
   describe.each(['read', 'accept'] as const)('when the %s terms render', variant => {
-    it('should scroll them in a focusable region inset inside the box frame', async () => {
+    beforeEach(() => {
       renderModal(
         variant === 'read' ? (
           <TermsModal
@@ -92,7 +91,16 @@ describe('TermsModal', () => {
           />
         ),
       );
+    });
 
+    it('should show the public title and date without the backend title or version', async () => {
+      expect(await screen.findByText('Last updated: Oct 22, 2026')).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Creator Fund Terms' })).toBeTruthy();
+      expect(screen.queryByText(TERMS.title)).toBeNull();
+      expect(screen.queryByText(/Version 1/)).toBeNull();
+    });
+
+    it('should scroll them in a focusable region inset inside the box frame', async () => {
       const region = await screen.findByRole('region', { name: 'Program Terms' });
       const frame = region.parentElement!;
       expect(frame.getAttribute('data-variant')).toBe(variant);
@@ -156,7 +164,7 @@ describe('TermsModal', () => {
           onClose={onClose}
         />,
       );
-      await screen.findByRole('heading', { name: TERMS.title });
+      await screen.findByText('First paragraph.');
 
       expect(screen.queryByRole('checkbox')).toBeNull();
       expect(screen.queryByRole('button', { name: /accept/i })).toBeNull();
@@ -201,11 +209,11 @@ describe('TermsModal', () => {
           onClose={vi.fn()}
         />,
       );
-      await screen.findByRole('heading', { name: TERMS.title });
+      await screen.findByText('First paragraph.');
 
       const dialogs = screen.getAllByRole('dialog');
       expect(dialogs).toHaveLength(1);
-      expect(screen.getByRole('dialog', { name: TERMS.title })).toBe(dialogs[0]);
+      expect(screen.getByRole('dialog', { name: 'Creator Fund Terms' })).toBe(dialogs[0]);
       expect(dialogs[0].getAttribute('aria-modal')).toBe('true');
     });
   });
@@ -223,9 +231,7 @@ describe('TermsModal', () => {
           onClose={vi.fn()}
         />,
       );
-      await screen.findByRole('heading', { name: TERMS.title });
-
-      const hint = screen.getByText('Scroll to the bottom to review the full terms.');
+      const hint = await screen.findByText('Scroll to the bottom to review the full terms.');
       const accept = screen.getByRole('button', { name: 'Accept & Join' }) as HTMLButtonElement;
       expect(accept.disabled).toBe(true);
       expect(accept.getAttribute('aria-describedby')).toBe(hint.id);
@@ -359,7 +365,7 @@ describe('TermsModal', () => {
       expect(await screen.findByText("Couldn't load the terms.")).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
-      expect(await screen.findByRole('heading', { name: TERMS.title })).toBeTruthy();
+      expect(await screen.findByText('First paragraph.')).toBeTruthy();
       expect(api.getTerms).toHaveBeenCalledTimes(2);
     });
   });

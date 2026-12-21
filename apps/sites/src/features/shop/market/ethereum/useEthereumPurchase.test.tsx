@@ -21,7 +21,7 @@ import { purchaseKey, type EthereumPurchase } from "./venue";
 const capability = vi.hoisted(() => ({ on: false }));
 vi.mock("./capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
 const forgetWalletsExcept = vi.hoisted(() => vi.fn());
-vi.mock("./thirdweb", async (original) => ({ ...(await original<typeof import("./thirdweb")>()), forgetWalletsExcept }));
+vi.mock("./wallets", async (original) => ({ ...(await original<typeof import("./wallets")>()), forgetWalletsExcept }));
 const wallet = vi.hoisted(() => ({ account: `0x${"a1".repeat(20)}`, host: { provider: () => null as object | null } }));
 vi.mock("@dcl/one-ui/apps/shop/wallet-account", () => ({
   useShopWallet: () => ({ session: { kind: "web2", account: wallet.account }, host: wallet.host }),

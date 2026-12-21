@@ -22,12 +22,11 @@ pub(crate) const CUT: u8 = 128;
 /// clean line when a card fills the screen.
 const EDGE: f32 = 4.0;
 
-/// One blade: its root along the card, its half width at the root and the lean of its tip, in
+/// One blade: its root along the card, its width scale and the lean of its tip, in
 /// card widths, and its height as a share of the card's.
 type Blade = (f32, f32, f32, f32);
 
-/// The blades of each strip: one mass across the card and up to its top, solid at the root and
-/// breaking into spikes above, a little lower toward its sides, where the blades fan outward.
+/// Each strip is a little lower toward its sides, where the blades fan outward.
 const STRIPS: [&[Blade]; 2] = [
     &[
         (0.096, 0.021, -0.076, 0.47),
@@ -108,15 +107,16 @@ pub(crate) fn uv(strip: usize, along: f32, height: f32) -> [f32; 2] {
 }
 
 /// How much of a strip's point is blade, 0 to 1: each blade curves toward its lean as it rises
-/// and narrows to a point at its tip.
+/// and widens from a narrow root before tapering to a point.
 fn blade_cover(strip: usize, along: f32, height: f32) -> f32 {
     STRIPS[strip]
         .iter()
         .filter(|(.., top)| height < *top)
-        .map(|(root, half_width, lean, top)| {
+        .map(|(root, width_scale, lean, top)| {
             let rise = height / top;
             let centre = root + lean * rise * rise;
-            let half = half_width * (1.0 - rise).powf(0.85) * (1.0 + 0.5 * rise);
+            // Leave gaps where the card meets the ground so its straight edge stays hidden.
+            let half = width_scale * (1.0 - rise).powf(0.85) * (0.36 + 1.16 * rise);
             ((half - (along - centre).abs()) * SIZE as f32 / EDGE + 0.5).clamp(0.0, 1.0)
         })
         .fold(0.0, f32::max)
@@ -173,18 +173,19 @@ mod tests {
         share_reaching(level.as_chunks::<1>().0, 0, CUT)
     }
 
-    /// Each strip is one mass at the root, most of the card wide, breaking into many spikes
-    /// above, and about half of it is blade.
+    /// Both strips show ground between blades at the roots and keep their tips and coverage.
     #[test]
-    fn strips_are_a_wide_mass_of_spikes() {
+    fn strips_have_separate_roots_and_tips() {
         let runs = |row: usize| {
             let blade: Vec<bool> = (0..SIZE).map(|x| is_blade(x, row)).collect();
             blade.windows(2).filter(|pair| !pair[0] && pair[1]).count()
         };
         for (root_row, towards_tips) in [(0, 1), (SIZE - 1, -1)] {
-            assert_eq!(runs(root_row), 1);
-            let width = (0..SIZE).filter(|x| is_blade(*x, root_row)).count();
-            assert!(width > SIZE * 4 / 5, "{width} texels wide");
+            // The terrain can hide the lowest part of the strip on a slope.
+            for step in [0, SIZE / 16, SIZE / 8] {
+                let row = (root_row as i32 + towards_tips * step as i32) as usize;
+                assert!(runs(row) >= 10, "joined roots at row {row}");
+            }
             // 0.7 of the way up the strip
             let high = root_row as i32 + towards_tips * (SIZE as i32 * 7 / 20);
             assert!(runs(high as usize) >= 5, "{} spikes", runs(high as usize));

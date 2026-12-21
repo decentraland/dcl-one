@@ -155,6 +155,11 @@ def main():
             page = get(sites_url + '/', body='text')
             assert page and f'"commitHash":"{args.revision}"' in page['body'], 'Sites must hand the page its build revision'
         assert get(sites_url + '/docs/index.md'), 'Docs Markdown must ship in the image'
+        for filename in ('whitepaper.pdf', 'whitepaper2.pdf'):
+            paper = get(sites_url + '/' + filename)
+            expected = (ROOT / 'apps/sites/public' / filename).read_bytes()
+            assert expected.startswith(b'%PDF-'), filename
+            assert paper and paper['sha256'] == hashlib.sha256(expected).hexdigest(), filename
         media = json.loads((ROOT / 'apps/sites/content/docs/_media.json').read_text())
         path, entry = next(iter(media.items()))
         body = get(sites_url + urllib.parse.quote(path, safe='/'))
