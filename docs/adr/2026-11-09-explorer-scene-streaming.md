@@ -246,7 +246,10 @@ the same kind.
 - **A count.** At most the far LOD count of far LODs (the far ring gives it, 200 at the default
   ring, none while Distant Scene Rendering is off) load or show at once. A scene without
   near coverage takes priority over a second level for a scene whose near models stay
-  visible or ready to draw. This applies to starts, evictions and cap reductions. Within
+  visible or ready to draw. This applies to starts, evictions and cap reductions. Both
+  levels share a scene download key, so optional far partners wait while a scene's only
+  far mesh is queued to start or loading. For equal near eviction priorities, a scene
+  with a ready far mesh gives up near detail first. Within
   each class the nearest in view starts first. When full, a set behind the camera makes
   way first, then one in view at least two rings farther than the newcomer.
 - **Edge on imposter tiles.** Imposters are tiles of 2^level parcels a side, and any tile with a

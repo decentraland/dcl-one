@@ -819,9 +819,12 @@ fn visual_changes(
     started.retain(|(_, key, _)| key.is_some());
     started.sort_by_key(|(partner, key, _)| {
         (
-            !*partner,
+            level == LodLevel::Far && !*partner,
             key.is_some_and(|key| !key.is_behind),
             std::cmp::Reverse(*key),
+            // A ready far mesh breaks ties only. It must not keep near detail
+            // from a closer scene or defeat the two-ring eviction margin.
+            !*partner,
         )
     });
     let mut evictable = started.into_iter().peekable();
@@ -845,7 +848,7 @@ fn visual_changes(
                 })
                 .map(|partition| {
                     (
-                        covered.contains(lod.hash.as_str()),
+                        level == LodLevel::Far && covered.contains(lod.hash.as_str()),
                         partition.0.load_priority(Tier::Lod),
                         *entity,
                     )
@@ -853,6 +856,21 @@ fn visual_changes(
         })
         .collect::<Vec<_>>();
     candidates.sort_by_key(|(partner, key, _)| (*partner, *key));
+
+    // Both levels share the scene's download key. The queue would admit a
+    // nearby partner ahead of a distant scene's only mesh, even with spare
+    // visual slots. Wait for first coverage, including starts in this batch.
+    if let Some(first_partner) = candidates.iter().position(|(partner, ..)| *partner) {
+        if first_partner != 0
+            || lods.iter().any(|(_, lod, _)| {
+                lod.level == LodLevel::Far
+                    && matches!(lod.visuals, Visuals::Loading)
+                    && !covered.contains(lod.hash.as_str())
+            })
+        {
+            candidates.truncate(first_partner);
+        }
+    }
 
     let mut stop = Vec::new();
     while count > max {
@@ -870,7 +888,7 @@ fn visual_changes(
             continue;
         }
         match evictable.next_if(|(partner, key, _)| {
-            if *partner != candidate_partner {
+            if level == LodLevel::Far && *partner != candidate_partner {
                 return *partner;
             }
             key.is_some_and(|key| {
@@ -901,13 +919,17 @@ fn lod_visual_changes(
     (near_cap, far_cap): (usize, usize),
     far_max_starts: usize,
 ) -> (Vec<Entity>, Vec<Entity>) {
-    let none = HashSet::new();
+    let far_shown = lods
+        .iter()
+        .filter(|(_, lod, _)| lod.level == LodLevel::Far && lod.shown())
+        .map(|(_, lod, _)| lod.hash.as_str())
+        .collect();
     let (mut start, mut stop) = visual_changes(
         lods,
         LodLevel::Near,
         near_cap,
-        &none,
-        &none,
+        &HashSet::new(),
+        &far_shown,
         rings,
         usize::MAX,
     );
@@ -1456,7 +1478,7 @@ fn show_scene_lods(
             (true, true) => GroupState::Inactive,
         };
         let coarse = renderers(far).collect::<Vec<_>>();
-        // The published mesh has the same bounds whichever side loaded first.
+        // Measure only the far mesh so load order cannot change the switch height.
         let (mut bottom, mut top) = (f32::INFINITY, f32::NEG_INFINITY);
         for (aabb, transform) in bounds.iter_many(&coarse) {
             let center = transform.transform_point(aabb.center.into()).y;
@@ -1510,6 +1532,8 @@ fn switch_distance(height: f32, parcels: usize, rings: &Rings) -> f32 {
     };
     let projected = projected_size(height, PLAYER_CAMERA_FOV, DEFAULT_LOD_BIAS);
     let edge = f32::from(rings.far - 1) * PARCEL_SIZE + height * 0.5;
+    // Unity clamps the cull threshold and uses 25% of the remaining screen
+    // height for one parcel, rising linearly to 50% for eleven or more.
     let cull = (projected / edge).clamp(0.02, 0.999);
     let fraction = 0.25 + 0.25 * (parcels.saturating_sub(1).min(10) as f32 / 10.);
     let distance = projected / (cull + (1. - cull) * fraction);
@@ -1981,6 +2005,59 @@ mod tests {
         assert_eq!(changes(&rows, 1), (vec![rows[2].0], vec![rows[1].0]));
         rows[2].1.visuals = Visuals::Shown;
         assert_eq!(changes(&rows, 1), (vec![], vec![rows[1].0]));
+    }
+
+    #[test]
+    fn a_far_partner_waits_for_the_only_mesh_of_another_scene() {
+        let mut world = World::new();
+        let mut rows = rows(
+            &mut world,
+            &[(2, false, true), (2, false, false), (8, false, false)],
+        );
+        rows[0].1.visuals = Visuals::Shown;
+        rows[1].1.level = LodLevel::Far;
+        rows[2].1.level = LodLevel::Far;
+        rows[2].1.hash = "distant".into();
+        let rings = AppConfig::default().rings();
+        let changes = |rows: &[_]| lod_visual_changes(&as_rows(rows), &rings, (1, 2), usize::MAX);
+
+        // Two free slots. Enqueuing both would let the closer partner download first.
+        assert_eq!(changes(&rows), (vec![rows[2].0], vec![]));
+        rows[2].1.visuals = Visuals::Loading;
+        assert_eq!(changes(&rows), (vec![], vec![]));
+        for finished in [Visuals::Shown, Visuals::Nothing] {
+            rows[2].1.visuals = finished;
+            assert_eq!(changes(&rows), (vec![rows[1].0], vec![]));
+        }
+    }
+
+    #[test]
+    fn tied_near_evictions_prefer_a_scene_with_a_ready_far_mesh() {
+        let mut world = World::new();
+        let mut rows = rows(
+            &mut world,
+            &[
+                (3, false, true),
+                (3, false, true),
+                (3, false, true),
+                (1, false, false),
+            ],
+        );
+        rows[0].1.hash = "only".into();
+        rows[0].1.visuals = Visuals::Shown;
+        rows[1].1.visuals = Visuals::Shown;
+        rows[2].1.level = LodLevel::Far;
+        rows[2].1.visuals = Visuals::Shown;
+        rows[3].1.hash = "incoming".into();
+        let rings = AppConfig::default().rings();
+        let expected = (vec![rows[3].0], vec![rows[1].0]);
+        for _ in 0..2 {
+            assert_eq!(
+                lod_visual_changes(&as_rows(&rows), &rings, (2, 1), usize::MAX),
+                expected
+            );
+            rows.swap(0, 1);
+        }
     }
 
     #[test]

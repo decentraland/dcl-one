@@ -735,6 +735,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   cannot move the switch. The nearest occupied parcel keeps either end of a long scene
   detailed on approach. The camera's field of view affects the selection, so zooming in
   can reveal finer detail within the [streaming bands](../../../../docs/adr/2026-11-09-explorer-scene-streaming.md).
+  The default bias is 1 (Unity's high quality preset uses 1.25). At the normal field of view
+  this keeps the switch between half a parcel beyond the live ring and the near start ring,
+  where both meshes can be resident.
 - **Scene message trust is enforced in the engine.** Room metadata rejects banned senders
   across the string bus, binary bus and topics. New rooms without metadata grant ordinary peer
   permissions. Preview and local scene development trust peers, as Unity Explorer does for

@@ -222,7 +222,7 @@ the scene lifecycle. `Broadcast` and `LodSelect` both follow `TransformPropagate
 | `Nametag` | Nametag positioning from post-IK globals |
 | `AttachSync` | Avatar-attach and scene-proxy position sync |
 | `Billboard` | Billboard orientation, facing this frame's camera |
-| `CameraFit` | Geometry fitted to a camera's final projection, after bevy's `CameraUpdateSystem` (a resize resets a projection's aspect ratio there) |
+| `CameraFit` | Geometry fitted to a camera's final pose or projection, after bevy's `CameraUpdateSystem` (a resize resets a projection's aspect ratio there) |
 | `PostProcessing` | Cameras' tonemapping, colour grading, bloom and depth of field, written from their `CameraLook` with scenes' settings over it, after every writer of a look and after `CameraUpdate` |
 | `LodSelect` | Bind changed renderer lists, select detail and write visibility and fade tags after world transforms and camera projections settle, before bevy propagates visibility. The material plugin configures this set so offline renderers also see a resize or zoom in the same frame. |
 | `Broadcast` | The local player's frame as it goes out, from the pose `PlayerUpdate`, `CameraUpdate` and the head sync wrote this frame, never the frame before's: `broadcast_position`, the player's teleports offered to the Pulse pacer, the frame's silence probes, and the debug self replica's own sender |
