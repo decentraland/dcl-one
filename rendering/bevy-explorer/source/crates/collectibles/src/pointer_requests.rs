@@ -7,7 +7,7 @@ use bevy::{
     platform::{collections::HashSet, time::Instant},
     prelude::*,
 };
-use common::util::TaskExt;
+use common::{runtime_analytics::RuntimeAnalytics, util::TaskExt};
 use ipfs::{ActiveEntityTask, EntityDefinition, MAX_ACTIVE_ENTITY_POINTERS};
 
 use crate::{source_urns, urn::CollectibleUrn, CollectibleType, Collectibles, PointerResult};
@@ -28,18 +28,6 @@ pub(crate) type Answer<T> = (
     Result<Vec<EntityDefinition>, anyhow::Error>,
     Duration,
 );
-
-/// What one request of a round came to.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct BatchOutcome {
-    /// pointers the request carried
-    pub count: usize,
-    /// pointers no returned entity answered for, or all of them when the request failed
-    pub failed_count: usize,
-    pub success: bool,
-    /// from the round's start to this request's answer
-    pub elapsed: Duration,
-}
 
 /// A round of active-entities requests in flight, one per batch of its [`plan`], all sent at
 /// once and settled together once every one has answered.
@@ -125,6 +113,20 @@ pub(crate) fn plan<T: CollectibleType>(
         .collect::<Vec<_>>();
     requested.extend(sources);
 
+    // a name whose every source collection is already settled needs no request: settle it now
+    let ready = requested
+        .iter()
+        .filter(|urn| {
+            urn.unknown_source_name().is_some()
+                && source_urns::<T>(urn).all(|s| collectibles.pointers.contains_key(&s))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    for urn in ready {
+        requested.remove(&urn);
+        settle_unknown_source(collectibles, &HashSet::new(), urn);
+    }
+
     // an unknown-source urn stays in the set (to be resolved from the results) but isn't a
     // pointer any server knows
     let mut pointers = requested
@@ -170,8 +172,30 @@ fn resolve_from_sources<T: CollectibleType>(
     SourceResolution::Missing
 }
 
+/// Settles an unknown-source name, which no server returns, from its source collections.
+fn settle_unknown_source<T: CollectibleType>(
+    collectibles: &mut Collectibles<T>,
+    failed: &HashSet<CollectibleUrn<T>>,
+    urn: CollectibleUrn<T>,
+) {
+    match resolve_from_sources(collectibles, failed, &urn) {
+        SourceResolution::Found(source, hash) => {
+            debug!("{urn} -> {source}");
+            collectibles
+                .pointers
+                .insert(urn.clone(), PointerResult::Hash(hash));
+            collectibles.aliases.insert(urn, source);
+        }
+        SourceResolution::Retry => debug!("{urn} left to retry"),
+        SourceResolution::Missing => {
+            debug!("missing {urn}");
+            collectibles.pointers.insert(urn, PointerResult::Missing);
+        }
+    }
+}
+
 /// Applies the answers of a round's requests, in the order of its batches, and reports each
-/// request. A failed request settles none of its pointers, so they are asked for again the next
+/// request as an [`RuntimeAnalytics::AvatarAttachmentRetrieved`] event. A failed request settles none of its pointers, so they are asked for again the next
 /// time they are wanted; the other requests' results stand. `on_entity` registers each returned
 /// entity's files before its pointers resolve to it.
 pub(crate) fn settle<T: CollectibleType>(
@@ -179,7 +203,7 @@ pub(crate) fn settle<T: CollectibleType>(
     mut requested: HashSet<CollectibleUrn<T>>,
     answers: Vec<Answer<T>>,
     mut on_entity: impl FnMut(&mut EntityDefinition),
-) -> Vec<BatchOutcome> {
+) -> Vec<RuntimeAnalytics> {
     let mut sent = Vec::with_capacity(answers.len());
     let mut failed = HashSet::new();
 
@@ -218,16 +242,18 @@ pub(crate) fn settle<T: CollectibleType>(
 
     let outcomes = sent
         .into_iter()
-        .map(|(batch, success, elapsed)| BatchOutcome {
-            count: batch.len(),
-            failed_count: if success {
-                batch.iter().filter(|urn| requested.contains(*urn)).count()
-            } else {
-                batch.len()
+        .map(
+            |(batch, success, elapsed)| RuntimeAnalytics::AvatarAttachmentRetrieved {
+                count: batch.len(),
+                failed_count: if success {
+                    batch.iter().filter(|urn| requested.contains(*urn)).count()
+                } else {
+                    batch.len()
+                },
+                success,
+                elapsed,
             },
-            success,
-            elapsed,
-        })
+        )
         .collect();
 
     // a failed request's pointers stay unsettled, to be asked for again
@@ -241,21 +267,7 @@ pub(crate) fn settle<T: CollectibleType>(
             continue;
         }
 
-        // an unknown-source urn is never returned: resolve it from its source collections
-        match resolve_from_sources(collectibles, &failed, &urn) {
-            SourceResolution::Found(source, hash) => {
-                debug!("{urn} -> {source}");
-                collectibles
-                    .pointers
-                    .insert(urn.clone(), PointerResult::Hash(hash));
-                collectibles.aliases.insert(urn, source);
-            }
-            SourceResolution::Retry => debug!("{urn} left to retry"),
-            SourceResolution::Missing => {
-                debug!("missing {urn}");
-                collectibles.pointers.insert(urn, PointerResult::Missing);
-            }
-        }
+        settle_unknown_source(collectibles, &failed, urn);
     }
 
     outcomes
@@ -337,7 +349,7 @@ mod tests {
         assert_eq!(registered, 2450);
         assert_eq!(
             outcomes,
-            [1000, 1000, 450].map(|count| BatchOutcome {
+            [1000, 1000, 450].map(|count| RuntimeAnalytics::AvatarAttachmentRetrieved {
                 count,
                 failed_count: 0,
                 success: true,
@@ -381,19 +393,19 @@ mod tests {
         assert_eq!(
             outcomes,
             [
-                BatchOutcome {
+                RuntimeAnalytics::AvatarAttachmentRetrieved {
                     count: 1000,
                     failed_count: 1,
                     success: true,
                     elapsed: Duration::ZERO,
                 },
-                BatchOutcome {
+                RuntimeAnalytics::AvatarAttachmentRetrieved {
                     count: 1000,
                     failed_count: 1000,
                     success: false,
                     elapsed: Duration::ZERO,
                 },
-                BatchOutcome {
+                RuntimeAnalytics::AvatarAttachmentRetrieved {
                     count: 450,
                     failed_count: 0,
                     success: true,
@@ -490,5 +502,89 @@ mod tests {
             Some("scene-wave")
         );
         assert_eq!(collectibles.source_urn(&bare), second.as_str());
+    }
+
+    #[test]
+    fn a_name_whose_sources_are_settled_resolves_without_a_request() {
+        let mut collectibles = Collectibles::<Emote>::default();
+        let source =
+            CollectibleUrn::<Emote>::new("urn:decentraland:off-chain:base-emotes:wave").unwrap();
+        collectibles
+            .pointers
+            .insert(source.clone(), PointerResult::Hash("wave-hash".to_owned()));
+        let scene_source =
+            CollectibleUrn::<Emote>::new("urn:decentraland:off-chain:base-scene-emotes:wave")
+                .unwrap();
+        collectibles
+            .pointers
+            .insert(scene_source, PointerResult::Missing);
+        let bare = CollectibleUrn::<Emote>::new("wave").unwrap();
+        request_all(&mut collectibles, [bare.clone()]);
+
+        assert!(plan(&mut collectibles).is_none());
+        assert_eq!(resolved(&collectibles, &bare).as_deref(), Some("wave-hash"));
+        assert_eq!(collectibles.source_urn(&bare), source.as_str());
+    }
+
+    #[test]
+    fn answers_arriving_out_of_order_come_out_in_batch_order() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        use bevy::tasks::{futures_lite::future::yield_now, TaskPool};
+
+        let mut collectibles = Collectibles::<Wearable>::default();
+        let urns = (0..1500).map(wearable).collect::<Vec<_>>();
+        request_all(&mut collectibles, urns);
+        let round = plan(&mut collectibles).expect("pointers to ask for");
+        let batches = round.batches.clone();
+
+        // the first request answers only once released; the second answers at once
+        let pool = TaskPool::new();
+        let release = Arc::new(AtomicBool::new(false));
+        let mut sent = 0;
+        let mut round = PointerRound::send(round, |batch| {
+            let entities = answer(batch);
+            let wait = (sent == 0).then(|| release.clone());
+            sent += 1;
+            pool.spawn(async move {
+                if let Some(release) = wait {
+                    while !release.load(Ordering::Acquire) {
+                        yield_now().await;
+                    }
+                }
+                Ok(entities)
+            })
+        });
+
+        let wait_until =
+            |round: &mut PointerRound<Wearable>,
+             done: fn(&PointerRound<Wearable>, bool) -> bool| {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                loop {
+                    let finished = round.poll();
+                    if done(round, finished) {
+                        return finished;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the requests never answered"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            };
+        assert!(!wait_until(&mut round, |round, _| round.answered.len() == 1));
+        assert_eq!(round.answered[0].0, 1, "the second request answered first");
+
+        release.store(true, Ordering::Release);
+        assert!(wait_until(&mut round, |_, finished| finished));
+        let (_, answers) = round.into_answers();
+        let carried = answers
+            .iter()
+            .map(|(batch, _, _)| batch.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(carried, batches);
     }
 }

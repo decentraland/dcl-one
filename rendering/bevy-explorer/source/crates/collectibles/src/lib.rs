@@ -386,7 +386,7 @@ pub fn request_collectibles<T: CollectibleType>(
         }
     }
 
-    let outcomes = pointer_requests::settle(&mut collectibles, requested, answers, |entity| {
+    let events = pointer_requests::settle(&mut collectibles, requested, answers, |entity| {
         let collection = T::with_content_aliases(std::mem::take(&mut entity.content))
             .with(format!("collectible.{}", T::extension()), entity.id.clone())
             .with(
@@ -409,14 +409,7 @@ pub fn request_collectibles<T: CollectibleType>(
             .request_bevy_variants(&entity.id, T::variant_entity_kind());
     });
 
-    for outcome in outcomes {
-        analytics.write(RuntimeAnalytics::AvatarAttachmentRetrieved {
-            count: outcome.count,
-            failed_count: outcome.failed_count,
-            elapsed: outcome.elapsed,
-            success: outcome.success,
-        });
-    }
+    analytics.write_batch(events);
 }
 
 /// The places an unknown-source name may be found: the name under each of the type's
