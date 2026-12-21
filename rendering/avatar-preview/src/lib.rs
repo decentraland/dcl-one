@@ -131,6 +131,7 @@ pub fn run(canvas: &str, base_domain: Option<&str>, flags: &str) {
         SceneBoundPlugin,
         bevy_kira_audio::AudioPlugin,
         CollectiblesPlugin,
+        assets::ImageCleanupPlugin,
         AvatarRenderPlugin,
         HostPlugin,
         stage::StagePlugin,

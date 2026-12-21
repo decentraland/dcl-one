@@ -114,7 +114,7 @@ fn automatic_testing(
     if screenshots.is_weak() {
         *screenshots = ipfas
             .asset_server()
-            .load_folder("embedded://images/screenshots");
+            .load_folder(format!("embedded://{}", assets::SCREENSHOT_REFERENCE_DIR));
     }
 
     match ipfas.asset_server().load_state(screenshots.id()) {
@@ -244,7 +244,10 @@ fn automatic_testing(
             };
             captured
                 .save_with_format(
-                    format!("assets/images/screenshots/{name}{suffix}.png"),
+                    format!(
+                        "assets/{}/{name}{suffix}.png",
+                        assets::SCREENSHOT_REFERENCE_DIR
+                    ),
                     image::ImageFormat::Png,
                 )
                 .map_err(|e| format!("failed to save screenshot: {e}"))?;
