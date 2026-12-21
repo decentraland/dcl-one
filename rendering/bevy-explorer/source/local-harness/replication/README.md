@@ -277,6 +277,28 @@ warns when the fit sits at a bound of that range or, with too few moving frames,
 Run both clients on one machine, so both recordings read one wall clock. Between machines, any skew
 of their clocks adds to L, and to E P95 once the offset's fit reaches a bound.
 
+To compare two builds live, run both arms alike, so that only the change differs between them:
+
+- **One server for both arms.** For a client change, both arms join one server. If the change
+  also touches the server, that is the PR's server, and the main arm's client, which does not send
+  what the PR adds, exercises the server's compatibility path. For a server change, run one client
+  build against both servers.
+- **An exact pair of CI builds.** Both arms come from the CI builds of a main commit and of the PR
+  head based on it (their merge base is that main commit), servers included. A debug build of a
+  working tree, or a measurement commit on one arm only, adds a difference of its own.
+- **Bandwidth from a packet capture.** For any change to what goes on the wire, pass both clients
+  through a relay to the server, capture the packets on its client-facing sockets and count IP
+  lengths, so headers, framing and control packets count. Check each window's byte totals against
+  the relay's own counters before giving the sender's upload and the observer's download per arm.
+- **Native ENet as one cell.** The web client connects over WebTransport; run one cell with two
+  native clients over ENet as well, as the desktop client ships too.
+- **At least five boots per arm, alternating.** Start a fresh pair of clients for each run,
+  alternating the arms (main, PR, main, PR, …), and compare the arms' pooled cells
+  (`replication_metrics.py --cell`) by the thresholds under "Checks".
+
+Not adopted, because the reference is a headed observer and samples use the frame's own clock:
+render-free clients as the reference, and the time the console returns a sample as its frame clock.
+
 ## Checks
 
 ```sh
@@ -293,3 +315,8 @@ matrix to the same bytes, so the other options cannot move the self replica's nu
 `tooling/tests/test_bevy_replication_metrics.py` measures a live trace and a recording of one
 trajectory alike, fits a known delay to the millisecond, puts a known disturbance in the right part
 of Δv, and checks each threshold of `AGREE` at its edge.
+
+A live comparison of two builds decides only with at least five alternating boots per arm. The
+arms differ when their pooled cells differ by more than the reference's run-to-run spread: Δv P99
+steady by max(1.4 m/s, 30 %), position P95 by max(4 cm, 35 %) or the lag by 17 ms. A smaller
+difference is noise; Δv P50 and P95, which single episodes move less, stand beside it.
