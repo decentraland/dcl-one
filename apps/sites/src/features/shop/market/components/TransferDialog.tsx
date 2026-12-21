@@ -33,7 +33,7 @@ import {
 } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { MetaTransactionError } from "../lib/metaTx";
-import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { readRecipient } from "../purchase/recipient";
 import { RecipientRefusesError, transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
@@ -76,6 +76,15 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
     };
   if (txHash) return { kind: "pending", txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
+  if (error instanceof WalletAccountChangedError)
+    return {
+      kind: "error",
+      message: (
+        <>
+          Your wallet switched to another account, so nothing was sent. Switch back to the account that owns <TokenNameText token={token} /> and try again.
+        </>
+      ),
+    };
   if (error instanceof RecipientRefusesError)
     return {
       kind: "error",

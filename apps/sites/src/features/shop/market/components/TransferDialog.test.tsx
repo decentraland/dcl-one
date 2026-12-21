@@ -327,6 +327,40 @@ describe("TransferDialog", () => {
       expect(wallet.sent).toHaveLength(0);
     });
 
+    it("should still warn of a contract when the calls didn't answer, and let it go on", async () => {
+      const network = at("0x6001");
+      network.contracts![BOOK.registrar.contract]!.answer = (fn) => {
+        if (fn === "safeTransferFrom" || fn === "transferFrom") throw new RpcError("RPC eth_call answered 502", 502);
+        return undefined;
+      };
+      await ready({ network });
+      await review();
+      expect(await screen.findByTestId("shop-transfer-contract")).toBeInTheDocument();
+      await waitFor(() => expect(transfer()).toBeEnabled());
+    });
+
+    it("should still refuse one that can't receive it when its code didn't answer", async () => {
+      const network = at("0x6001", true);
+      delete network.code;
+      const { wallet } = await ready({ network });
+      await review();
+      expect(await screen.findByTestId("shop-transfer-refuses")).toBeInTheDocument();
+      expect(transfer()).toBeDisabled();
+      expect(wallet.sent).toHaveLength(0);
+    });
+
+    it("should say that nothing was sent when the wallet switched accounts while the address was read", async () => {
+      const { wallet } = await ready({ network: at("0x") });
+      await review();
+      await waitFor(() => expect(transfer()).toBeEnabled());
+      const ask = wallet.request.bind(wallet);
+      let asked = 0;
+      wallet.request = async (request: { method: string; params?: unknown }) => (request.method === "eth_accounts" && asked++ > 0 ? [`0x${"6f".repeat(20)}`] : ask(request as never));
+      fireEvent.click(transfer());
+      expect(await screen.findByRole("alert")).toHaveTextContent("Your wallet switched to another account, so nothing was sent. Switch back to the account that owns pepin.dcl.eth and try again.");
+      expect(wallet.sent).toHaveLength(0);
+    });
+
     it("should ask to check an address whose capitals don't add up", async () => {
       await ready();
       fireEvent.change(await screen.findByPlaceholderText("0x..."), { target: { value: "0x5aAeb6053F3E84C9b9A09f33669435E7Ef1BeAed" } });

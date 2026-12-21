@@ -856,6 +856,9 @@ describe("transfers", () => {
   });
 });
 
+/** Another account the wallet may switch to. */
+const FRIEND_ELSE = `0x${"6f".repeat(20)}`;
+
 describe("what is at the address a token goes to", () => {
   const TO = BOOK.reseller;
   const terms = { chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, tokenId: "42", from: BOOK.buyer, to: TO };
@@ -863,13 +866,14 @@ describe("what is at the address a token goes to", () => {
     throw new RpcError("execution reverted: ERC721: transfer to non ERC721Receiver implementer", 3);
   };
   /** A collection that answers each transfer as told, with `code` at the recipient. */
-  const collection = (answers: { safe?: () => unknown; plain?: () => unknown; code?: Hex }) =>
+  /** `code`: what is at the recipient; null for a chain that doesn't answer it. */
+  const collection = (answers: { safe?: () => unknown; plain?: () => unknown; code?: Hex | null }) =>
     (restore = fakeChain({
-      code: answers.code ? { [TO.toLowerCase()]: answers.code } : {},
+      ...(answers.code === null ? {} : { code: answers.code ? { [TO.toLowerCase()]: answers.code } : {} }),
       contracts: { [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "safeTransferFrom" ? answers.safe?.() : fn === "transferFrom" ? answers.plain?.() : 0n) } },
     }));
 
-  it.each<[string, Parameters<typeof collection>[0], { contract: boolean; refuses: boolean }]>([
+  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null }]>([
     ["an account", {}, { contract: false, refuses: false }],
     ["a contract that takes it", { code: "0x6001" }, { contract: true, refuses: false }],
     ["a contract that can't", { code: "0x6001", safe: reverts }, { contract: true, refuses: true }],
@@ -882,12 +886,41 @@ describe("what is at the address a token goes to", () => {
     expect(await readRecipient(terms)).toEqual(expected);
   });
 
-  it("says nothing of it when the chain doesn't answer", async () => {
-    collection({ safe: () => { throw new RpcError("RPC eth_call answered 502", 502); } });
-    await expect(readRecipient(terms)).rejects.toBeInstanceOf(RpcError);
-    restore?.();
-    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: ERC721_ABI, answer: () => undefined } } });
-    await expect(readRecipient(terms)).rejects.toThrow();
+  const down = () => {
+    throw new RpcError("RPC eth_call answered 502", 502);
+  };
+  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null }]>([
+    ["the code, and still tells a refusal", { code: null, safe: reverts }, { contract: null, refuses: true }],
+    ["the code, and still tells it takes it", { code: null }, { contract: null, refuses: false }],
+    ["the calls, and still tells a contract", { code: "0x6001", safe: down, plain: down }, { contract: true, refuses: null }],
+    ["the safe call alone", { code: "0x6001", safe: down }, { contract: true, refuses: null }],
+    ["the plain call, after the safe one reverted", { code: "0x6001", safe: reverts, plain: down }, { contract: true, refuses: null }],
+    ["anything", { code: null, safe: down, plain: down }, { contract: null, refuses: null }],
+  ])("tells what it read when the chain doesn't answer %s", async (_, answers, expected) => {
+    collection(answers);
+    expect(await readRecipient(terms)).toEqual(expected);
+  });
+
+  it("asks nobody to sign for a recipient that refuses it, though its code wasn't read", async () => {
+    collection({ code: null, safe: reverts });
+    const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
+    await expect(transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: TO, wait: noWait })).rejects.toBeInstanceOf(RecipientRefusesError);
+    expect([wallet.signed, wallet.sent, relayed]).toEqual([[], [], []]);
+  });
+
+  it.each<[string, number, boolean]>([
+    ["the relay on Polygon", CHAIN.POLYGON, true],
+    ["the wallet on Polygon", CHAIN.POLYGON, false],
+    ["the wallet on Ethereum", CHAIN.ETHEREUM, false],
+  ])("asks nothing of %s once the wallet switched accounts while the recipient was read", async (_, chainId, gasless) => {
+    collection({ code: "0x" });
+    const wallet = fakeWallet({ chainId });
+    const ask = wallet.request.bind(wallet);
+    let asked = 0;
+    // The first answer is the account the transfer was made for; the wallet answers another one after that.
+    wallet.request = async (request: { method: string; params?: unknown }) => (request.method === "eth_accounts" && asked++ > 0 ? [FRIEND_ELSE] : ask(request as never));
+    await expect(transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: chainId as never, tokenId: "42", to: TO, gasless, collection: true, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect([wallet.signed, wallet.sent, relayed]).toEqual([[], [], []]);
   });
 
   it("asks nobody to sign a transfer the recipient refuses, by the relay or from the wallet", async () => {

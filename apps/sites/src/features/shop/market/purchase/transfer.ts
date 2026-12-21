@@ -68,8 +68,8 @@ export async function transferItem(opts: {
   const to = opts.to.trim().toLowerCase() as `0x${string}`;
   const args = [from as `0x${string}`, to, BigInt(opts.tokenId)] as const;
   // Without an answer it goes on: the token's contract asks the recipient again.
-  const recipient = await readRecipient({ chainId: opts.chainId, contractAddress: opts.contractAddress, tokenId: opts.tokenId, from, to }).catch(() => null);
-  if (recipient?.refuses) throw new RecipientRefusesError();
+  const recipient = await readRecipient({ chainId: opts.chainId, contractAddress: opts.contractAddress, tokenId: opts.tokenId, from, to });
+  if (recipient.refuses === true) throw new RecipientRefusesError();
   const confirmed = (hash: string) => {
     opts.onSubmitted?.(hash);
     return waitForReceipt(opts.chainId, hash, "The transfer", opts.wait);
@@ -84,6 +84,8 @@ export async function transferItem(opts: {
         review: opts.review,
         contract: collectionV2(opts.chainId, opts.contractAddress),
         kind: "collection",
+        // The wallet may have switched while the recipient was read: the call names this account, and no other signs it.
+        account: from,
         functionData: encodeFunctionData({ abi: ERC721_ABI, functionName: "safeTransferFrom", args }),
         fetchImpl: (...request) => {
           posted = true;
@@ -100,7 +102,7 @@ export async function transferItem(opts: {
   const watched = watchSends(opts.provider);
   let hash: string;
   try {
-    hash = await sendCall(watched.provider, { review: opts.review, chainId: opts.chainId, to: opts.contractAddress, abi: ERC721_ABI, functionName: "safeTransferFrom", args });
+    hash = await sendCall(watched.provider, { review: opts.review, chainId: opts.chainId, to: opts.contractAddress, abi: ERC721_ABI, functionName: "safeTransferFrom", args, account: from });
   } catch (e) {
     throw watched.outcome(e);
   }
