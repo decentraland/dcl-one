@@ -1587,6 +1587,8 @@ export interface EngineSession {
   menuOpen: boolean
   /** The HideUi key (U) hid the Explorer HUD (its first press; the second hides the scene UI too). */
   hudHidden: boolean
+  /** The HideUi key's second press: the scene UI (and the pointer/hover prompt) is hidden too. */
+  sceneUiHidden: boolean
   closeAllPanels: () => void
 }
 
@@ -4651,6 +4653,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       uiHiddenRef.current = next
       setUiHiddenState(next)
       if ((prev === 'all') !== (next === 'all')) ownConsoleCommand('show_ui', ['all', next === 'all' ? 'false' : 'true'])
+      if ((prev === 'none') !== (next === 'none')) driverRef.current?.send({ kind: 'hudHidden', hidden: next !== 'none' })
       showHideUiToast(next, keyHintFor(getBindingsSnapshot(), 'HideUi') ?? 'U')
     },
     [ownConsoleCommand]
@@ -6815,6 +6818,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     logout,
     menuOpen,
     hudHidden: uiHidden !== 'none',
+    sceneUiHidden: uiHidden === 'all',
     closeAllPanels,
     login: {
       status,

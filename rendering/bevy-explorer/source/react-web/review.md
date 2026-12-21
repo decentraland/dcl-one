@@ -229,6 +229,8 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
 - [ ] Tags show from 2 m to 40 m from the camera, **fading out** from 20 m, and not behind a wall.
       Your **own** tag shows above your head in third person and is hidden in first person.
 - [ ] **Crosshair** shows when the camera is locked (mouse hidden) and hides when the cursor is free.
+- [ ] **HideUi (`U`)**: the first press hides the crosshair with the HUD and keeps the hover and proximity
+      prompts and the scene's UI; the second hides those too; the third brings everything back.
 - [ ] **Hover / proximity prompts** ("Press E…") show on interactables and sit on the right entity.
       An entry whose hover text is empty shows none, under the cursor or in range, and an entity
       with no other entry leaves the reticle in its idle state; one with no hover text reads
