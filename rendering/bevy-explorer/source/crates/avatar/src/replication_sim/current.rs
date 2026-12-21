@@ -13,7 +13,7 @@ use common::structs::{EmoteLifecycleEvent, ForeignAvatar, PlayerAddress, Primary
 use comms::{
     global_crdt::{
         position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
-        PulseCarriesSceneAnimation, RemoteAnimState,
+        PulseCarriesSceneAnimation, PulseSendsFarTierMotion, RemoteAnimState,
     },
     pulse::plugin::SilenceProbe,
 };
@@ -130,6 +130,9 @@ impl CurrentReceiver {
             .add_systems(PreUpdate, deliver)
             .add_systems(PostUpdate, (animate, end_landing).chain());
         add_playback_systems(&mut app);
+        // the rig's server sends the velocity and gait blend in every delta that changes them, at
+        // any tier, as a Pulse that states it does
+        app.insert_resource(PulseSendsFarTierMotion(true));
         // the ground the source stands on, where the Explorer finds its scenes' colliders
         add_flat_ground(&mut app, START.y);
         app.world_mut()
