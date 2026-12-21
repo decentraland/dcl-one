@@ -441,7 +441,10 @@ also verify the requested heights and every available log hash. Only the sender 
 A second walk waits up to 250 ms before using its own provider request.
 Cancellation or an error also releases waiters. No completed result is
 cached. Each walk reads its own opening, checkpoint and closing evidence.
-This is off by default. Compare sends per accepted window and tail latency
+Only the sender is charged, so compare network totals across projections.
+Track `catalyst_index_shared_timestamps_total` by outcome and measure
+leader p50 and p99 against the wait limit. This is off by default.
+Compare sends per accepted window and tail latency
 before enabling it for workloads with concurrent timestamp fallbacks.
 
 Grouping saves repeated header reads and overlapping log queries when

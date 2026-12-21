@@ -40,10 +40,17 @@ const INDEX_REFUSALS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily
     Some(dcl_metrics::Unit::Count),
     &["indexer", "network", "phase"],
 );
+const SHARED_TIMESTAMPS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_shared_timestamps_total",
+    "Timestamp batch coordination decisions while sharing is enabled.",
+    Some(dcl_metrics::Unit::Count),
+    &["indexer", "network", "outcome"],
+);
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     SENDS.descriptor,
     REFUSALS.descriptor,
     INDEX_SENDS.descriptor,
+    SHARED_TIMESTAMPS.descriptor,
     INDEX_REFUSALS.descriptor,
     crate::observe::DROPS.descriptor,
 ];
@@ -292,7 +299,7 @@ pub struct Rpc<'a> {
     /// One read's own count, kept the same way beside `sent`.
     also: Option<&'a std::sync::atomic::AtomicUsize>,
     strict_status: bool,
-    pub(crate) timestamp_flights: Option<&'a crate::logs::TimestampFlights>,
+    timestamp_flights: Option<&'a crate::logs::TimestampFlights>,
     cooldowns: Option<&'a Cooldowns>,
     cost: Option<&'a RpcCost>,
 }
@@ -320,6 +327,19 @@ impl<'a> Rpc<'a> {
     ) -> Self {
         self.timestamp_flights = flights;
         self
+    }
+
+    pub(crate) fn timestamp_flights(&self) -> Option<&'a crate::logs::TimestampFlights> {
+        self.timestamp_flights
+    }
+
+    pub(crate) fn timestamp_outcome(&self, outcome: &'static str) {
+        if let Some(cost) = self.cost {
+            let [indexer, network, _] = cost.labels;
+            SHARED_TIMESTAMPS
+                .handle([indexer, network, outcome])
+                .increment(1);
+        }
     }
 
     /// Record endpoint failures for the scheduler that owns these walks.

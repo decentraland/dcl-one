@@ -133,7 +133,7 @@ A gate that never reports progress still times out after 60 seconds.
 Polygon Sales marks each decoded venue royalty response as progress.
 Collections marks completed prerequisites,
 validated headers, checked factory sizes and committed hints and seeds through
-`chain_jobs::gate::completed` inside the solo gate future. A send,
+`runtime::admission::completed` inside the solo gate future. A send,
 a refused batch or a retry cannot extend the deadline. The timestamp
 belongs to one invocation. Background tasks cannot refresh it. A gate
 timeout prevents the walk from starting. Neither timer limits the walk
@@ -256,6 +256,10 @@ runs post-commit hooks. The event adapter does this for the whole family.
 MANA validates the transaction hash, emitter and block time. The registry
 orders events before applying provider changes and repairs reviews after
 publication. Neither slows its polling.
+
+`MARKETPLACE_INDEX_SHARE_TIMESTAMPS` defaults to false. Check the
+[batch outcomes](../../METRICS.md) and leader latency before enabling
+concurrent timestamp sharing. The follower wait is 250 ms per batch.
 
 Idle scheduling is disabled by default. With `MARKETPLACE_INDEX_IDLE_BACKOFF=true`,
 Committee can slow its polling after independent passes. A shared close

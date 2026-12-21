@@ -477,8 +477,18 @@ pub(crate) async fn block_times(
     let mut requests = 0;
     for batch in wanted.chunks(crate::rpc::HEADER_BATCH) {
         let read = rpc.block_headers(batch);
-        let (headers, sends) = match rpc.timestamp_flights {
-            Some(flights) => flights.read(rpc.url(), batch, &pins, read).await?,
+        let (headers, sends) = match rpc.timestamp_flights() {
+            Some(flights) => {
+                flights
+                    .read(
+                        rpc.url(),
+                        batch,
+                        &pins,
+                        |outcome| rpc.timestamp_outcome(outcome),
+                        read,
+                    )
+                    .await?
+            }
             None => pins.checked(batch, read.await?)?,
         };
         requests += sends;

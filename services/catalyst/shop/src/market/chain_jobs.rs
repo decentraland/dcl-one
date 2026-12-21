@@ -164,7 +164,7 @@ impl PortalSettings {
 /// waits for the next interval, an error fails the attempt.
 pub type Gate = Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<Option<String>>> + Send + Sync>;
 
-pub(super) use crate::chain_index::runtime::admission as gate;
+use crate::chain_index::runtime::admission;
 mod registration;
 
 /// A fresh index for each lease acquisition.
@@ -1360,7 +1360,7 @@ async fn attempt(
         if let Some(gate) = &projection.gate {
             // Bound admission only. A stuck gate must leave its slot free
             // to retry, including when a shared walk falls back to solo.
-            match gate::solo(network_config.member_deadline, gate()).await {
+            match admission::solo(network_config.member_deadline, gate()).await {
                 Ok(Some(why)) => return (Attempt::Waiting(why), None, false),
                 Ok(None) => {}
                 Err(err) => return (Attempt::Ran(Err(err)), None, false),

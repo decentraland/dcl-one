@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
 
+const FOLLOWER_WAIT: Duration = Duration::from_millis(250);
+
 type Headers = HashMap<u64, BlockHeader>;
 type Key = Arc<(String, Vec<(u64, String)>)>;
 type Reply = Result<(Headers, usize), RpcError>;
@@ -93,7 +95,7 @@ impl Drop for Leader<'_> {
         self.table
             .active
             .lock()
-            .expect("timestamp flights")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.key);
     }
 }
@@ -104,14 +106,19 @@ impl TimestampFlights {
         url: &str,
         heights: &[u64],
         pins: &Pins<'_>,
+        observe: impl FnOnce(&'static str),
         request: impl Future<Output = Reply>,
     ) -> Reply {
         let request = async { pins.checked(heights, request.await?) };
         let Some(key) = pins.key(url, heights) else {
+            observe("bypass");
             return request.await;
         };
         let receiver = {
-            let mut active = self.active.lock().expect("timestamp flights");
+            let mut active = self
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(sender) = active.get(&key) {
                 Some(sender.subscribe())
             } else {
@@ -120,22 +127,28 @@ impl TimestampFlights {
             }
         };
         if let Some(mut receiver) = receiver {
-            if let Ok(Ok(headers)) =
-                tokio::time::timeout(Duration::from_millis(250), receiver.recv()).await
-            {
-                return Ok((headers, 0));
+            match tokio::time::timeout(FOLLOWER_WAIT, receiver.recv()).await {
+                Ok(Ok(headers)) => {
+                    observe("shared");
+                    return Ok((headers, 0));
+                }
+                Ok(Err(_)) => observe("closed"),
+                Err(_) => observe("timeout"),
             }
             return request.await;
         }
         let leader = Leader { table: self, key };
+        observe("leader");
         let (headers, sends) = request.await?;
-        {
-            let active = self.active.lock().expect("timestamp flights");
-            if let Some(sender) = active.get(&leader.key)
-                && sender.receiver_count() != 0
-            {
-                let _ = sender.send(headers.clone());
-            }
+        let sender = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&leader.key)
+            .cloned();
+        // Avoid copying the batch on uncontended reads.
+        if let Some(sender) = sender.filter(|s| s.receiver_count() > 0) {
+            let _ = sender.send(headers.clone());
         }
         Ok((headers, sends))
     }
@@ -193,11 +206,18 @@ mod tests {
         let logs = Pins {
             hashes: HashMap::from([(9, A)]),
         };
+        let outcomes = Mutex::new(Vec::new());
         let call = || {
-            table.read("a", &[9], &logs, async {
-                tokio::task::yield_now().await;
-                Ok(reply(A))
-            })
+            table.read(
+                "a",
+                &[9],
+                &logs,
+                |outcome| outcomes.lock().unwrap().push(outcome),
+                async {
+                    tokio::task::yield_now().await;
+                    Ok(reply(A))
+                },
+            )
         };
         let (a, b, c) = tokio::join!(biased; call(), call(), call());
         let (headers, sends) = a.unwrap();
@@ -205,6 +225,7 @@ mod tests {
         for other in [b, c] {
             assert_eq!(other.unwrap(), (headers.clone(), 0));
         }
+        assert_eq!(*outcomes.lock().unwrap(), ["leader", "shared", "shared"]);
         assert_eq!(call().await.unwrap().1, 1);
     }
 
@@ -227,11 +248,11 @@ mod tests {
         assert!(logs.key("a", &[9, 10]).is_none());
         for (url, peer, returned) in [("b", &logs, A), ("a", &different, A), ("a", &logs, B)] {
             let (first, second) = tokio::join!(biased;
-                table.read("a", &[9], &logs, async {
+                table.read("a", &[9], &logs, |_| {}, async {
                     tokio::task::yield_now().await;
                     Ok(reply(returned))
                 }),
-                table.read(url, &[9], peer, async { Ok(reply(C)) }),
+                table.read(url, &[9], peer, |_| {}, async { Ok(reply(C)) }),
             );
             assert_eq!(first.is_ok(), returned == A);
             assert!(second.is_err());
@@ -244,9 +265,9 @@ mod tests {
         let logs = Pins {
             hashes: HashMap::from([(9, A)]),
         };
-        let call = || table.read("a", &[9], &logs, async { Ok(reply(A)) });
+        let call = || table.read("a", &[9], &logs, |_| {}, async { Ok(reply(A)) });
         let (error, other) = tokio::join!(biased;
-            table.read("a", &[9], &logs, async {
+            table.read("a", &[9], &logs, |_| {}, async {
                 tokio::task::yield_now().await;
                 Err(RpcError::Rpc("unavailable".into()))
             }),
@@ -255,7 +276,7 @@ mod tests {
         assert!(error.is_err());
         assert_eq!(other.unwrap().1, 1);
         for delay in [10, 500] {
-            let stalled = table.read("a", &[9], &logs, std::future::pending());
+            let stalled = table.read("a", &[9], &logs, |_| {}, std::future::pending());
             let start = tokio::time::Instant::now();
             let (timeout, elapsed) = tokio::join!(biased;
                 tokio::time::timeout(Duration::from_millis(delay), stalled),
