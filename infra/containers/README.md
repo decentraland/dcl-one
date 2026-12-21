@@ -1234,6 +1234,22 @@ systemctl --user status satellite-map-publisher.service
 
 On an unattended host, run `loginctl enable-linger "$SERVICE_ACCOUNT"` as an administrator so its user manager starts at boot. The unit runs `watch` across all sections and waits 60 seconds between passes. Set `--interval` when invoking the publisher directly to choose another interval. To serve a previous retained capture, run `python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" rollback 3,3 "$OLD_VERSION"`. Run `resume 3,3` on that root to follow deployments again.
 
+#### Base chunks
+
+The map draws the 8 by 8 grid of 512 px base chunks under the satellite tiles. A tile source publishes them at `base/<version>/<col>,<row>.jpg` beside `sections/` and names the set in its `manifest.json` as `"base": "<version>"`. Catalyst reads them through at `/satellite-maps/base/<version>/<col>,<row>.jpg`, with no conversion, only at the version its manifest names. A node whose manifest has no `"base"` (island and journey, which have no pin, and a tile source with no set yet) leaves the HUD and the Shop drawing the chunks from the community repository, so a tile source can add the set whenever it is ready.
+
+The node also holds a set of its own until the tile source names one. `SATELLITE_MAPS_BASE_SOURCE_URL` is a URL with `{version}`, `{col}` and `{row}` in it, and `SATELLITE_MAPS_BASE_SOURCE_VERSION` is the set's version. While the tile source's manifest has no `"base"`, the node's `manifest.json` advertises that version and the same route reads each chunk at that URL into the file cache. The mirror posture sets both to the community repository's chunks at one commit, and island and journey set neither. The version is a commit, never a branch: change it to move to a newer set, and blank `SATELLITE_MAPS_BASE_SOURCE_URL` to read none. While a tile source names a set in its manifest, the pin is not read, and it serves again whenever the held manifest names none (a restart while the tile source is down); nothing else changes on the node or the clients. Do not name a set with the pin's version string: both are kept under it. With the tile source down and nothing published on the node, the manifest answers 502 and clients keep the community's chunks.
+
+To move the chunks onto a tile source, stage them, upload the folder and name the set:
+
+```sh
+python3 tooling/satellite-base-chunks.py stage --out "$STAGING" --ref "$COMMUNITY_COMMIT"
+# upload "$STAGING/base/<version>/" to <tile source>/base/<version>/, then add "base": "<version>" to its manifest.json
+python3 tooling/satellite-base-chunks.py verify --url https://<node>/satellite-maps --staged "$STAGING/base/<version>"
+```
+
+`stage` checks that every chunk is a 512 px JPEG and names the version after their content; `verify` reads the manifest and all 64 chunks through the node and compares them with the staged set. Catalyst re-reads the manifest every five minutes, or after 30 seconds when a request names a version it lacks. A new set is a new version, and `"base"` is switched last, so the old set stays served until then.
+
 ### Marketplace execution tracking
 
 Set `MARKETPLACE_EXECUTIONS_IDLE_SECS` on both API and tracking replicas to enable longer sleeps when no transaction receipt is due. The default of `0` keeps fixed polling. Only values above `MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS` enable the change, up to 60 seconds. A pass that processes receipts keeps the usual interval.
