@@ -41,6 +41,11 @@ impl RetryState {
                 .max(delay);
     }
 
+    /// Multiplies the wait that `failed` just set.
+    pub fn scale_wait(&mut self, now: f64, factor: f64) {
+        self.due = now + (self.due - now) * factor;
+    }
+
     pub fn ready(&self, now: f64) -> bool {
         now >= self.due
     }

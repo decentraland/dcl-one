@@ -111,12 +111,11 @@ fn connect(address: String, limit: Duration) -> (Option<anyhow::Error>, Option<S
     (ended.map(|(_, error)| error), assigned.try_recv().ok())
 }
 
-/// The client gave up on a silent server, and comes back at a time of its own.
+/// The client gave up on a silent server, and may come back.
 fn assert_gave_up(error: Option<anyhow::Error>) {
     let error = error.expect("the client keeps a dead socket");
     let error = error.downcast_ref::<AdmissionError>().unwrap();
     assert_eq!(error.kind, FailureKind::Transient);
-    assert!((1.0..=5.0).contains(&error.retry_after.unwrap()));
 }
 
 #[test]
@@ -190,4 +189,15 @@ fn a_server_silent_in_the_handshake_is_given_up() {
         });
         assert_gave_up(connect(address, PLENTY).0);
     }
+}
+
+#[test]
+fn a_server_that_only_pings_in_the_handshake_is_given_up() {
+    let address = server(|stream| {
+        let mut socket = upgrade(stream);
+        while socket.send(tungstenite::Message::Ping(Vec::new())).is_ok() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    assert_gave_up(connect(address, PLENTY).0);
 }
