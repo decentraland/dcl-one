@@ -52,6 +52,11 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
     otherHead: 0n,
     /** The chains the wallet switches to, in order: each when it is next asked `method`, before it answers. */
     switches: [] as { method: string; chainId: number }[],
+    /** How many of the owner's transactions the other chain has mined; unset, as many as Ethereum. */
+    otherCount: undefined as bigint | undefined,
+    /** The wallet tells its network changes (`chainChanged`). */
+    tells: false,
+    listeners: new Set<(...args: unknown[]) => void>(),
   };
   const allowanceAt = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!.allowance;
   const answer = (block: bigint) => encodeFunctionResult({ abi: erc20Abi, functionName: "allowance", result: allowanceAt(block) }) as Hex;
@@ -73,8 +78,17 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
   };
   const provider = {
     ...wallet,
+    on(event: string, listener: (...args: unknown[]) => void) {
+      if (event === "chainChanged") state.listeners.add(listener);
+    },
+    removeListener(event: string, listener: (...args: unknown[]) => void) {
+      if (event === "chainChanged") state.listeners.delete(listener);
+    },
     async request(args: { method: string; params?: unknown[] }) {
-      if (state.switches[0]?.method === args.method) wallet.chainId = state.switches.shift()!.chainId;
+      if (state.switches[0]?.method === args.method) {
+        wallet.chainId = state.switches.shift()!.chainId;
+        if (state.tells) for (const listener of [...state.listeners]) listener(hex(BigInt(wallet.chainId)));
+      }
       switch (args.method) {
         case "eth_getTransactionReceipt": {
           if (state.hold) return null;
@@ -95,6 +109,7 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
         }
         case "eth_getTransactionCount": {
           if (!state.nonces) break;
+          if (wallet.chainId !== 1 && state.otherCount !== undefined) return hex(state.otherCount);
           const block = BigInt((args.params as [string, string])[1]);
           return hex(
             BigInt(
@@ -327,6 +342,24 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     state.calls = [];
     expect(await ask({ pollMs: 0, timeoutMs: 0 })).toBeNull();
     expect([wallet.sent.length, state.calls]).toEqual([1, ["latest"]]);
+  });
+
+  it("keeps an approval that is still pending when the wallet goes to another chain only for its nonce count, and is back", async () => {
+    const { state, ask, wallet } = chain();
+    state.nonces = true;
+    state.tells = true;
+    state.hold = true;
+    await expect(ask({ pollMs: 0, timeoutMs: 0 })).rejects.toMatchObject({ name: "TxPendingError" });
+    // Not mined after all: Ethereum counts none of the owner's, and Polygon one, at a block Ethereum has too.
+    state.minedAt.clear();
+    state.history = [{ block: 0n, allowance: 0n }];
+    state.otherCount = 1n;
+    state.switches = [{ method: "eth_getTransactionCount", chainId: 137 }, { method: "eth_chainId", chainId: 1 }];
+
+    await expect(ask({ pollMs: 0, timeoutMs: 0 })).rejects.toMatchObject({ name: "TxPendingError", txHash: state.sentHashes[0] });
+    expect(state.switches).toHaveLength(0);
+    expect(wallet.sent).toHaveLength(1);
+    expect(state.listeners.size).toBe(0);
   });
 
   it("reads through the wallet when the relay can't read as of a block", async () => {

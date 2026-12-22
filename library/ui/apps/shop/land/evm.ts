@@ -14,6 +14,7 @@ import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";
 
 import type { Eip1193Provider } from "../../../../web-core/auth/eip1193";
+import { subscribeWallet } from "../../../../web-core/auth/wallet-events";
 import { catalystBase } from "../../../../web-core/catalyst/client";
 import { requireChain } from "@shop/checkout/chain/wallet-network";
 import { readContract, readContractAt, type ChainReader } from "@shop/land/read";
@@ -276,9 +277,10 @@ export async function hasEnded(provider: Eip1193Provider, hash: string, readTime
  * `hasEnded`, with a block by which what it did shows: the one a successful receipt says it mined in, or, when only its
  * nonce says it ended, the block by which its sender had used that nonce (`overBy`), whether it ran or another took its
  * place. Null when it reverted, or when the receipt names no block that can be read. With `on`, the nonce is read on the
- * wallet's node only while the wallet is on that chain, before and after, and the block it names must be within
- * `FLOOR_LEAD_BLOCKS` of that chain's newest, read through its own reader: otherwise it says nothing ended, so no other
- * chain's block becomes a floor, even when the wallet went to another chain and back between the two checks.
+ * wallet's node only while the wallet is on that chain, before and after, with no network change told in between, and the
+ * block it names must be within `FLOOR_LEAD_BLOCKS` of that chain's newest, read through its own reader: otherwise it says
+ * nothing ended, so another chain's nonce or block isn't taken for this one's when the wallet went there and back. From a
+ * wallet that tells no network changes, only the two checks and the block say so.
  */
 async function endedAt(
   provider: Eip1193Provider,
@@ -295,16 +297,22 @@ async function endedAt(
   }
   const none = { ended: false, by: null };
   const onChain = () => (on === undefined ? Promise.resolve(true) : answered(requireChain(provider, on.chainId).then(() => true), false));
-  if (!(await onChain())) return none;
-  const by = await answered(overBy(asking(provider), hash), null);
-  if (by === null) return none;
-  if (on) {
+  let moved = false;
+  const unsubscribe = on ? subscribeWallet(provider, { onChainChanged: () => (moved = true) }) : () => {};
+  try {
     if (!(await onChain())) return none;
-    const reader = on.reader.blockNumber ? on.reader : walletReader(provider, on.chainId);
-    const newest = await answered(reader.blockNumber!(), null);
-    if (newest === null || by > newest + FLOOR_LEAD_BLOCKS) return none;
+    const by = await answered(overBy(asking(provider), hash), null);
+    if (by === null) return none;
+    if (on) {
+      if (!(await onChain())) return none;
+      const reader = on.reader.blockNumber ? on.reader : walletReader(provider, on.chainId);
+      const newest = await answered(reader.blockNumber!(), null);
+      if (moved || newest === null || by > newest + FLOOR_LEAD_BLOCKS) return none;
+    }
+    return { ended: true, by };
+  } finally {
+    unsubscribe();
   }
-  return { ended: true, by };
 }
 
 /**
