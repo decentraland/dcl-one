@@ -31,6 +31,10 @@ pub(crate) struct FetchPolicy {
     pub(crate) max_attempts: u32,
     /// Read the body only this far, dropping the rest of the response.
     pub(crate) max_body: Option<usize>,
+    /// Whether a request whose headers or body did not come in time is asked again. Other
+    /// failures that may pass (a gateway's status, a broken connection) are asked again either
+    /// way.
+    pub(crate) retry_timeouts: bool,
 }
 
 impl FetchPolicy {
@@ -41,6 +45,7 @@ impl FetchPolicy {
         idle_timeout: Duration::from_secs(10),
         max_attempts: MAX_ATTEMPTS,
         max_body: None,
+        retry_timeouts: true,
     };
 }
 
@@ -274,6 +279,7 @@ impl IpfsIo {
                     idle_timeout,
                     max_attempts: MAX_ATTEMPTS,
                     max_body: None,
+                    retry_timeouts: true,
                 },
                 None,
                 async_std::task::sleep,
@@ -307,6 +313,7 @@ impl IpfsIo {
                     idle_timeout,
                     max_attempts: 1,
                     max_body: None,
+                    retry_timeouts: true,
                 },
                 None,
                 async_std::task::sleep,
@@ -397,13 +404,13 @@ impl IpfsIo {
                 Err(platform::FetchError::Body(_)) => Some(growing_wait(attempt)),
                 Err(platform::FetchError::Send(e)) if send_broke(e) => Some(growing_wait(attempt)),
                 Err(platform::FetchError::Headers | platform::FetchError::Stalled) => {
-                    Some(Duration::ZERO)
+                    policy.retry_timeouts.then_some(Duration::ZERO)
                 }
                 Err(platform::FetchError::Send(e))
                     if e.downcast_ref::<reqwest::Error>()
                         .is_some_and(reqwest::Error::is_timeout) =>
                 {
-                    Some(Duration::ZERO)
+                    policy.retry_timeouts.then_some(Duration::ZERO)
                 }
                 _ => None,
             };
