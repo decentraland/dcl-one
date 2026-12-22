@@ -454,7 +454,9 @@ describe('commands', () => {
     ])
     const respond = (status: number) =>
       go(sent, answer(seqOf(token, 'present'), 'present', status, { url: 'wss://lk', token: 'bot', roomId: 'r' }))
-    expect(respond(403)[1]).toEqual([])
+    const [denied, afterDenial] = respond(403)
+    expect(denied).toMatchObject({ write: undefined, error: { code: 'forbidden', of: 'present' } })
+    expect(afterDenial).toEqual([])
     const [creating, slides] = respond(200)
     expect(slides).toEqual([
       {
