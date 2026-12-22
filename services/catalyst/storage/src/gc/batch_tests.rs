@@ -246,6 +246,40 @@ async fn a_pending_scene_committed_between_scan_and_batch_keeps_its_file() {
     std::fs::remove_dir_all(rig.dir).unwrap();
 }
 
+/// Stop the unlocked batch check at the handoff pins, just after it read the scene rows.
+/// A fence taken after that check would miss a writer that commits during this pause.
+#[tokio::test]
+async fn a_pending_scene_committed_after_the_batch_reads_scenes_keeps_its_file() {
+    let Some(rig) = rig(2, &[]).await else {
+        return;
+    };
+    let paused = pause_holds(&rig.pool).await;
+    let pass = spawn_collect(&rig);
+    let waiting = until(&pass, "the unlocked pin check", || async {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND relation = 'ops.blob_handoff_pins'::regclass AND mode = 'AccessShareLock')",
+        )
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap()
+    })
+    .await;
+    assert!(waiting);
+    assert!(exclusive_store_lock_tries(&rig.pool).await.is_empty());
+    publish_pending(&rig).await.commit().await.unwrap();
+    paused.rollback().await.unwrap();
+    let report = tokio::time::timeout(STEP, pass).await.unwrap().unwrap();
+    assert_eq!(
+        (report.candidates, report.removed, report.failed),
+        (2, 1, 0)
+    );
+    assert!(rig.storage.exist(&rig.keys[0]).await.unwrap());
+    assert!(!rig.storage.exist(&rig.keys[1]).await.unwrap());
+    std::fs::remove_dir_all(rig.dir).unwrap();
+}
+
 /// The writer's transaction predates the scan but commits only after the unlocked precheck.
 /// No plain column names the file. Only the locked scene delta can protect it.
 #[tokio::test]

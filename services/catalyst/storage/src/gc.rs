@@ -1339,8 +1339,9 @@ async fn aged(
     ))
 }
 
-/// Scene content hashes read before the store lock. Under it we re-read only rows
-/// written since `fence`. They keep only content-tree copies.
+/// Scene content hashes protect only content-tree copies. Reclaim checks rows
+/// written since `fence` under the store lock. The collector checks them before
+/// locking each batch, then uses the batch's own fence during its lock holds.
 pub struct SceneScan {
     fence: i64,
     referenced: HashSet<String>,
