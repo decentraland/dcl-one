@@ -6,6 +6,7 @@ import type { GetUserProfileRequest, SceneToPage } from '@explorer-core/engine/p
 const api = vi.hoisted(() => ({
   getPlayer: vi.fn(),
   resolveEquippedSet: vi.fn().mockResolvedValue([]),
+  resolveWearables: vi.fn().mockResolvedValue([]),
   resolveEquippedEmotes: vi.fn().mockResolvedValue([]),
   getUserProfile: vi.fn<(address: string) => Promise<unknown>>(),
   getCompactProfiles: vi.fn<(addresses: string[]) => Promise<unknown[]>>(),
@@ -15,7 +16,7 @@ const api = vi.hoisted(() => ({
 
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))
 vi.mock('../../bridge-scene/src/http', () => ({ serviceBase: async () => 'https://badges.test', getJson: api.getJson }))
-vi.mock('../../bridge-scene/src/domains/wearables', () => ({ resolveWearables: async () => [], resolveEquippedSet: api.resolveEquippedSet }))
+vi.mock('../../bridge-scene/src/domains/wearables', () => ({ resolveWearables: api.resolveWearables, resolveEquippedSet: api.resolveEquippedSet }))
 vi.mock('../../bridge-scene/src/domains/emotes', () => ({ resolveEquippedEmotes: api.resolveEquippedEmotes }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({}))
 vi.mock('../../bridge-scene/src/system-helpers', () => ({ relay: () => {} }))
@@ -68,6 +69,17 @@ describe('bridge profile reads', () => {
     await read({ kind: 'getUserProfile', address: '0xabc', requestId: 19, extras: true })
     expect(api.resolveEquippedSet).toHaveBeenLastCalledWith(['committed-shirt'], { shopUrls: true, dropFailed: true })
     expect(api.resolveEquippedEmotes).toHaveBeenLastCalledWith([{ urn: 'committed-emote', slot: 5 }])
+  })
+
+  it.each([
+    ['another player', '0xdef', api.resolveWearables],
+    ['the local player', '0xabc', api.resolveEquippedSet]
+  ])("resolves the equipped items of %s for their profile's body shape, which picks what each hides", async (_who, address, resolve) => {
+    api.getPlayer.mockReturnValue({ userId: '0xabc' })
+    api.getUserProfile.mockResolvedValue({ name: 'Tester', avatar: { bodyShape: 'urn:female', wearables: ['urn:hat'], forceRender: ['hair'] } })
+    const [reply] = await read({ kind: 'getUserProfile', address, requestId: 20, extras: true })
+    expect(resolve).toHaveBeenLastCalledWith(['urn:hat'], { shopUrls: true, dropFailed: true, bodyShape: 'urn:female' })
+    expect(reply).toMatchObject({ profile: { look: { forceRender: ['hair'] } } })
   })
 
   it('echoes the request ID on the passport and the badge tiers that follow it', async () => {

@@ -65,7 +65,8 @@ describe('ProfileReferrals language', () => {
     expect(screen.getByText('Épico')).toBeTruthy()
     expect(screen.getByText('Mítico')).toBeTruthy()
     expect(screen.getByText('Nueva')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Copiar enlace' })).toBeTruthy()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Copiar enlace' }))
+    expect(await screen.findByText('¡Copiado!')).toHaveAttribute('aria-hidden', 'true')
     await userEvent.setup().click(screen.getByRole('button', { name: 'Cómo funciona' }))
     expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toContain(
       '2Tus amigos descargan Decentraland y entran en 3 días distintos.'

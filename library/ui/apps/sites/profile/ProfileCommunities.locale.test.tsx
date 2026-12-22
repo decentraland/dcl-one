@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -29,7 +30,7 @@ const COMMUNITY = {
 const NO_OP = () => {}
 
 describe('ProfileCommunities language', () => {
-  it("writes the count, the card's open action and its copy button in the site's language", () => {
+  it("writes the count, the card's open action and its copy button in the site's language", async () => {
     inLocale(
       'es',
       <ProfileCommunities
@@ -44,7 +45,10 @@ describe('ProfileCommunities language', () => {
     // Each card's copy button has its own status region, so find the count by its text.
     expect(screen.getByText('Mostrando 1 de 3 comunidades')).toHaveAttribute('role', 'status')
     expect(screen.getByRole('link', { name: 'Te uniste a Builders' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Copiar el enlace de Builders' })).toBeTruthy()
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Copiar el enlace de Builders' }))
+    expect(await screen.findByText('¡Copiado!')).toHaveAttribute('aria-hidden', 'true')
   })
 
   it("writes the owner's empty state and its action in the site's language", () => {
