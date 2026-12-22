@@ -175,6 +175,33 @@ async fn a_disconnect_is_counted_once_per_connection() {
     assert_only(&handle.render(), DisconnectReason::PacketCorrupted, 2);
 }
 
+#[tokio::test]
+async fn a_relay_delivery_to_a_client_that_already_left_counts_no_server_disconnect() {
+    use crate::pulse::application_relay::state::Delivery;
+    use crate::protocol::pulse::decentraland::pulse::ApplicationPeerLeft;
+
+    let (handle, _guard) = recorder();
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    // A WebTransport peer the worker already removed: the send finds no peer to write to.
+    let gone = crate::pulse::server::ENET_CAPACITY_U32 + 1;
+    server.admitted_connections.insert(gone);
+    let notice = Delivery {
+        target: gone,
+        unreliable: false,
+        message: ServerMessage {
+            message: Some(server_message::Message::ApplicationPeerLeft(
+                ApplicationPeerLeft::default(),
+            )),
+        },
+    };
+    let _ = server
+        .deliver_application(&mut transports, vec![notice], vec![])
+        .await;
+    server.flush_metrics(&mut transports);
+    assert_only(&handle.render(), DisconnectReason::AuthFailed, 0);
+}
+
 #[test]
 fn open_and_closed_connections_are_counted_per_transport() {
     let (handle, _guard) = recorder();
