@@ -1664,6 +1664,18 @@ async fn stale_score_batches_roll_back_and_stop_before_the_next_page_or_retry() 
     regained.release().await;
 }
 
+/// The rows of `table` that a plan's scans returned or filtered out.
+fn scanned(plan: &Value, table: &str) -> f64 {
+    let here = if plan["Relation Name"] == table {
+        let field = |name: &str| plan[name].as_f64().unwrap_or(0.0);
+        (field("Actual Rows") + field("Rows Removed by Filter")) * field("Actual Loops")
+    } else {
+        0.0
+    };
+    let nested = plan["Plans"].as_array().into_iter().flatten();
+    here + nested.map(|child| scanned(child, table)).sum::<f64>()
+}
+
 #[tokio::test]
 async fn bounded_contributions_match_exact_counts_either_side_of_each_limit() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -1695,6 +1707,30 @@ async fn bounded_contributions_match_exact_counts_either_side_of_each_limit() {
         cases.push((id, offset));
     }
     let ids: Vec<_> = cases.iter().map(|(id, _)| *id).collect();
+    // Four communities hold 1,400 posts and 1,040 places. The query stops at
+    // the limits, through each table's index.
+    sqlx::raw_sql("ANALYZE social.community_posts, social.community_places")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "SET LOCAL enable_seqscan=off; SET LOCAL enable_bitmapscan=off; SET LOCAL enable_sort=off",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let explain = format!("EXPLAIN (ANALYZE, FORMAT JSON) {SCORE_BATCH}");
+    let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
+        .bind(&ids)
+        .bind(now)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    let plan = &plan[0]["Plan"];
+    assert_eq!(scanned(plan, "community_posts"), 399.0, "{plan}");
+    assert_eq!(scanned(plan, "community_places"), 39.0, "{plan}");
     recalculate_ids(&pool, &ids, now, None).await.unwrap();
     for (id, offset) in cases {
         let (actual, members, posts, places): (f32, i64, i64, i64) = sqlx::query_as(

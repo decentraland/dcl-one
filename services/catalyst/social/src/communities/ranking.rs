@@ -167,24 +167,29 @@ pub(crate) async fn record_stream(
     Ok(())
 }
 
-// The score saturates at 10 places, 100 posts and 50 recent members.
-// Stop collecting contributions there. These are private scoring inputs,
-// never public counts. Keep the limits in sync with ranking_score.sql.
+// The score saturates at 10 places and 100 posts. Stop counting there, in
+// the order of each table's index: an unordered LIMIT can plan a full scan.
+// Recent members are read in one grouped scan, which costs less than a
+// limited one per community. These are private scoring inputs, never public
+// counts. Keep the limits in sync with ranking_score.sql.
 // Preserve updated_at for the importer's metadata conflict resolution.
 const SCORE_BATCH: &str = concat!(
     "WITH metrics AS (SELECT c.id, c.ranking_events_count::bigint AS events_count,
     c.ranking_photos_count::bigint AS photos_count,c.ranking_streams_count::bigint AS streams_count,
     (SELECT count(*) FROM (SELECT 1 FROM social.community_places
-        WHERE community_id=c.id LIMIT 10) limited) AS places_count,
+        WHERE community_id=c.id ORDER BY added_at DESC LIMIT 10) limited) AS places_count,
     (SELECT count(*) FROM (SELECT 1 FROM social.community_posts
-        WHERE community_id=c.id LIMIT 100) limited) AS posts_count,
-    (SELECT count(*) FROM (SELECT 1 FROM social.community_members
-        WHERE community_id=c.id AND joined_at >= $2 - interval '7 days' LIMIT 50) limited) AS new_members_count,
+        WHERE community_id=c.id ORDER BY created_at DESC LIMIT 100) limited) AS posts_count,
+    coalesce(members.n,0) AS new_members_count,
     c.ranking_events_total_attendees::bigint AS events_total_attendees,
     c.ranking_streams_total_participants::bigint AS streams_total_participants,
     (CASE WHEN EXISTS (SELECT 1 FROM social.community_thumbnails t WHERE t.community_id=c.id) THEN 1 ELSE 0 END)::int8 AS has_thumbnail,
     (CASE WHEN trim(c.description)<>'' THEN 1 ELSE 0 END)::int8 AS has_description,($2::date-c.created_at::date) AS age_in_days
     FROM social.communities c
+    LEFT JOIN (
+        SELECT community_id, count(*) AS n FROM social.community_members
+        WHERE community_id=ANY($1) AND joined_at >= $2 - interval '7 days' GROUP BY community_id
+    ) members ON members.community_id=c.id
     WHERE c.id=ANY($1))
     ",
     include_str!("ranking_score.sql"),
