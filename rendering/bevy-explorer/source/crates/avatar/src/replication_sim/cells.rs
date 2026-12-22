@@ -523,7 +523,7 @@ fn hold(
     );
 }
 
-const RUNS: [(u64, Frames); 3] = [
+pub(super) const RUNS: [(u64, Frames); 3] = [
     (1, Frames::at(60.0)),
     (2, Frames::at(30.0)),
     (3, Frames::at(144.0)),
@@ -544,15 +544,20 @@ const DRIFTING_SENDER: Net = Net {
 const LOOPS: usize = 10;
 
 /// Prints the cell `name` with its scenario's script played [`LOOPS`] times over, and holds it to
-/// nothing. A stall the conditions set once comes again in every play.
+/// nothing.
 fn print_looped(name: &str, scenario: Scenario, net: Net) {
-    let net = Net {
+    let net = stalled_every_play(net, &scenario);
+    print_cell(name, &scenario.repeated(LOOPS), &net, &RUNS);
+}
+
+/// `net` with a stall it sets once coming again in every play of `scenario`'s script.
+pub(super) fn stalled_every_play(net: Net, scenario: &Scenario) -> Net {
+    Net {
         observer_stall_every_ms: net
             .observer_stall_every_ms
             .or(net.observer_stall.map(|_| scenario.duration * 1000.0)),
         ..net
-    };
-    print_cell(name, &scenario.repeated(LOOPS), &net, &RUNS);
+    }
 }
 
 /// Each cell is a test that holds it, and under `looped` an ignored test of the same name that
@@ -683,7 +688,7 @@ cells! {
     glide_n4: Scenario::glide(), Net::N4 => [Latency(190.0), PosP95(168.4), WeightsP95(0.667), ClipOffset(133.3)];
 }
 
-fn every_scenario() -> [Scenario; 14] {
+pub(super) fn every_scenario() -> [Scenario; 15] {
     [
         Scenario::jog_from_the_start(),
         Scenario::walk_from_the_start(),
@@ -693,6 +698,7 @@ fn every_scenario() -> [Scenario; 14] {
         Scenario::start_after_standing(),
         Scenario::reverse(),
         Scenario::zigzag(),
+        Scenario::strafe(),
         Scenario::stand(),
         Scenario::jump_standing(),
         Scenario::jump_running(false),
@@ -767,6 +773,7 @@ impl Receiver for ExactCopy {
                 hard_reset: false,
                 extrapolating: Some(false),
                 correction: Some(0.0),
+                course_turn: Some(0.0),
                 buffered: 0,
                 interval: None,
                 newest_server_secs: None,

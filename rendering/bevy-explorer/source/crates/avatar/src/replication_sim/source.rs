@@ -103,6 +103,9 @@ pub struct Scenario {
 struct Input {
     /// The horizontal velocity the ground accelerates toward.
     want: Vec3,
+    /// Where the avatar faces whichever way it moves, as under a first-person camera; `None`
+    /// faces it where it moves.
+    face: Option<Vec3>,
     /// Start a jump this frame (on the ground) or, under the movement scene, an air jump (in the
     /// air).
     jump: bool,
@@ -150,9 +153,10 @@ impl Body {
         let step = (want - horizontal).clamp_length_max(GROUND_ACCEL * dt);
         self.vel.x += step.x;
         self.vel.z += step.z;
-        // and the avatar turns toward it
-        if want.length_squared() > 0.01 {
-            let facing = (-want.x).atan2(-want.z);
+        // and the avatar turns toward it, or to where the input faces it
+        let toward = input.face.unwrap_or(want);
+        if toward.length_squared() > 0.01 {
+            let facing = (-toward.x).atan2(-toward.z);
             let turn = (facing - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;
             self.yaw += turn.clamp(-TURN_RATE * dt, TURN_RATE * dt);
@@ -405,6 +409,23 @@ impl Scenario {
         })
     }
 
+    /// S8: facing north throughout, jog east 1.5 s, west 1.5 s and backwards 1 s, stop.
+    pub fn strafe() -> Self {
+        Self::record("S8 strafe and back up facing north", 6.0, |t| Input {
+            want: if (1.0..2.5).contains(&t) {
+                Vec3::X * JOG
+            } else if (2.5..4.0).contains(&t) {
+                Vec3::NEG_X * JOG
+            } else if (4.0..5.0).contains(&t) {
+                -NORTH * JOG
+            } else {
+                Vec3::ZERO
+            },
+            face: Some(NORTH),
+            ..Default::default()
+        })
+    }
+
     /// C1: jog north from the first frame for 4 s, stop and stand 1.5 s. Every other scenario
     /// stands first, sending nothing past the join; here the observer's receiver starts on a
     /// player already moving.
@@ -469,6 +490,7 @@ impl Scenario {
                 jump: Self::once(t, 1.0) || Self::once(t, 1.22),
                 glide: (1.5..3.9).contains(&t),
                 scene: true,
+                ..Default::default()
             }
         })
     }

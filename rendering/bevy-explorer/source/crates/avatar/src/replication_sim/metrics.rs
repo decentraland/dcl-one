@@ -822,6 +822,7 @@ mod tests {
                     hard_reset,
                     extrapolating: Some(false),
                     correction: Some(0.0),
+                    course_turn: Some(0.0),
                     buffered: 0,
                     interval: None,
                     newest_server_secs: None,

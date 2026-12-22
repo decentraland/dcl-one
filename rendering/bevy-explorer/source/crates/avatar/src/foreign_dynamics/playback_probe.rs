@@ -21,6 +21,8 @@ pub(crate) struct PlaybackProbe {
     pub(crate) extrapolating: Option<bool>,
     /// The correction still hidden under the drawn pose, metres.
     pub(crate) correction: Option<f32>,
+    /// How far a large correction turns the drawn pose off its heading toward its course, radians.
+    pub(crate) course_turn: Option<f32>,
     /// Points of the path kept.
     pub(crate) buffered: usize,
     /// The avatar's measured delta interval, server seconds; `None` until it is measured.
@@ -50,6 +52,7 @@ impl RemoteTimeline {
             hard_reset: self.step.is_some_and(|step| step.hard_reset),
             extrapolating: self.pose.map(|pose| pose.extrapolating),
             correction: self.pose.map(|pose| pose.offset.length()),
+            course_turn: self.pose.map(|pose| pose.course_turn),
             buffered: self.buffer.points().len(),
             interval: self.cadence.interval(),
             newest_server_secs: self.newest.map(|newest| newest.sample.server_secs),

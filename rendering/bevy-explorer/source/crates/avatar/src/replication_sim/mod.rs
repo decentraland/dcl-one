@@ -20,6 +20,8 @@
 //! worse fails it.
 //! The tests in `bad_network` hold the very bad networks (N7 to N10 and a weak sender) to how
 //! gracefully the avatar degrades instead: no frame jump, a bounded catch-up, no hang in the air.
+//! The tests in `course` count how often a catch-up turns the avatar to its course, and how far the
+//! avatar is drawn sideways with and without that turn.
 //!
 //! The clip player is a stand-in ([`Crossfade`]): it hands the pose from clip to clip linearly
 //! over each selection's transition, as the avatar's animation transitions do, without loading any
@@ -27,6 +29,7 @@
 
 mod bad_network;
 mod cells;
+mod course;
 mod current;
 mod metrics;
 mod rig;

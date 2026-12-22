@@ -197,8 +197,9 @@ fn yaw_degrees(radians: f32) -> f32 {
 /// the server model, one uplink delay after the player sent it), `tSent` (`t_sent`: when the
 /// player sent the state the playhead plays, on the recording's clock, so `t - tSent` is how far
 /// the ghost plays behind the player), `lead` (how far the newest state is ahead of the playhead,
-/// s), `rate`, `hardReset`, `extrapolating`, `correction` (m), `buffered` and `interval` (the
-/// measured delta interval, s).
+/// s), `rate`, `hardReset`, `extrapolating`, `correction` (m), `courseTurn` (the turn off the
+/// sent heading toward the drawn course, rad), `buffered` and `interval` (the measured delta
+/// interval, s).
 pub(super) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value {
     let server_zero = CLOCK_START_MS / 1000.0;
     json!({
@@ -214,6 +215,7 @@ pub(super) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value
         "hardReset": probe.hard_reset,
         "extrapolating": probe.extrapolating,
         "correction": probe.correction.map(|m| round(m as f64, 4)),
+        "courseTurn": probe.course_turn.map(|turn| round(turn as f64, 4)),
         "buffered": probe.buffered,
         "interval": probe.interval.map(|s| round(s, 4)),
     })
@@ -350,6 +352,7 @@ mod tests {
             hard_reset: false,
             extrapolating: Some(false),
             correction: Some(0.01),
+            course_turn: Some(0.0),
             buffered: 4,
             interval: None,
             newest_server_secs: Some(CLOCK_START_MS / 1000.0 + 2.6),
