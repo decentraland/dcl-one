@@ -50,8 +50,8 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
     sentHashes: [] as string[],
     /** The newest block the wallet's node answers while the wallet is on another chain. */
     otherHead: 0n,
-    /** The chain the wallet switches to when its node is next asked `method`, before it answers. */
-    switchOn: null as { method: "eth_blockNumber" | "eth_getTransactionCount"; chainId: number } | null,
+    /** The chains the wallet switches to, in order: each when it is next asked `method`, before it answers. */
+    switches: [] as { method: string; chainId: number }[],
   };
   const allowanceAt = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!.allowance;
   const answer = (block: bigint) => encodeFunctionResult({ abi: erc20Abi, functionName: "allowance", result: allowanceAt(block) }) as Hex;
@@ -74,6 +74,7 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
   const provider = {
     ...wallet,
     async request(args: { method: string; params?: unknown[] }) {
+      if (state.switches[0]?.method === args.method) wallet.chainId = state.switches.shift()!.chainId;
       switch (args.method) {
         case "eth_getTransactionReceipt": {
           if (state.hold) return null;
@@ -81,7 +82,6 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
           return block === undefined ? { status: "0x0" } : { status: "0x1", blockNumber: hex(block) };
         }
         case "eth_blockNumber":
-          if (state.switchOn?.method === "eth_blockNumber") wallet.chainId = state.switchOn.chainId;
           return hex(wallet.chainId === 1 ? state.head : state.otherHead);
         case "eth_call": {
           const [, tag] = args.params as [unknown, string];
@@ -95,7 +95,6 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
         }
         case "eth_getTransactionCount": {
           if (!state.nonces) break;
-          if (state.switchOn?.method === "eth_getTransactionCount") wallet.chainId = state.switchOn.chainId;
           const block = BigInt((args.params as [string, string])[1]);
           return hex(
             BigInt(
@@ -287,12 +286,26 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     expect(state.calls).toEqual([hex(101n)]);
   });
 
-  it.each([
-    ["is on another chain", 137, null],
-    ["switches to another chain while its nonce is read", 1, { method: "eth_blockNumber", chainId: 137 }],
-    ["is on another chain until its nonce is read", 137, { method: "eth_getTransactionCount", chainId: 1 }],
-  ] as const)("takes no floor from another chain when the wallet %s", async (_, chainId, switchOn) => {
-    const { state, ask, wallet, mine } = chain();
+  // `left`: switches still to come once it decided. The first check stops one that starts on the other chain before its nonce
+  // is read.
+  it.each<[string, { chainId: number; switches: { method: string; chainId: number }[]; pinned?: false; left?: number; stalled?: true }]>([
+    ["is on another chain", { chainId: 137, switches: [] }],
+    ["switches to another chain while its nonce is read", { chainId: 1, switches: [{ method: "eth_blockNumber", chainId: 137 }] }],
+    ["is on another chain until its nonce is read", { chainId: 137, switches: [{ method: "eth_getTransactionCount", chainId: 1 }], left: 1 }],
+    [
+      "goes to another chain for its nonce and is back before the last check",
+      { chainId: 1, switches: [{ method: "eth_blockNumber", chainId: 137 }, { method: "eth_chainId", chainId: 1 }] },
+    ],
+    [
+      "goes to another chain for its nonce and is back before the last check, with a relay that can't read as of a block",
+      { chainId: 1, switches: [{ method: "eth_blockNumber", chainId: 137 }, { method: "eth_chainId", chainId: 1 }], pinned: false },
+    ],
+    [
+      "goes to another chain for its nonce and is back before the last check, while the relay doesn't answer its newest block",
+      { chainId: 1, switches: [{ method: "eth_blockNumber", chainId: 137 }, { method: "eth_chainId", chainId: 1 }], stalled: true },
+    ],
+  ])("takes no floor from another chain when the wallet %s", async (_, { chainId, switches, pinned, left = 0, stalled = false }) => {
+    const { state, ask, wallet, mine } = chain({ pinned });
     state.nonces = true;
     state.hold = true;
     await expect(ask({ pollMs: 0, timeoutMs: 0 })).rejects.toMatchObject({ name: "TxPendingError" });
@@ -300,13 +313,16 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     // Polygon's blocks are far higher, and the owner's count there is past the approval's nonce.
     state.otherHead = 70_000_000n;
     wallet.chainId = chainId;
-    state.switchOn = switchOn;
+    state.switches = [...switches];
+    state.stalled = stalled;
     state.calls = [];
 
     expect(await ask({ pollMs: 0, timeoutMs: 0 })).toBeNull();
     expect(state.calls).toEqual(["latest"]);
+    state.stalled = false;
+    expect(state.switches).toHaveLength(left);
     // Back on Ethereum, nothing from the other chain holds the next read.
-    state.switchOn = null;
+    state.switches = [];
     wallet.chainId = 1;
     state.calls = [];
     expect(await ask({ pollMs: 0, timeoutMs: 0 })).toBeNull();

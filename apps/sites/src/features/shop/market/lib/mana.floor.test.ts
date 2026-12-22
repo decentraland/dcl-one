@@ -300,7 +300,18 @@ describe("an allowance read once a relayed Polygon approval's meta-transaction n
    */
   function polygon() {
     const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
-    const state = { head: 100n, lag: 0n, history: [{ block: 100n, allowance: 0n, nonce: 0n }], posts: 0, lagAfterNonce: 0n, heads: 0, catchUpAfter: Infinity, calls: [] as string[] };
+    const state = {
+      head: 100n,
+      lag: 0n,
+      history: [{ block: 100n, allowance: 0n, nonce: 0n }],
+      posts: 0,
+      lagAfterNonce: 0n,
+      heads: 0,
+      catchUpAfter: Infinity,
+      calls: [] as string[],
+      /** A load-balanced node: the nonce read as of a block reaches one that hasn't got it. */
+      nonceAtFails: false,
+    };
     const at = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!;
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (url: string) => {
@@ -324,6 +335,7 @@ describe("an allowance read once a relayed Polygon approval's meta-transaction n
           if (block > node) throw new Error("header not found");
           const { functionName } = decodeFunctionData({ abi: READS, data: call.data });
           state.calls.push(`${functionName}@${tag}`);
+          if (functionName === "getNonce" && tag !== "latest" && state.nonceAtFails) throw new Error("header not found");
           if (functionName === "getNonce") {
             if (state.lagAfterNonce > 0n) state.lag = state.lagAfterNonce;
             return encodeFunctionResult({ abi: NONCE_ABI, functionName: "getNonce", result: at(block).nonce }) as Hex;
@@ -361,7 +373,18 @@ describe("an allowance read once a relayed Polygon approval's meta-transaction n
     expect(state.calls).toEqual([`getNonce@${hex(101n)}`, `allowance@${hex(101n)}`]);
   });
 
-  it("takes nothing as ended while the node can't read its nonce as of its own newest block", async () => {
+  it("keeps the approval pending, with nothing posted again, when its nonce read as of the newest block fails", async () => {
+    const { state, ask } = polygon();
+    await expect(ask()).rejects.toMatchObject({ name: "TxPendingError" });
+    state.nonceAtFails = true;
+    state.calls = [];
+
+    await expect(ask()).rejects.toMatchObject({ name: "TxPendingError", txHash: `0x${"e".repeat(64)}` });
+    expect(state.posts).toBe(1);
+    expect(state.calls).toEqual([`getNonce@${hex(100n)}`, "allowance@latest"]);
+  });
+
+  it("takes nothing as ended while its nonce as of the newest block is still the one it was signed with", async () => {
     const { state, ask } = polygon();
     await expect(ask()).rejects.toMatchObject({ name: "TxPendingError" });
     // Not mined: the owner's nonce is still the one it was signed with.
