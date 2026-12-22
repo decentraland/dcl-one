@@ -1,14 +1,10 @@
 """Translate the supported staged sales predicate and check guard placement."""
 import re
-from guards import SERVICE, uncommented
+from guards import SERVICE, rust
 
 MARKET = SERVICE / 'shop/src/market'
 FOLD = MARKET / 'sale_fold'
 RUNTIME = SERVICE / 'chain-index/src/runtime'
-
-
-def rust(path):
-    return uncommented(path.read_text())
 
 
 def sequence(source, *parts):
@@ -162,7 +158,9 @@ def adaptive():
              'width.observe(range, window.reached, window.shortening);',
              'expected = (out.indexed_to, Some(header.hash));')
     sequence(rust(MARKET / 'chain_group.rs'), 'width.after(leader.expected.0, target)',
-             'w.expected.0 = w.out.indexed_to;', 'survivors.push(w);',
+             'let initial_members = walking.len();',
+             'let readers = walking.len(); if readers != initial_members { width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows); }',
+             'walker::read_window(', 'w.expected.0 = w.out.indexed_to;', 'survivors.push(w);',
              'if survivors.len() != readers { width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);',
              'else if window.portal_sends == 0', 'width.observe(range, window.reached, window.shortening);')
 

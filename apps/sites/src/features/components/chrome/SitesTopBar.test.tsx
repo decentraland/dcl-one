@@ -149,9 +149,29 @@ function pendingWalletRead() {
 type Menu = ReturnType<typeof within>;
 
 describe("Sites native chrome integration", () => {
+  it("names the sign-in action in French and still calls the login handler", () => {
+    const onSignIn = vi.fn();
+    render(
+      <Host pathname="/events" locale="fr">
+        <SitesTopBar active="events" onSignIn={onSignIn} />
+      </Host>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Se connecter" }));
+    expect(onSignIn).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the Shop host's default sign-in label", () => {
+    render(<Host locale="es" />);
+    expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+  });
+
   describe("when the visitor switches to Spanish on Events", () => {
     beforeEach(() => {
       render(<Host pathname="/events" locale="es"><SitesLayout active="whatson">Events content</SitesLayout></Host>);
+    });
+
+    it("should localize the sign-in link", () => {
+      expect(screen.getByRole("link", { name: "Iniciar sesión" })).toBeTruthy();
     });
 
     it("should localize the shared skip link", () => {

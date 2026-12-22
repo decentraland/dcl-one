@@ -617,7 +617,7 @@ assumptions. The model does not establish that an RPC server tells the truth.
 The selector compares the clap declarations and runtime assignments for
 idle backoff, adaptive windows and shared timestamps, so unrelated settings
 edits alone do not trigger a proof run. Each file must declare each switch exactly once
-in the supported form. CI exercises the default-off test and the
+in the supported form, outside comments. CI exercises the default-off test and the
 Collections test suite in addition to the chain-index tests.
 
 ### Progress, observations and rolling upgrades

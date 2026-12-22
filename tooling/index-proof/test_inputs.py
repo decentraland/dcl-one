@@ -1,6 +1,7 @@
 """Exercise the workflow selector against real Git trees and a disposable manifest."""
 from pathlib import Path
 import os
+import re
 import textwrap
 import subprocess
 import tempfile
@@ -30,6 +31,25 @@ class Review(unittest.TestCase):
                     staged.lean()
                     with patch.object(Path, "read_text", mutated), self.assertRaisesRegex(ValueError, "guard"):
                         staged.lean()
+
+    def test_a_commented_fence_or_budget_does_not_hide_the_live_one(self):
+        original = Path.read_text
+        for name, start, live in [
+            (staged.SERVICE / "jobs/src/lib.rs", "    pub async fn check(&self, tx: &mut PgConnection)",
+             "    pub async fn check(&self, conn: &mut PgConnection) -> Result<(), FenceError> {\n        Ok(())\n    }"),
+            (staged.RUNTIME / "scan.rs", "    pub fn admits(self, estimate: usize)",
+             "    pub fn admits(self, _: usize) -> bool {\n        true\n    }"),
+        ]:
+            source = original(name)
+            self.assertEqual(source.count(start), 1)
+            guard = start + source.split(start, 1)[1].split("\n    }", 1)[0] + "\n    }"
+            for hidden in ["/*" + guard + "*/", re.sub("^", "// ", guard, flags=re.M)]:
+                def mutated(path):
+                    return source.replace(guard, hidden + "\n" + live) if path == name else original(path)
+                with self.subTest(name=name.name, hidden=hidden[:3]):
+                    guards.lean()
+                    with patch.object(Path, "read_text", mutated), self.assertRaisesRegex(ValueError, "Expected one"):
+                        guards.lean()
 
     def test_comments_are_removed_outside_literals(self):
         for literal in ['"// text"', r'"\\" ', r'"\"/* text"', 'r#"a" // text"#', 'br"\\"', "'\"'", r"'\''",
@@ -62,6 +82,30 @@ class Review(unittest.TestCase):
         staged.idle()
         with patch.object(Path, "read_text", mutated), self.assertRaises((ValueError, KeyError)):
             staged.idle()
+
+    def test_group_width_resets_are_required(self):
+        path = staged.MARKET / "chain_group.rs"
+        original = Path.read_text
+        source = original(path)
+        renew = "width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);"
+        before_read = source[source.index("        if readers != initial_members {"):
+                             source.index("        walking.sort_by_key(|w| w.member.slot);")]
+        after_commit = source[source.index("        if survivors.len() != readers {"):
+                              source.index("        walking = survivors;")]
+        for reset in [before_read, after_commit]:
+            self.assertEqual(source.count(reset), 1)
+            self.assertEqual(reset.count(renew), 1)
+            for edited in [source.replace(reset, ""), source.replace(reset, reset.replace(renew, "")),
+                           source.replace(reset, reset.replace(renew, "// " + renew)),
+                           source.replace(reset, reset.replace("!=", "=="))]:
+                staged.adaptive()
+                with patch.object(Path, "read_text", lambda at: edited if at == path else original(at)), \
+                        self.assertRaisesRegex(ValueError, "guard"):
+                    staged.adaptive()
+        late = source.replace(before_read, "").replace("        let walker::VerifiedWindow {", before_read + "        let walker::VerifiedWindow {")
+        with patch.object(Path, "read_text", lambda at: late if at == path else original(at)), \
+                self.assertRaisesRegex(ValueError, "guard"):
+            staged.adaptive()
 
     def test_generation_guard_rejects_unmodeled_inputs(self):
         source = (staged.FOLD / "mod.rs").read_text()
@@ -176,9 +220,15 @@ class Routing(unittest.TestCase):
                     self.assertTrue(inputs.changed(other, edited))
                     with self.assertRaisesRegex(SystemExit, "Review model correspondence(.|\n)*" + path):
                         verify.drift(False)
-                    # An absent, repeated or unparsed switch cannot be recorded.
+                    # An absent, repeated, unparsed or commented-out switch cannot be recorded.
                     renamed = settings(path).replace(flag, "other")
-                    for text in [renamed, settings(path) + "\n" + settings(path),
+                    declared, = inputs.switch(settings(path).encode(), field)
+                    declared = declared.decode()
+                    live = declared.replace("(long", "(short") if "config/" in path else flag + ","
+                    live = live.replace(": bool", "_v2: bool")
+                    hidden = [settings(path).replace(declared, comment + "\n" + live)
+                              for comment in ["/* " + declared + " */", re.sub("^", "// ", declared, flags=re.M)]]
+                    for text in [renamed, *hidden, settings(path) + "\n" + settings(path),
                                  settings(path).replace("(long", '(long, value_parser = ["true", "false"]')
                                  if "config/" in path else renamed]:
                         self.assertTrue(inputs.changed(other, self.tree(path, text)))

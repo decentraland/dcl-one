@@ -4,18 +4,17 @@
 // from: decentraland-dapps@965326d:src/containers/BuyManaWithFiatModal (the flow) and src/modules/gateway/transak
 // (the widget's events and the order statuses). decentraland-dapps: Apache-2.0, Copyright Decentraland Foundation.
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 
 import { ShopBuyManaDialog, type ShopBuyManaOutcome, type ShopBuyManaStep } from "@dcl/one-ui";
 import { isShopApiError } from "@shop/api/client";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
-import { fetchTransakOrder, fetchTransakWidgetUrl } from "@shop/checkout/lib/api";
+import { fetchTransakOrder, fetchTransakWidgetUrl, type TransakOrderStatus } from "@shop/checkout/lib/api";
 import {
   TRANSAK_FOLLOW_MS,
   TRANSAK_MAX_BACKOFF_POLLS,
-  isTransakAwaitingPayment,
   readTransakMessage,
   type TransakCurrency,
   type TransakNetwork,
@@ -26,7 +25,7 @@ import { shopChainEnvironment } from "@web-core/shop-chain-env";
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
-import { followTransakOrder, manaLandedOn, mergeRead, type TransakFollowHint, type TransakOrderRead } from "./followTransakOrder";
+import { followOutcome, followTransakOrder, manaLandedOn, mergeRead, type TransakFollowHint, type TransakOrderRead } from "./followTransakOrder";
 import {
   PENDING_KEEP_MS,
   PENDING_POLL_MS,
@@ -204,6 +203,19 @@ export default function BuyManaModal({
     onCloseRef.current();
   };
 
+  // A signed read can settle the order both on widget close and during the follow.
+  const applyRead = useCallback(
+    (now: Extract<Phase, { kind: "status" }>, order: TransakOrderStatus, outcome: ShopBuyManaOutcome) => {
+      const read = mergeRead(now.read, order);
+      if (outcome !== "pending" && now.order) clearPendingManaOrder(account, now.order.id, currency);
+      if (outcome === "completed" && queryClient && currency === "MANA") {
+        invalidateAfterManaDelivered(queryClient, account, manaLandedOn(read, now.network, now.order?.network));
+      }
+      return { ...now, read, outcome, reason: outcome === "pending" ? now.reason : order.errorMessage ?? null };
+    },
+    [account, currency, queryClient],
+  );
+
   // The widget's messages, only from its own frame and origin. A layout effect, so the listener is in place in the same
   // commit that puts the frame in the page: there is no moment when the frame exists and nothing hears it.
   const widgetUrl = phase.kind === "widget" ? phase.url : null;
@@ -214,22 +226,21 @@ export default function BuyManaModal({
     const opened = widgetNetwork;
     const follow = (order: TransakOrderEvent, hint: TransakFollowHint = null) =>
       setPhase({ kind: "status", outcome: "pending", order, read: {}, reason: null, network: opened, hint });
-    // The widget closed on an order it named: only the node knows whether it was paid (the widget may close before it
-    // reports a payment), so one signed read decides. Waiting for payment is no purchase. Anything else, a read that
-    // failed included, is followed, so a paid order never offers a second purchase. While the read runs, the frame
-    // leaves (its listener with it), so a second close can't start a second read.
+    // Remove the frame while the signed read runs. Only a pending order or an unavailable read needs a follow.
     const settleClose = async (order: TransakOrderEvent) => {
       setPhase({ kind: "widget", url: null, network: opened, waiting: "Checking your order" });
-      let awaiting = false;
+      let read: TransakOrderStatus;
       try {
-        awaiting = isTransakAwaitingPayment((await fetchTransakOrder(order.id, sitesShopClient())).status);
+        read = await fetchTransakOrder(order.id, sitesShopClient());
       } catch {
-        awaiting = false;
+        if (alive.current) follow(order);
+        return;
       }
       // Closed while the read ran: the answer is for a dialog that is gone (its onClose would close a newer one).
       if (!alive.current) return;
-      if (awaiting) noPurchase();
-      else follow(order);
+      const outcome = followOutcome(read.status, "closed");
+      if (outcome === "none") return noPurchase();
+      setPhase(applyRead({ kind: "status", outcome, order, read: {}, reason: null, network: opened, hint: null }, read, outcome));
     };
     const listen = (event: MessageEvent) => {
       if (event.origin !== origin || !frameRef.current || event.source !== frameRef.current.contentWindow) return;
@@ -258,7 +269,7 @@ export default function BuyManaModal({
     window.addEventListener("message", listen);
     return () => window.removeEventListener("message", listen);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `noPurchase` reads stable refs
-  }, [widgetUrl, widgetNetwork]);
+  }, [widgetUrl, widgetNetwork, applyRead]);
 
   const phaseRef = useRef(phase);
   useEffect(() => {
@@ -353,18 +364,10 @@ export default function BuyManaModal({
           else onCloseRef.current();
           return;
         }
-        update((now) => ({
-          ...now,
-          read: mergeRead(now.read, order),
-          ...(outcome === "pending" ? null : { outcome, reason: order.errorMessage ?? null }),
-        }));
-        if (outcome !== "pending") clearPendingManaOrder(account, following, currency);
-        if (outcome === "completed" && queryClient && currency === "MANA") {
-          const now = phaseRef.current;
-          const opened = now.kind === "status" ? now.network : network;
-          const known = now.kind === "status" ? mergeRead(now.read, order) : mergeRead({}, order);
-          invalidateAfterManaDelivered(queryClient, account, manaLandedOn(known, opened, now.kind === "status" ? now.order?.network : null));
-        }
+        const now = phaseRef.current;
+        if (now.kind !== "status" || now.order?.id !== following) return;
+        const next = applyRead(now, order, outcome);
+        update(() => next);
       },
       onStop: () => {
         clearPendingManaOrder(account, following, currency);
@@ -376,7 +379,7 @@ export default function BuyManaModal({
       releaseManaFollow(account, following, "dialog", { currency });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `retry` only sets state
-  }, [following, account, currency, network, queryClient, pollMs, slowPollMs, followMs]);
+  }, [following, account, currency, applyRead, pollMs, slowPollMs, followMs]);
 
   let step: ShopBuyManaStep;
   if (phase.kind === "intro") {
