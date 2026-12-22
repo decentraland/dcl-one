@@ -39,7 +39,9 @@
 //!   receipt re-sends its recorded bytes; one that can never mine (two dead
 //!   looks ten minutes apart) returns to `pending` and is signed again.
 //!   Every later write is fenced on the status and hash the pass read, so a
-//!   stale pass cannot move a row backwards or overwrite its outcome.
+//!   stale pass cannot move a row backwards or overwrite its outcome. A
+//!   `pending` row is retried until its credit expires, then closed `failed`
+//!   ([`close_expired`]): an expired credit can no longer be spent.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -1270,6 +1272,18 @@ pub struct RevocationOutcome {
     pub errors: usize,
     /// Recorded sends that can never mine, returned to `pending` to be signed again.
     pub released: usize,
+    /// Rows with nothing to do yet: a send waiting for its receipt.
+    pub waiting: usize,
+    /// `pending` rows closed because their credit expired.
+    pub expired: usize,
+}
+
+impl RevocationOutcome {
+    /// Every row the pass drove failed: the RPC is down or the revoker cannot send.
+    pub(super) fn all_failed(&self) -> bool {
+        self.errors > 0
+            && self.sent + self.confirmed + self.failed + self.released + self.waiting == 0
+    }
 }
 
 /// One unfinished `credits.revocations` row as a pass read it.
@@ -1347,7 +1361,10 @@ impl Revoker {
     /// One durable bounded sweep page: broadcast a `pending` row, poll a
     /// `sent` row; every chain call runs with no transaction open.
     pub async fn run_pass(&self, ctx: Option<&JobContext>) -> Result<RevocationOutcome, ApiError> {
-        let mut outcome = RevocationOutcome::default();
+        let mut outcome = RevocationOutcome {
+            expired: close_expired(&self.credits.pool, self.chain_id).await?,
+            ..Default::default()
+        };
         let rows = revocation_batch(&self.credits.pool, self.chain_id).await?;
         for r in rows {
             if ctx.is_some_and(|c| c.is_cancelled()) {
@@ -1359,13 +1376,18 @@ impl Revoker {
                 RevocationStep::Failed => outcome.failed += 1,
                 RevocationStep::Error => outcome.errors += 1,
                 RevocationStep::Released => outcome.released += 1,
-                RevocationStep::Nothing => {}
+                RevocationStep::Nothing => outcome.waiting += 1,
             }
         }
         if let Some(ctx) = ctx {
             ctx.progress(format!(
-                "revocations: {} sent, {} confirmed, {} failed, {} errors, {} released",
-                outcome.sent, outcome.confirmed, outcome.failed, outcome.errors, outcome.released
+                "revocations: {} sent, {} confirmed, {} failed, {} errors, {} released, {} expired",
+                outcome.sent,
+                outcome.confirmed,
+                outcome.failed,
+                outcome.errors,
+                outcome.released,
+                outcome.expired
             ));
         }
         Ok(outcome)
@@ -1428,7 +1450,7 @@ impl Revoker {
         let (to, data) = match call {
             Ok(call) => call,
             Err(e) => {
-                self.note_pending_error(&row.credit_hash, &e).await?;
+                self.note_pending_error(&row.credit_hash, &e, true).await?;
                 return Ok(RevocationStep::Error);
             }
         };
@@ -1474,7 +1496,7 @@ impl Revoker {
                 Ok(RevocationStep::Error)
             }
             (Err(e), _) => {
-                self.note_pending_error(&row.credit_hash, &e.to_string())
+                self.note_pending_error(&row.credit_hash, &e.to_string(), false)
                     .await?;
                 Ok(RevocationStep::Error)
             }
@@ -1582,15 +1604,23 @@ impl Revoker {
         Ok(res.rows_affected() == 1)
     }
 
-    /// Notes a failure before anything was recorded, on a row still `pending`.
-    async fn note_pending_error(&self, credit_hash: &str, error: &str) -> Result<(), ApiError> {
+    /// Notes a failure before anything was recorded, on a row still `pending`;
+    /// `count` spends an attempt, for a row that can never be sent.
+    async fn note_pending_error(
+        &self,
+        credit_hash: &str,
+        error: &str,
+        count: bool,
+    ) -> Result<(), ApiError> {
         sqlx::query(
-            "UPDATE credits.revocations SET last_error = $2, attempts = attempts + 1, \
+            "UPDATE credits.revocations SET last_error = $2, \
+                 attempts = attempts + CASE WHEN $3 THEN 1 ELSE 0 END, \
                  updated_at = timezone('UTC', now()) \
              WHERE credit_hash = $1 AND status = 'pending'",
         )
         .bind(credit_hash)
         .bind(error)
+        .bind(count)
         .execute(&self.credits.pool)
         .await?;
         Ok(())
@@ -1618,6 +1648,22 @@ impl Revoker {
         .await?;
         Ok(())
     }
+}
+
+/// Closes as `failed` every `pending` row whose credit has expired, past the
+/// attempt limit too: nothing of it is on chain, and nothing is left to revoke.
+async fn close_expired(pool: &sqlx::PgPool, chain: i64) -> sqlx::Result<usize> {
+    let res = sqlx::query(
+        "UPDATE credits.revocations r SET status = 'failed', updated_at = timezone('UTC', now()), \
+             last_error = concat_ws(': ', 'the credit expired before its revocation was sent', r.last_error) \
+         FROM credits.authorizations a \
+         WHERE r.status = 'pending' AND r.chain_id = $1 AND a.id = r.authorization_id \
+           AND a.expires_at <= timezone('UTC', now())",
+    )
+    .bind(chain)
+    .execute(pool)
+    .await?;
+    Ok(usize::try_from(res.rows_affected()).unwrap_or(usize::MAX))
 }
 
 /// The record step of a revocation's broadcast: `pending` to `sent` with the
@@ -1773,7 +1819,9 @@ pub(crate) fn register_revocations(group: &mut PeriodicGroup<'_>, state: &super:
         );
         return;
     };
-    let cfg = schedule(state.settings.checkout_worker_interval);
+    // A live credit stays spendable until its revocation lands: retry within a minute.
+    let cfg = schedule(state.settings.checkout_worker_interval)
+        .with_error_backoff(Duration::from_secs(60));
     group.register(JOB_NAME, cfg, move |ctx| {
         let revoker = revoker.clone();
         async move {
@@ -1781,7 +1829,12 @@ pub(crate) fn register_revocations(group: &mut PeriodicGroup<'_>, state: &super:
                 .run_pass(Some(&ctx))
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            metrics::revocations(outcome.sent, outcome.confirmed, outcome.failed);
+            metrics::revocations(&outcome);
+            anyhow::ensure!(
+                !outcome.all_failed(),
+                "all {} revocations failed; see credits.revocations.last_error",
+                outcome.errors
+            );
             Ok(())
         }
     });

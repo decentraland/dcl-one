@@ -136,7 +136,7 @@ const USAGES_UNPAID: GaugeFamily<0> = GaugeFamily::new(
 );
 const REVOCATIONS: CounterFamily<1> = CounterFamily::new(
     "credits_revocations_total",
-    "revokeCredits outcomes for consumed credits, by status.",
+    "revokeCredits outcomes for consumed credits, by status; expired counts credits that expired before a send.",
     None,
     &["status"],
 );
@@ -295,8 +295,13 @@ pub fn settlement(kind: &str, recovered: bool) {
 }
 
 /// One revocation pass's outcomes.
-pub fn revocations(sent: usize, confirmed: usize, failed: usize) {
-    for (status, n) in [("sent", sent), ("confirmed", confirmed), ("failed", failed)] {
+pub fn revocations(outcome: &super::settlement::RevocationOutcome) {
+    for (status, n) in [
+        ("sent", outcome.sent),
+        ("confirmed", outcome.confirmed),
+        ("failed", outcome.failed),
+        ("expired", outcome.expired),
+    ] {
         if n > 0 {
             REVOCATIONS.handle([status]).increment(n as u64);
         }

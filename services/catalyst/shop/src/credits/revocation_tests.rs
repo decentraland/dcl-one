@@ -635,6 +635,61 @@ async fn passes_send_a_queued_revocation_then_confirm_it() {
     db.drop().await;
 }
 
+/// A `pending` row outlives any RPC outage while its credit can be spent, and
+/// is closed unsent once the credit expired, its attempts spent or not.
+#[tokio::test]
+async fn an_unsent_revocation_is_retried_until_its_credit_expires() {
+    let Some(db) = OwnDatabase::create("revoke_outage").await else {
+        return;
+    };
+    let (live, expired) = (credit_hash(0xf1), credit_hash(0xf2));
+    for (id, hash, ttl) in [("live", &live, 300.0), ("expired", &expired, -1.0)] {
+        enqueue(&db.pool, hash).await;
+        sqlx::query("UPDATE credits.revocations SET authorization_id = $2 WHERE credit_hash = $1")
+            .bind(hash)
+            .bind(id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO credits.authorizations (id, address, usd_cents, amount_wei, status, expires_at) \
+             VALUES ($1, $2, 500, 1, 'consumed', timezone('UTC', now()) + make_interval(secs => $3))",
+        )
+        .bind(id)
+        .bind(MANAGER)
+        .bind(ttl)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE credits.revocations SET attempts = 10, last_error = 'rpc down' WHERE credit_hash = $1")
+        .bind(&expired)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let key = random_key();
+    let down = revoker(&db.pool, "http://127.0.0.1:1", &key);
+    for pass in 0..12 {
+        let out = down.run_pass(None).await.unwrap();
+        assert_eq!((out.errors, out.expired), (1, usize::from(pass == 0)));
+        assert!(out.all_failed(), "{out:?}");
+    }
+    let (status, _, _, attempts) = state(&db.pool, &live).await;
+    assert_eq!((status.as_str(), attempts), ("pending", 0));
+    assert_eq!(state(&db.pool, &expired).await.0, "failed");
+    assert_eq!(
+        notes(&db.pool, &expired).await.0.as_deref(),
+        Some("the credit expired before its revocation was sent: rpc down")
+    );
+
+    let (url, _chain) = fake_chain().await;
+    let out = revoker(&db.pool, &url, &key).run_pass(None).await.unwrap();
+    assert_eq!((out.sent, out.errors), (1, 0));
+    assert!(!out.all_failed());
+    db.drop().await;
+}
+
 /// `(last_error, dead_seen_at)` of a row.
 async fn notes(pool: &sqlx::PgPool, hash: &str) -> (Option<String>, Option<chrono::NaiveDateTime>) {
     sqlx::query_as(
