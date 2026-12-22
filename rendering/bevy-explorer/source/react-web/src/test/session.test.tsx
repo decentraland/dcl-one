@@ -59,6 +59,14 @@ describe('session domain', () => {
     expect(h.driver.sentOf('getNotifications')).toHaveLength(1)
   })
 
+  it('starts a stored sign-in on the default realm even with a pinned World', async () => {
+    const driver = new LaunchRecordingDriver()
+    Object.assign(driver, { homeScene: () => ({ realm: 'club.dcl.eth', parcel: '7,4', pinned: true }) })
+    renderSession({ userId: '0xabc' }, driver)
+    await waitFor(() => expect(driver.launches).toEqual([[DEFAULT_REALM, '0,0']]))
+    expect(driver.hosts).toEqual([{ holdWorld: true }])
+  })
+
   it('keeps a pinned World out of the lobby boot and stays in the lobby on refusal', async () => {
     const driver = new LaunchRecordingDriver()
     Object.assign(driver, { homeScene: () => ({ realm: 'club.dcl.eth', parcel: '7,4', pinned: true }) })

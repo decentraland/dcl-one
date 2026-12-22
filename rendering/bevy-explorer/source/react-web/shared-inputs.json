@@ -14642,7 +14642,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/session.test.tsx",
-      "sha256": "1a3bf4f160e50d6d19ac009957d0a434838278d427dfcba20db633fe1d2cfce8"
+      "sha256": "46346eb571f33d4f2a6b0a865a9b21f8460bf0e26133d97a52244f6a73a7e1c0"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/setup.ts",
