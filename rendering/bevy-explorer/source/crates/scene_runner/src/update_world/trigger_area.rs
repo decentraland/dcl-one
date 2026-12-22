@@ -388,7 +388,8 @@ pub(super) fn update_triggers(
                     // solid collider on the pointer layer. As for hover, other trigger areas hide
                     // nothing, and a collider the ray starts inside is skipped, so an area
                     // containing the ray's origin is not entered. Unlike hover, the ray is not
-                    // clipped to the scene and has no length limit. An area switched off (too small) is not entered.
+                    // clipped to the scene and has no length limit. An area switched off (too small)
+                    // is not entered.
                     let direction = ray.direction.as_vec3();
                     let pointed = colliders
                         .get_collider(&collider.0)
