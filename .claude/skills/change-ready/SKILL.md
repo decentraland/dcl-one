@@ -7,7 +7,9 @@ description: Use before sending a behaviour change in this repository for review
 
 A review finding usually names one site of a wider gap. Find the rest of the gap before you push, so the next review does not have to.
 
-Write the answers to steps 1 to 3 in `.agent-work/` as you go, with the exact evidence, and leave out what does not apply to the change. A row you cannot fill from code you opened is an open item, not a pass. A change that alters no behaviour (prose, a rename, formatting) needs only step 5.
+Write the answers to steps 1 to 3 in `.agent-work/` as you go, with the exact evidence, and leave out what does not apply to the change. A row you cannot fill from code you opened is an open item, not a pass. A change that alters no behaviour (prose, formatting, a rename of something nothing outside the code reads) needs only step 5.
+
+**A security problem never goes in public**, whether this change causes it or it was already there, and even when the code is public: not in the description, a reply, a commit message, a comment or a test name. A replay, a missing authorization check or access that outlives a sign-out is one. This rule wins over every step below that asks you to list or reply. Keep it in `.agent-work/`, tell the person you work for, and follow [Reporting](../../../rendering/bevy-explorer/docs/guidelines/security.md#reporting) before you publish anything about it, its fix included.
 
 ## 1. State the guarantee
 
@@ -25,9 +27,9 @@ Search for the value, not only for the function you changed, and give each place
 
 Account in the pull request description, under Additional Testing Notes, for every field, event, column, header or URL part the change adds, moves, renames or stops sending. Outputs with the same reader and the same proof share a line; name any exception:
 
-`<outputs>: read by <consumer> from <exact field or URL part>; <verified at file:line | verified privately | compatibility unverified>`
+`<outputs>: read by <consumer> from <exact field or URL part>; <verified at file:line | verified privately | compatibility unverified | open item, details held privately>`
 
-Give `file:line` only for code in a public repository. For a private consumer, write only the client or team that can be named in public and keep the evidence, the gap and any finding in `.agent-work/`; tell the person you work for about a gap. "No consumer found" is a valid line when it names where you searched.
+Give `file:line` only for code in a public repository. For a private consumer, write only the client or team that can be named in public and keep the evidence, the gap and any finding in `.agent-work/`; tell the person you work for about a gap. A private consumer you know breaks is an `open item, details held privately`, never `compatibility unverified`. "No consumer found" is a valid line when it names where you searched.
 
 ## 3. Combine the edge cases
 
@@ -71,4 +73,4 @@ After the last edit and before the push:
 
 After the push, update the description and reply on each finding that awaits an answer or whose result changed, with the commit and the test that shows it.
 
-With an open item left, the pull request stays a draft that lists it, within what step 2 allows in public. A consumer you could not open does not hold the review once its line says the compatibility is unverified; one you know breaks does. This check replaces no other gate: [engine-pr-ready](../engine-pr-ready/SKILL.md) and [merge verification](../../../docs/pr-merge-verification.md) still apply.
+With an open item left, the pull request stays a draft that lists it, within what step 2 allows in public. For a security problem, the draft says nothing and the person you work for decides what happens next. A consumer you could not open does not hold the review once its line says the compatibility is unverified; one you know breaks does. This check replaces no other gate: [engine-pr-ready](../engine-pr-ready/SKILL.md) and [merge verification](../../../docs/pr-merge-verification.md) still apply.
