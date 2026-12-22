@@ -76,10 +76,11 @@ Both keep unchanged local world listings at their last write time.
 A busy or failed POI sync requires a category repair only.
 
 After a successful walk the job can process small scene changes on a
-deployment signal, at most once every 30 s. An unpublished scene keeps its
-place until the regular walk, so a quick redeploy keeps the scene's admins
-and bans. A missed signal, a large batch, an ambiguous change or an
-unreadable scene file can also wait for the regular walk. These deferrals leave the job's last error and POI repair schedule
+deployment signal, at most once every 30 s. A place whose base parcel is
+empty stays until the regular walk, so a quick redeploy there keeps the
+scene's admins, bans and stream keys. A missed signal, a large batch, an
+ambiguous change or an unreadable scene file can also wait for the regular
+walk. These deferrals leave the job's last error and POI repair schedule
 unchanged. Database and lease errors still appear in the job report.
 Committed world edits normally reach the catalogue within two seconds.
 

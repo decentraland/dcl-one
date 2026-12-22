@@ -3287,6 +3287,18 @@ mod tests {
         deleter: Option<i32>,
     ) -> i32 {
         let meta = json!({ "v": { "scene": { "base": base, "parcels": parcels }, "display": { "title": format!("scene {entity_id}") } } });
+        if deleter.is_none() {
+            sqlx::query(
+                "INSERT INTO content.active_pointers (pointer, entity_id, entity_type)
+                 SELECT unnest($1::text[]), $2, 'scene'
+                 ON CONFLICT (pointer) DO UPDATE SET entity_id = EXCLUDED.entity_id",
+            )
+            .bind(parcels.iter().map(|p| p.to_string()).collect::<Vec<_>>())
+            .bind(entity_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
         sqlx::query_scalar(
             "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata,
                  entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment)
@@ -3300,6 +3312,45 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap()
+    }
+
+    /// A scene that replaces every deployment on its parcels, an unpublished
+    /// one included, like the deploy function.
+    async fn overwrite(pool: &PgPool, entity_id: &str, base: &str, parcels: &[&str]) -> i32 {
+        let id = scene(pool, entity_id, base, parcels, None).await;
+        sqlx::query(
+            "WITH replaced AS (
+                UPDATE content.deployments old SET deleter_deployment = new.id
+                FROM content.deployments new
+                WHERE new.id = $1 AND old.id <> new.id AND old.deleter_deployment IS NULL
+                  AND old.entity_pointers && new.entity_pointers
+                RETURNING old.entity_id)
+             DELETE FROM content.active_pointers WHERE entity_id IN (SELECT entity_id FROM replaced)",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+        id
+    }
+
+    async fn unpublish(pool: &PgPool, entity_id: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO content.local_entities (entity_id, signer, tombstoned_at)
+             VALUES ('{entity_id}', '0xabc', timezone('UTC', now()))
+             ON CONFLICT (entity_id) DO UPDATE SET tombstoned_at = EXCLUDED.tombstoned_at;
+             DELETE FROM content.active_pointers WHERE entity_id = '{entity_id}'"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn removals(pool: &PgPool) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM explore.place_removal_pending")
+            .fetch_one(pool)
+            .await
+            .unwrap()
     }
 
     async fn walk(
@@ -3748,13 +3799,16 @@ mod tests {
         assert_eq!((out.derived, out.pruned), (1, 0));
         assert_eq!(count().await.unwrap(), 2);
         assert_eq!(kept().await.unwrap(), stamp);
-        sqlx::query("UPDATE content.deployments SET deleter_deployment=$1 WHERE id=$1")
-            .bind(next)
+        // A removal alone: the scene that took the base never derives.
+        let taken = scene(&pool, "taken", "4,4", &["4,4", "1,1"], None).await;
+        sqlx::query("UPDATE content.deployments SET deleter_deployment=$1 WHERE id=ANY($2)")
+            .bind(taken)
+            .bind([next, taken])
             .execute(&pool)
             .await
             .unwrap();
         let changes = delta(&pool, &index).await;
-        scene(&pool, "race", "3,3", &["3,3"], None).await;
+        scene(&pool, "race", "3,3", &["3,3", "1,1"], None).await;
         assert_deferred_wake(&pool, changes, None).await;
         assert!(queued(&pool).await.is_empty());
         assert_eq!(count().await.unwrap(), 2);
@@ -3788,18 +3842,9 @@ mod tests {
         };
         scene(&pool, "gone", "1,1", &["1,1"], None).await;
         scene(&pool, "kept", "2,2", &["2,2"], None).await;
-        sqlx::query(
-            "INSERT INTO content.local_entities(entity_id, signer) VALUES ('gone','0xabc')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
         let mut index = None;
         walk(&pool, &mut index, None, false).await.unwrap();
-        sqlx::query("UPDATE content.local_entities SET tombstoned_at = timezone('UTC', now())")
-            .execute(&pool)
-            .await
-            .unwrap();
+        unpublish(&pool, "gone").await;
         let probe = index.as_ref().unwrap().changes(&pool, DeriveScope::All);
         assert!(probe.await.unwrap().is_none());
         // Another scene published in the same wake does not remove it either.
@@ -3808,38 +3853,75 @@ mod tests {
         assert_eq!(changes.added, [added]);
         let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
         assert_eq!((out.derived, out.pruned), (1, 0));
-        let removals = || {
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM explore.place_removal_pending")
-                .fetch_one(&pool)
-        };
-        assert_eq!(removals().await.unwrap(), 0);
+        assert_eq!(removals(&pool).await, 0);
         let out = walk(&pool, &mut index, None, false).await.unwrap();
         assert_eq!(out.pruned, 1);
-        assert_eq!(removals().await.unwrap(), 1);
+        assert_eq!(removals(&pool).await, 1);
     }
 
-    /// A redeploy at the base of an unpublished scene takes over its place.
+    #[tokio::test]
+    async fn a_wake_removes_an_unpublished_place_once_its_base_is_taken() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        scene(&pool, "gone", "1,1", &["1,1"], None).await;
+        let mut index = None;
+        walk(&pool, &mut index, None, false).await.unwrap();
+        unpublish(&pool, "gone").await;
+        scene(&pool, "unrelated", "3,3", &["3,3"], None).await;
+        let changes = delta(&pool, &index).await;
+        walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        // The index still knows the place after an unrelated wake.
+        overwrite(&pool, "taker", "1,2", &["1,2", "1,1"]).await;
+        let changes = delta(&pool, &index).await;
+        let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((out.derived, out.pruned), (1, 1));
+        assert_eq!(removals(&pool).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_place_with_an_empty_base_waits_for_the_walk() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        scene(&pool, "split", "1,1", &["1,1", "1,2"], None).await;
+        scene(&pool, "first", "5,5", &["5,5"], None).await;
+        let mut index = None;
+        walk(&pool, &mut index, None, false).await.unwrap();
+        let waits = async |index: &Option<changes::Index>| {
+            let probe = index.as_ref().unwrap().changes(&pool, DeriveScope::All);
+            assert!(probe.await.unwrap().is_none());
+        };
+        // Replaced on its other parcel only.
+        overwrite(&pool, "part", "1,2", &["1,2"]).await;
+        waits(&index).await;
+        // The owner fills the base again before the walk.
+        scene(&pool, "rest", "1,1", &["1,1"], None).await;
+        let changes = delta(&pool, &index).await;
+        let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((out.derived, out.pruned), (2, 0));
+        // Replaced at the same base by a scene unpublished before the probe.
+        overwrite(&pool, "second", "5,5", &["5,5"]).await;
+        unpublish(&pool, "second").await;
+        waits(&index).await;
+        assert_eq!(removals(&pool).await, 0);
+        let out = walk(&pool, &mut index, None, false).await.unwrap();
+        assert_eq!(out.pruned, 1);
+        assert_eq!(removals(&pool).await, 1);
+    }
+
     #[tokio::test]
     async fn a_redeploy_after_an_unpublish_keeps_the_place() {
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
             return;
         };
         scene(&pool, "first", "1,1", &["1,1"], None).await;
-        sqlx::query(
-            "INSERT INTO content.local_entities(entity_id, signer) VALUES ('first','0xabc')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
         let mut index = None;
         walk(&pool, &mut index, None, false).await.unwrap();
-        sqlx::query("UPDATE content.local_entities SET tombstoned_at = timezone('UTC', now())")
-            .execute(&pool)
-            .await
-            .unwrap();
+        unpublish(&pool, "first").await;
         let probe = index.as_ref().unwrap().changes(&pool, DeriveScope::All);
         assert!(probe.await.unwrap().is_none());
-        let second = scene(&pool, "second", "1,1", &["1,1"], None).await;
+        let second = overwrite(&pool, "second", "1,1", &["1,1"]).await;
         let changes = delta(&pool, &index).await;
         assert_eq!(changes.added, [second]);
         let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();

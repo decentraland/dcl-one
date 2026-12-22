@@ -21,6 +21,17 @@ const ACTIVE: &str = concat!(
     " ORDER BY d.id LIMIT $2"
 );
 
+/// The departed places whose base parcel no active scene holds, and whether
+/// their scene was unpublished rather than replaced.
+const VACANT: &str = "
+    SELECT gone.id, d.id IS NOT NULL AND d.deleter_deployment IS NULL
+    FROM unnest($1::int[], $2::text[]) AS gone(id, place)
+    JOIN explore.place p ON p.id = gone.place
+    LEFT JOIN content.deployments d ON d.id = gone.id
+    WHERE NOT EXISTS (
+        SELECT 1 FROM content.active_pointers a WHERE a.pointer = p.base_position
+    )";
+
 /// A pending scene hint can run only after the first complete walk.
 /// Keep a single permit while requests coalesce, even during a refresh.
 #[derive(Default)]
@@ -80,22 +91,28 @@ impl Index {
         let mut tx = begin(pool).await?;
         let active = active(&mut tx, scope).await?;
         let mut changes = self.diff(active, scope);
-        if let Some(delta) = &mut changes
+        let mut vacant: Vec<(i32, bool)> = Vec::new();
+        if let Some(delta) = &changes
             && !delta.obsolete.is_empty()
         {
-            // Only a replacement sets the deleter. The place of an unpublished
-            // scene waits for the scheduled walk: its removal ends the scene's
-            // admins and bans, which a quick redeploy must keep.
-            let removed: Vec<i32> = delta.obsolete.iter().map(|(id, _)| *id).collect();
-            let unpublished: Vec<i32> = sqlx::query_scalar(
-                "SELECT id FROM content.deployments WHERE id = ANY($1) AND deleter_deployment IS NULL",
-            )
-            .bind(&removed)
-            .fetch_all(&mut *tx)
-            .await?;
-            delta.obsolete.retain(|(id, _)| !unpublished.contains(id));
+            let (ids, places): (Vec<i32>, Vec<String>) = delta.obsolete.iter().cloned().unzip();
+            vacant = sqlx::query_as(VACANT)
+                .bind(ids)
+                .bind(places)
+                .fetch_all(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
+        // Removing a place with an empty base ends its admins, bans and stream
+        // keys, which a quick redeploy there must keep. The walk decides.
+        if vacant.iter().any(|(_, unpublished)| !unpublished) {
+            return Ok(None);
+        }
+        if let Some(delta) = &mut changes {
+            for (id, _) in vacant {
+                delta.hold(id);
+            }
+        }
         Ok(changes.filter(|delta| !delta.added.is_empty() || !delta.obsolete.is_empty()))
     }
 
@@ -128,6 +145,7 @@ impl Index {
         Some(Changes {
             added,
             obsolete,
+            held: 0,
             active,
             next,
             scope,
@@ -138,14 +156,24 @@ impl Index {
 pub(super) struct Changes {
     pub added: Vec<i32>,
     obsolete: Vec<(i32, String)>,
+    /// Unpublished places the next index keeps, for a later wake to remove.
+    held: usize,
     active: Vec<i32>,
     pub next: Index,
     scope: DeriveScope,
 }
 
 impl Changes {
+    fn hold(&mut self, id: i32) {
+        if let Some(at) = self.obsolete.iter().position(|(gone, _)| *gone == id) {
+            let (id, place) = self.obsolete.swap_remove(at);
+            self.next.places.insert(id, Some(place.into()));
+            self.held += 1;
+        }
+    }
+
     pub fn removals(&self) -> Option<Vec<String>> {
-        if !self.next.valid() || self.next.places.len() != self.active.len() {
+        if !self.next.valid() || self.next.places.len() != self.active.len() + self.held {
             return None;
         }
         let retained: HashSet<&str> = self
@@ -182,7 +210,9 @@ async fn active(conn: &mut PgConnection, scope: DeriveScope) -> sqlx::Result<Vec
     sqlx::query("SET LOCAL statement_timeout='2s'")
         .execute(&mut *conn)
         .await?;
+    // A cached generic plan can't see the limit and walks every deployment.
     sqlx::query_scalar(ACTIVE)
+        .persistent(false)
         .bind(scope == DeriveScope::Local)
         .bind(crate::casts::len_i64(MAX_KEPT + 1))
         .fetch_all(conn)
