@@ -166,6 +166,11 @@ impl StateSampler {
         self.applied = None;
     }
 
+    /// Server time of the newest point the state is from.
+    pub(crate) fn reached(&self) -> Option<f64> {
+        self.applied
+    }
+
     /// The state for a frame ending at local time `now` that moved the playhead by `step`;
     /// `None` while the path is empty. `frame` is the frame's length, seconds, as both the real
     /// and the virtual clock count it (the shorter): the playhead moves on real time, the

@@ -31,7 +31,7 @@ const CARRY_SPAN_SECS: f64 = 0.3;
 /// Drained no faster than 1.7 times the pace, a pair's chord reads no more than 1.7 times the
 /// sender's speed. A drained queue the server thins to its tier's tick, every other state, keeps
 /// its pairs 100 ms apart and still reads as a carry.
-const CARRY_PAIR_MIN_SECS: f64 = 0.1 / (1.0 + CLOSING_SHARE);
+pub(super) const CARRY_PAIR_MIN_SECS: f64 = 0.1 / (1.0 + CLOSING_SHARE);
 /// Past the newest sample the avatar keeps its velocity for half this, then slows to a halt over
 /// the other half as a time constant: it never goes further than `v·0.2 s`, 200 ms of travel.
 /// Braking and a rise only shorten that, and so does what the avatar's capsule runs into on the
@@ -644,16 +644,24 @@ fn extrapolate(points: &[Point], t: f64, reach: f64) -> CurvePose {
 /// so the chord then matches the server gap to within `half_step / |v̄|` and restores a held-up
 /// gap only by that much. What inflation remains only shortens the path, as does the longer gap
 /// where the chord is too short to tell (a body almost at rest).
-pub(super) fn regular_last_pair(points: &[Point]) -> Option<(Vec3, Vec3, f32)> {
+fn regular_last_pair(points: &[Point]) -> Option<(Vec3, Vec3, f32)> {
     let (a, b) = last_regular(points)?;
     let (previous, current) = (a.velocity?, b.velocity?);
     let mean = 0.5 * (previous + current);
-    let sent = if mean.length_squared() > 0.0 {
+    Some((
+        previous,
+        current,
+        ((b.s - a.s) as f32).max(sent_secs(a, b, mean)),
+    ))
+}
+
+/// How long the pair `a`–`b` took by how far it went at `mean`, the mean of its two velocities.
+pub(super) fn sent_secs(a: &Point, b: &Point, mean: Vec3) -> f32 {
+    if mean.length_squared() > 0.0 {
         (b.position - a.position).dot(mean) / mean.length_squared()
     } else {
         0.0
-    };
-    Some((previous, current, ((b.s - a.s) as f32).max(sent)))
+    }
 }
 
 /// The newest pair, when it is the regular stream (no pause, no snap) with no take-off, landing,
@@ -664,7 +672,7 @@ fn last_regular(points: &[Point]) -> Option<(&Point, &Point)> {
 
 /// The newest pair, across a pause or not, when no snap, take-off, landing, jump impulse or
 /// announced move (a glide opening or closing) lies between its points.
-fn last_unbroken(points: &[Point]) -> Option<(&Point, &Point)> {
+pub(super) fn last_unbroken(points: &[Point]) -> Option<(&Point, &Point)> {
     let [.., a, b] = points else {
         return None;
     };
@@ -883,6 +891,13 @@ impl PoseSampler {
     /// with `None` runs on as any other path. Set with each change of the buffer's points.
     pub(crate) fn fly(&mut self, acceleration: Option<Vec3>) {
         self.flight.acceleration = acceleration;
+    }
+
+    /// How far past `buffer`'s newest point the avatar has flown `ahead` seconds on; `None` when
+    /// it does not fly.
+    pub(crate) fn flown(&self, buffer: &SampleBuffer, ahead: f64) -> Option<Vec3> {
+        let (travel, _) = self.flight.run(buffer.points().last()?, ahead)?;
+        Some(travel)
     }
 
     /// Whether a collider holds the flight where the next frame draws it.

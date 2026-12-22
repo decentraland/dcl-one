@@ -7,8 +7,8 @@
 //! 2. [`advance_remote_playheads`] moves each playhead toward `now − offset − delay` on real time,
 //!    as the remote playback settings ([`RemotePlayback`]) of this frame say.
 //! 3. [`slide_remote_run_ons`] moves each run past the newest state through the scenes'
-//!    colliders; one that goes on in the air ends where a collider holds it, and the avatar
-//!    stands there.
+//!    colliders, and [`flight_sweep::sweep_remote_flights`] each one that goes on in the air,
+//!    until something holds it.
 //! 4. [`sample_remote_poses`] reads each path at its playhead, and steps the movement state
 //!    (grounded, the announced jump, air jump or glide, the take-off) to the points it passed.
 //! 5. [`write_remote_poses`] writes the pose to the transform, and the path's own velocity and the
@@ -63,7 +63,8 @@ use comms::{
 };
 use dcl_component::{transform_and_parent::DclTransformAndParent, SceneEntityId};
 use scene_runner::{
-    initialize_scene::{PointerResult, ScenePointers},
+    initialize_scene::{LiveScenes, NoParcelScene, ScenePointers},
+    renderer_context::RendererSceneContext,
     update_world::mesh_collider::{slide_avatar, ColliderId, SceneColliderData},
     vec3_to_parcel,
 };
@@ -164,13 +165,18 @@ impl Plugin for PlayerMovementPlugin {
         add_playback_systems(app);
         // The scenes' colliders are only in the Explorer. Without them a run-on past the newest
         // state goes through whatever is in its way.
-        app.add_systems(
-            Update,
-            slide_remote_run_ons
-                .after(advance_remote_playheads)
-                .before(sample_remote_poses),
-        );
+        add_collider_sweeps(app);
     }
+}
+
+fn add_collider_sweeps(app: &mut App) {
+    app.add_systems(
+        Update,
+        (slide_remote_run_ons, flight_sweep::sweep_remote_flights)
+            .chain()
+            .after(advance_remote_playheads)
+            .before(sample_remote_poses),
+    );
 }
 
 pub(crate) fn add_playback_systems(app: &mut App) {
@@ -179,6 +185,7 @@ pub(crate) fn add_playback_systems(app: &mut App) {
         .init_resource::<RemotePlayback>()
         .init_resource::<PulseCarriesSceneAnimation>()
         .init_resource::<ScenePointers>()
+        .init_resource::<LiveScenes>()
         .add_systems(
             Update,
             (
@@ -198,21 +205,34 @@ pub(crate) fn add_playback_systems(app: &mut App) {
         );
 }
 
-/// A flat ground at `height` under every remote avatar, which stops a run-on from above it,
-/// where the Explorer moves each run-on through its scenes' colliders
-/// ([`slide_remote_run_ons`]): for tests that have none.
+/// A scene of flat ground, its top at `centre`, that every remote avatar's run-on and flight is
+/// moved through as the Explorer moves them: for tests that have no scenes.
 #[cfg(test)]
-pub(crate) fn add_flat_ground(app: &mut App, height: f32) {
-    app.add_systems(
-        Update,
-        (move |mut timelines: Query<&mut RemoteTimeline>| {
-            for mut timeline in timelines.iter_mut() {
-                timeline.meet_flat_ground(height);
-            }
-        })
-        .after(advance_remote_playheads)
-        .before(sample_remote_poses),
+pub(crate) fn add_flat_ground(app: &mut App, centre: Vec3) {
+    use scene_runner::initialize_scene::PointerResult;
+
+    /// Half the ground's side, m, and as many parcels each way.
+    const REACH: f32 = 160.0;
+    add_collider_sweeps(app);
+    let mut colliders = SceneColliderData::default();
+    colliders.set_wall(
+        &ColliderId::new(SceneEntityId::ROOT, None, 0),
+        centre - Vec3::Y,
+        Vec3::new(REACH, 1.0, REACH),
+        Quat::IDENTITY,
     );
+    let ground = app.world_mut().spawn(colliders).id();
+    let hash = "flat ground".to_owned();
+    let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
+    for parcel in scene_runner::ring_parcels(vec3_to_parcel(centre), 9) {
+        let scene = PointerResult::Exists {
+            hash: hash.clone(),
+            urn: None,
+        };
+        pointers.insert(parcel, scene);
+    }
+    let mut live = app.world_mut().resource_mut::<LiveScenes>();
+    live.scenes.insert(hash, ground);
 }
 
 #[derive(Resource, Default)]
@@ -431,15 +451,19 @@ pub(crate) struct RemoteTimeline {
     /// [`slide_remote_run_ons`]: what the avatar's capsule ran into along it moved it there. Zero
     /// with nothing in its way, or off a run-on.
     blocked: Vec3,
-    /// Whether what the avatar's capsule ran into holds it where this frame's flight past the
-    /// newest state is drawn, from [`slide_remote_run_ons`].
-    held: bool,
     /// The last sweep of the run-on, which later frames of the same run-on go by.
     swept: Option<SweptRunOn>,
+    /// The sweep of the avatar's flight past the newest state.
+    flight: flight_sweep::FlightSweep,
+    /// Whether this frame's flight is over, held where it is drawn, and whether by the ground:
+    /// from [`flight_sweep::sweep_remote_flights`].
+    held: bool,
+    landed: bool,
+    /// Server time of the state the avatar landed past: it stands until the playhead reaches
+    /// another.
+    landed_past: Option<f64>,
     /// What the avatar's states showed of how it moves in the air.
     accelerations: Accelerations,
-    /// The acceleration it flies on with past the newest state, from [`Self::measure_flight`].
-    acceleration: Option<Vec3>,
 }
 
 /// What [`slide_remote_run_ons`] found when it swept an avatar's run-on.
@@ -454,34 +478,26 @@ struct SweptRunOn {
 
 impl SweptRunOn {
     /// Whether this is the sweep of `run_on`, and of no later one that starts and runs the same:
-    /// that one has not run as long as this was last swept to.
+    /// that one has not run as far as this was last swept to.
     fn is_of(&self, run_on: &RunOn) -> bool {
         let swept_to = self
             .blocked
             .as_ref()
             .and_then(|blocked| blocked.last)
-            .map_or(0.0, |last| last.ahead);
-        self.from == run_on.from && self.whole == run_on.whole && run_on.ahead >= swept_to
+            .map_or(0.0, |(swept_to, _)| swept_to.length_squared());
+        self.from == run_on.from
+            && self.whole == run_on.whole
+            && run_on.so_far.length_squared() >= swept_to
     }
 }
 
-/// A run-on that meets something on its way, or a flight, whose arc no single sweep covers.
+/// A run-on that meets something on its way.
 struct BlockedRunOn {
     /// The colliders the capsule starts in, by scene: they are not in its way.
     started_in: EntityHashMap<HashSet<ColliderId>>,
-    /// Where the run-on was last swept to. The next sweep goes on from there.
-    last: Option<SweptTo>,
-    /// A collider holds the avatar there: the flight is over.
-    held: bool,
-}
-
-#[derive(Clone, Copy, Default)]
-struct SweptTo {
-    /// How long the run-on had run, seconds, and how far.
-    ahead: f64,
-    so_far: Vec3,
-    /// How far off its path the capsule had got by then.
-    off: Vec3,
+    /// How far the run-on had run when it was last swept, and how far off its path the capsule
+    /// had got by then. The next sweep goes on from there.
+    last: Option<(Vec3, Vec3)>,
 }
 
 /// A run-on that meets something is swept again once it has run this much further, m.
@@ -502,72 +518,38 @@ impl RemoteTimeline {
             states: StateSampler::default(),
             locomotion: None,
             blocked: Vec3::ZERO,
-            held: false,
             swept: None,
+            flight: flight_sweep::FlightSweep::default(),
+            held: false,
+            landed: false,
+            landed_past: None,
             accelerations: Accelerations::default(),
-            acceleration: None,
         }
     }
 
-    /// Reads how the avatar flies on past its newest state, once the states of a frame changed
-    /// it.
+    /// Reads how the avatar flies on past its newest state, once the path changed. `solid` tells
+    /// whether this client has the colliders of a live scene, by its hash.
     ///
     /// What moves a remote player is not on the wire. The scene on the parcel it is at is what
     /// this client knows of it: that scene's movement goes before every other's, and where it has
     /// none the player's own default moves it. So what one scene shows is kept for that scene
     /// alone; the parcels known to have none share the default, and where the parcel's scene is
     /// not known nothing is kept.
-    fn measure_flight(&mut self, scenes: &ScenePointers) {
+    ///
+    /// Over a scene whose colliders are not here, one drawn from afar or still loading, nothing
+    /// would stop a flight at what is seen: the ordinary run-on is drawn there.
+    fn measure_flight(&mut self, scenes: &ScenePointers, solid: impl Fn(&str) -> bool) {
         let points = self.buffer.points();
-        let scene = points
-            .last()
-            .and_then(|last| scenes.get(vec3_to_parcel(last.position)))
-            .map(|scene| match scene {
-                PointerResult::Exists { hash, .. } => hash.as_str(),
-                PointerResult::Nothing => "",
-            });
-        self.acceleration = self.accelerations.observe(points, scene);
-        self.sampler.fly(self.acceleration);
-    }
-
-    /// Moves this frame's run-on over a flat ground at `height`, which holds a flight that comes
-    /// down onto it.
-    #[cfg(test)]
-    fn meet_flat_ground(&mut self, height: f32) {
-        self.blocked = Vec3::ZERO;
-        self.held = false;
-        let Some(run_on) = self.run_on() else {
-            return;
+        let Some(last) = points.last() else { return };
+        let on_parcel = scenes.scene_hash(vec3_to_parcel(last.position));
+        let scene = match on_parcel {
+            Ok(hash) => Some(hash),
+            Err(NoParcelScene::Empty) => Some(""),
+            Err(_) => None,
         };
-        if run_on.acceleration.is_none() {
-            self.blocked = run_on.over_flat_ground(height);
-            return;
-        }
-        let landed = self
-            .swept
-            .as_ref()
-            .filter(|swept| swept.is_of(&run_on))
-            .and_then(|swept| swept.blocked.as_ref()?.last);
-        let landed = landed.or_else(|| {
-            let under = height - run_on.from.y - run_on.so_far.y;
-            (under >= 0.0 && run_on.so_far.y < 0.0).then_some(SweptTo {
-                ahead: run_on.ahead,
-                so_far: run_on.so_far,
-                off: Vec3::Y * under,
-            })
-        });
-        let Some(last) = landed else { return };
-        self.blocked = last.so_far + last.off - run_on.so_far;
-        self.held = true;
-        self.swept = Some(SweptRunOn {
-            from: run_on.from,
-            whole: run_on.whole,
-            blocked: Some(BlockedRunOn {
-                started_in: EntityHashMap::default(),
-                last: Some(last),
-                held: true,
-            }),
-        });
+        let acceleration = self.accelerations.observe(points, scene);
+        self.sampler
+            .fly(acceleration.filter(|_| on_parcel.is_ok_and(&solid) || on_parcel.is_err()));
     }
 
     /// This frame's run-on past the newest state, while the avatar is drawn on one
@@ -699,8 +681,11 @@ impl RemoteTimeline {
         self.locomotion = self
             .states
             .advance(self.buffer.points(), &step, dt_real.min(dt), now);
-        // What holds an avatar against its acceleration is the ground under it.
-        if self.held && self.acceleration.is_some_and(|a| a != Vec3::ZERO) {
+        let reached = self.states.reached();
+        if self.landed {
+            self.landed_past = reached;
+        }
+        if reached.is_some() && self.landed_past == reached {
             self.locomotion = self.locomotion.map(Locomotion::landed);
         }
         self.buffer.prune(step.t_play - PRUNE_MARGIN_SECS);
@@ -952,9 +937,17 @@ fn ingest_remote_samples(
     mut pulse_clock: ResMut<PulseClock>,
     playback: Res<RemotePlayback>,
     over_pulse: Res<PulseCarriesSceneAnimation>,
-    scenes: Res<ScenePointers>,
+    pointers: Res<ScenePointers>,
+    live_scenes: Res<LiveScenes>,
+    scenes: Query<Option<&RendererSceneContext>, With<SceneColliderData>>,
     real: Res<Time<Real>>,
 ) {
+    let solid = |hash: &str| {
+        let scene = live_scenes.scenes.get(hash);
+        scene
+            .and_then(|scene| scenes.get(*scene).ok())
+            .is_some_and(|context| context.is_none_or(RendererSceneContext::started))
+    };
     let frame_dt_real = real.delta_secs_f64();
     // Avatars first seen this frame: their timeline is inserted at the end, so every state of the
     // frame reaches it.
@@ -984,7 +977,7 @@ fn ingest_remote_samples(
                 pending.queue(ev.timestamp, clip);
             }
             timeline.ingest(received, frame_dt_real, &mut pulse_clock);
-            timeline.measure_flight(&scenes);
+            timeline.measure_flight(&pointers, solid);
             continue;
         };
         let received = Received::from_event(ev, &real, animated);
@@ -999,7 +992,7 @@ fn ingest_remote_samples(
             }
         }
         let newest = timeline.ingest(received, frame_dt_real, &mut pulse_clock);
-        timeline.measure_flight(&scenes);
+        timeline.measure_flight(&pointers, solid);
         if !newest {
             continue;
         }
@@ -1084,19 +1077,15 @@ fn advance_remote_playheads(
 /// The most sweeps [`slide_remote_run_ons`] makes in a frame, over every avatar.
 const SWEEPS_PER_FRAME: usize = 5;
 
-/// Moves each remote avatar's run-on past its newest state through the scenes' colliders, by
-/// the rules the local player moves by ([`slide_avatar`]): the avatar is drawn where its capsule
-/// gets to. A run-on is first swept whole. One that meets nothing is not swept again, so an
+/// Moves each remote avatar's run-on past its newest state, but for a flight
+/// ([`flight_sweep::sweep_remote_flights`]), through the scenes' colliders, by the rules the
+/// local player moves by ([`slide_avatar`]): the avatar is drawn where its capsule gets to. A run-on is first swept whole. One that meets nothing is not swept again, so an
 /// avatar costs one sweep for each state it runs past. One that meets something is moved frame
 /// by frame as the local player is: from where its capsule got to, by what the run-on has run
 /// since, once in each frame it has run [`RESWEEP_DISTANCE`] further, so not once it has halted.
 /// What it meets turns that frame's move and not the rest of the run-on. A collider the capsule
 /// starts in is not in its way: a position off the wire can be inside the floor its sender
 /// stands on.
-///
-/// A run-on that flies ([`RunOn::acceleration`]) goes along an arc, so it is moved frame by frame
-/// from its start and drawn no further than it was swept. It ends where a collider holds it
-/// ([`flight_sweep::fly`]).
 ///
 /// A frame makes [`SWEEPS_PER_FRAME`] sweeps at most, for the run-ons that have run furthest
 /// since their last sweep: all it has run, for one not swept whole yet. A run-on that waits to
@@ -1124,8 +1113,8 @@ fn slide_remote_run_ons(
     for (avatar, timeline) in timelines.iter_mut() {
         let timeline = timeline.into_inner();
         timeline.blocked = Vec3::ZERO;
-        timeline.held = false;
-        let Some(run_on) = timeline.run_on() else {
+        let run_on = timeline.run_on();
+        let Some(run_on) = run_on.filter(|run_on| run_on.acceleration.is_none()) else {
             continue;
         };
         let Some(swept) = timeline.swept.as_ref().filter(|swept| swept.is_of(&run_on)) else {
@@ -1135,16 +1124,9 @@ fn slide_remote_run_ons(
         let Some(blocked) = &swept.blocked else {
             continue;
         };
-        let last = blocked.last.unwrap_or_default();
-        timeline.blocked = last.off;
-        if run_on.acceleration.is_some() {
-            timeline.blocked += last.so_far - run_on.so_far;
-        }
-        if blocked.held {
-            timeline.held = true;
-            continue;
-        }
-        let further = run_on.so_far.distance(last.so_far);
+        let (swept_to, off) = blocked.last.unwrap_or_default();
+        timeline.blocked = off;
+        let further = run_on.so_far.distance(swept_to);
         if blocked.last.is_none() || further >= RESWEEP_DISTANCE {
             waiting.push((further, avatar));
         }
@@ -1174,13 +1156,12 @@ fn slide_remote_run_ons(
                     .map(|(scene, mut colliders)| (scene, colliders.avatar_overlaps(from)))
                     .filter(|(_, overlapped)| !overlapped.is_empty())
                     .collect();
-                let blocked = (run_on.acceleration.is_some()
-                    || slide(&mut scenes, from, run_on.whole, &started_in).is_some())
-                .then_some(BlockedRunOn {
-                    started_in,
-                    last: None,
-                    held: false,
-                });
+                let blocked = slide(&mut scenes, from, run_on.whole, &started_in)
+                    .is_some()
+                    .then_some(BlockedRunOn {
+                        started_in,
+                        last: None,
+                    });
                 swept.insert(SweptRunOn {
                     from: run_on.from,
                     whole: run_on.whole,
@@ -1194,27 +1175,17 @@ fn slide_remote_run_ons(
             continue;
         };
         sweeps -= 1;
-        let last = blocked.last.unwrap_or_default();
-        let at = from + (last.so_far + last.off).as_dvec3();
-        let by = run_on.so_far - last.so_far;
-        let turned = match run_on.acceleration {
-            None => slide(&mut scenes, at, by, &blocked.started_in).unwrap_or_default(),
-            Some(acceleration) => {
-                let started_in = &mut blocked.started_in;
-                let (moved, held) =
-                    flight_sweep::fly(&mut scenes, at, by, acceleration, started_in);
-                blocked.held = held;
-                moved - by
-            }
-        };
-        let off = last.off + turned;
-        blocked.last = Some(SweptTo {
-            ahead: run_on.ahead,
-            so_far: run_on.so_far,
-            off,
-        });
-        timeline.blocked = off;
-        timeline.held = blocked.held;
+        let (swept_to, off) = blocked.last.unwrap_or_default();
+        let at = from + (swept_to + off).as_dvec3();
+        let turned = slide(
+            &mut scenes,
+            at,
+            run_on.so_far - swept_to,
+            &blocked.started_in,
+        )
+        .unwrap_or_default();
+        blocked.last = Some((run_on.so_far, off + turned));
+        timeline.blocked = off + turned;
     }
 }
 
@@ -1878,6 +1849,13 @@ mod tests {
                 real_now(&app)
             );
             top = top.max(at.y);
+            if landed_at.is_some() {
+                let state = app.world().get::<AvatarDynamicState>(avatar).unwrap();
+                assert!(
+                    state.ground_height == 0.0 || real_now(&app) < 2.6,
+                    "off it again"
+                );
+            }
             if at.y < 0.01 && top > 1.0 && landed_at.is_none() {
                 landed_at = Some(real_now(&app));
             }
@@ -1941,6 +1919,31 @@ mod tests {
         assert!((stopped.x - reach).abs() < 0.01, "{stopped}");
     }
 
+    /// Puts every state's parcel in the scene `hash`, whose colliders are `solid` here, or not;
+    /// with `None` nothing is known of it.
+    fn put_in_scene(app: &mut App, hash: Option<&str>, solid: bool) {
+        let mut scenes = app
+            .world_mut()
+            .query_filtered::<Entity, With<SceneColliderData>>();
+        let scene = scenes.iter(app.world()).next().expect("a scene");
+        let mut pointers = ScenePointers::default();
+        let mut live = LiveScenes::default();
+        if let Some(hash) = hash {
+            for parcel in scene_runner::ring_parcels(IVec2::ZERO, 2) {
+                let on_parcel = scene_runner::initialize_scene::PointerResult::Exists {
+                    hash: hash.to_owned(),
+                    urn: None,
+                };
+                pointers.insert(parcel, on_parcel);
+            }
+            if solid {
+                live.scenes.insert(hash.to_owned(), scene);
+            }
+        }
+        app.insert_resource(pointers);
+        app.insert_resource(live);
+    }
+
     /// A jump cut right after its take-off, before a pair of states shows how it accelerates,
     /// lands as this avatar's jump before it showed, while both were in one scene. In another
     /// scene, or where the scene is not known, it runs on a little and waits.
@@ -1948,22 +1951,11 @@ mod tests {
     fn a_jump_cut_at_its_take_off_lands_as_the_avatar_s_earlier_one_in_that_scene() {
         let ends_at = |first: Option<&str>, second: Option<&str>| {
             let (mut app, avatar) = app_among(&[FLOOR]);
-            let on_the_parcel = |app: &mut App, hash: Option<&str>| {
-                let mut scenes = ScenePointers::default();
-                if let Some(hash) = hash {
-                    let scene = PointerResult::Exists {
-                        hash: hash.to_owned(),
-                        urn: None,
-                    };
-                    scenes.insert(vec3_to_parcel(Vec3::ZERO), scene);
-                }
-                app.insert_resource(scenes);
-            };
             let up = Vec3::Y * 8.9;
-            on_the_parcel(&mut app, first);
+            put_in_scene(&mut app, first, true);
             let whole = jumper(&app, avatar, (WALKER_FROM, up, PULL), 8);
             drawn_through(&mut app, avatar, whole, 0.0, 2.0);
-            on_the_parcel(&mut app, second);
+            put_in_scene(&mut app, second, true);
             let cut = jumper(&app, avatar, (WALKER_FROM + 1.0, up, PULL), 1);
             drawn_through(&mut app, avatar, cut, 4.0, 4.1)[0].y
         };
@@ -1973,16 +1965,109 @@ mod tests {
         assert!(ends_at(None, None) > 1.0);
     }
 
+    /// Over a scene whose colliders are not here nothing would stop a flight at the floor that is
+    /// seen, so the avatar runs on a little and waits.
+    #[test]
+    fn a_jump_over_a_scene_without_its_colliders_does_not_fly_on() {
+        let ends_at = |solid| {
+            let (mut app, avatar) = app_among(&[FLOOR]);
+            put_in_scene(&mut app, Some("a scene"), solid);
+            let states = jumper(&app, avatar, (WALKER_FROM, LAUNCH, PULL), 3);
+            drawn_through(&mut app, avatar, states, 3.0, 3.1)[0].y
+        };
+        assert!(ends_at(true).abs() < 0.01);
+        assert!(ends_at(false) > 1.0);
+    }
+
+    /// A player that steers into a wall harder than it falls still comes down along it: its
+    /// earlier jump showed which way the scene pulls.
+    #[test]
+    fn a_jump_steered_into_a_wall_is_not_held_by_it() {
+        let wall = (Vec3::new(2.0, 0.0, 0.0), Vec3::new(0.5, 10.0, 10.0));
+        let (mut app, avatar) = app_among(&[FLOOR, wall]);
+        put_in_scene(&mut app, Some("a scene"), true);
+        let straight = Vec3::Y * 8.9;
+        let first = jumper(&app, avatar, (WALKER_FROM, straight, PULL), 8);
+        drawn_through(&mut app, avatar, first, 0.0, 2.0);
+        let steered = (
+            WALKER_FROM + 1.0,
+            Vec3::new(0.5, 6.0, 0.0),
+            Vec3::new(15.0, -10.0, 0.0),
+        );
+        let states = jumper(&app, avatar, steered, 3);
+        let drawn = drawn_through(&mut app, avatar, states, 4.5, 4.6);
+        let beside = 1.5 - common::dynamics::PLAYER_COLLIDER_RADIUS;
+        assert!(drawn[0].distance(Vec3::X * beside) < 0.01, "{}", drawn[0]);
+    }
+
+    /// An even flight down, as a glide is, stands on the floor it comes to once a jump showed
+    /// which way the scene pulls.
+    #[test]
+    fn an_even_flight_down_lands_on_the_ground() {
+        let (mut app, avatar) = app_among(&[FLOOR]);
+        put_in_scene(&mut app, Some("a scene"), true);
+        let first = jumper(&app, avatar, (WALKER_FROM, Vec3::Y * 8.9, PULL), 8);
+        drawn_through(&mut app, avatar, first, 0.0, 2.0);
+        let mut glide = jumper(
+            &app,
+            avatar,
+            (WALKER_FROM + 1.0, Vec3::new(3.0, -1.0, 0.0), Vec3::ZERO),
+            4,
+        );
+        for (_, ev) in glide.iter_mut().skip(1) {
+            let at = ev.translation.to_bevy_translation() + Vec3::Y;
+            ev.translation = DclTranslation::from_bevy_translation(at);
+            announce(ev, Some(MoveKind::Glide));
+        }
+        let drawn = drawn_through(&mut app, avatar, glide, 4.0, 4.1);
+        assert!(drawn[0].y.abs() < 0.01, "{}", drawn[0]);
+        let state = app.world().get::<AvatarDynamicState>(avatar).unwrap();
+        assert_eq!(state.ground_height, 0.0);
+        assert_ne!(state.move_kind, MoveKind::Glide);
+    }
+
+    /// Twenty-four avatars whose states stop in the air together all land, and none is seen to
+    /// stop and jump on its way for having waited for its sweep.
+    #[test]
+    fn a_crowd_of_flights_comes_down_evenly() {
+        let (mut app, first) = app_among(&[FLOOR]);
+        let mut avatars = vec![first];
+        for _ in 1..24 {
+            let avatar = app.world_mut().spawn((ForeignAvatar, Transform::default()));
+            avatars.push(avatar.id());
+        }
+        let mut states: Vec<_> = avatars
+            .iter()
+            .flat_map(|avatar| jumper(&app, *avatar, (WALKER_FROM, LAUNCH, PULL), 3))
+            .collect();
+        states.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut feed = feed(states);
+        until_first_state(&mut app, first, &mut feed);
+        let places = |app: &App| -> Vec<Vec3> {
+            let at = |avatar: &Entity| app.world().get::<Transform>(*avatar).unwrap().translation;
+            avatars.iter().map(at).collect()
+        };
+        frame(&mut app, &mut feed);
+        let mut before = places(&app);
+        while real_now(&app) < 3.0 {
+            frame(&mut app, &mut feed);
+            let now = places(&app);
+            for (at, before) in now.iter().zip(&before) {
+                let step = at.distance(*before);
+                // the fall's end, caught up on at no more than 1.7 times
+                assert!(step < 16.0 / 60.0, "{step} m in a frame, to {at}");
+                assert!(at.y > -0.01, "under the floor: {at}");
+            }
+            before = now;
+        }
+        assert!(before.iter().all(|at| at.y < 0.01), "{before:?}");
+    }
+
     /// An app whose run-ons are moved through `boxes`, each a centre and its half extents, and
     /// its avatar.
     fn app_among(boxes: &[(Vec3, Vec3)]) -> (App, Entity) {
         let (mut app, avatar) = app_with_avatar(FRAME);
-        app.add_systems(
-            Update,
-            slide_remote_run_ons
-                .after(advance_remote_playheads)
-                .before(sample_remote_poses),
-        );
+        add_collider_sweeps(&mut app);
         let mut colliders = SceneColliderData::default();
         for (index, (centre, half_extents)) in boxes.iter().enumerate() {
             colliders.set_wall(

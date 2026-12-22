@@ -8,10 +8,11 @@
 //! flight that meets nothing.
 
 use bevy::math::Vec3;
+use comms::pulse::{EDGE_VELOCITY_CHANGE, REGULAR_SPACING_SECONDS};
 
 use super::{
     buffer::{Point, REST_SPEED},
-    curve::{carried, regular_last_pair, velocity_cell},
+    curve::{carried, last_unbroken, sent_secs, velocity_cell, CARRY_PAIR_MIN_SECS},
     legacy_animation::Announced,
 };
 
@@ -21,6 +22,14 @@ use super::{
 const FLIGHT_SECS: f64 = 1.5;
 /// The time constant a flight slows to a halt with once [`FLIGHT_SECS`] is over, seconds.
 const FLIGHT_FADE_SECS: f64 = 0.1;
+/// By this long past the newest state a flight has halted, seconds.
+pub(crate) const FLIGHT_HALTED_SECS: f64 = FLIGHT_SECS + 5.0 * FLIGHT_FADE_SECS;
+/// The largest acceleration taken to last, m/s²: a change of velocity past
+/// [`EDGE_VELOCITY_CHANGE`] in the regular spacing of a sender's states is one no ordinary
+/// acceleration makes, with a quarter more for the rounding of both velocities.
+const SUSTAINED_MOST: f32 = 1.25 * EDGE_VELOCITY_CHANGE / REGULAR_SPACING_SECONDS as f32;
+/// Two accelerations are alike when they differ by no more than this share of the larger.
+const ALIKE_WITHIN: f32 = 0.5;
 /// The share of an acceleration's mean over the pairs that show it that a new pair replaces, at
 /// the least: a scene that changes how it moves the player is followed within a jump or two.
 const LEAST_WEIGHT: f32 = 0.125;
@@ -52,28 +61,49 @@ impl Flight {
     }
 }
 
+/// A mean over the pairs that showed an acceleration, and how many there were.
+#[derive(Clone, Copy, Debug, Default)]
+struct Mean {
+    acceleration: Vec3,
+    pairs: u32,
+}
+
+impl Mean {
+    fn take_in(&mut self, acceleration: Vec3) {
+        self.pairs = self.pairs.saturating_add(1);
+        let weight = (1.0 / self.pairs as f32).max(LEAST_WEIGHT);
+        self.acceleration += (acceleration - self.acceleration) * weight;
+    }
+
+    fn shown(&self) -> Option<Vec3> {
+        (self.pairs > 0).then_some(self.acceleration)
+    }
+}
+
 /// The accelerations one avatar showed in the air, for a flight cut off before its own states
 /// show one.
 ///
 /// They hold under the scene they were seen in and are dropped with it, as another may move the
 /// player by other rules; and each under the move the sender announced (a jump, an air jump, a
-/// glide or none), as a glide's says nothing of a jump's. Each is a mean over the pairs that
-/// showed it: what the player steered differs from jump to jump and averages out, and what the
-/// scene always does stays.
+/// glide or none), as a glide's says nothing of a jump's. What the player steered differs from
+/// jump to jump and averages out of the means, and what the scene always does stays.
 #[derive(Debug, Default)]
 pub(crate) struct Accelerations {
     /// The scene they were seen in; `None` where it is not known, and then none are kept.
     scene: Option<String>,
-    /// By [`Announced`], the mean and how many pairs it is over.
-    seen: [Option<(Vec3, u32)>; 4],
+    /// By [`Announced`].
+    moves: [Mean; 4],
+    /// Over every move.
+    pull: Mean,
     /// Server time of the newest point taken in.
     newest: Option<f64>,
 }
 
 impl Accelerations {
     /// Takes in the path's newest point, in `scene`, and returns the acceleration the avatar
-    /// flies on with past it: the newest pair's, or the one remembered for its scene and move.
-    /// `None` when it does not fly on: on the ground, at rest, or with nothing measured.
+    /// flies on with past it: the newest pair's when it is [`sustained`], or the one remembered
+    /// for its scene and move. `None` when it does not fly on: on the ground, at rest, or with
+    /// neither known.
     ///
     /// An avatar that came to rest in the air stays: a sender that hovers sends nothing more, and
     /// the braking that brought it there would send it back.
@@ -82,26 +112,32 @@ impl Accelerations {
         let entered = self.scene.as_deref() != scene;
         if entered {
             self.scene = scene.map(str::to_owned);
-            self.seen = Default::default();
+            self.moves = Default::default();
+            self.pull = Mean::default();
         }
         let new = self.newest.replace(last.s) != Some(last.s);
         if last.grounded {
             return None;
         }
-        let measured = measured(points);
-        let seen = &mut self.seen[slot(last.announced)];
-        // A pair that ends in another scene than it began in shows neither's.
-        if let Some(acceleration) = measured.filter(|_| new && !entered && scene.is_some()) {
-            let (mean, pairs) = seen.unwrap_or_default();
-            let pairs = pairs.saturating_add(1);
-            let weight = (1.0 / pairs as f32).max(LEAST_WEIGHT);
-            *seen = Some((mean + (acceleration - mean) * weight, pairs));
+        let sustained = sustained(points);
+        let seen = &mut self.moves[slot(last.announced)];
+        // A pair that ends in another scene than it began in shows neither's, and an even flight
+        // now says nothing of a later one.
+        let kept = sustained.filter(|a| *a != Vec3::ZERO && new && !entered && scene.is_some());
+        if let Some(acceleration) = kept {
+            seen.take_in(acceleration);
+            self.pull.take_in(acceleration);
         }
         let moving = last.velocity.is_some_and(|v| v.length() >= REST_SPEED);
         if !moving || carried(points, points.len() - 1) {
             return None;
         }
-        measured.or(seen.map(|(mean, _)| mean))
+        sustained.or(seen.shown())
+    }
+
+    /// Which way the scene pulls the avatar in the air, as its states showed on average.
+    pub(crate) fn pull(&self) -> Option<Vec3> {
+        self.pull.shown()
     }
 }
 
@@ -114,27 +150,67 @@ fn slot(announced: Announced) -> usize {
     }
 }
 
-/// The acceleration of the newest pair, when it is a regular one with both ends in the air. On an
-/// axis where the two velocities' quantization cells touch, their rounding alone may be the
-/// change, and it counts as none.
+/// The newest pair's acceleration, when the avatar may be taken to keep it.
 ///
-/// The pair's length is [`regular_last_pair`]'s, which reads a held-up state from how far the
-/// pair went, while it went far enough for its positions' rounding not to tell; else the server's.
-fn measured(points: &[Point]) -> Option<Vec3> {
+/// One pair also reads as an acceleration when an impulse or a drag changed the velocity within
+/// it: a launch in the air, a glider that opens. Flown on with, those throw the avatar far off.
+/// So an acceleration larger than any a sender's regular states show ([`SUSTAINED_MOST`]) is
+/// none, and the pair before it is asked:
+/// - within one move, the two are alike;
+/// - across a launch in the air or a glide's edge, they point the same way;
+/// - one that speeds the avatar up is always borne out by the pair before it. One that slows it
+///   down is the rise of a jump, whose first pair has none before it.
+fn sustained(points: &[Point]) -> Option<Vec3> {
     let [.., a, b] = points else {
         return None;
     };
-    if a.grounded || b.grounded || a.synthetic {
+    last_unbroken(points)?;
+    let newest = shown(a, b)?;
+    if newest == Vec3::ZERO {
+        return Some(newest);
+    }
+    if newest.length() > SUSTAINED_MOST {
         return None;
     }
-    let (previous, current, longest) = regular_last_pair(points)?;
+    let earlier = &points[..points.len() - 1];
+    let before = match earlier {
+        [.., z, a] => shown(z, a),
+        _ => None,
+    };
+    let borne_out = match before {
+        Some(before) if last_unbroken(earlier).is_some() => {
+            newest.distance(before) <= ALIKE_WITHIN * newest.length().max(before.length())
+        }
+        before => {
+            newest.dot(b.velocity?) < 0.0 && before.is_none_or(|before| newest.dot(before) > 0.0)
+        }
+    };
+    borne_out.then_some(newest)
+}
+
+/// The acceleration the regular pair `a`–`b` in the air shows. On an axis where the two
+/// velocities' quantization cells touch, their rounding alone may be the change, and it counts as
+/// none.
+///
+/// The pair's length is the server's, or longer when it went further than that at its velocities
+/// ([`sent_secs`]): a state held up on its way shortens the server's. How far it went tells once
+/// it is well over its positions' rounding. A pair still shorter than the regular stream packs
+/// one ([`CARRY_PAIR_MIN_SECS`]) shows nothing.
+fn shown(a: &Point, b: &Point) -> Option<Vec3> {
+    if a.grounded || b.grounded || a.synthetic || b.snap || !b.continuous {
+        return None;
+    }
+    let (previous, current) = (a.velocity?, b.velocity?);
+    let rounding = a.half_step.max(b.half_step).max_element();
     let gap = (b.s - a.s) as f32;
-    let went = 0.5 * (previous + current).length() * gap;
-    let span = if went >= TOLD_BY_TRAVEL * a.half_step.max(b.half_step).max_element() {
-        longest
+    let span = if a.position.distance(b.position) >= TOLD_BY_TRAVEL * rounding {
+        gap.max(sent_secs(a, b, 0.5 * (previous + current)))
     } else {
         gap
     };
+    if f64::from(span) < CARRY_PAIR_MIN_SECS {
+        return None;
+    }
     let change = Vec3::from_array(std::array::from_fn(|axis| {
         let (low_a, high_a) = velocity_cell(axis, previous[axis]);
         let (low_b, high_b) = velocity_cell(axis, current[axis]);
@@ -212,7 +288,7 @@ mod tests {
     #[test]
     fn the_newest_pair_in_the_air_shows_the_acceleration() {
         for pull in [PULL, -PULL, Vec3::new(6.0, 0.0, -9.0), Vec3::ZERO] {
-            let states = flown(0.0, Vec3::new(4.0, 3.0, 1.0), pull, 2);
+            let states = flown(0.0, Vec3::new(4.0, 3.0, 1.0), pull, 3);
             let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
             assert_near(take_in(&mut seen, &mut buffer, states, None), pull);
         }
@@ -230,6 +306,73 @@ mod tests {
         let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
         let acceleration = take_in(&mut seen, &mut buffer, states, None);
         assert_eq!(acceleration, Some(Vec3::ZERO));
+    }
+
+    /// `states` after each other, and whether the avatar flies on past the last.
+    fn flies_on(states: &[(f64, Pose)]) -> bool {
+        let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
+        take_in(&mut seen, &mut buffer, states.iter().copied(), SCENE).is_some()
+    }
+
+    /// A launch in the air, after a hover seen in one state or in two, and a glider that opens in
+    /// a fall change the velocity at once: neither is flown on with, nor kept. A jump's rise is.
+    #[test]
+    fn an_impulse_is_no_acceleration() {
+        let in_move = |announced, jump_count, y: f32, velocity: f32| Pose {
+            announced,
+            jump_count,
+            ..jumping(Vec3::Y * y, Vec3::Y * velocity)
+        };
+        let air = |y, velocity| in_move(Announced::DoubleJump, 2, y, velocity);
+        let jump = |y, velocity| in_move(Announced::Jump, 1, y, velocity);
+        let launch = [
+            (0.0, jump(2.2, -2.0)),
+            (0.1, jump(1.95, -3.0)),
+            (0.2, air(1.9, 0.0)),
+            (0.3, air(1.9, 0.0)),
+            (0.4, air(2.5, 12.65)),
+        ];
+        assert!(!flies_on(&launch));
+        let hovered_once = [launch[0], launch[1], launch[2], (0.3, launch[4].1)];
+        assert!(!flies_on(&hovered_once));
+
+        let glide = |y, velocity| in_move(Announced::Glide, 2, y, velocity);
+        let opening = [
+            (0.0, jump(5.0, -4.0)),
+            (0.1, jump(4.55, -5.0)),
+            (0.2, glide(4.05, -5.0)),
+            (0.3, glide(3.7, -2.5)),
+        ];
+        assert!(!flies_on(&opening));
+        let dragged = [(0.4, glide(3.5, -1.5))];
+        assert!(!flies_on(&[&opening[..], &dragged[..]].concat()));
+
+        assert!(flies_on(&[(0.0, jump(0.4, 8.0)), (0.1, jump(1.0, 4.0))]));
+    }
+
+    /// States a queue packed 10 ms apart are read by how far they went, and ones that did not go
+    /// far enough to tell show nothing.
+    #[test]
+    fn a_packed_pair_does_not_inflate_the_acceleration() {
+        let half_step = Vec3::splat(0.03);
+        let packed = |across: f32| {
+            let launch = Vec3::new(across, 1.5, 0.0);
+            let mut states = flown(0.0, launch, PULL, 3);
+            states[1].0 = 0.09;
+            states[2].0 = 0.1;
+            for (_, pose) in &mut states {
+                pose.half_step = half_step;
+            }
+            let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
+            take_in(&mut seen, &mut buffer, states, None)
+        };
+        let read = packed(8.0).expect("it flies on");
+        assert!(read.distance(PULL) < 0.25 * PULL.length(), "{read}");
+        let slow = packed(0.0);
+        assert!(
+            slow.is_none_or(|a| a.length() < 1.5 * PULL.length()),
+            "{slow:?}"
+        );
     }
 
     /// On the ground, at rest in the air, or with nothing measured, the avatar does not fly on.
