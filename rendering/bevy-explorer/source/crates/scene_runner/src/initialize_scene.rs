@@ -41,7 +41,7 @@ use dcl_types::{
 };
 use ipfs::{
     bevy_variants::VariantEntityKind, ipfs_path::IpfsPath, ActiveEntityTask, ActiveScenesTask,
-    EntityDefinition, IpfsAssetServer, RealmInitialLocation, SceneIpfsLocation,
+    EntityDefinition, IpfsAssetServer, RealmFallback, RealmInitialLocation, SceneIpfsLocation,
 };
 use scene_material::{BoundRegion, SceneBounds, FIXED_SCENE_HEIGHT};
 use system_bridge::{LiveSceneInfo, SystemApi, SystemBridge};
@@ -1697,6 +1697,7 @@ fn load_active_entities(
     mut pending_teleport: Local<bool>,
     mut city_scenes: ResMut<SceneList>,
     mut analytics: EventWriter<RuntimeAnalytics>,
+    mut realm_fallback: Option<ResMut<RealmFallback>>,
 ) {
     let teleport_components =
         |parcel: IVec2, spawn_point: Option<String>| -> (Transform, OutOfWorld) {
@@ -2045,12 +2046,19 @@ fn load_active_entities(
         let retrieved_parcels = match task_result {
             Ok(res) => {
                 ipfas.ipfs().record_scene_batch(res.len());
+                if let Some(fallback) = realm_fallback.as_deref_mut() {
+                    fallback.scene_request_answered();
+                }
                 *consecutive_fetch_fail_count = 0;
                 *fetch_count = (*fetch_count * 2).min(1000);
                 res
             }
             Err(e) => {
                 report(count, false);
+                // a landing in a realm whose scenes cannot be fetched returns to the realm left
+                if let Some(fallback) = realm_fallback.as_deref_mut() {
+                    fallback.scene_request_failed();
+                }
                 warn!(
                     "failed to retrieve active scenes ({} parcels), will retry",
                     requested_parcels.len()

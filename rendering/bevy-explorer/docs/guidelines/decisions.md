@@ -2434,6 +2434,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   opens on the lobby, as unity-explorer's Continue runs its sign-in flow again. The desktop dialog
   has only Exit Application: once a world is entered the engine can't return to the lobby without
   a restart.
+- **A realm change whose landing cannot fetch its scenes goes back after three failed requests.**
+  unity-explorer leaves the current realm first, retries a failed realm change three times as a
+  whole (the about, the landing parcel's scene definition, the landing), and then changes to the
+  previous realm and parcel. Its player reads "Welcome to the … world!" when that way back lands,
+  and "Teleport was not fully successful to … world!" only when it fails too. Here the change
+  reads the new realm's about before it leaves the current realm, so a realm that answers with an
+  error leaves the player where they are. Each answer the change needs (the about, the scene
+  list, a world's manifest) waits at most 30 s, so a realm that never answers fails the change
+  well inside the loading screen's 2 minutes. Once the change lands, three failed requests in a
+  row for the new realm's scenes, before the player lands, take the player back to the realm left,
+  on the parcel they stood on, and print "Teleport was not fully successful to … world!": the
+  change they asked for did not happen. A landing scene whose definition loads but which never
+  starts is not taken back, as in unity-explorer: the loading screen's 2-minute limit ends it.
 - **A service that hasn't connected is named, and nothing waits for it.** unity-explorer's
   `EnsureLivekitConnectionStartupOperation` holds the first entry for 30 s waiting for its rooms
   and then fails it with Connection Error. Here the player enters at once, and each service the
