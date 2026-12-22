@@ -33,6 +33,9 @@ const ALIKE_WITHIN: f32 = 0.5;
 /// The share of an acceleration's mean over the pairs that show it that a new pair replaces, at
 /// the least: a scene that changes how it moves the player is followed within a jump or two.
 const LEAST_WEIGHT: f32 = 0.125;
+/// A mean acceleration weaker than this, m/s², tells no way: an even flight wears it down with each
+/// pair, until its length is no longer a number to divide by.
+const LEAST_PULL: f32 = 0.01;
 /// A pair's travel tells its length once it is this many times the rounding of its positions.
 const TOLD_BY_TRAVEL: f32 = 5.0;
 
@@ -264,7 +267,7 @@ impl Accelerations {
     pub(crate) fn pull(&self) -> Option<Vec3> {
         let shown = self.moves.iter().map(|seen| seen.whole);
         shown
-            .filter(|whole| *whole != Vec3::ZERO)
+            .filter(|whole| whole.length() >= LEAST_PULL)
             .max_by(|a, b| a.length().total_cmp(&b.length()))
     }
 }
@@ -663,6 +666,24 @@ mod tests {
                 let fall = take_in(&mut seen, &mut buffer, states, None);
                 assert_near(fall, Vec3::NEG_Y * 10.0);
             }
+        }
+    }
+
+    /// However long an even flight wears down what the avatar showed before it, what it flies on
+    /// with at its next change of speed is a number or nothing.
+    #[test]
+    fn a_long_even_flight_leaves_no_acceleration_that_is_no_number() {
+        for even in [5, 100, 400, 450, 500, 1000] {
+            let speeds = [5.0, 7.0, 9.0, 11.0, 13.0].into_iter();
+            let speeds = speeds.chain(std::iter::repeat_n(13.0, even)).chain([15.0]);
+            let velocities: Vec<Vec3> = speeds.map(|speed| Vec3::X * speed).collect();
+            let states = steps(0.0, &velocities, Announced::None);
+            let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
+            let acceleration = take_in(&mut seen, &mut buffer, states, SCENE);
+            assert!(
+                acceleration.is_none_or(Vec3::is_finite),
+                "after {even} even pairs: {acceleration:?}"
+            );
         }
     }
 

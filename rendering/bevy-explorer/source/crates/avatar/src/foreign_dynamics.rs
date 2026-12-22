@@ -2538,14 +2538,17 @@ mod tests {
             app.insert_resource(TimeUpdateStrategy::ManualDuration(hitch));
             app.update();
             app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
-            while real_now(&app) < 3.8 {
-                frame(&mut app, &mut feed);
+            loop {
                 let at = app.world().get::<Transform>(avatar).unwrap().translation;
                 let over = (5.5..5.7).contains(&at.x);
                 assert!(
                     !over || at.y > 4.7,
                     "{waited} frames in: in the wall at {at}"
                 );
+                if real_now(&app) >= 3.8 {
+                    break;
+                }
+                frame(&mut app, &mut feed);
             }
             let at = app.world().get::<Transform>(avatar).unwrap().translation;
             assert!(at.y.abs() < 0.01, "{waited} frames in: {at}");
