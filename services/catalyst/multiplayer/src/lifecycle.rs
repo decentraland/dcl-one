@@ -290,7 +290,7 @@ impl Lifecycle {
                     if exit.reason.as_deref() == Some("OOMKilled") {
                         "memory limit exceeded (OOMKilled)"
                     } else if name == SUPERVISOR && exit.exit_code == pods::EXIT_BROKEN {
-                        "scene failed at runtime (scene-broken)"
+                        "scene failed to load or run (scene-broken)"
                     } else if exit.exit_code == 0 {
                         "normal exit"
                     } else {
