@@ -8,9 +8,10 @@
 //! alone.
 
 use bevy::prelude::*;
+use common::structs::MoveKind;
 use comms::pulse::REST_SPEED;
 
-use super::RemoteTimeline;
+use super::{RemoteGait, RemoteTimeline};
 use crate::remote_timeline::{
     buffer::Point,
     curve::{carried, RenderedPose},
@@ -68,13 +69,18 @@ impl Recovery {
             || (self.active && (runs_on || in_gap || offset > END_OFFSET));
     }
 
-    /// Whether the ground moves a standing sender at the state before `next`: it sends that
+    /// Whether the state before `next` is a standing sender's that the ground moves: it sends that
     /// velocity, or its positions show it ([`carried`]). Across a loss the positions do not tell
     /// for two states; until then the ground does what it did.
     fn on_moving_ground(&self, points: &[Point], next: usize) -> bool {
         let Some(at) = next.checked_sub(1) else {
             return self.carried;
         };
+        // The gait due eases to standing before the playhead reaches the stop: the state before
+        // it still runs at its own speed, not the ground's.
+        if RemoteGait(points[at].movement_blend).move_kind() != Some(MoveKind::Idle) {
+            return false;
+        }
         let sent = points[at].velocity.unwrap_or_default().with_y(0.0).length();
         if sent > GROUND_SPEED {
             return true;
@@ -115,7 +121,7 @@ mod tests {
 
     use bevy::time::TimeUpdateStrategy;
     use common::structs::{
-        AvatarDynamicState, EmoteLifecycleEvent, ForeignAvatar, MoveKind, PrimaryUser,
+        AvatarDynamicState, EmoteLifecycleEvent, ForeignAvatar, PrimaryUser,
         SceneDrivenAnimationRequest,
     };
     use comms::global_crdt::{
@@ -129,7 +135,7 @@ mod tests {
     use super::*;
     use crate::{
         animate::{animate, ActiveEmote, ActiveEmoteSource},
-        foreign_dynamics::{add_playback_systems, RemoteGait},
+        foreign_dynamics::add_playback_systems,
         replication_sim::Clip,
     };
 
