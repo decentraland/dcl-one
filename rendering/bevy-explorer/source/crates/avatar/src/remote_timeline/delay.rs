@@ -669,16 +669,12 @@ mod tests {
         // The walk's second state arrives 150 ms after the first's stamp, and measures.
         delay.observe(&delta(11.1, 11.15 + THETA, Some(WALK)), Some(THETA), FRAME);
         let measured = delay.target_delay();
-        assert!((measured - DELAY_SECS).abs() > 1e-3, "{measured} s");
+        assert!(measured > DELAY_SECS, "{measured} s");
         for _ in 0..90 {
             now += FRAME;
             let step = delay.advance(now, THETA, FRAME);
             assert!(!step.hard_reset, "the first need jumped the playhead");
-            assert!(
-                (RATE_MIN..=RATE_MAX).contains(&step.rate),
-                "rate {}",
-                step.rate
-            );
+            assert!((RATE_MIN..=1.0).contains(&step.rate), "rate {}", step.rate);
         }
         let landed = delay.advance(now + FRAME, THETA, FRAME).t_play;
         let goal = now + FRAME - THETA - measured;
