@@ -2420,8 +2420,11 @@ pass completion and errors for job health.
 The current owner also keeps a bounded map of active deployment IDs to
 place IDs. A scene hint on the shared deployment listener can bring a
 small edit forward. The worker compares the eligible IDs, reads metadata
-for additions and removes only departed content places with no surviving
-deployment. A replacement at the same base keeps its row. One transaction
+for additions and removes only the places of replaced deployments. A
+replacement at the same base keeps its row. An unpublished scene, which has
+no `deleter_deployment`, keeps its place until the next scheduled walk:
+removing it queues the cleanup of its admins and bans, which a quick
+redeploy at the same base must keep. One transaction
 writes the changed rows and their notices, rechecks eligibility and the
 lease, and commits. Each lock wait in the probe, metadata reads and
 publication is limited to one second. The active ID scans in the probe and

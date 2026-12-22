@@ -79,8 +79,24 @@ impl Index {
         // Only validated indexes survive a committed pass.
         let mut tx = begin(pool).await?;
         let active = active(&mut tx, scope).await?;
+        let mut changes = self.diff(active, scope);
+        if let Some(delta) = &mut changes
+            && !delta.obsolete.is_empty()
+        {
+            // Only a replacement sets the deleter. The place of an unpublished
+            // scene waits for the scheduled walk: its removal ends the scene's
+            // admins and bans, which a quick redeploy must keep.
+            let removed: Vec<i32> = delta.obsolete.iter().map(|(id, _)| *id).collect();
+            let unpublished: Vec<i32> = sqlx::query_scalar(
+                "SELECT id FROM content.deployments WHERE id = ANY($1) AND deleter_deployment IS NULL",
+            )
+            .bind(&removed)
+            .fetch_all(&mut *tx)
+            .await?;
+            delta.obsolete.retain(|(id, _)| !unpublished.contains(id));
+        }
         tx.commit().await?;
-        Ok(self.diff(active, scope))
+        Ok(changes.filter(|delta| !delta.added.is_empty() || !delta.obsolete.is_empty()))
     }
 
     fn diff(&self, active: Vec<i32>, scope: DeriveScope) -> Option<Changes> {
@@ -103,7 +119,7 @@ impl Index {
         for (id, place) in &self.places {
             if active.binary_search(id).is_err() {
                 if let Some(place) = place {
-                    obsolete.push(place.to_string());
+                    obsolete.push((*id, place.to_string()));
                 }
             } else {
                 next.places.insert(*id, place.clone());
@@ -121,7 +137,7 @@ impl Index {
 
 pub(super) struct Changes {
     pub added: Vec<i32>,
-    obsolete: Vec<String>,
+    obsolete: Vec<(i32, String)>,
     active: Vec<i32>,
     pub next: Index,
     scope: DeriveScope,
@@ -142,8 +158,8 @@ impl Changes {
         Some(
             self.obsolete
                 .iter()
-                .filter(|id| !retained.contains(id.as_str()))
-                .cloned()
+                .filter(|(_, place)| !retained.contains(place.as_str()))
+                .map(|(_, place)| place.clone())
                 .collect(),
         )
     }

@@ -3779,6 +3779,83 @@ mod tests {
         assert_eq!(rebuilt, published);
     }
 
+    /// Removing the place would queue the cleanup that ends the scene's
+    /// admins and bans before a quick redeploy.
+    #[tokio::test]
+    async fn a_wake_leaves_an_unpublished_scene_to_the_walk() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        scene(&pool, "gone", "1,1", &["1,1"], None).await;
+        scene(&pool, "kept", "2,2", &["2,2"], None).await;
+        sqlx::query(
+            "INSERT INTO content.local_entities(entity_id, signer) VALUES ('gone','0xabc')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut index = None;
+        walk(&pool, &mut index, None, false).await.unwrap();
+        sqlx::query("UPDATE content.local_entities SET tombstoned_at = timezone('UTC', now())")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let probe = index.as_ref().unwrap().changes(&pool, DeriveScope::All);
+        assert!(probe.await.unwrap().is_none());
+        // Another scene published in the same wake does not remove it either.
+        let added = scene(&pool, "added", "3,3", &["3,3"], None).await;
+        let changes = delta(&pool, &index).await;
+        assert_eq!(changes.added, [added]);
+        let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((out.derived, out.pruned), (1, 0));
+        let removals = || {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM explore.place_removal_pending")
+                .fetch_one(&pool)
+        };
+        assert_eq!(removals().await.unwrap(), 0);
+        let out = walk(&pool, &mut index, None, false).await.unwrap();
+        assert_eq!(out.pruned, 1);
+        assert_eq!(removals().await.unwrap(), 1);
+    }
+
+    /// A redeploy at the base of an unpublished scene takes over its place.
+    #[tokio::test]
+    async fn a_redeploy_after_an_unpublish_keeps_the_place() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        scene(&pool, "first", "1,1", &["1,1"], None).await;
+        sqlx::query(
+            "INSERT INTO content.local_entities(entity_id, signer) VALUES ('first','0xabc')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut index = None;
+        walk(&pool, &mut index, None, false).await.unwrap();
+        sqlx::query("UPDATE content.local_entities SET tombstoned_at = timezone('UTC', now())")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let probe = index.as_ref().unwrap().changes(&pool, DeriveScope::All);
+        assert!(probe.await.unwrap().is_none());
+        let second = scene(&pool, "second", "1,1", &["1,1"], None).await;
+        let changes = delta(&pool, &index).await;
+        assert_eq!(changes.added, [second]);
+        let out = walk(&pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((out.derived, out.pruned), (1, 0));
+        let out = walk(&pool, &mut index, None, false).await.unwrap();
+        assert_eq!(out.pruned, 0);
+        let state: (i64, i64, String) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM explore.place_removal_pending), count(*), max(raw->>'entity_id')
+             FROM explore.place",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, (0, 1, "second".into()));
+    }
+
     #[tokio::test]
     async fn reconciliation_retains_unchanged_pages_and_prunes_only_absent_scenes() {
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
