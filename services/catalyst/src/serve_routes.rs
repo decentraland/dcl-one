@@ -401,6 +401,11 @@ fn client_facing(
     connector: axum::Router,
     config: &Config,
 ) -> axum::Router {
+    // Keep Stats' own CORS and method handling outside Explore's CORS layer.
+    let app = app.nest(
+        &format!("/{}", explore::api::realm_provider::PREFIX),
+        comms::stats::http::hot_scenes_router(statistics.clone()),
+    );
     let app = comms::stats::http::mount_services(app, statistics, stats, connector);
     shared::eip1654_budget::scope_client_source(app, config.node.http_trusted_proxy_cidrs.clone())
 }
@@ -475,6 +480,58 @@ mod client_source_tests {
         )
     }
 
+    fn statistics() -> stats::http::State {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
+            .unwrap();
+        stats::http::State::new(
+            Arc::new(stats::Reader::default()),
+            Arc::new(stats::content::Content {
+                pool,
+                denylist: Arc::new(crate::content::Denylist::default()),
+            }),
+            Arc::new(Hooks),
+            Default::default(),
+        )
+    }
+
+    #[tokio::test]
+    async fn realm_provider_hot_scenes_uses_the_serving_population_and_keeps_the_provider_fallback()
+    {
+        let statistics = statistics();
+        let population = statistics.reader.population();
+        let config =
+            crate::config::Config::parse_env_for_tests([("DATABASE_URL", "postgres:///catalyst")])
+                .unwrap();
+        let shared = axum::Router::new().nest(
+            "/realm-provider-ea",
+            probe().fallback(|| async { (axum::http::StatusCode::NOT_FOUND, "Not found") }),
+        );
+        let app = super::client_facing(shared, statistics, probe(), probe(), &config);
+        let fetch = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let request = Request::get(path).body(Body::empty()).unwrap();
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status().as_u16();
+                let body = axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap();
+                (status, String::from_utf8(body.to_vec()).unwrap())
+            }
+        };
+        let alias = "/realm-provider-ea/hot-scenes";
+        assert_eq!(fetch(alias).await.0, 503);
+        population.replace_members_for_test(Vec::new(), 1);
+        assert_eq!(fetch(alias).await, (200, "[]".into()));
+        assert_eq!(fetch(alias).await, fetch("/hot-scenes").await);
+        assert_eq!(fetch("/realm-provider-ea/probe").await.0, 200);
+        assert_eq!(
+            fetch("/realm-provider-ea/metrics").await,
+            (404, "Not found".into())
+        );
+    }
+
     /// Every mount the listener serves (`client_facing`, the router
     /// `build_routes` returns) names the request's client source: the shared
     /// app and the archipelago socket's stats and connector hosts, which sit
@@ -485,18 +542,7 @@ mod client_source_tests {
     /// one still gets its check.
     #[tokio::test]
     async fn every_mount_runs_inside_the_client_source() {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://nobody@127.0.0.1:1/nowhere")
-            .unwrap();
-        let statistics = stats::http::State::new(
-            Arc::new(stats::Reader::default()),
-            Arc::new(stats::content::Content {
-                pool,
-                denylist: Arc::new(crate::content::Denylist::default()),
-            }),
-            Arc::new(Hooks),
-            Default::default(),
-        );
+        let statistics = statistics();
         let config = crate::config::Config::parse_env_for_tests([
             ("DATABASE_URL", "postgres:///catalyst"),
             ("HTTP_TRUSTED_PROXY_CIDRS", "10.40.0.0/18"),
