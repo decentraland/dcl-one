@@ -902,7 +902,9 @@ mod tests {
         let packet = || Packet::reliable(CHANNEL_RELIABLE, vec![1; 4]);
         assert!(host.send(100, packet()), "the thread is running");
         assert_eq!(
-            host.metrics.send_failures_host_stopped.load(Ordering::Relaxed),
+            host.metrics
+                .send_failures_host_stopped
+                .load(Ordering::Relaxed),
             0
         );
 
@@ -919,7 +921,9 @@ mod tests {
         assert!(!host.send(100, packet()));
         assert!(!host.send(100, packet()));
         assert_eq!(
-            host.metrics.send_failures_host_stopped.load(Ordering::Relaxed),
+            host.metrics
+                .send_failures_host_stopped
+                .load(Ordering::Relaxed),
             3,
             "each refused send counts once"
         );

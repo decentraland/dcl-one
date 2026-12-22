@@ -353,7 +353,8 @@ fn coalesce<T: Address>(flat: Vec<Range<T>>) -> Vec<Range<T>> {
     for range in flat {
         match joined.last_mut() {
             Some(last)
-                if last.continent == range.continent && last.end.successor() == Some(range.start) =>
+                if last.continent == range.continent
+                    && last.end.successor() == Some(range.start) =>
             {
                 last.end = range.end;
             }
