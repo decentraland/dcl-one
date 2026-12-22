@@ -186,12 +186,13 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
   const throttle = relayThrottleText(error);
-  // An email account's relay didn't take the listing on sale down: it is still on, at its price.
-  if (throttle) return step === "cancel" && relaysOnly ? unchanged(throttle, true) : failed(throttle);
+  // An email account's relay sent nothing of a step before the listing on sale came down: it is still on, at its price.
+  if (throttle) return relaysOnly && stillUp ? unchanged(throttle, true) : failed(throttle);
   if (error instanceof MetaTransactionError) {
     if (step === "cancel" && !relaysOnly) return { kind: "pays" };
-    if (step === "cancel") return unchanged(relayLimitText(error) ?? "Taking the current listing down with no network fee isn't available right now.", true);
-    return failed(relayLimitText(error) ?? "The step with no network fee isn't available right now.");
+    const limit = relayLimitText(error);
+    if (relaysOnly && stillUp) return unchanged(limit ?? (step === "cancel" ? "Taking the current listing down with no network fee isn't available right now." : "The step with no network fee isn't available right now."), true);
+    return failed(limit ?? "The step with no network fee isn't available right now.");
   }
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
@@ -201,7 +202,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
 
 /**
  * What selling asks of an email account first when the Marketplace can't move the collection's items yet: a permission
- * that covers the whole collection and lasts until it is revoked. `asks`: it is missing, so it will be asked for.
+ * that covers the whole collection and stays on after the sale. `asks`: it is missing, so it will be asked for.
  * Otherwise it may be: the permission couldn't be read.
  */
 function SellApprovalNotice({ chainId, contract, asks }: { chainId: ChainId; contract: string; asks: boolean }) {
@@ -210,9 +211,9 @@ function SellApprovalNotice({ chainId, contract, asks }: { chainId: ChainId; con
     <DialogHint testId="shop-sell-approval">
       Selling uses <ShopContractLink name={name} href={explorerAddressUrl(chainId, contract)} /> on {chainLabel(chainId)}.{" "}
       {asks ? (
-        <>Selling first lets it transfer all your items in this collection until you revoke that permission.</>
+        <>Selling first lets it transfer all your items in this collection, and that permission stays on after the sale.</>
       ) : (
-        <>If you haven&apos;t approved it, selling first lets it transfer all your items in this collection until you revoke that permission.</>
+        <>If you haven&apos;t approved it, selling first lets it transfer all your items in this collection, and that permission stays on after the sale.</>
       )}
     </DialogHint>
   );

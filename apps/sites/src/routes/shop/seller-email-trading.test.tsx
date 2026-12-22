@@ -125,7 +125,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
       const posted: unknown[] = [];
       mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish(posted)] });
       const confirm = await review("3");
-      await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling first lets it transfer all your items in this collection until you revoke that permission."));
+      await waitFor(() => expect(within(confirm).getByTestId("shop-sell-approval")).toHaveTextContent("Selling first lets it transfer all your items in this collection, and that permission stays on after the sale."));
       expect(confirm).not.toHaveTextContent(/your wallet/i);
       press(confirm);
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
@@ -177,6 +177,18 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
     expect(screen.queryByTestId("shop-sell-pays")).toBeNull();
     expect([wallet.sent.length, posted.length, signatures(wallet)]).toEqual([0, 0, ["MetaTransaction"]]);
+  });
+
+  it("should leave the listing on sale at its price when the relay sends nothing of the permission a new price needs", async () => {
+    approved = false;
+    const { wallet, host } = emailAccount();
+    const posted: unknown[] = [];
+    relayOk = false;
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
+    press(await review("3"));
+    expect(await dialog().findByRole("alert")).toHaveTextContent("The step with no network fee isn't available right now. Neon Jacket is still for sale at its current price.");
+    expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
+    expect([relayedCalls(), posted.length]).toEqual([["setApprovalForAll"], 0]);
   });
 
   it("should take nothing down and list nothing when its listing isn't signed by it, or pays someone else", async () => {
