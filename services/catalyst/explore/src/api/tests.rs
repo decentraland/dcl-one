@@ -3170,6 +3170,7 @@ impl map::LandMarket for FixedLandMarket {
         let answer = self.0.lock().clone();
         Box::pin(async move {
             Ok(map::build::Marks {
+                can_idle: true,
                 ready: answer.is_ok(),
                 marks: format!("{answer:?}"),
             })
@@ -3234,6 +3235,7 @@ impl map::LandMarket for RewindingLandMarket {
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         Box::pin(async move {
             Ok(map::build::Marks {
+                can_idle: true,
                 ready: true,
                 marks: "fixture".into(),
             })
@@ -3328,6 +3330,7 @@ impl map::LandMarket for ScriptedLandMarket {
             let turn = if self.churning.load(SeqCst) { read } else { 0 };
             let listed = self.rental.lock().is_some();
             Ok(map::build::Marks {
+                can_idle: true,
                 ready: unready.is_none(),
                 marks: format!("{unready:?}|{turn}|{listed}"),
             })
@@ -3401,6 +3404,7 @@ impl map::LandMarket for GatedLandMarket {
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         Box::pin(async move {
             Ok(map::build::Marks {
+                can_idle: true,
                 ready: true,
                 marks: "fixture".into(),
             })
@@ -4572,11 +4576,29 @@ async fn the_map_grid_builds_when_its_inputs_move_and_records_checks() {
         w.tick(&node.state, &ctx, t0 + secs(5)).await,
         map::Tick::Idle
     );
+    let signal = tokio::sync::Notify::new();
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    signal.notify_one();
+    signal.notify_one();
+    assert!(
+        w.wait(&ctx, Some(&signal), map::Tick::Idle, t0 + secs(5))
+            .await
+    );
+    assert_eq!(start.elapsed().as_secs(), map::WATCH_INTERVAL.as_secs());
+    // The two hints coalesce. Without a new hint the original deadline wins.
+    assert!(
+        w.wait(&ctx, Some(&signal), map::Tick::Idle, t0 + secs(10))
+            .await
+    );
+    assert_eq!(start.elapsed().as_secs(), 55);
+    tokio::time::resume();
     let marker = map_marker(&db.pool).await;
     assert_eq!(
         w.tick(&node.state, &ctx, t0 + secs(61)).await,
         map::Tick::Checked
     );
+    assert_eq!(w.next_check(map::Tick::Checked, t0 + secs(61)), secs(60));
     let (stamp, _, checked_at) = grid_checked(&db.pool).await;
     assert_eq!(stamp, first);
     assert!(checked_at > Some(built_at));
@@ -6210,6 +6232,19 @@ async fn a_held_back_change_publishes_when_the_floor_passes() {
         map::Tick::Built
     );
     assert_eq!(stored_grid(&db.pool).await.unwrap(), first, "held back");
+    let signal = tokio::sync::Notify::new();
+    signal.notify_one();
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    assert!(
+        w.wait(&ctx, Some(&signal), map::Tick::Built, before_floor)
+            .await
+    );
+    assert_eq!(
+        start.elapsed().as_secs(),
+        map::CHECK_RECORD_INTERVAL.as_secs()
+    );
+    tokio::time::resume();
     assert_eq!(
         w.tick(&node.state, &ctx, before_floor).await,
         map::Tick::Idle,
