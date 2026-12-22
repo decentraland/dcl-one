@@ -13,7 +13,7 @@ Paths are relative to `source/`; the pointer code is in `crates/scene_runner/src
 | Proximity reach | 3 m from the player, for a PROXIMITY entry that sets no distance | `PROXIMITY_DEFAULT_MAX_DISTANCE` |
 | Proximity cone | 120 degrees wide, horizontal, around the body's forward direction | `PROXIMITY_FOV_ANGLE_DEGREES` |
 | Scenes considered | The scenes within 16 m of the player (`get_area(player, PARCEL_SIZE)`) | `pointer_results.rs`, `update_pointer_target` |
-| Cursor ray | Unbounded, and cast against each scene considered only where that scene is drawn (over its parcels, up to their height limit): it ends at the first such hit, and the entry's distances decide whether that hit is in reach | `pointer_results.rs`, `update_pointer_target` |
+| Cursor ray | 100 m from the camera, cast against each scene considered only where that scene is drawn (over its parcels, up to their height limit) and against avatars: it ends at the first such hit, and the entry's distances decide whether that hit is in reach. Past 100 m nothing gets hover feedback or pointer events, whatever an entry's `max_distance` or `max_camera_distance` says; inside it the entry's distances apply as before | `CURSOR_RAY_MAX_DISTANCE` |
 
 ## Scene raycasts
 
@@ -58,9 +58,9 @@ Scene raycast requests run in two tiers each frame (`update_scene/raycast_budget
 
 ### Unity reference
 
-unity-explorer casts one 100 m camera ray per frame, caps scene raycasts at 3 ms, runs them for the
-current scene only, and defers the ones that do not fit. Ours differ on purpose: see
-[Decisions](decisions.md).
+unity-explorer casts one 100 m camera ray per frame, as the cursor ray here does, caps scene
+raycasts at 3 ms, runs them for the current scene only, and defers the ones that do not fit. The
+scene raycasts differ on purpose: see [Decisions](decisions.md).
 
 ## Driving the pointer
 
@@ -126,7 +126,7 @@ A diagnosis is a resolved reply with `diagnosis` set, not a failure: read it fro
 | `blocked by entity <id>` | The ray hit another entity's collider first; `<id>` is that container |
 | `entity not live` | The scene has no live entity for the id, or it was replaced while the job ran |
 | `input held by the HUD` | The HUD holds the bound input, so the press would not reach the scene |
-| `timed out waiting for <stage>` | The job passed its deadline; `<stage>` is `target` (the ray hit nothing before the deadline: no collider, or one still loading), `hover` (a hover did not finish), `tick` (the scene never logged the press) or `release` (the release was never played) |
+| `timed out waiting for <stage>` | The job passed its deadline; `<stage>` is `target` (the ray hit nothing before the deadline: no collider, one still loading, or one more than 100 m from the camera), `hover` (a hover did not finish), `tick` (the scene never logged the press) or `release` (the release was never played) |
 
 ### Refusals
 

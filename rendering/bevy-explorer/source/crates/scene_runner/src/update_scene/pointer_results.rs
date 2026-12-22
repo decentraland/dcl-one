@@ -234,6 +234,10 @@ pub fn max_player_distance(
     }
 }
 
+/// How far the cursor ray reaches from the camera, in metres. Nothing farther is hovered or
+/// pressed, a scene entity or an avatar alike; an entry's own distances only narrow this.
+pub const CURSOR_RAY_MAX_DISTANCE: f32 = 100.0;
+
 /// Default player distance applied to PROXIMITY entries that set neither
 /// `max_distance` nor `max_player_distance`. Roughly mirrors unity-explorer's
 /// broad-phase cap, but applied here as a per-entry fallback rather than a hard
@@ -500,7 +504,7 @@ fn update_pointer_target(
                 let maybe_nearest = collider_data.cast_ray_nearest_in_scene_flushed(
                     ray.origin,
                     ray.direction.into(),
-                    f32::MAX,
+                    CURSOR_RAY_MAX_DISTANCE,
                     ColliderLayer::ClPointer as u32,
                     true,
                     false,
@@ -534,7 +538,7 @@ fn update_pointer_target(
                 maybe_nearest_hit
                     .as_ref()
                     .map(|(_, hit)| hit.toi)
-                    .unwrap_or(f32::MAX),
+                    .unwrap_or(CURSOR_RAY_MAX_DISTANCE),
                 u32::MAX,
                 true,
                 false,
@@ -2916,5 +2920,201 @@ mod pointer_target_tests {
 
         let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
         assert_eq!(hit.container, behind_the_notch);
+    }
+}
+
+#[cfg(test)]
+mod cursor_ray_reach_tests {
+    use super::*;
+    use crate::{
+        initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
+        update_scene::synthetic_pointer::{Anchor, Hold, SyntheticAim},
+        update_world::mesh_collider::regions_of_parcels,
+    };
+    use bevy::ecs::system::RunSystemOnce;
+    use dcl_types::SceneId;
+    use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
+    use scene_material::SceneBounds;
+
+    /// What stands on the ray, its near side `reach` from the camera.
+    enum Target {
+        /// A pointer collider of the scene, 1 m wide, 4 m high and 1 m deep.
+        Post,
+        /// A remote player's capsule, 0.4 m in radius.
+        Avatar,
+    }
+
+    /// A scene on the parcels (0, 0) to (0, 7), world x 0 to 16 and z 0 to -128, with the
+    /// player at its near end, (8, 0, -2), aiming along -z at `target`; returns the target's
+    /// entity.
+    fn world_with(target: Target, reach: f32) -> (World, Entity) {
+        let parcels = (0..8).map(|y| (0, y)).collect::<Vec<_>>();
+        let regions = regions_of_parcels(&parcels);
+        let parcels = parcels
+            .into_iter()
+            .map(|(x, y)| IVec2::new(x, y))
+            .collect::<Vec<_>>();
+
+        let mut world = World::new();
+        let mut context = RendererSceneContext::new(
+            SceneId::DUMMY,
+            "scene".to_owned(),
+            "storage_root".to_owned(),
+            false,
+            0,
+            "title".to_owned(),
+            IVec2::ZERO,
+            parcels.iter().copied().collect(),
+            regions.clone(),
+            SceneBounds::default(),
+            vec![],
+            Entity::PLACEHOLDER,
+            0.,
+            false,
+            "sdk7",
+            false,
+            false,
+        );
+        let mut colliders = SceneColliderData::for_regions(&regions, parcels.len());
+        let mut avatars = AvatarColliderSet::default();
+        let entity = world.spawn_empty().id();
+        let centre = match target {
+            Target::Post => {
+                let scene_entity = SceneEntityId {
+                    id: 513,
+                    generation: 0,
+                };
+                context.associate_bevy_entity(scene_entity, entity);
+                let id = ColliderId::new(scene_entity, None, 0);
+                let layers = Group::from_bits_truncate(ColliderLayer::ClPointer as u32);
+                let collider = ColliderBuilder::cuboid(0.5, 0.5, 0.5)
+                    .collision_groups(InteractionGroups::new(
+                        layers,
+                        layers,
+                        InteractionTestMode::And,
+                    ))
+                    .build();
+                let centre = Vec3::new(8.0, 2.0, -2.0 - reach - 0.5);
+                colliders.set_collider(&id, collider, Some(entity));
+                colliders.update_collider_transform(
+                    &id,
+                    &GlobalTransform::from(
+                        Transform::from_translation(centre).with_scale(Vec3::new(1.0, 4.0, 1.0)),
+                    ),
+                );
+                centre
+            }
+            Target::Avatar => {
+                let id = ColliderId::new(
+                    SceneEntityId {
+                        id: 600,
+                        generation: 0,
+                    },
+                    None,
+                    0,
+                );
+                let centre = Vec3::new(8.0, 2.0, -2.0 - reach - 0.4);
+                avatars.collider_data.set_collider(
+                    &id,
+                    ColliderBuilder::capsule_y(0.5, 0.4).build(),
+                    Some(entity),
+                );
+                avatars
+                    .collider_data
+                    .update_collider_transform(&id, &GlobalTransform::from_translation(centre));
+                avatars.lookup.insert(id, entity);
+                centre
+            }
+        };
+        let scene = world.spawn((context, colliders)).id();
+
+        let mut pointers = ScenePointers::default();
+        for parcel in parcels {
+            pointers.insert(
+                parcel,
+                PointerResult::Exists {
+                    hash: "scene".to_owned(),
+                    urn: None,
+                },
+            );
+        }
+        let mut live = LiveScenes::default();
+        live.scenes.insert("scene".to_owned(), scene);
+        world.insert_resource(pointers);
+        world.insert_resource(live);
+        world.init_resource::<PortableScenes>();
+        let shared = world.spawn(avatars).id();
+        world.insert_resource(CrdtContexts(
+            [(String::new(), shared)].into_iter().collect(),
+        ));
+        world.init_resource::<WorldPointerTarget>();
+        world.init_resource::<PointerRay>();
+        world.init_resource::<PointerRayFromScreenCenter>();
+        world.init_resource::<LeftDragPan>();
+        world.init_resource::<PanHoldsPointer>();
+
+        world.spawn((
+            PrimaryUser::default(),
+            GlobalTransform::from_xyz(8.0, 0.0, -2.0),
+        ));
+        world.spawn((
+            Camera::default(),
+            PrimaryCamera::default(),
+            GlobalTransform::from_xyz(8.0, 2.0, -2.0),
+        ));
+        let aimed_at = world.spawn(GlobalTransform::from_translation(centre)).id();
+        world.insert_resource(SyntheticPointer(Some(SyntheticAim {
+            scene,
+            entity: SceneEntityId {
+                id: 513,
+                generation: 0,
+            },
+            target: aimed_at,
+            anchor: Anchor::Origin,
+            hold: Hold::Open,
+            started_frame: 0,
+        })));
+
+        (world, entity)
+    }
+
+    fn target(world: &mut World) -> Option<PointerTargetInfo> {
+        world.run_system_once(update_pointer_target).unwrap();
+        world.resource::<WorldPointerTarget>().0.clone()
+    }
+
+    #[test]
+    fn a_scene_entity_inside_100_m_is_the_target() {
+        let (mut world, post) = world_with(Target::Post, 99.5);
+
+        let hit = target(&mut world).unwrap();
+        assert_eq!(hit.container, post);
+        assert_eq!(hit.ty, PointerTargetType::World);
+        assert!((hit.camera_distance.0 - 99.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_scene_entity_beyond_100_m_is_no_target() {
+        let (mut world, _) = world_with(Target::Post, 100.5);
+
+        assert!(target(&mut world).is_none());
+        // the ray itself stays, for trigger areas
+        assert!(world.resource::<PointerRay>().0.is_some());
+    }
+
+    #[test]
+    fn an_avatar_inside_100_m_is_the_target() {
+        let (mut world, avatar) = world_with(Target::Avatar, 99.5);
+
+        let hit = target(&mut world).unwrap();
+        assert_eq!(hit.container, avatar);
+        assert_eq!(hit.ty, PointerTargetType::Avatar);
+    }
+
+    #[test]
+    fn an_avatar_beyond_100_m_is_no_target() {
+        let (mut world, _) = world_with(Target::Avatar, 100.5);
+
+        assert!(target(&mut world).is_none());
     }
 }
