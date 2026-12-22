@@ -87,13 +87,15 @@ across workers:
   2D material changed in the same frame as its image binds the new texture.
 - A re-prepared `GpuImage` reuses the previous texture view only when it reuses the texture;
   a texture without `COPY_DST` is re-created even at an unchanged size.
-- Stock 0.16 creates two clustered lighting buffers per view every frame.
-  `prepare_clusters` reuses the view's bindings and clears both lists and counts.
+- **Throwaway** (Bevy 0.19): stock 0.16 creates two clustered lighting buffers per view every
+  frame. `prepare_clusters` reuses the view's bindings and clears both lists and counts.
   Each storage buffer keeps its peak capacity and uploads its peak byte count
   every frame until the view is removed, even when fewer lights are visible.
-  [Bevy #25869](https://github.com/bevyengine/bevy/pull/25869) covers GPU clustering.
-  Upstream's `prepare_clusters_for_cpu_clustering` still creates bindings every frame.
-  Carry this patch to that path on upgrade while it still does so.
+  Drop this patch on upgrade to 0.19 or later, where the Explorer's devices cluster lights on
+  the GPU. A 0.19 or 0.20 port cherry-picks
+  [upstream #25869](https://github.com/bevyengine/bevy/pull/25869) (`59a4d89f9e`), which reuses
+  the buffers of that path. From the release that includes it, drop both. Carry this patch only
+  if the port turns GPU clustering off.
 - Bloom shares one texture view per mip between its bind groups and render passes.
   Each camera reserves its texture from the pool every frame. It rebuilds the
   views when the texture ID changes.

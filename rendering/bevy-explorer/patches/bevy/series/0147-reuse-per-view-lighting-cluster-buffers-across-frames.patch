@@ -2,6 +2,9 @@ From 0000000000000000000000000000000000000000
 Subject: Reuse per-view lighting cluster buffers across frames
 Date: 2026-12-21T20:32:11+00:00
 
+Throwaway: drop on upgrade to Bevy 0.19 or later. A 0.19 or 0.20 port cherry-picks
+bevyengine/bevy#25869 instead.
+
 ---
 diff --git a/crates/bevy_pbr/src/cluster/mod.rs b/crates/bevy_pbr/src/cluster/mod.rs
 index 7a6eea7ee9b269020c07b172aa4f7efb4da89f6d..51e0311df23ed4ad5acac265884d40883b437d22 100644
