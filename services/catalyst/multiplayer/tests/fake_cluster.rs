@@ -927,7 +927,7 @@ async fn an_emptied_room_s_pod_stops_after_the_grace_period() {
 }
 
 #[tokio::test]
-async fn both_replicas_recover_only_the_listed_world_with_the_configured_pod_limits() {
+async fn concurrent_reconciles_leave_one_pod_for_the_listed_world_with_the_configured_limits() {
     let h = harness_with(
         "main",
         &[
@@ -2567,7 +2567,11 @@ async fn only_supervisor_exit_75_reports_a_broken_scene_even_when_the_engine_exi
         let body = record["body"]["stringValue"].as_str().unwrap();
         assert_eq!(record["severityText"], "ERROR");
         assert_eq!(body.contains("normal exit"), engine_code == 0);
-        assert_eq!(body.contains("scene-broken"), supervisor_code == 75);
+        if supervisor_code == 75 {
+            assert!(body.contains("runtime reported a broken scene (scene-broken)"));
+        } else {
+            assert!(!body.contains("scene-broken"));
+        }
         assert!(!record.to_string().contains("private diagnostic"));
     }
 }
