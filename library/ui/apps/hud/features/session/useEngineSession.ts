@@ -1771,6 +1771,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const heldDest = useRef<Destination | undefined>(undefined)
   // A trip released by welcome is the host's to retry until the player enters.
   const releasedTrip = useRef<{ dest: Destination; refused: boolean; cleared: boolean } | undefined>(undefined)
+  const finishLink = useCallback(() => {
+    urlDestination.current = null
+    releasedTrip.current = undefined
+  }, [])
   // Native only: the engine holds the world on its own realm rather than enter the launch's, which
   // its rule does not trust (`realmHeld`, lib/trustedRealm.ts; src/lib.rs). The launch gate has let
   // the realm through by the time a session exists, so it is travelled to, like a link held for the
@@ -3284,7 +3288,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (banned) {
               setBanRefusedTravel(true)
               updateLinkBan('refused')
-            } else if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
+            } else {
+              // A final refusal consumes the link even before Genesis has loaded.
+              if (releasedTrip.current != null) finishLink()
+              if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
+            }
           }
           if (lobbyRef.current) {
             if (msg.ok) setLobby(false)
@@ -3377,6 +3385,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'welcomeAccepted': {
+          // Sign-out retires this page. A late reply cannot release the next login's link.
+          if (!submittedRef.current || welcomeRef.current == null) break
           setWelcomeSaving(false)
           setWelcomePending(false)
           if (!msg.ok) {
@@ -6214,11 +6224,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         : 'world'
 
   useEffect(() => {
-    if (phase === 'world') {
-      urlDestination.current = null
-      releasedTrip.current = undefined
-    }
-  }, [phase])
+    if (phase === 'world') finishLink()
+  }, [phase, finishLink])
 
   // Verifying your account: signed in to the lobby's held world, waiting for the sign-in and the
   // account's welcome answer (and an existing account's terms, answered for it). It gives up after

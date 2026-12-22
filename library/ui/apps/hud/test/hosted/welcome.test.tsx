@@ -385,6 +385,61 @@ describe('welcome page', () => {
     })
   })
 
+  it.each([false, true])('ignores a welcome acceptance after sign-out or before the next welcome (native %s)', async (native) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=4,-2', async () => {
+      const driver = native ? manual() : new LaunchRecordingDriver(false)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: true, newProfile: false })
+      await waitFor(() => expect(driver.sentOf('acceptWelcome')).toHaveLength(1))
+      act(() => h.session().logout())
+      await waitFor(() => expect(h.session().phase).toBe('login'))
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      expect(driver.sentOf('teleport')).toHaveLength(0)
+      driver.clearSent()
+      await signIn(h)
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      expect(driver.sentOf('teleport')).toHaveLength(0)
+      expect(h.session().welcome.pending).toBe(true)
+      driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      await waitFor(() => expect(driver.last('teleport')).toMatchObject({ realm: 'club.dcl.eth', x: 4, y: -2 }))
+    })
+  })
+
+  it.each([
+    { native: false, arrived: false },
+    { native: true, arrived: false },
+    { native: false, arrived: true },
+    { native: true, arrived: true }
+  ])('returns to the lobby on the next login after a World link ends (native $native, arrived $arrived)', async ({ native, arrived }) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=4,-2', async () => {
+      const driver = native ? manual() : new LaunchRecordingDriver(arrived)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: !arrived, newProfile: false })
+      if (arrived) {
+        driver.emit({ kind: 'event', name: 'playerReady' })
+        driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: true, title: '', pendingAssets: null } })
+        await waitFor(() => expect(h.session().phase).toBe('world'))
+      } else {
+        await waitFor(() => expect(driver.sentOf('acceptWelcome')).toHaveLength(1))
+        driver.emit({ kind: 'welcomeAccepted', ok: true })
+        await waitFor(() => expect(driver.sentOf('teleport')).toHaveLength(1))
+        const go = driver.last('teleport')!
+        driver.emit({ kind: 'travelResult', travelId: go.travelId!, realm: go.realm!, ok: false, message: 'cancelled' })
+      }
+      act(() => h.session().logout())
+      await waitFor(() => expect(h.session().phase).toBe('login'))
+      driver.clearSent()
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      await waitFor(() => expect(h.session().phase).toBe('lobby'))
+      expect(driver.sentOf('teleport')).toHaveLength(0)
+    })
+  })
+
   it('forgets the page on sign-out', async () => {
     const h = renderSession(undefined, manual())
     await signIn(h)
