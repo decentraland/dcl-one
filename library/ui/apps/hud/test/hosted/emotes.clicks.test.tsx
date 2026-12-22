@@ -15,6 +15,18 @@ describe('emotes wheel slot play', () => {
     expect(vi.mocked(s.emotes.play)).toHaveBeenCalledWith('urn:wave')
   })
 
+  it("a slot shows the emote's own thumbnail when it has one, as a builder draft does", () => {
+    const s = fakeSession()
+    const thumbnail = 'https://example.com/v1/storage/preview/grant/contents/hash'
+    s.emotes = {
+      ...s.emotes,
+      open: true,
+      list: [{ slot: 1, urn: 'urn:decentraland:off-chain:builder-preview:item', name: 'Draft', thumbnail }]
+    }
+    const { container } = render(<EmotesWheel emotes={s.emotes} />)
+    expect(container.querySelector(`image[href="${thumbnail}"]`)).not.toBeNull()
+  })
+
   it('empty slots do nothing', () => {
     const s = fakeSession()
     s.emotes = { ...s.emotes, open: true, list: [], play: vi.fn() }
