@@ -722,3 +722,149 @@ async fn relay_policy_missing_oz_broadcaster_is_unavailable_before_quota() {
     assert_eq!(row_count(&pool, &user).await, 0);
     assert!(raws.lock().unwrap().is_empty());
 }
+
+/// A bid's acceptance on Polygon as the web encodes it (`web-bid-accept.json` beside this file, whose bytes apps/sites
+/// `bidAccept.relay.test.ts` checks the web builds): the off-chain marketplace's `accept` of a bidder's
+/// trade paying 2 MANA for a token whose id is 2^255 + 7, wrapped in its `executeMetaTransaction` for
+/// the seller.
+fn web_bid_accept() -> String {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/services/catalyst/shop/src/evm/tests/web-bid-accept.json"
+    )))
+    .unwrap();
+    fixture["calldata"].as_str().unwrap().to_owned()
+}
+
+/// Polygon's off-chain marketplaces a bid may name: the one the web signs new trades on
+/// (`latestOffChainMarketplace`), and an older one whose trades are still accepted there.
+const OFF_CHAIN_MARKETPLACES: [&str; 2] = [
+    "0xe38ef22abe871513555cba89adfe45ab4f548ada",
+    "0x540fb08edb56aae562864b390542c97f562825ba",
+];
+/// The seller the web's acceptance is signed for.
+const BID_SELLER: &str = "0x00000000000000000000000000000000000000c1";
+
+/// A bid's acceptance is priced at the MANA the bid pays, never its token id, on every route the
+/// relay takes: a local broadcaster and an upstream forward, with or without a chain to verify on.
+/// Under the floor, or of a shape it cannot price (whatever the floor), it is refused before anything
+/// is forwarded or broadcast.
+#[tokio::test]
+async fn relay_policy_prices_a_bid_acceptance_at_its_mana_on_every_route() {
+    // The relayer control's signer preference is shared: a test that sets it to Direct or Oz would leave the forward
+    // without a chain with no route.
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let (upstream, forwards) = spawn_counting_upstream(
+        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
+    )
+    .await;
+    let (chain, raws) = spawn_fake_chain().await;
+    let replica = |floor: &str, local: bool, verified: bool| {
+        router(state(
+            pool.clone(),
+            Settings {
+                min_sale_value_in_wei: floor.into(),
+                transactions_upstream_url: (!local).then(|| upstream.clone()),
+                relayer_private_key: local
+                    .then(|| hex::encode(PrivateKeySigner::random().to_bytes())),
+                meta_tx_broadcast_enabled: local,
+                polygon_rpc_url: verified.then(|| chain.clone()),
+                ..Settings::for_tests()
+            },
+        ))
+    };
+    let routes = [(true, true), (false, true), (false, false)];
+    let web_bid_accept = web_bid_accept();
+    // A bid paying an ERC-20 that is not Polygon's MANA: the same bytes with that token's address.
+    let other_token = web_bid_accept.replace(
+        "a1c57f48f0deb89f569dfbe6e2b7f46d33606fd4",
+        "7777777777777777777777777777777777777777",
+    );
+    assert_ne!(other_token, web_bid_accept);
+    // Built for the same seller: trades of a shape the relay can't price, whatever the floor.
+    let unpriceable = {
+        use crate::evm::abi::trade_fixtures::{accept_by, leg, trade_of};
+        let seller: Address = BID_SELLER.parse().unwrap();
+        let mana: Address = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4"
+            .parse()
+            .unwrap();
+        let token = Address::repeat_byte(0xd1);
+        let five = U256::from(5_000_000_000_000_000_000u64);
+        // An asset type past i32, whose low bits read as an ERC-20 (1) or a token (3).
+        let wide = |low: u64| (1u64 << 32) + low;
+        let hex_of = |calldata: Vec<u8>| format!("0x{}", hex::encode(calldata));
+        [
+            (
+                "a listing priced in a wide asset type",
+                trade_of(
+                    vec![leg(3, token, U256::ONE)],
+                    vec![leg(wide(1), mana, five)],
+                ),
+            ),
+            (
+                "a bid for a wide asset type",
+                trade_of(
+                    vec![leg(1, mana, five)],
+                    vec![leg(wide(3), token, U256::ONE)],
+                ),
+            ),
+            (
+                "a listing with a price in MANA and one in another ERC-20",
+                trade_of(
+                    vec![leg(3, token, U256::ONE)],
+                    vec![leg(1, mana, five), leg(1, Address::repeat_byte(0x77), five)],
+                ),
+            ),
+        ]
+        .map(|(what, trade)| (what, hex_of(accept_by(seller, vec![trade]))))
+    };
+    for (local, verified) in routes {
+        for marketplace in OFF_CHAIN_MARKETPLACES {
+            let route = format!("local {local}, chain {verified}, {marketplace}");
+            let app = replica("2000000000000000001", local, verified);
+            let (status, body) =
+                post_transaction(&app, BID_SELLER, marketplace, &web_bid_accept).await;
+            assert_eq!(status, 400, "{route}: {body}");
+            assert_eq!(body["code"], "sale_price_too_low", "{route}: {body}");
+            for floor in ["0", "1000000000000000000"] {
+                let app = replica(floor, local, verified);
+                let refused = std::iter::once(("a bid paying another ERC-20", &other_token))
+                    .chain(unpriceable.iter().map(|(what, calldata)| (*what, calldata)));
+                for (what, calldata) in refused {
+                    let (status, body) =
+                        post_transaction(&app, BID_SELLER, marketplace, calldata).await;
+                    assert_eq!(status, 400, "{route}, floor {floor}, {what}: {body}");
+                    assert_eq!(
+                        body["code"], "invalid_transaction",
+                        "{route}, floor {floor}, {what}: {body}"
+                    );
+                    assert!(
+                        body["message"]
+                            .as_str()
+                            .is_some_and(|m| m.contains("cannot price")),
+                        "{route}, floor {floor}, {what}: refused for its price: {body}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(forwards.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(raws.lock().unwrap().is_empty());
+    // At the floor, a forward that leaves the signature to the upstream relays it, on either marketplace.
+    for (sent, marketplace) in OFF_CHAIN_MARKETPLACES.into_iter().enumerate() {
+        let app = replica("2000000000000000000", false, false);
+        let (status, body) = post_transaction(&app, BID_SELLER, marketplace, &web_bid_accept).await;
+        assert_eq!(status, 200, "{marketplace}: {body}");
+        assert_eq!(
+            forwards.load(std::sync::atomic::Ordering::SeqCst),
+            sent + 1,
+            "{marketplace}"
+        );
+    }
+    cleanup_user(&pool, BID_SELLER).await;
+}

@@ -4,6 +4,7 @@ import { reviewAttempt } from '@shop/model/review'
 import { describe, expect, it, vi } from 'vitest'
 import { encodeFunctionData, parseAbi } from 'viem'
 import { collectionV2, ERC721_ABI } from '@shop/market/lib/contracts'
+import { registerBoundSigner } from '@shop/market/lib/intentProvider'
 import { metaTransactionTypedData } from '../../../../sites/src/features/shop/market/lib/metaTx'
 import { signTypedData } from '../../../../sites/src/features/shop/market/lib/tx'
 import type { Eip1193Provider } from '@web-core/auth/eip1193'
@@ -48,6 +49,15 @@ describe('the gift wallet', () => {
     const w = fakeWallet()
     await expect(signTypedData(guardedGiftProvider(w.provider, intent()), FROM, typedFor(transferFrom(FROM, TO, 105n)), reviewAttempt())).resolves.toMatch(/^0x/)
     expect(w.reached('eth_signTypedData_v4')).toBe(true)
+  })
+
+  it("signs it with an email account's in-app wallet, which asks the player nothing", async () => {
+    const w = fakeWallet()
+    const signBound = vi.fn(async () => '0x' + '22'.repeat(65))
+    registerBoundSigner(w.provider, signBound)
+    await expect(signTypedData(guardedGiftProvider(w.provider, intent()), FROM, typedFor(transferFrom(FROM, TO, 105n)), reviewAttempt())).resolves.toBe('0x' + '22'.repeat(65))
+    expect(signBound).toHaveBeenCalledTimes(1)
+    expect(w.reached('eth_signTypedData_v4')).toBe(false)
   })
 
   it.each([

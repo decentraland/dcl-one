@@ -714,6 +714,10 @@
           "kind": "regular"
         },
         {
+          "name": "enginePreload.ts",
+          "kind": "regular"
+        },
+        {
           "name": "gateway.ts",
           "kind": "regular"
         },
@@ -13658,6 +13662,14 @@
           "kind": "regular"
         },
         {
+          "name": "approvalQueue.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "approvalQueue.ts",
+          "kind": "regular"
+        },
+        {
           "name": "auth",
           "kind": "directory"
         },
@@ -14266,11 +14278,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/shell/login.ts",
-      "sha256": "c581dbac6e181122d47bcbc6e40b0cdf6614311ae74e6d759df367231a728e97"
+      "sha256": "b49b20017076f46c9f58298aca8f85397a2c935b93f80aec4548fc10e54edec4"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/shell/main.ts",
-      "sha256": "7b2c5e6846009fe453cf21116f10fcba125dafa8378e842e45836f29f87c6b26"
+      "sha256": "e6f19e71a26876f2fbb4890649a05b1dd8ea5946e26935b70129109eda2d6bf9"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/styles/global.css",
@@ -14610,7 +14622,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/shellAuthLogin.test.ts",
-      "sha256": "52d2e61461bc56a23c118127a6cfb080c5e0db59ad3df805c1501a3eda449af8"
+      "sha256": "a9b4f8ecf30dfc8e6179604f88d7d13c544d76b09082163ddd4e0d499d675dd6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/shellLogin.test.ts",
@@ -14922,7 +14934,7 @@
     },
     {
       "path": "library/explorer-core/features/auth/sso.ts",
-      "sha256": "d345ee144031df33135400d24807aaca01b501fc8bc7d2e5eb151a04389e7608"
+      "sha256": "5ad0e34febee365d75b070156c181c06b2c24edce8339062463c67d1ce1c366a"
     },
     {
       "path": "library/explorer-core/features/auth/thirdweb.ts",
@@ -15002,7 +15014,7 @@
     },
     {
       "path": "library/explorer-core/features/editorHost/host/host.ts",
-      "sha256": "f06bc3f922b3f4e89da6b51fb9856056d1a337be29aa1161f1f28cd61637ae81"
+      "sha256": "2b2c7f6d1bd7cd80446c15b62686714a020f44ba2646a00340aad8fb87234ee5"
     },
     {
       "path": "library/explorer-core/features/editorHost/host/sign.ts",
@@ -15257,6 +15269,10 @@
       "sha256": "ee0e0a9c62e867993505d3390bc49b1fdaf4a03bdb2c7942036ba89dfaf37f95"
     },
     {
+      "path": "library/explorer-core/lib/enginePreload.ts",
+      "sha256": "1ff447d1d329346e7a29f1ed825d95e8f219261ec358256d5376d983e8e83501"
+    },
+    {
       "path": "library/explorer-core/lib/gateway.ts",
       "sha256": "ac9176916dfa4134bf867098d7b801840e74f3e63b0953b9cf9655ca382b1968"
     },
@@ -15402,7 +15418,7 @@
     },
     {
       "path": "library/explorer-core/shell/walletLogin.ts",
-      "sha256": "a4dd66161218efeddcd34295e7e78620314c5cb766f1110911fdcf1842aa6695"
+      "sha256": "be071706d2e6b559b35e3b6b8af576235a5922cbdea99bb253d015bdafbec5e8"
     },
     {
       "path": "library/explorer-core/test/analytics.boot.test.ts",
@@ -15618,7 +15634,7 @@
     },
     {
       "path": "library/explorer-core/test/walletLogin.test.ts",
-      "sha256": "437743a6452c97c1d6c3bafeebe678210cf73c85c3067f8b8539ca29c6e63907"
+      "sha256": "5400c9b626d5b316241c3f1e3d09bdaa22845e334733b2d8c9e3fbc74bca41d1"
     },
     {
       "path": "library/shop/checkout/lib/cart-rail.ts",
@@ -15698,7 +15714,7 @@
     },
     {
       "path": "library/shop/model/money.ts",
-      "sha256": "7dc892cf312edee84ef2b79af36321bd15d0325dbaa1086df22090196855c692"
+      "sha256": "f252316c2852382f4dc20268a793a2ae4f957de859452bd5486aaa00c643dc40"
     },
     {
       "path": "library/shop/model/payment.ts",
@@ -15714,7 +15730,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "32f3408091efa8bf465e78e1889cf2e56cf092ab212c7300f674c4260a26d2b0"
+      "sha256": "190690bb439f7588f86f4ed9da73c8d92c55b88d5a98bbb0ba3e24e3d68bc3ef"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -17778,7 +17794,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/EditorHost.tsx",
-      "sha256": "31dbea3282c353ab7b9e4e4615acb9a77f65f59646de320bd302b1aa26a04e4c"
+      "sha256": "152a42c4e7905282f52f916a537665991e903678a8db8f9ed1c165f05c7328df"
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/EditorOffered.ts",
@@ -17818,7 +17834,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineHost.tsx",
-      "sha256": "7b90a407462d425f603c2a6b28ba90729d624cb594dcb622d6a285618411aae7"
+      "sha256": "63af47a750f57b7a843ea14bb0680b0290074250733010d04a1cbc37be52456d"
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineViewport.module.css",
@@ -19394,7 +19410,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/editorHostShellSigning.test.tsx",
-      "sha256": "9667f77e1b0babc5775cc3df3287dbb8c38a36dcc3459edac57c42cad42a31de"
+      "sha256": "407f4f8e774768fedb52759fc43e41a8348796bd243d92f7dd18cf77cd0b9de0"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emailSession.test.tsx",
@@ -21978,7 +21994,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOverview.module.css",
-      "sha256": "2c4dbc9d059fef96c8ee0ec943d64b23d7873194179d9bd3840703ddffeab544"
+      "sha256": "9a3f27ee48a058857b5a80d4234b0b672c2e79e79bd4f038766237ae35ee6aeb"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOverview.tsx",
@@ -25167,6 +25183,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/gpu.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/isMobile.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/isMobile.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/enginePreload.ts",
+      "to": "library/explorer-core/lib/isMobile.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/lib/gpu.test.ts",
       "to": "library/explorer-core/lib/gpu.ts",
       "kind": "native:runtime"
@@ -27118,21 +27164,6 @@
     },
     {
       "from": "library/explorer-core/test/walletLogin.test.ts",
-      "to": "library/explorer-core/features/auth/sso.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/explorer-core/test/walletLogin.test.ts",
-      "to": "library/explorer-core/features/auth/sso.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/explorer-core/test/walletLogin.test.ts",
-      "to": "library/explorer-core/features/auth/sso.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/explorer-core/test/walletLogin.test.ts",
       "to": "library/explorer-core/shell/sign.ts",
       "kind": "native:runtime"
     },
@@ -27343,17 +27374,17 @@
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/gpu.ts",
+      "to": "library/explorer-core/lib/enginePreload.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/gpu.ts",
+      "to": "library/explorer-core/lib/enginePreload.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/gpu.ts",
+      "to": "library/explorer-core/lib/enginePreload.ts",
       "kind": "test:runtime"
     },
     {
@@ -27369,21 +27400,6 @@
     {
       "from": "library/ui/apps/hud/App.tsx",
       "to": "library/explorer-core/lib/integratedGpu.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/isMobile.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/isMobile.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/explorer-core/lib/isMobile.ts",
       "kind": "test:runtime"
     },
     {
@@ -36834,6 +36850,21 @@
     {
       "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
       "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "to": "library/explorer-core/lib/enginePreload.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "to": "library/explorer-core/lib/enginePreload.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "to": "library/explorer-core/lib/enginePreload.ts",
       "kind": "test:runtime"
     },
     {
@@ -97284,6 +97315,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/debugPanelLauncher.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/enginePreload.ts",
       "kind": "type"
     },
     {

@@ -171,9 +171,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   64 a frame, for the reflections, the ambient and the stars' cloud cover: its refresh smears
   scrolling cloud and its texels soften the disc's edge, which those uses do not show. The
   strips ship at 1024 by 128, a quarter of their authored 4096 by 512 (about 2.8
-  texels a degree around the sky, against 11): the wasm build resizes any image over 1024 to fit
-  (`reduce_image_sizes`), so larger files would only add to the download and to startup, and
-  the clouds look right at that size on web. Native uses the same files; it is not released, so
+  texels a degree around the sky, against 11). The web loader would resize larger RGBA strips
+  to fit 1024 pixels per side (`reduce_image_sizes`). Block-compressed images skip this resize.
+  The clouds look right at that size on web. Native uses the same files. It is unreleased, so
   its sharper strips are not worth a second set.
 - **The stylized sky is the sky for every scene, `PBSkybox` ones included.** Unity switches a
   sky that a scene controls (any `PBSun`, `PBSkybox` or fog) to its Legacy look; here the
