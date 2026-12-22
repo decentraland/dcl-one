@@ -2686,9 +2686,14 @@ deduplicate repeated scans, including late approvals and equal due times. A
 recipient page commits its cursor with notification and email-outbox inserts.
 Completed queue rows have 30-day retention, exceeding the catch-up window;
 bounded cleanup retains unfinished work. Stale reminders and ended occurrences
-are suppressed before delivery. Cleanup has a bounded opportunity before dispatch,
-including when there is a backlog. Claims rotate queue order durably before page
-work; transaction-local database timeouts bound slow queries and lock waits.
+are suppressed before delivery. Each event wake checks starts and reminders
+because approval or a schedule edit can make a short occurrence eligible.
+Cleanup and ended-event accounting run at the one-minute deadline, including
+during a backlog. Early wakes preserve the deadline. A new lease holder runs
+cleanup and ended-event accounting on its first pass. The first pass after
+a failure or cancellation also runs both maintenance steps. Claims rotate
+queue order durably before page work. Transaction-local database timeouts
+bound slow queries and lock waits.
 Recipient branches are bounded before merging the page. Notification timestamps
 use the delivery clock so incremental polling sees catch-up deliveries; source
 timing remains in metadata. The worker uses a five-second dispatch budget rather than a
