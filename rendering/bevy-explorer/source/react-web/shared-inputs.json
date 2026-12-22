@@ -15770,7 +15770,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "fca23c4f128b086a2aea62350649ec06c2138765a4f795486723f3b8633bd6ea"
+      "sha256": "043137cdbe9c296630450244ef05a7422a6cbe4327a34f5f907e31693b9ee6a4"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -18506,7 +18506,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/notifications/notificationTarget.ts",
-      "sha256": "503d486caeb1854aa34c559b2a277d7d7b71a80c711ff2e57ae5315e8ce91cca"
+      "sha256": "232de4ea44eeb6a0754282a4dd1a5682f98f23030e3ed584c5485e893f9431f9"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/summary.ts",
@@ -19662,7 +19662,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx",
-      "sha256": "1641df890fca8b0f719288a9cde6e5efaf8a8e7947a8accf5b715f3ef0c24cd4"
+      "sha256": "d180ef3b3f038d23efc16773e313fb05031813beabaadbbbf6505fda8d4a278c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.render.test.tsx",
@@ -47222,6 +47222,36 @@
     },
     {
       "from": "library/ui/apps/hud/features/notifications/notificationTarget.ts",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/notificationTarget.ts",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/notificationTarget.ts",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/notificationTarget.ts",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/notificationTarget.ts",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/notificationTarget.ts",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/notificationTarget.ts",
       "to": "library/ui/apps/hud/features/notifications/summary.ts",
       "kind": "native:runtime"
     },
@@ -64813,6 +64843,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx",
       "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
       "kind": "test:runtime"
     },
     {

@@ -7,6 +7,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { pending } from '@explorer-core/lib/analytics'
 import type { AppNotification } from '@explorer-core/engine/protocol'
+import { ToastHost } from '../../design'
 import { setBackpackOpener } from '../../features/backpack/backpackOpener'
 import { NotificationsPanel } from '../../features/notifications/NotificationsPanel'
 import { openPassport } from '../../features/profile/Passport'
@@ -54,6 +55,52 @@ describe('notifications panel clicks', () => {
     expect(screen.queryByRole('button', { name: /Linkless party started/ })).toBeNull()
     expect(map.changeRealm).toHaveBeenCalledOnce()
     expect(map.teleportToPlace).toHaveBeenCalledTimes(2)
+  })
+
+  it('travelling to an event closes what is open over the world and is counted; a refused pick does neither', async () => {
+    const jumps = (): unknown[] => pending().filter((e) => e.event === 'event_jumped_in').map((e) => e.properties)
+    const before = jumps().length
+    const link = 'https://x.example/jump/events?id=e1&position=3%2C4&realm=party.dcl.eth'
+    const map = { ...fakeSession().map, changeRealm: vi.fn(() => 'refused' as const) }
+    const closeAllPanels = vi.fn()
+    const list = [notice('w', 'events_started', { title: 'World party started', eventId: 'e1', name: 'World party', link })]
+    const view = render(<NotificationsPanel notifications={panel({ list })} map={map} closeAllPanels={closeAllPanels} />)
+    await userEvent.click(screen.getByRole('button', { name: /World party started/ }))
+    expect(map.changeRealm).toHaveBeenCalledOnce()
+    expect(closeAllPanels).not.toHaveBeenCalled()
+    expect(jumps()).toHaveLength(before)
+    view.rerender(<NotificationsPanel notifications={panel({ list })} map={{ ...map, changeRealm: vi.fn(() => 'sent' as const) }} closeAllPanels={closeAllPanels} />)
+    await userEvent.click(screen.getByRole('button', { name: /World party started/ }))
+    expect(closeAllPanels).toHaveBeenCalledOnce()
+    expect(jumps().slice(before)).toEqual([expect.objectContaining({ event_id: 'e1', event_name: 'World party', event_coords: '(3, 4)', source: 'notification' })])
+  })
+
+  it('an event that is over says so and travels nowhere; one with no length of its own still travels', async () => {
+    const map = { ...fakeSession().map }
+    const closeAllPanels = vi.fn()
+    const link = 'https://x.example/jump/events?id=e&position=7%2C8'
+    const startsAt = '2026-01-01T10:00:00.000Z'
+    render(
+      <>
+        <NotificationsPanel
+          notifications={panel({
+            list: [
+              notice('over', 'events_started', { title: 'Old party started', link, startsAt, endsAt: '2026-01-01T11:00:00.000Z' }),
+              notice('open', 'events_started', { title: 'Endless party started', link, startsAt, endsAt: startsAt })
+            ]
+          })}
+          map={map}
+          closeAllPanels={closeAllPanels}
+        />
+        <ToastHost />
+      </>
+    )
+    await userEvent.click(screen.getByRole('button', { name: /Old party started/ }))
+    expect(screen.getByText('This event has ended.')).toBeInTheDocument()
+    expect(map.teleportToPlace).not.toHaveBeenCalled()
+    expect(closeAllPanels).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: /Endless party started/ }))
+    expect(map.teleportToPlace).toHaveBeenCalledWith(7, 8)
   })
 
   it("a community's starting event travels to it rather than opening the community", async () => {
