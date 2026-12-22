@@ -1122,15 +1122,42 @@ pub async fn install(pool: &PgPool) -> Result<(usize, usize)> {
 /// writers' identities. Returns the build's epoch. Interrupted, the next
 /// build starts over; this one's pages and finalizer are then refused.
 pub async fn build(pool: &PgPool) -> Result<i64> {
-    // Detach the lock-owning connection so a cancelled build drops its
-    // session lock before another can start.
+    let Some(epoch) = with_build_lock(pool, || build_locked(pool)).await? else {
+        bail!("another Account listing build is already running");
+    };
+    Ok(epoch)
+}
+
+/// `work`, run while this process holds the build lock, which it then frees;
+/// `None`, running nothing, while another holds it. The lock's connection is
+/// detached, so a cancelled run drops it, and the lock, before another can
+/// start. Once `work` ends the lock is freed explicitly: a dropped connection
+/// frees its session lock only once the server sees it close, which the next
+/// build or reshape could race. If that fails, the close still frees it.
+async fn with_build_lock<T, F: std::future::Future<Output = Result<T>>>(
+    pool: &PgPool,
+    work: impl FnOnce() -> F,
+) -> Result<Option<T>> {
     let mut lock = pool.acquire().await?.detach();
     let locked: bool = sqlx::query_scalar(
         "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
     )
     .fetch_one(&mut lock)
     .await?;
-    ensure!(locked, "another Account listing build is already running");
+    if !locked {
+        return Ok(None);
+    }
+    let done = work().await;
+    let _ =
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended('shop.account_listing_build', 0))")
+            .execute(&mut lock)
+            .await;
+    let _ = sqlx::Connection::close(lock).await;
+    done.map(Some)
+}
+
+/// `build`'s work, while it holds the build lock.
+async fn build_locked(pool: &PgPool) -> Result<i64> {
     // Capture must not start while a source lacks its trigger.
     let mut missing = usize::MAX;
     for round in 0..INSTALL_ROUNDS {
@@ -1612,20 +1639,18 @@ async fn reshape(pool: &PgPool, epoch: i64) -> Result<Option<u64>> {
     if shape.is_some_and(|shape| shape >= ROWS_VERSION) {
         return Ok(None);
     }
-    // Detached, as in `build`: a cancelled reshape drops its session lock.
-    let mut lock = pool.acquire().await?.detach();
-    let locked: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
-    )
-    .fetch_one(&mut lock)
-    .await?;
-    if !locked {
+    let Some(reshaped) = with_build_lock(pool, || reshape_locked(pool, epoch, shape)).await? else {
         tracing::info!(
             epoch,
             "Account listings: reshape skipped, a build is running"
         );
         return Ok(None);
-    }
+    };
+    Ok(reshaped)
+}
+
+/// `reshape`'s work, while it holds the build lock.
+async fn reshape_locked(pool: &PgPool, epoch: i64, shape: Option<i32>) -> Result<Option<u64>> {
     settle(pool, "reshape").await?;
     let keys: i64 = sqlx::query_scalar("SELECT shop.account_listing_reshape_enumerate($1)")
         .bind(epoch)
