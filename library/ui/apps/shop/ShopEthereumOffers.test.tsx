@@ -301,7 +301,7 @@ describe('ShopEthereumSend for a transfer', () => {
       [true, 'Control of the NAME changed after it was handed over, so the transfer wasn\'t sent. The NAME is still yours. Trying again hands over control first.'],
       [null, 'Control of the NAME changed after it was handed over, so the transfer wasn\'t sent. Trying again hands over control first.']
     ] as const)('should say that a new try hands control over again when it left the recipient (%s)', (stillHeld, text) => {
-      halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, stillHeld)
+      halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, stillHeld, false)
       expect(screen.getByRole('status')).toHaveTextContent(text)
       expect(screen.getByRole('status')).not.toHaveTextContent(/already decides/)
     })
@@ -319,6 +319,31 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).toHaveTextContent(/^You already tried to send this several times/)
       expect(screen.getByRole('status')).toHaveTextContent(/The NAME is still yours, but the other account already decides where it points\.$/)
       expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
+    })
+
+    it('should still say that a new try hands control over again when who controls it couldn\'t be read since', () => {
+      halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, true, null)
+      expect(screen.getByRole('status')).toHaveTextContent(
+        "Control of the NAME changed after it was handed over, so the transfer wasn't sent. The NAME is still yours. Trying again hands over control first."
+      )
+    })
+
+    it.each([
+      [
+        true,
+        [given, { step: 'transfer', state: 'waiting' }],
+        "Control of the NAME changed after it was handed over, so the transfer wasn't sent. The NAME is still yours, but the other account already decides where it points. Trying again takes one step."
+      ],
+      [null, [given, { step: 'transfer', state: 'waiting' }], "Control of the NAME changed after it was handed over, so the transfer wasn't sent. The other account already decides where the NAME points."],
+      [
+        true,
+        [{ step: 'transfer', state: 'waiting' }],
+        "Control of the NAME changed after you reviewed this, so nothing was sent. Nothing was charged. The NAME is still yours, but the other account already decides where it points. Trying again takes one step."
+      ]
+    ] as const)('should say what a new try takes from the last reading when control was back with the recipient by then (held %s)', (stillHeld, steps, text) => {
+      halfway({ cause: 'record-moved', steps }, stillHeld, true)
+      expect(screen.getByRole('status')).toHaveTextContent(text)
+      expect(screen.getByRole('status')).not.toHaveTextContent(/hands over control/)
     })
 
     it('should say that it is still theirs and what is left when a one-step try fails, its record given before', () => {

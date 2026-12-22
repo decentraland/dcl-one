@@ -313,8 +313,10 @@ function failedLead(
   stillHeld: boolean | null,
   stillGiven: boolean | null
 ): string {
-  // The record went, and isn't the recipient's anymore: a new try hands it over again.
-  if (state.reason === 'rejected' && state.cause === 'record-moved') return `${whyFailed(state, charged, purpose)} ${stillHeld ? 'The NAME is still yours. ' : ''}Trying again hands over control first.`
+  // The record went, and isn't the recipient's anymore: a new try hands it over again. Unless it was read back with them
+  // since: what a new try takes is what was read last, and the refusal's reading is the last one only when that read failed.
+  if (state.reason === 'rejected' && state.cause === 'record-moved' && stillGiven !== true)
+    return `${whyFailed(state, charged, purpose)} ${stillHeld ? 'The NAME is still yours. ' : ''}Trying again hands over control first.`
   // One refused because it moved has said so already.
   const said = state.reason === 'rejected' && state.cause === 'moved'
   if (!said && leftHalfway(state.steps, stillHeld, stillGiven))

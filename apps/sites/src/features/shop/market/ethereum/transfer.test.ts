@@ -12,7 +12,7 @@ import { keptPurchase, keptTransfer } from "./persisted";
 import { EthereumPurchaseStore, SETTLED_RECENT_MS, UNCONFIRMED_AFTER_MS } from "./purchase";
 import { LOST_AFTER_MS, resolveRecords } from "./resolve";
 import { createEthereumSender } from "./sender";
-import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, testSigner, TEST_CHAIN, type ChainCall, type FakeChain } from "./testing";
 import { intentPurchaseKey, purchaseKey, venueOf, venueState, type EthereumPurchase } from "./venue";
 
 const NOW = 1_800_000_000_000;
@@ -859,6 +859,45 @@ describe("a transfer on Ethereum", () => {
       expect(again.snapshot().review?.steps).toEqual(["transfer"]);
     });
 
+    it("should read after a reload whose the NAME is and who controls it at one block, while blocks are made between the reads", async () => {
+      const first = store(name());
+      await first.refresh();
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        first.end();
+        return broadcast(raw);
+      };
+      await first.confirm();
+      chain.broadcast = broadcast;
+      // Two blocks on, the NAME is the recipient's, from another device, and they hand its record on in the same block.
+      const moved = chain.block + 2n;
+      const read = { name: [] as bigint[], record: [] as bigint[] };
+      const nameKey = `${REGISTRAR}:${toFunctionSelector("ownerOf(uint256)")}`;
+      const recordKey = `${ENS}:${toFunctionSelector("owner(bytes32)")}`;
+      const ownerOf = chain.calls.get(nameKey) as (call: ChainCall) => Hex;
+      const recordOwner = chain.calls.get(recordKey) as (call: ChainCall) => Hex;
+      chain.calls.set(nameKey, (call) => {
+        read.name.push(call.block!);
+        owner = call.block! < moved ? account : ANA;
+        const answer = ownerOf(call);
+        // A block is made each time the NAME is read.
+        chain.block += 1n;
+        return answer;
+      });
+      chain.calls.set(recordKey, (call) => {
+        read.record.push(call.block!);
+        controller = call.block! < moved ? ANA : SOMEBODY;
+        return recordOwner(call);
+      });
+      const again = store(name());
+      again.start();
+      await until(() => again.snapshot().send !== null);
+      const at = read.record.at(-1)!;
+      expect(read.name.at(-1)).toBe(at);
+      // As it was at that block: still the account's and controlled by the recipient, or neither.
+      expect(again.snapshot()).toMatchObject({ stillHeld: at < moved, stillGiven: at < moved });
+    });
+
     it("should open the dialog on one left halfway, until the NAME goes or another record does", async () => {
       await leaveHalfway();
       expect(records.show(account).map((r) => [r.step, r.outcome])).toEqual([["approve", "success"]]);
@@ -1139,6 +1178,34 @@ describe("a transfer on Ethereum", () => {
         expect(signer.signed).toHaveLength(2);
         expect(raws.map(isRecord)).toEqual([true]);
         expect(owner).toBe(account);
+      });
+
+      it("should keep why it stopped and say what was read last when the record is back with the recipient by then", async () => {
+        const s = store(name());
+        await s.refresh();
+        const sign = signer.signTransaction;
+        signer.signTransaction = async (tx, guard) => {
+          if (!tx.data.startsWith(toFunctionSelector("reclaim(uint256,address)"))) controller = SOMEBODY;
+          return sign(tx, guard);
+        };
+        // Read with somebody else once, by the check that drops the signature, then handed back from another device.
+        const recordKey = `${ENS}:${toFunctionSelector("owner(bytes32)")}`;
+        const recordOwner = chain.calls.get(recordKey) as (call: ChainCall) => Hex;
+        chain.calls.set(recordKey, (call) => {
+          const answer = recordOwner(call);
+          if (controller === SOMEBODY) controller = ANA;
+          return answer;
+        });
+        expect(await s.confirm()).toBe(false);
+        signer.signTransaction = sign;
+        expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "record-moved", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] }, stillHeld: true, stillGiven: true });
+        expect(raws.map(isRecord)).toEqual([true]);
+        // What a new try takes is what that last reading says: the NAME's own step alone.
+        await s.refresh();
+        expect(s.snapshot().review?.steps).toEqual(["transfer"]);
+        expect(await s.confirm()).toBe(true);
+        expect(raws.map(isRecord)).toEqual([true, false]);
+        expect([controller, owner]).toEqual([ANA, ANA]);
       });
     });
 
