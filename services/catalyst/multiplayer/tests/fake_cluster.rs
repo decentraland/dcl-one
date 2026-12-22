@@ -2544,7 +2544,8 @@ async fn a_stuck_start_reports_the_failed_execution_and_its_replacement() {
 
 #[tokio::test]
 async fn only_supervisor_exit_75_reports_a_broken_scene_even_when_the_engine_exited_cleanly() {
-    for (engine_code, supervisor_code, broken) in [(0, 75, true), (75, 0, false)] {
+    // Supervisor exit 0 completes the pod. Use a setup failure for the negative case.
+    for (engine_code, supervisor_code) in [(0, 75), (75, 1)] {
         let mut h = harness().await;
         h.world.lock().rooms.insert("5,5".into(), vec![]);
         h.controller.handle_event(&join(SCENE_A)).await;
@@ -2565,8 +2566,8 @@ async fn only_supervisor_exit_75_reports_a_broken_scene_even_when_the_engine_exi
         let record = next_lifecycle(&mut rx).await;
         let body = record["body"]["stringValue"].as_str().unwrap();
         assert_eq!(record["severityText"], "ERROR");
-        assert!(body.contains("normal exit"));
-        assert_eq!(body.contains("scene-broken"), broken);
+        assert_eq!(body.contains("normal exit"), engine_code == 0);
+        assert_eq!(body.contains("scene-broken"), supervisor_code == 75);
         assert!(!record.to_string().contains("private diagnostic"));
     }
 }
