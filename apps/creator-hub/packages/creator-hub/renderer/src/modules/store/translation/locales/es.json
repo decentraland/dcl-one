@@ -1854,7 +1854,8 @@
       }
     },
     "terms": {
-      "updated_line": "Última actualización: {date} · Versión {version}",
+      "title": "Términos del Creator Fund",
+      "updated_line": "Última actualización: {date}",
       "region": "Términos del programa",
       "hint": "Desplázate hasta el final para revisar los términos completos.",
       "accept_checkbox": "He leído y acepto los Términos del Programa Creator Fund",
@@ -1995,13 +1996,15 @@
         },
         "metrics": {
           "new_players": "Nuevos jugadores atribuibles",
-          "new_players_info": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar, en los últimos 30 días.",
+          "new_players_info": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar, en lo que va del ciclo.",
+          "new_players_info_closed": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar durante este ciclo.",
           "new_players_info_label": "Acerca de los nuevos jugadores atribuibles",
           "d3_retention": "Retención D3",
           "d3_retention_info_label": "Acerca de la retención D3",
-          "playtime": "Tiempo de juego total",
-          "playtime_info": "Tiempo total que los jugadores pasaron en tu lugar en los últimos 30 días.",
-          "playtime_info_label": "Acerca del tiempo de juego total",
+          "playtime": "Tiempo de juego activo",
+          "playtime_info": "Tiempo que los jugadores pasaron en tu lugar en lo que va del ciclo, sin contar el tiempo AFK.",
+          "playtime_info_closed": "Tiempo que los jugadores pasaron en tu lugar durante este ciclo, sin contar el tiempo AFK.",
+          "playtime_info_label": "Acerca del tiempo de juego activo",
           "minutes": "{value} {minutes, plural, one {minuto} other {minutos}}",
           "no_data": "Sin datos"
         },

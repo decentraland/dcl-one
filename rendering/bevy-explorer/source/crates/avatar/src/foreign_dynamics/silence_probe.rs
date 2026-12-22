@@ -8,11 +8,11 @@
 //! ([`comms::pulse::PulseDecoder::probe_at`]): the server answers with the newer state it holds, or
 //! with the same one, which the decoder drops.
 //!
-//! The playback raises a [`SilenceProbe`] every frame while the silence lasts, only at a nearer
-//! tier's cadence (the far tier sends no velocity). Comms decides which go: once a silence, one a
-//! second for an avatar, ten a second on average for the client, in bursts of up to ten, and while
-//! the whole connection is silent, none until it has been for a second (`send_silence_probes` in
-//! `comms::pulse::plugin`).
+//! The playback raises a [`SilenceProbe`] every frame while the silence lasts, from three of the
+//! avatar's measured delta intervals on; a state that carries no velocity is not probed. Comms
+//! decides which go: once a silence, one a second for an avatar, ten a second on average for the
+//! client, in bursts of up to ten, and while the whole connection is silent, none until it has
+//! been for a second (`send_silence_probes` in `comms::pulse::plugin`).
 
 use bevy::prelude::*;
 use common::structs::PlayerAddress;
@@ -25,8 +25,6 @@ use super::{RemoteTimeline, SENDER_CLOCK_EPOCH};
 const PROBE_SILENCE_INTERVALS: f64 = 3.0;
 /// The shortest silence that starts a probe, seconds.
 const PROBE_MIN_SILENCE_SECS: f64 = 0.3;
-/// The delta interval of an avatar whose cadence is not measured yet, seconds: the sender's.
-const NOMINAL_INTERVAL_SECS: f64 = 0.1;
 
 impl RemoteTimeline {
     /// The Pulse sequence of the avatar's newest state, when that is a Pulse state that moves, and
@@ -52,11 +50,10 @@ impl RemoteTimeline {
             .pose
             .velocity
             .is_some_and(|velocity| velocity.length() >= REST_SPEED);
-        // a far-tier state carries no velocity, so never moves here
         if !moving {
             return None;
         }
-        let interval = self.cadence.interval().unwrap_or(NOMINAL_INTERVAL_SECS);
+        let interval = self.cadence.interval_or_nominal();
         let silence = (PROBE_SILENCE_INTERVALS * interval).max(PROBE_MIN_SILENCE_SECS);
         (now_real - sample.received_secs >= silence).then_some(newest.seq)
     }
@@ -276,10 +273,10 @@ mod tests {
     }
 
     /// In one run, a walking avatar whose last state moves is probed, and so is one whose last
-    /// state creeps at 0.1 m/s; one that stands, one off Pulse and one at the far tier's cadence
-    /// are never.
+    /// state creeps at 0.1 m/s and one at the far tier's cadence; one that stands and one off
+    /// Pulse are never.
     #[test]
-    fn only_a_moving_pulse_avatar_at_a_nearer_tier_is_probed() {
+    fn only_a_moving_pulse_avatar_is_probed() {
         let (mut app, avatars) = app_with(5);
         let pulse = Some(PulseSampleKind::Delta);
         let s0 = SERVER_AHEAD + 0.1;
@@ -294,8 +291,45 @@ mod tests {
         probed.dedup();
         assert_eq!(
             probed,
-            [Address::repeat_byte(1), Address::repeat_byte(2)],
+            [
+                Address::repeat_byte(1),
+                Address::repeat_byte(2),
+                Address::repeat_byte(5)
+            ],
             "{probes:?}"
+        );
+    }
+
+    /// A runner at the far tier. Each far delta is stamped at its input, up to 90 ms before the
+    /// 200 ms tick that sends it, so one gap in four is 110 ms. One lost delta leaves 400 ms
+    /// without a state, two of the measured intervals: it is not probed. The silence after the
+    /// last delta is.
+    #[test]
+    fn one_lost_far_delta_is_not_probed() {
+        let (mut app, avatars) = app_with(1);
+        let avatar = avatars[0];
+        let lead = |k: u32| [0.03, 0.0, 0.09, 0.03][k as usize % 4];
+        let s0 = SERVER_AHEAD + 0.1;
+        let states: Vec<_> = (0..16u32)
+            .filter(|&k| k != 12)
+            .map(|k| {
+                let tick = s0 + 0.2 * f64::from(k);
+                let stamp = tick - lead(k);
+                let x = (5.0 * (stamp - s0)) as f32;
+                let delta = Some(PulseSampleKind::Delta);
+                let (received, mut ev) = state(&app, avatar, (k + 1, tick), x, 5.0, delta);
+                ev.timestamp = stamp;
+                (received, ev)
+            })
+            .collect();
+        let last_read = states.last().unwrap().0;
+        let probes = play(&mut app, states, last_read + 2.0);
+        let (first, _) = probes
+            .first()
+            .expect("the silence after the last delta not probed");
+        assert!(
+            *first > last_read,
+            "probed at {first} s, before the last delta read at {last_read} s"
         );
     }
 }

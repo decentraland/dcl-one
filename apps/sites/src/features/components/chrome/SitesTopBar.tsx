@@ -1,6 +1,8 @@
 import {
   type CSSProperties,
   type ReactNode,
+  lazy,
+  Suspense,
   useContext,
   useEffect,
   useMemo,
@@ -30,8 +32,6 @@ import {
   type NavBarLinkProps,
   WebSelect,
 } from "@dcl/one-ui";
-import type { AvatarStatus } from "../../wearable-preview/avatar";
-import WearablePreview from "../../wearable-preview/WearablePreview";
 import { chainLabel } from "@shop/model/chain";
 import { BELOW_HUNDREDTH, isBelowHundredth, manaToHundredths } from "@/data/lib/account/wallet";
 import { browserProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
@@ -68,21 +68,43 @@ function inboxDescription(row: Notification) {
   return [name, `${formatMana(BigInt(price))} MANA`].filter(Boolean).join(" · ");
 }
 
+// The open menu's portrait draws in the Bevy avatar preview iframe through the Shop's stage, loaded only once a menu
+// opens.
+const BevyStage = lazy(() => import("../../shop/detail/components/AvatarStage").then((m) => ({ default: m.BevyStage })));
+
+/**
+ * The portrait's view: the size and place the body snapshot shows the avatar at, still, turned by dragging (no pan),
+ * with no floor shadow, which the frame's edge would cut.
+ * Calibrated for Bevy, the portrait's only renderer.
+ */
+const PORTRAIT_VIEW = {
+  urns: [],
+  disableBackground: true,
+  disableLoader: true,
+  hideControls: true,
+  disableAutoRotate: true,
+  panning: false,
+  shadow: "off" as const,
+  zoom: 15,
+  offsetY: -0.09,
+};
+
+/**
+ * The signed-in account in the open menu, mounted only while the menu is open: Bevy, or the snapshot until it has drawn
+ * and wherever it cannot. No Unity fallback, so no flag or device probe is read.
+ */
 function AccountPortrait({ address, snapshot }: { address: string; snapshot: ReactNode }) {
-  const [status, setStatus] = useState<AvatarStatus>("loading");
-  if (status === "error" || status === "empty") return snapshot;
-  const ready = status === "ready";
   return (
-    <>
-      {ready ? null : snapshot}
-      <div className={styles.portraitViewer} aria-hidden="true" data-ready={ready || undefined}>
-        <WearablePreview
-          profile={address}
-          spin={false}
-          onStatus={setStatus}
-        />
-      </div>
-    </>
+    <Suspense fallback={snapshot}>
+      <BevyStage
+        options={{ ...PORTRAIT_VIEW, profile: address }}
+        unityMode="marketplace"
+        cover={snapshot}
+        unavailable={snapshot}
+        hiddenUntilDrawn
+        decorative
+      />
+    </Suspense>
   );
 }
 

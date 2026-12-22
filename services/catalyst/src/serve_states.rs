@@ -439,6 +439,7 @@ pub(super) async fn worlds_states(
 /// right after `worlds::app_router`, where that router used to add them, and
 /// the gatekeeper's right before the social router, where it held them.
 pub(super) struct CommsStage {
+    pub(super) connector_job: Option<tokio_util::sync::CancellationToken>,
     pub(super) archipelago: crate::comms::archipelago::AppState,
     pub(super) gatekeeper: crate::comms::gatekeeper::SharedState,
 }
@@ -555,18 +556,20 @@ pub(super) async fn comms_states(
     gatekeeper
         .presence
         .attach_population(archipelago.statistics.population());
-    if primary {
+    let connector_job = primary.then(|| {
         // No term is open until this process takes the role's lease.
         archipelago.restart.close_term();
         gatekeeper.start_island_feed_leased(
             jobs,
             archipelago.clone(),
             archipelago::CONNECTOR_ROLE_JOB,
+            non_empty(&config.node.connector_rollout_cohort),
             archipelago.clone(),
-        );
-    }
+        )
+    });
     archipelago::spawn_jobs(&archipelago, jobs);
     Ok(CommsStage {
+        connector_job,
         archipelago,
         gatekeeper,
     })

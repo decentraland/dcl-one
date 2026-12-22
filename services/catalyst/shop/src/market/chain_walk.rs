@@ -33,7 +33,7 @@ use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 
 pub use crate::chain_index::runtime::Budget;
-pub(super) use crate::chain_index::runtime::ScanRange;
+pub(super) use crate::chain_index::runtime::{ScanRange, ScanWidth};
 
 use super::casts;
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
@@ -231,8 +231,10 @@ pub struct IndexSettings {
     pub sales_enabled: bool,
     /// `MARKETPLACE_COMMITTEE_INDEX_ENABLED`: the Polygon curation committee.
     pub committee_enabled: bool,
-    /// Enable bounded backoff for projections with an idle delay cap.
-    pub idle_backoff: bool,
+    /// Learn a narrower scan width from committed RPC prefixes within one pass.
+    pub adaptive_windows: bool,
+    /// Share concurrent hash-pinned timestamp batches within a network supervisor.
+    pub share_timestamps: bool,
     /// `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED`: Polygon providers and slots.
     pub third_party_registry_enabled: bool,
     /// `MARKETPLACE_COLLECTIONS_INDEX_ENABLED`: the Polygon collection factories and collections,
@@ -243,6 +245,8 @@ pub struct IndexSettings {
     pub collections_owned: Vec<ChainNet>,
     /// `MARKETPLACE_INDEX_INTERVAL_SECS` (5; 30 under the mirror posture): pause between passes.
     pub interval: Duration,
+    /// `MARKETPLACE_INDEX_IDLE_BACKOFF` enables bounded backoff for eligible idle projections.
+    pub idle_backoff: bool,
     /// `MARKETPLACE_INDEX_REQUESTS_PER_PASS` (100): `eth_getLogs` calls one
     /// network's pass may make before it yields with its cursor durable.
     pub requests_per_pass: usize,
@@ -282,11 +286,13 @@ impl Default for IndexSettings {
             trade_events_enabled: false,
             sales_enabled: false,
             committee_enabled: false,
-            idle_backoff: false,
+            adaptive_windows: false,
+            share_timestamps: false,
             third_party_registry_enabled: false,
             collections_enabled: false,
             collections_owned: Vec::new(),
             interval: Duration::from_secs(5),
+            idle_backoff: false,
             requests_per_pass: 100,
             window_blocks: 10_000,
             address_chunk: 1_000,
@@ -2951,6 +2957,7 @@ async fn walk(
             (h.value.number, h.value.timestamp)
         }
     };
+    let mut width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);
     let mut chunk = settings.address_chunk.max(1);
     // The lanes read below the cursor, each window bracketed against the
     // cursor block's stored hash; one on another branch is a divergence.
@@ -2985,9 +2992,7 @@ async fn walk(
             out.paused = true;
             break;
         }
-        let Some(ScanRange { from: next, to }) =
-            ScanRange::after(expected.0, target, settings.window_blocks)
-        else {
+        let Some(range @ ScanRange { from: next, to }) = width.after(expected.0, target) else {
             break;
         };
         let groups = ix.groups(pool, next, to, anchor).await?;
@@ -3001,6 +3006,7 @@ async fn walk(
             header,
             requests,
             diverged: mismatch,
+            ..
         } = read_window(
             source,
             next,
@@ -3043,6 +3049,9 @@ async fn walk(
         #[cfg(test)]
         ix.window_committed().await;
         receipt.record(&mut out);
+        if window.portal_sends == 0 {
+            width.observe(range, window.reached, window.shortening);
+        }
         expected = (out.indexed_to, Some(header.hash));
         progress(format!(
             "{} {}: indexed to {} of {} ({} requests this pass)",

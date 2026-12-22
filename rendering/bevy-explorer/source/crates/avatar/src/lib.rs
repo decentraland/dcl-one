@@ -31,7 +31,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use collectibles::{
     base_wearables,
-    wearables::{UsedWearables, Wearable, WearableCategory, WearableModel, WearableUrn},
+    wearables::{Wearable, WearableCategory, WearableModel, WearableUrn},
     CollectibleError, CollectibleManager, Emote, EmoteUrn,
 };
 #[cfg(feature = "explorer")]
@@ -1371,7 +1371,7 @@ fn update_render_avatar(
                     Transform::from_rotation(Quat::from_rotation_y(PI)),
                     Visibility::default(),
                     definition,
-                    UsedWearables(urns),
+                    collectibles::UsedCollectibles(urns),
                 ))
                 .id();
             reports.write(AvatarLoadReport::now(

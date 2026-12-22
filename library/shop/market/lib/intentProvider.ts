@@ -1,5 +1,5 @@
 // A wallet bound to one confirmed operation (`signingIntent.ts`). A confirmation point (the screen where the account
-// confirms a listing, a bid, a transfer, a purchase or a NAME) turns what it showed into a confirmed intent
+// confirms a listing, a bid, a transfer, a marketplace's permission, a purchase or a NAME) turns what it showed into a confirmed intent
 // (`confirmIntent`) and wraps the wallet in `intentProvider(wallet, intent, live)`; the operation's builders sign through
 // that wrapper. An intent signs once; a purchase signs each of its units once, a call (a cart's group) at a time.
 //
@@ -10,7 +10,8 @@
 //  - a browser wallet asks its user itself, so it is asked as before: a mismatch is not refused but reported, as a
 //    console warning and to the reporter the host sets (`intentReports.ts`; Sites counts each as a
 //    `signing_intent_mismatch` event), until the count shows the check fits every wallet flow.
-// Everything else (approvals, cancellations, reads, events) goes to the wallet unchanged, under its own rules.
+// Everything else (MANA approvals, revocations, cancellations, reads, events) goes to the wallet unchanged, under its own
+// rules.
 //
 // A purchase an email account pays on Ethereum from its own address (`sendIntent.ts`) is sent, not signed as typed data:
 // the in-app wallet refuses `eth_sendTransaction` on its own `request` and sends only through the entry it registers
@@ -35,8 +36,11 @@ export type ConfirmableIntent = SigningIntent | EthereumPurchaseIntent;
 /** An intent a confirmation point made (`confirmIntent`); a plain object built anywhere else is not one. */
 export type ConfirmedIntent<I extends ConfirmableIntent = SigningIntent> = Readonly<I> & { readonly [CONFIRMED]: true };
 
-/** Signs `typedData` for `from` against `intent`; the signer checks both again before it signs. */
-export type BoundSign = (from: string, typedData: unknown, intent: ConfirmedIntent) => Promise<string>;
+/**
+ * Signs `typedData` for `from` against `intent`; the signer checks both again before it signs. `live` is the confirmation,
+ * which a signer that waits before asking its wallet reads again right before it does.
+ */
+export type BoundSign = (from: string, typedData: unknown, intent: ConfirmedIntent, live: () => boolean) => Promise<string>;
 
 /**
  * Sends `tx`, the purchase's `step`, against `intent` and answers its hash; the sender checks both again before it signs.
@@ -61,7 +65,7 @@ const spent = new WeakSet<object>();
 // A purchase's units signed so far, by index: the intent is spent once every unit is.
 const spentUnits = new WeakMap<object, Set<number>>();
 const NONE: ReadonlySet<number> = new Set();
-const INTENT_KINDS: ReadonlySet<string> = new Set<ConfirmableIntent["kind"]>(["listing", "bid", "transfer", "purchase", "name", "ethereumPurchase"]);
+const INTENT_KINDS: ReadonlySet<string> = new Set<ConfirmableIntent["kind"]>(["listing", "bid", "transfer", "operatorGrant", "purchase", "name", "ethereumPurchase"]);
 
 /** A private copy of `value`, frozen all the way down: what the screen confirmed can't change after it. */
 function frozenCopy<T>(value: T): T {
@@ -184,7 +188,7 @@ export function intentProvider<P extends RequestProvider>(provider: P, intent: C
     if (!live()) throw new ReviewEndedError();
     // Used from here on, whatever the signer answers: a signature that fails may still have been made.
     spend(intent, checked.units);
-    const signature = await bound(from, typed, intent as ConfirmedIntent);
+    const signature = await bound(from, typed, intent as ConfirmedIntent, live);
     if (!live()) throw new ReviewEndedError();
     return signature;
   };
