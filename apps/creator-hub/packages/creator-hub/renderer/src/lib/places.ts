@@ -1,7 +1,7 @@
 import type { WorldScene } from './worlds';
 import { WorldRoleType } from './worlds';
 import type { Land, LandDeployment } from './land';
-import { RoleType, coordsToId, parseCoords } from './land';
+import { RoleType, coordsToId, ownedCoords, parseCoords } from './land';
 import type { MetricLocation } from './metricsApi';
 
 /** What the signed-in wallet is to a place, as the place list knows it. */
@@ -225,6 +225,13 @@ export type EmptyHolding = {
   path: string;
 };
 
+/** The page of the World or LAND a place is published on, where its settings and roles live. */
+export function holdingPath(place: Place): string | null {
+  if (place.world) return `/places/world/${encodeURIComponent(place.world)}`;
+  if (place.landId) return `/places/land/${encodeURIComponent(place.landId)}`;
+  return null;
+}
+
 /**
  * The Worlds among `names` and the LAND among `lands` that no place in `places` is on. `names`
  * are the NAMEs the wallet owns or may deploy to; `address` tells its own from the others.
@@ -236,7 +243,9 @@ export function emptyHoldings(
   address: string,
 ): EmptyHolding[] {
   const worldsInUse = new Set(places.flatMap(place => (place.world ? [place.world] : [])));
-  const landsInUse = new Set(places.flatMap(place => (place.landId ? [place.landId] : [])));
+  // A scene can span LAND held separately, and records only one of them as its own, so a LAND is
+  // in use when any Genesis City place covers one of its parcels.
+  const parcelsInUse = new Set(places.flatMap(place => (place.world ? [] : place.parcels)));
   const seen = new Set<string>();
   const worlds = names.flatMap(({ subdomain, nftOwnerAddress }): EmptyHolding[] => {
     if (worldsInUse.has(subdomain) || seen.has(subdomain)) return [];
@@ -252,7 +261,7 @@ export function emptyHoldings(
     ];
   });
   const empty = lands
-    .filter(land => !landsInUse.has(land.id))
+    .filter(land => !ownedCoords([land]).some(([x, y]) => parcelsInUse.has(coordsToId(x, y))))
     .map(
       (land): EmptyHolding => ({
         key: `land:${land.id}`,

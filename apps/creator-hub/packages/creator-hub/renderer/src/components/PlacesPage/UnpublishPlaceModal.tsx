@@ -32,10 +32,17 @@ export function UnpublishPlaceModal({ place, onClose }: { place: Place; onClose:
       void dispatch(placesActions.fetchPlaces({ fresh: true }));
       onClose();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      // `.unwrap()` throws the thunk's serialized error, a plain object with a `message`.
+      const message = (failure as { message?: unknown } | null)?.message;
+      setError(typeof message === 'string' && message ? message : String(failure));
     } finally {
       setBusy(false);
     }
+  };
+
+  // While the unpublish runs the dialog stays open, so its answer can't close another one.
+  const close = () => {
+    if (!busy) onClose();
   };
 
   return (
@@ -48,8 +55,8 @@ export function UnpublishPlaceModal({ place, onClose }: { place: Place; onClose:
           {error && <Alert severity="error">{error}</Alert>}
         </>
       }
-      onClose={onClose}
-      secondary={{ label: t('place.cancel'), onClick: onClose }}
+      onClose={close}
+      secondary={{ label: t('place.cancel'), onClick: close }}
       primary={{
         label: t('place.unpublish.action'),
         onClick: unpublish,

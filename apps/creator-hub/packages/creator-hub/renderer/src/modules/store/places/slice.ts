@@ -108,20 +108,31 @@ async function collectPlaces(address: string, lands: Land[]) {
   ];
 }
 
-/** The read of the place list under way, which every caller that asks meanwhile shares. */
-let reading: { address: string; read: Promise<{ places: Place[]; lands: Land[] }> } | null = null;
+/**
+ * The read of the place list under way, which callers that ask meanwhile share. A fresh read can be
+ * joined only by fresh requests made in the same turn it started in (callers that ask together):
+ * one made later follows a change that read may predate.
+ */
+let reading: {
+  address: string;
+  fresh: boolean;
+  joinable: boolean;
+  read: Promise<{ places: Place[]; lands: Land[] }>;
+} | null = null;
 
 /**
  * Loads the place list, then attaches analytics and the catalogue to it. Asked
- * while a read for the same account runs, it shares that read's answer. The LAND list the app
- * read at sign-in is reused unless `fresh` asks for a new one, as after a stale-scene answer.
+ * while a read for the same account runs, it shares that read's answer. `fresh`, asked after a
+ * change (an unpublish, a stale-scene answer), joins only a fresh read started in the same turn,
+ * and reads the LAND list again instead of the one from sign-in.
  */
 export const fetchPlaces = createAsyncThunk(
   'places/fetchPlaces',
   async (args: { fresh?: boolean } | void, { dispatch, getState, requestId }) => {
     const address = AuthServerProvider.getAccount();
     if (!address) throw new Error('No connected account found');
-    if (reading?.address !== address) {
+    const fresh = !!args?.fresh;
+    if (reading?.address !== address || (fresh && !(reading.fresh && reading.joinable))) {
       const read = (async () => {
         const land = getState().land;
         const lands =
@@ -130,7 +141,9 @@ export const fetchPlaces = createAsyncThunk(
             : (await dispatch(fetchLandList({ address })).unwrap()).land;
         return { places: await collectPlaces(address, lands), lands };
       })();
-      reading = { address, read };
+      const current = { address, fresh, joinable: true, read };
+      reading = current;
+      setTimeout(() => (current.joinable = false), 0);
       const done = () => {
         if (reading?.read === read) reading = null;
       };
@@ -177,10 +190,6 @@ async function catalogueRows(query: URLSearchParams): Promise<CataloguePlace[]> 
 }
 
 /**
- * Place ids and live counts from the places catalogue: Genesis City scenes by base parcel, world
- * scenes by world name. A place the catalogue does not list keeps its key as its route.
- */
-/**
  * The Worlds and LAND with nothing published on them. A World is empty when no place is in it,
  * since the place list holds every scene of every World the wallet may deploy to.
  */
@@ -195,6 +204,10 @@ export const fetchEmptyHoldings = createAsyncThunk(
   },
 );
 
+/**
+ * Place ids and live counts from the places catalogue: Genesis City scenes by base parcel, world
+ * scenes by world name. A place the catalogue does not list keeps its key as its route.
+ */
 export const fetchCatalogue = createAsyncThunk('places/fetchCatalogue', async (places: Place[]) => {
   const positions = [...new Set(places.filter(p => !p.world).map(p => `${p.base.x},${p.base.y}`))];
   const worlds = [...new Set(places.flatMap(p => (p.world ? [p.world] : [])))];

@@ -1,10 +1,10 @@
 import { Provider } from 'react-redux';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Place } from '/@/lib/places';
-import { SceneToolError, sceneAdmins } from '/@/lib/sceneTools';
+import { SceneToolError, presenters, sceneAdmins, streamAccess } from '/@/lib/sceneTools';
 import { fetchFeatureFlags } from '/@/modules/store/featureFlags';
 import { fetchPlaces } from '/@/modules/store/places';
 import { flatten } from '/@/modules/store/translation/flatten';
@@ -30,6 +30,9 @@ vi.mock('/@/lib/sceneTools', async importOriginal => ({
   ...((await importOriginal()) as object),
   hasGatekeeper: () => true,
   sceneAdmins: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
+  streamAccess: { get: vi.fn(), create: vi.fn(), reset: vi.fn(), revoke: vi.fn() },
+  sceneScreens: { list: vi.fn(async () => []), put: vi.fn() },
+  presenters: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
 }));
 vi.mock('/@/lib/sceneInsights', async importOriginal => ({
   ...((await importOriginal()) as object),
@@ -202,6 +205,31 @@ describe('PlacePage', () => {
         ),
       ).toBeTruthy();
       expect(screen.queryByRole('button', { name: /add/i })).toBeNull();
+    });
+  });
+
+  describe('when the place is in a World', () => {
+    it("should link to the World's page, where its settings and roles are", () => {
+      renderPage('/places/uuid-gate');
+
+      expect(screen.getByRole('link', { name: 'Open World page' }).getAttribute('href')).toBe(
+        '/places/world/plaza.dcl.eth',
+      );
+    });
+  });
+
+  describe('when the scene has no stream key', () => {
+    it('should say presenters need one, and read them again once it is created', async () => {
+      vi.mocked(streamAccess.get).mockResolvedValue(null);
+      vi.mocked(streamAccess.create).mockResolvedValue({} as never);
+      vi.mocked(presenters.list).mockResolvedValueOnce(null).mockResolvedValue([]);
+      renderPage('/places/uuid-gate/live');
+
+      expect(await screen.findByText(/Create a stream key above first/)).toBeTruthy();
+      fireEvent.click(await screen.findByRole('button', { name: 'Create a stream key' }));
+
+      await waitFor(() => expect(presenters.list).toHaveBeenCalledTimes(2));
+      expect(await screen.findByText('No presenters.')).toBeTruthy();
     });
   });
 });

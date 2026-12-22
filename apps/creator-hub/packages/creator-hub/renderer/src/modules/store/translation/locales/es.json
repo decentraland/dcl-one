@@ -622,9 +622,9 @@
             "invalid_identity": "No se pudo validar su identidad.",
             "max_file_size_exceeded": "Uno o más activos exceden el límite permitido ({maxFileSizeInMb}MB).\nOptimiza o elimina archivos grandes y vuelve a intentarlo.",
             "max_scene_size_exceeded": "Tu escena excede el tamaño máximo permitido.\nReducí la cantidad o el tamaño de los assets e intentá de nuevo.",
-            "deploy_state_lost": "Se perdió el seguimiento de la publicación, que aún podría completarse.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
-            "deploy_request_timeout": "La publicación no terminó en 60 minutos y aún podría estar en curso.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
-            "registry_unreachable": "Tu escena se subió, pero el servicio de asset bundles no responde, así que no se puede confirmar su procesamiento.\nRevisa tu conexión a internet y luego revisa la escena en la sección Gestionar.",
+            "deploy_state_lost": "Se perdió el seguimiento de la publicación, que aún podría completarse.\nRevisa la escena en Lugares antes de volver a publicar.",
+            "deploy_request_timeout": "La publicación no terminó en 60 minutos y aún podría estar en curso.\nRevisa la escena en Lugares antes de volver a publicar.",
+            "registry_unreachable": "Tu escena se subió, pero el servicio de asset bundles no responde, así que no se puede confirmar su procesamiento.\nRevisa tu conexión a internet y luego revisa la escena en Lugares.",
             "unknown": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
             "invalid_creator_wallet": "El creador debe ser una dirección de billetera Ethereum válida."
           },
@@ -1167,32 +1167,7 @@
       "search": {
         "title": "No se encontraron resultados",
         "description": "Intenta con una palabra clave diferente."
-      },
-      "published": {
-        "title": "No hay lugares publicados para mostrar",
-        "description": "Publica una de tus Escenas o conviértete en colaborador para ver más resultados."
-      },
-      "unpublished": {
-        "title": "No hay lugares para mostrar",
-        "description": "Consigue un NAME o conviértete en colaborador para ver más resultados."
-      },
-      "worlds": {
-        "title": "Aún no tienes Mundos para gestionar",
-        "description": "Consigue un nuevo <name>NAME</name> de Decentraland o reclama un <ens>dominio ENS</ens> para crear tu Mundo y empezar a publicar tus escenas.",
-        "info": "Los Mundos de Decentraland son tu propio espacio 3D personal para pasar el rato, organizar eventos y construir: solo necesitas un NAME de Decentraland.",
-        "info_label": "¿Qué es un Mundo?"
-      },
-      "lands": {
-        "title": "Aún no tienes LANDs para gestionar",
-        "description": "Alquila o compra LAND para publicar tus escenas.",
-        "info": "LAND es un token no fungible que incluye un registro de sus coordenadas, su propietario y una referencia a un archivo de descripción de contenido o manifiesto de parcela que describe y codifica el contenido que el propietario desea mostrar en su LAND.",
-        "info_label": "¿Qué es LAND?"
       }
-    },
-    "actions": {
-      "view_scenes": "Ver Escenas",
-      "mint_name": "Conseguir nuevo NAME",
-      "rent_or_buy_land": "Alquilar o comprar LAND"
     },
     "worlds_storage": {
       "used": "Espacio usado",
@@ -2085,7 +2060,9 @@
       "open": "Abrir",
       "empty_world": "World · nada publicado",
       "empty_land": "Genesis City · nada publicado",
-      "publish": "Publicar una escena"
+      "publish": "Publicar una escena",
+      "open_world": "Abrir página del World",
+      "open_land": "Abrir página del LAND"
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, one {# parcela} other {# parcelas}}"
@@ -2184,6 +2161,7 @@
       "screen_url": "URL del video de la pantalla {entity}",
       "presenters": "Presentadores",
       "no_presenters": "No hay presentadores.",
+      "presenters_need_key": "Primero crea una clave de transmisión arriba; los presentadores usan la transmisión de la escena.",
       "add_presenter": "Agregar presentador",
       "remove_presenter": "Quitar a {name} como presentador",
       "in_world": "Los anuncios y los disparadores de smart items funcionan dentro de la escena. Para eso usa las Admin Tools dentro del mundo.",

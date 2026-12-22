@@ -60,12 +60,14 @@ function CopyField({ label, value, secret }: { label: string; value: string; sec
   );
 }
 
-function StreamKey({ place, refresh }: Props) {
+function StreamKey({ place, refresh, onChange }: Props & { onChange: () => void }) {
   const { state, reload } = useSceneData(() => streamAccess.get(place, refresh), [place.entityId]);
   const { busy, error, run } = useSceneAction();
   const change = (action: () => Promise<unknown>) =>
     run(action).then(ok => {
-      if (ok) void reload();
+      if (!ok) return;
+      void reload();
+      onChange();
     });
 
   return (
@@ -193,45 +195,60 @@ function Screens({ place, refresh }: Props) {
   );
 }
 
-function Presenters({ place, refresh }: Props) {
-  const { state, reload } = useSceneData(() => presenters.list(place, refresh), [place.entityId]);
+function Presenters({ place, refresh, keyVersion }: Props & { keyVersion: number }) {
+  const { state, reload } = useSceneData(
+    () => presenters.list(place, refresh),
+    [place.entityId, keyVersion],
+  );
   return (
     <Card title={t('place.live.presenters')}>
       <DataState
         state={state}
         onRetry={reload}
       >
-        {list => (
-          <AddressList
-            label={t('place.live.presenters')}
-            entries={list.map(address => ({ address, removable: true }))}
-            empty={t('place.live.no_presenters')}
-            addLabel={t('place.live.add_presenter')}
-            removeLabel={entry => t('place.live.remove_presenter', { name: entry.address })}
-            onAdd={async address => {
-              await presenters.add(place, address, refresh);
-              await reload();
-            }}
-            onRemove={async address => {
-              await presenters.remove(place, address, refresh);
-              await reload();
-            }}
-          />
-        )}
+        {list =>
+          list === null ? (
+            <p className={styles.muted}>{t('place.live.presenters_need_key')}</p>
+          ) : (
+            <AddressList
+              label={t('place.live.presenters')}
+              entries={list.map(address => ({ address, removable: true }))}
+              empty={t('place.live.no_presenters')}
+              addLabel={t('place.live.add_presenter')}
+              removeLabel={entry => t('place.live.remove_presenter', { name: entry.address })}
+              onAdd={async address => {
+                await presenters.add(place, address, refresh);
+                await reload();
+              }}
+              onRemove={async address => {
+                await presenters.remove(place, address, refresh);
+                await reload();
+              }}
+            />
+          )
+        }
       </DataState>
     </Card>
   );
 }
 
 export function LiveSection(props: Props) {
+  // Presenters need a stream key, so its card reads again when the key changes.
+  const [keyVersion, setKeyVersion] = useState(0);
   return (
     <Section
       title={t('place.live.title')}
       description={t('place.live.description')}
     >
-      <StreamKey {...props} />
+      <StreamKey
+        {...props}
+        onChange={() => setKeyVersion(version => version + 1)}
+      />
       <Screens {...props} />
-      <Presenters {...props} />
+      <Presenters
+        {...props}
+        keyVersion={keyVersion}
+      />
       <Alert severity="info">{t('place.live.in_world')}</Alert>
     </Section>
   );

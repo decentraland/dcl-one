@@ -257,9 +257,22 @@ export const sceneScreens = {
 };
 
 export const presenters = {
-  list: async (t: SceneTarget, r?: Refresh) =>
-    (await gatekeeper<{ presenters?: string[] } | null>(t, 'GET', '/cast/presenters', undefined, r))
-      ?.presenters ?? [],
+  /** The presenters, or `null` when the scene has no stream key, which presenters need first. */
+  list: async (t: SceneTarget, r?: Refresh): Promise<string[] | null> => {
+    try {
+      const answer = await gatekeeper<{ presenters?: string[] } | null>(
+        t,
+        'GET',
+        '/cast/presenters',
+        undefined,
+        r,
+      );
+      return answer?.presenters ?? [];
+    } catch (error) {
+      if (error instanceof SceneToolError && error.status === 404) return null;
+      throw error;
+    }
+  },
   add: (t: SceneTarget, identity: string, r?: Refresh) =>
     gatekeeper(t, 'PUT', `/cast/presenters/${encodeURIComponent(identity)}`, undefined, r),
   remove: (t: SceneTarget, identity: string, r?: Refresh) =>

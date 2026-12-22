@@ -35,8 +35,11 @@ export function mergeLines(newer: LogEntry[], older: LogEntry[]): LogEntry[] {
   const seen = new Set<string>();
   const merged: LogEntry[] = [];
   for (const line of [...newer, ...older]) {
-    if (seen.has(line.id)) continue;
-    seen.add(line.id);
+    // A line without an event id comes with an empty one; those are all kept.
+    if (line.id) {
+      if (seen.has(line.id)) continue;
+      seen.add(line.id);
+    }
     merged.push(line);
   }
   return merged.slice(0, MAX_LINES);
@@ -202,9 +205,9 @@ export function ServerLogsSection({ place }: { place: Place }) {
                 aria-label={t('place.logs.title')}
                 aria-live={live ? 'polite' : undefined}
               >
-                {entries.map(entry => (
+                {entries.map((entry, index) => (
                   <li
-                    key={entry.id}
+                    key={entry.id || `${entry.timestamp}#${index}`}
                     className={cx(styles.logLine)}
                     data-level={entry.level}
                   >

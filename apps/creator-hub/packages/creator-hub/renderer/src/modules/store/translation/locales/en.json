@@ -622,9 +622,9 @@
             "invalid_identity": "Failed to validate your identity.",
             "max_file_size_exceeded": "One or more assets exceed the allowed limit ({maxFileSizeInMb}MB).\nOptimize or remove large files and try again.",
             "max_scene_size_exceeded": "Your scene exceeds the maximum allowed size.\nReduce the number or size of assets and try again.",
-            "deploy_state_lost": "Lost track of the deployment, which may still finish.\nCheck the scene in the Manage section before publishing again.",
-            "deploy_request_timeout": "The deployment did not finish within 60 minutes and may still be running.\nCheck the scene in the Manage section before publishing again.",
-            "registry_unreachable": "Your scene was uploaded, but the asset bundle service is not responding, so its processing can't be confirmed.\nCheck your internet connection, then check the scene in the Manage section.",
+            "deploy_state_lost": "Lost track of the deployment, which may still finish.\nCheck the scene in Places before publishing again.",
+            "deploy_request_timeout": "The deployment did not finish within 60 minutes and may still be running.\nCheck the scene in Places before publishing again.",
+            "registry_unreachable": "Your scene was uploaded, but the asset bundle service is not responding, so its processing can't be confirmed.\nCheck your internet connection, then check the scene in Places.",
             "unknown": "Something went wrong.\nPlease, try again.",
             "invalid_creator_wallet": "Creator must be a valid Ethereum wallet address."
           },
@@ -1167,32 +1167,7 @@
       "search": {
         "title": "No results found",
         "description": "Try a different keyword."
-      },
-      "published": {
-        "title": "No published places to display",
-        "description": "Publish one of your Scenes or become a collaborator to see more results."
-      },
-      "unpublished": {
-        "title": "No places to display",
-        "description": "Mint a NAME or become a collaborator to see more results."
-      },
-      "worlds": {
-        "title": "No Worlds to manage yet",
-        "description": "Mint a new Decentraland <name>NAME</name> or claim an <ens>ENS Domain</ens> to create your World and start publishing your scenes.",
-        "info": "Decentraland Worlds are your own personal 3D space to hang out, host events, and build—all you need is a Decentraland NAME.",
-        "info_label": "What is a World?"
-      },
-      "lands": {
-        "title": "No LANDs to manage yet",
-        "description": "Rent or buy LAND to publish your scenes.",
-        "info": "LAND is a non-fungible token that includes a record of its coordinates, its owner, and a reference to a content description file or parcel manifest that describes and encodes the content the owner wishes to serve on their LAND.",
-        "info_label": "What is LAND?"
       }
-    },
-    "actions": {
-      "view_scenes": "View Scenes",
-      "mint_name": "Mint New NAME",
-      "rent_or_buy_land": "Rent or Buy LAND"
     },
     "worlds_storage": {
       "used": "Space Used",
@@ -2085,7 +2060,9 @@
       "open": "Open",
       "empty_world": "World · nothing published",
       "empty_land": "Genesis City · nothing published",
-      "publish": "Publish a scene"
+      "publish": "Publish a scene",
+      "open_world": "Open World page",
+      "open_land": "Open LAND page"
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, one {# parcel} other {# parcels}}"
@@ -2184,6 +2161,7 @@
       "screen_url": "Video URL of screen {entity}",
       "presenters": "Presenters",
       "no_presenters": "No presenters.",
+      "presenters_need_key": "Create a stream key above first; presenters share the scene's stream.",
       "add_presenter": "Add presenter",
       "remove_presenter": "Remove {name} as presenter",
       "in_world": "Announcements and smart item triggers run inside the scene. Use the Admin Tools in-world for those.",

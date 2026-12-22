@@ -4,6 +4,7 @@ import { RoleType } from './land';
 
 import {
   emptyHoldings,
+  holdingPath,
   liveCounts,
   parsePlaceKey,
   placeKey,
@@ -86,10 +87,16 @@ describe('liveCounts', () => {
 describe('emptyHoldings', () => {
   const placed = [
     { ...place('world:plaza.dcl.eth@0,0'), world: 'plaza.dcl.eth', landId: null },
-    { ...place('land:1,1'), world: null, landId: '1,1' },
+    // One scene over two LANDs held separately: it records only the first as its own.
+    { ...place('land:1,1'), world: null, landId: '1,1', parcels: ['1,1', '3,3'] },
   ] as Place[];
   const land = (id: string, extra: object = {}) =>
     ({ id, name: '', role: RoleType.OWNER, x: 1, y: 1, ...extra }) as never;
+
+  it('should count a LAND as in use when a scene covers any of its parcels', () => {
+    const holdings = emptyHoldings([], [land('3,3', { x: 3, y: 3 })], placed, '0xMe');
+    expect(holdings).toEqual([]);
+  });
 
   it('should list the Worlds and LAND no place is on, and tell owned NAMEs from the others', () => {
     const holdings = emptyHoldings(
@@ -102,7 +109,14 @@ describe('emptyHoldings', () => {
       [
         land('1,1'),
         land('2,2', { x: 2, y: 2 }),
-        land('estate-9', { name: 'Farm', role: RoleType.OPERATOR }),
+        land('3,3', { x: 3, y: 3 }),
+        land('estate-9', {
+          name: 'Farm',
+          role: RoleType.OPERATOR,
+          x: undefined,
+          y: undefined,
+          parcels: [{ x: 9, y: 9, id: '9,9', updateOperator: null }],
+        }),
       ],
       placed,
       '0xMe',
@@ -113,5 +127,17 @@ describe('emptyHoldings', () => {
       ['land:2,2', '2,2', 'owner', '/places/land/2%2C2'],
       ['land:estate-9', 'Farm', 'land_manager', '/places/land/estate-9'],
     ]);
+  });
+});
+
+describe('holdingPath', () => {
+  it("should open a place's World page, or the page of the LAND it records", () => {
+    expect(holdingPath({ ...place('world:a.dcl.eth@0,0'), world: 'a.dcl.eth', landId: null })).toBe(
+      '/places/world/a.dcl.eth',
+    );
+    expect(holdingPath({ ...place('land:1,1'), world: null, landId: '1,1' })).toBe(
+      '/places/land/1%2C1',
+    );
+    expect(holdingPath({ ...place('land:1,1'), world: null, landId: null })).toBeNull();
   });
 });

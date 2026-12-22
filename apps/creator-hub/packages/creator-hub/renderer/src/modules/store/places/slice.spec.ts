@@ -212,6 +212,21 @@ describe('places slice', () => {
       expect(fetchDeployedWorlds).toHaveBeenCalledTimes(1);
       expect(answers.map(places => places.length)).toEqual([2, 2]);
     });
+
+    it('should not join a read that started before the change it follows', async () => {
+      let answer: (value: typeof worlds) => void = () => {};
+      vi.mocked(fetchDeployedWorlds)
+        .mockClear()
+        .mockReturnValueOnce(new Promise(resolve => (answer = resolve)));
+      const earlier = store.dispatch(actions.fetchPlaces({ fresh: true }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      await store.dispatch(actions.fetchPlaces({ fresh: true }));
+
+      expect(fetchDeployedWorlds).toHaveBeenCalledTimes(2);
+      answer(worlds);
+      await earlier;
+    });
   });
 
   describe('when the account changes while the analytics load', () => {

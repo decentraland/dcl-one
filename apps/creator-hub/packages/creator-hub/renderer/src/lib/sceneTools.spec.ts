@@ -6,6 +6,7 @@ import {
   SceneToolError,
   creatorToolMetadata,
   gatekeeper,
+  presenters,
   storageMetadata,
 } from './sceneTools';
 
@@ -120,6 +121,28 @@ describe('gatekeeper', () => {
       expect(error).toBeInstanceOf(SceneToolError);
       expect(error.refused).toBe(true);
       expect(error.message).toBe('Not an admin');
+    });
+  });
+});
+
+describe('presenters', () => {
+  beforeEach(() => {
+    vi.mocked(signedFetch).mockReset();
+  });
+
+  describe('when the scene has no stream key', () => {
+    it('should answer null rather than fail, since presenters need a key first', async () => {
+      vi.mocked(signedFetch).mockResolvedValue(answer(404, { error: 'No active stream found' }));
+
+      expect(await presenters.list(WORLD_SCENE)).toBeNull();
+    });
+  });
+
+  describe('when the scene has a stream key', () => {
+    it('should list its presenters', async () => {
+      vi.mocked(signedFetch).mockResolvedValue(answer(200, { presenters: ['0xa'] }));
+
+      expect(await presenters.list(WORLD_SCENE)).toEqual(['0xa']);
     });
   });
 });

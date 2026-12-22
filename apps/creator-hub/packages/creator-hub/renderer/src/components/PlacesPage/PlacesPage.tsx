@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import Button from '/@/atoms/Button';
 import IconButton from '/@/atoms/IconButton';
@@ -8,7 +8,7 @@ import Text from '/@/atoms/Text';
 import { useDispatch, useSelector } from '#store';
 import { useAuth } from '/@/hooks/useAuth';
 import { useFeatureFlags } from '/@/hooks/useFeatureFlags';
-import { placePath, type EmptyHolding, type Place } from '/@/lib/places';
+import { holdingPath, placePath, type EmptyHolding, type Place } from '/@/lib/places';
 import { FeatureFlag } from '/@/modules/store/featureFlags';
 import { actions as managementActions } from '/@/modules/store/management';
 import {
@@ -83,6 +83,14 @@ function Totals({ rows, analytics }: { rows: PlaceRow[]; analytics: boolean }) {
 }
 
 /** A click on the row opens the place, unless it landed on one of the row's own controls. */
+/** Opens the World or LAND page, where settings, access and roles live. */
+function holdingOption(place: Place, navigate: (path: string) => void) {
+  const path = holdingPath(place);
+  if (!path) return [];
+  const text = t(place.world ? 'places.list.open_world' : 'places.list.open_land');
+  return [{ text, handler: () => navigate(path) }];
+}
+
 const fromControl = (event: MouseEvent) =>
   (event.target as HTMLElement).closest('a, button, [role="menu"], [role="menuitem"]') !== null;
 
@@ -149,12 +157,18 @@ function Row({
           label={t('menu.options_for', { name: row.place.name })}
           options={[
             { text: t('places.list.open'), handler: () => navigate(placePath(row.place)) },
-            {
-              text: t('place.unpublish.action'),
-              handler: () => onUnpublish(row.place),
-              tone: 'danger',
-              divider: true,
-            },
+            ...holdingOption(row.place, navigate),
+            // A World collaborator could only view its scenes before; keep it that way here.
+            ...(row.place.role === 'collaborator'
+              ? []
+              : [
+                  {
+                    text: t('place.unpublish.action'),
+                    handler: () => onUnpublish(row.place),
+                    tone: 'danger' as const,
+                    divider: true,
+                  },
+                ]),
           ]}
         />
       </td>
@@ -231,8 +245,20 @@ export function PlacesPage() {
     [analytics],
   );
 
+  // Without Analytics there are no visitor numbers to sort by, so the list sorts by name.
   useEffect(() => {
-    if (isSignedIn && status === 'idle') dispatch(placesActions.fetchPlaces());
+    if (!analytics && sortBy === 'visitors') dispatch(placesActions.setSortBy('name'));
+  }, [analytics, sortBy, dispatch]);
+
+  // Read again on every visit: a publish, an unpublish on a World or LAND page or a LAND transfer
+  // refresh only their own stores. The list on screen stays while the read runs.
+  const reread = useRef(true);
+  useEffect(() => {
+    if (!isSignedIn) return;
+    if (status === 'idle' || (reread.current && status !== 'loading')) {
+      dispatch(placesActions.fetchPlaces());
+    }
+    reread.current = false;
   }, [isSignedIn, status, dispatch]);
 
   useEffect(() => {

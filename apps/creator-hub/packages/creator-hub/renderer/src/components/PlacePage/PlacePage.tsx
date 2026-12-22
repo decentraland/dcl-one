@@ -1,12 +1,12 @@
 import { useCallback, useEffect, type ReactNode } from 'react';
-import { NavLink, Navigate, useNavigate, useParams } from 'react-router';
+import { Link, NavLink, Navigate, useNavigate, useParams } from 'react-router';
 import Text from '/@/atoms/Text';
 
 import { useDispatch, useSelector } from '#store';
 import { useAuth } from '/@/hooks/useAuth';
 import { useFeatureFlags } from '/@/hooks/useFeatureFlags';
 import { cx } from '/@/lib/cx';
-import { placePath, type Place } from '/@/lib/places';
+import { holdingPath, placePath, type Place } from '/@/lib/places';
 import { hasInsights } from '/@/lib/sceneInsights';
 import { hasGatekeeper, type SceneTarget } from '/@/lib/sceneTools';
 import { FeatureFlag } from '/@/modules/store/featureFlags';
@@ -256,6 +256,14 @@ export function PlacePage() {
               {placeWhere(place)}
             </Text>
             <PlaceRoleValue place={place} />
+            {holdingPath(place) && (
+              <Link
+                className={styles.holdingLink}
+                to={holdingPath(place)!}
+              >
+                {t(place.world ? 'places.list.open_world' : 'places.list.open_land')}
+              </Link>
+            )}
           </div>
         )}
       </header>

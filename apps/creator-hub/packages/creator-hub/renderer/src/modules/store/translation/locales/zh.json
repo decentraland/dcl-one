@@ -622,9 +622,9 @@
             "invalid_identity": "身份验证失败。",
             "max_file_size_exceeded": "一个或多个资产超过了允许的限制（{maxFileSizeInMb}MB）。\n优化或移除大文件并重试。",
             "max_scene_size_exceeded": "您的场景超过了允许的最大大小。\n请减少资产的数量或大小，然后重试。",
-            "deploy_state_lost": "已无法跟踪此次发布，它可能仍会完成。\n再次发布前，请在“管理”部分查看该场景。",
-            "deploy_request_timeout": "发布未在 60 分钟内完成，可能仍在进行中。\n再次发布前，请在“管理”部分查看该场景。",
-            "registry_unreachable": "您的场景已上传，但资源包服务没有响应，因此无法确认其处理状态。\n请检查您的网络连接，然后在“管理”部分查看该场景。",
+            "deploy_state_lost": "已无法跟踪此次发布，它可能仍会完成。\n再次发布前，请在“地点”中查看该场景。",
+            "deploy_request_timeout": "发布未在 60 分钟内完成，可能仍在进行中。\n再次发布前，请在“地点”中查看该场景。",
+            "registry_unreachable": "您的场景已上传，但资源包服务没有响应，因此无法确认其处理状态。\n请检查您的网络连接，然后在“地点”中查看该场景。",
             "unknown": "出了问题。\n请重试。",
             "invalid_creator_wallet": "创建者必须是有效的以太坊钱包地址。"
           },
@@ -1167,32 +1167,7 @@
       "search": {
         "title": "未找到结果",
         "description": "尝试使用不同的关键词。"
-      },
-      "published": {
-        "title": "没有已发布的地点可显示",
-        "description": "发布您的一个场景或成为协作者以查看更多结果。"
-      },
-      "unpublished": {
-        "title": "没有地点可显示",
-        "description": "铸造一个NAME或成为协作者以查看更多结果。"
-      },
-      "worlds": {
-        "title": "还没有可管理的世界",
-        "description": "铸造一个新的 Decentraland <name>NAME</name> 或认领一个 <ens>ENS 域名</ens>，以创建您的世界并开始发布场景。",
-        "info": "Decentraland 世界是您专属的个人 3D 空间，可以聚会、举办活动和建造——您只需要一个 Decentraland NAME。",
-        "info_label": "什么是世界？"
-      },
-      "lands": {
-        "title": "还没有可管理的 LAND",
-        "description": "租用或购买 LAND 来发布您的场景。",
-        "info": "LAND 是一种非同质化代币，包含其坐标、所有者的记录，以及对内容描述文件或地块清单的引用，该文件描述并编码所有者希望在其 LAND 上提供的内容。",
-        "info_label": "什么是 LAND？"
       }
-    },
-    "actions": {
-      "view_scenes": "查看场景",
-      "mint_name": "铸造新NAME",
-      "rent_or_buy_land": "租用或购买 LAND"
     },
     "worlds_storage": {
       "used": "已使用空间",
@@ -2085,7 +2060,9 @@
       "open": "打开",
       "empty_world": "World · 尚未发布",
       "empty_land": "Genesis City · 尚未发布",
-      "publish": "发布场景"
+      "publish": "发布场景",
+      "open_world": "打开 World 页面",
+      "open_land": "打开 LAND 页面"
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, other {# 个地块}}"
@@ -2184,6 +2161,7 @@
       "screen_url": "屏幕 {entity} 的视频 URL",
       "presenters": "演示者",
       "no_presenters": "没有演示者。",
+      "presenters_need_key": "请先在上方创建推流密钥；演示者共用场景的推流。",
       "add_presenter": "添加演示者",
       "remove_presenter": "移除演示者 {name}",
       "in_world": "公告和智能物品触发器在场景内运行。请在世界中使用 Admin Tools 进行操作。",

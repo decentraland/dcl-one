@@ -25,6 +25,24 @@
   padding: 0 4px;
 }
 
+.holdingLink {
+  margin-left: auto;
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.holdingLink:hover {
+  text-decoration: underline;
+}
+
+.holdingLink:focus-visible {
+  border-radius: var(--r-control);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
 .layout {
   display: flex;
   flex-direction: column;
