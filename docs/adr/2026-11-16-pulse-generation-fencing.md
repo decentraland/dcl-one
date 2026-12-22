@@ -36,6 +36,12 @@ UUID inequality alone cannot retire unidentified historical state. Current-view
 wallets retain their exact old slots until reseeding, preserving a changed-session
 takeover predecessor; absent old wallets can still free bounded capacity.
 
+Pulse waits for its database and its lease at startup instead of exiting, so a
+restart supervisor's back-off cannot keep it down after the database returns. It
+checks its settings before it waits, and it opens no port, `/metrics` included, until
+its generation is committed. A holder that loses the lease still exits: its epoch is
+spent, and only a new process takes the next one.
+
 The schema is applied before Pulse startup. Incompatible Pulse and Gatekeeper writers
 must be upgraded together with admissions stopped. Database restoration requires the
 same stopped-writer boundary and a fresh acquisition before reopening admissions;

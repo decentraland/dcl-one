@@ -2,10 +2,12 @@
 
 Pulse serves its series at `GET /metrics` on the address in `PULSE_METRICS_BIND` (default
 `127.0.0.1:5005`). Prometheus scrapes it as the `catalyst-pulse` job, one target per Pulse process.
+The port opens once Pulse holds its deployment lease, so a target that is down can be a Pulse that
+is [waiting to start](../comms/comms-crate.md#deployment-generation-ownership).
 
 The C# server exported its series with a `dcl_pulse_` prefix. Every series here starts with
 `pulse_`: a query that selected `dcl_pulse_<name>` selects `pulse_<name>`, unless the table below
-says otherwise. Every series renders from process start, a counter or gauge at 0 and a histogram or
+says otherwise. Every series renders as soon as the port opens, a counter or gauge at 0 and a histogram or
 summary with a count of 0, so a rate or a ratio reads `0`, not `no data`, before its first event.
 A gauge reads 0 until its first pass or event sets it, which is also its value while the feature it
 measures (clustering, NATS, scene listeners) is off. The exception is
