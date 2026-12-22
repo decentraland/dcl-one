@@ -1,9 +1,9 @@
 import type { GroundRay } from '../../logic/ground';
 import type { ToolContext, ToolGround } from '../types';
 import type { Coords } from './field';
-import { CELL_HOLE, PARCEL_SIZE, TerrainField, parcelKey } from './field';
+import { CELL_HOLE, CELL_OPEN, PARCEL_SIZE, TerrainField, parcelKey } from './field';
 import { bakeField } from './bake';
-import { VISIBLE_LIFT } from './mesh';
+import { VISIBLE_LIFT, holeFloor } from './mesh';
 import { raycastTerrain } from './ray';
 import {
   SETTINGS_PATH,
@@ -14,6 +14,8 @@ import {
 } from './codec';
 
 const GLTF = 'core::GltfContainer';
+/** Metres down between two looks for a hole's floor along a ray. */
+const FLOOR_STEP = 0.05;
 
 /**
  * The terrain as ground for placing items: its visible surface on the parcels that have a
@@ -22,6 +24,7 @@ const GLTF = 'core::GltfContainer';
  */
 export function createTerrainGround(ctx: ToolContext): ToolGround {
   let field: TerrainField | null = null;
+  let holeWall = 0;
   let parcels = new Set<string>();
   let disposed = false;
   let loading: Promise<void> | null = null;
@@ -54,6 +57,7 @@ export function createTerrainGround(ctx: ToolContext): ToolGround {
     );
     // Items stand on the ground as baked: covers lift it, holes leave nothing to stand on.
     field = bakeField(next, settings);
+    holeWall = settings.holeWall;
     parcels = found;
   };
 
@@ -91,6 +95,15 @@ export function createTerrainGround(ctx: ToolContext): ToolGround {
     return parcels.has(key);
   };
   const inHole = (x: number, z: number) => !!field?.hasFlagAt(x, z, CELL_HOLE);
+  const holeFloorAt = (x: number, z: number) => {
+    if (!field || !onParcel(x, z) || !inHole(x, z) || field.hasFlagAt(x, z, CELL_OPEN)) return null;
+    const [px, pz] = [x, z].map(n => Math.floor(n / PARCEL_SIZE));
+    const { base } = field.layout;
+    const [dx, dz] = [x - px * PARCEL_SIZE, z - pz * PARCEL_SIZE];
+    const [col, row] = [dx, dz].map(n => Math.floor(n / field!.cellSize));
+    const floor = holeFloor(field, { x: px + base.x, y: pz + base.y }, holeWall);
+    return floor.at(row * field.cellsPerParcel + col, dx, dz);
+  };
   const onTerrain = (x: number, z: number) => onParcel(x, z) && !inHole(x, z);
 
   return {
@@ -105,6 +118,21 @@ export function createTerrainGround(ctx: ToolContext): ToolGround {
       const hit = raycastTerrain(field, lifted);
       if (!hit || !onTerrain(hit.x, hit.z)) return null;
       return { x: hit.x, y: hit.y + VISIBLE_LIFT, z: hit.z };
+    },
+    holeFloorAt,
+    raycastHole(ray: GroundRay) {
+      const { origin, direction: d } = ray;
+      const start = field && d.y < 0 ? raycastTerrain(field, ray) : null;
+      if (!start) return null;
+      // From where it enters the hole, down to its floor or to the ground around it.
+      const [run, over] = [d.x / -d.y, d.z / -d.y];
+      for (let y = start.y; ; y -= FLOOR_STEP) {
+        const down = origin.y - y;
+        const [x, z] = [origin.x + run * down, origin.z + over * down];
+        const floor = holeFloorAt(x, z);
+        if (floor === null) return null;
+        if (y <= floor) return { x, y: floor, z };
+      }
     },
     dispose() {
       disposed = true;

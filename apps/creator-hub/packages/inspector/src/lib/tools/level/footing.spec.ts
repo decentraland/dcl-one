@@ -8,7 +8,13 @@ const area = (x0: number, z0: number, x1: number, z1: number): Area => ({
 const ground = (
   heightAt: (x: number, z: number) => number | null,
   hasHole: (x: number, z: number) => boolean = () => false,
-): Ground => ({ heightAt, hasHole, raycast: () => null });
+): Ground => ({
+  heightAt,
+  hasHole,
+  holeFloorAt: () => null,
+  raycast: () => null,
+  raycastHole: () => null,
+});
 const LIFT = 0.03;
 
 describe('how a drawn shape stands on the ground', () => {

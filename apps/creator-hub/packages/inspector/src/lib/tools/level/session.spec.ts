@@ -572,6 +572,50 @@ describe('the level editor session', () => {
       expect(session.getState().drawing).toBeNull();
     });
 
+    it('should stand a shape on the dark floor drawn in a hole', async () => {
+      const floor = 1.53;
+      use({
+        ...terrain(0, 3),
+        holeFloorAt: (x, z) => (x > 10 && z > 10 ? floor : null),
+        raycastHole: ({ origin, direction: d }) => {
+          const t = (floor - origin.y) / d.y;
+          const [x, z] = [origin.x + d.x * t, origin.z + d.z * t];
+          return x > 10 && z > 10 ? { x, y: floor, z } : null;
+        },
+      });
+      const above = [13, 12, 12];
+      send('down', above, [11, floor, 11]);
+      send('move', above, [13, floor, 13]);
+      send('up', above, [13, floor, 13]);
+      send('move', above, [13, floor + 1, 13]);
+      send('down', above, [13, floor + 1, 13]);
+      await session.settled!();
+      const [{ entity, src }] = models();
+      expect(spanOf(entity, src)).toEqual([1.5, 2.5]);
+    });
+
+    it('should reach the scene floor under a block across the edge of the terrain', async () => {
+      const whole = terrain(0, 2);
+      use({
+        ...whole,
+        heightAt: (x, z) => (x < 8 ? whole.heightAt(x, z) : null),
+        raycast: ray => {
+          const hit = whole.raycast(ray);
+          return hit && hit.x < 8 ? hit : null;
+        },
+      });
+      send('down', EYE, [6, 2, 4]);
+      send('move', EYE, [10, 0, 6]);
+      send('up', EYE, [10, 0, 6]);
+      send('move', EYE, [10, 1, 6]);
+      send('down', EYE, [10, 1, 6]);
+      await session.settled!();
+      const [{ entity, src }] = models();
+      const [low, high] = spanOf(entity, src);
+      expect(low).toBeLessThan(0);
+      expect(high).toBeCloseTo(3);
+    });
+
     it('should keep a duplicate as high over the slope as the block', async () => {
       use(terrain(0.5));
       send('down', EYE, [4, 2, 4]);

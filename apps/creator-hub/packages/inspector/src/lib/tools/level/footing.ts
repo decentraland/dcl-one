@@ -85,6 +85,15 @@ export function footingOn(
   };
 }
 
+/** The floors drawn in holes, as ground to stand on; what is around them counts as nothing. */
+export const holeFloors = (ground: Ground | null): Ground | null =>
+  ground && {
+    ...ground,
+    heightAt: ground.holeFloorAt,
+    raycast: ground.raycastHole,
+    hasHole: () => true,
+  };
+
 /** Where a ray meets the ground, with how far along the ray (in lengths of it) that is. */
 export function meetGround(ground: Ground | null, ray: Ray): { at: Vec3; distance: number } | null {
   const hit = ground?.raycast({ origin: point(ray.origin), direction: point(ray.dir) });
