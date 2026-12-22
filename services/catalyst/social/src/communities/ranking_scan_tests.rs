@@ -1759,3 +1759,35 @@ async fn bounded_contributions_match_exact_counts_either_side_of_each_limit() {
         );
     }
 }
+
+/// With most communities empty, the default plan of an unordered limit reads
+/// every post and place.
+#[tokio::test]
+async fn skewed_contributions_are_read_through_their_indexes() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    sqlx::raw_sql(
+        "INSERT INTO social.communities(id,name,owner_address)
+            SELECT lpad(to_hex(i),32,'0')::uuid,'test','0x'||repeat('a',40) FROM generate_series(1,100) i;
+         INSERT INTO social.community_posts(community_id,author_address,content)
+            SELECT lpad(to_hex(c),32,'0')::uuid,'a','body' FROM generate_series(1,3) c, generate_series(1,1500);
+         INSERT INTO social.community_places(community_id,place_id,added_by)
+            SELECT lpad(to_hex(c),32,'0')::uuid,i::text,'a' FROM generate_series(1,3) c, generate_series(1,1500) i;
+         ANALYZE social.communities, social.community_posts, social.community_places",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let ids: Vec<_> = (1..=100).map(Uuid::from_u128).collect();
+    let explain = format!("EXPLAIN (ANALYZE, FORMAT JSON) {SCORE_BATCH}");
+    let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
+        .bind(&ids)
+        .bind(Utc::now().naive_utc())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let plan = &plan[0]["Plan"];
+    assert_eq!(scanned(plan, "community_posts"), 300.0, "{plan}");
+    assert_eq!(scanned(plan, "community_places"), 30.0, "{plan}");
+}
