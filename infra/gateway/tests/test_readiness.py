@@ -2,6 +2,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
 import importlib.util
 import io
+import json
 from pathlib import Path
 import signal
 import socket
@@ -88,6 +89,29 @@ class ReadinessTest(unittest.TestCase):
             nginx.wait.assert_called_once()
             nginx.terminate.assert_not_called()
 
+    def test_an_unconfirmed_drain_reload_is_retried_without_public_listeners(self):
+        handlers, drained = {}, []
+        with tempfile.TemporaryDirectory() as folder, patch.object(health.subprocess, "Popen") as popen, \
+                patch.object(signal, "signal", side_effect=handlers.__setitem__), \
+                patch.object(health.Membership, "sample", return_value={"apis": [A]}), \
+                patch.object(health, "worker_ids", side_effect=[{1}, {1}, {2}]), \
+                patch.object(health, "worker_count", return_value=1), patch.object(health, "confirm") as confirm:
+            popen.return_value.poll.return_value = None
+            popen.return_value.wait.return_value = 0
+
+            def confirmed(*_):
+                if confirm.call_count == 1:
+                    handlers[signal.SIGQUIT](signal.SIGQUIT, None)
+                elif confirm.call_count == 2:
+                    raise health.Unconfirmed("nginx did not activate the updated readiness configuration")
+
+            confirm.side_effect = confirmed
+            self.assertEqual(health.supervise(config(), ["nginx"], Path(folder) / "nginx.conf",
+                                              lambda *args: drained.append(args[2]) or "config"), 0)
+        self.assertEqual(drained, [True, True])
+        self.assertEqual(popen.return_value.send_signal.call_args_list,
+                         [call(signal.SIGHUP), call(signal.SIGHUP), call(signal.SIGQUIT)])
+
     def test_reload_batches_recoveries_and_uses_latest_members_during_cooldown(self):
         stopped, quitting = Mock(wraps=threading.Event()), Mock(spec=threading.Event)
         rounds = [(0, [A, B]), (1, [A]), (2, [B]), (4, [A, B]), (11, [A, B]),
@@ -117,6 +141,110 @@ class ReadinessTest(unittest.TestCase):
         children.assert_called_once_with(popen.return_value.pid)
         self.assertEqual(log.getvalue().count("worker monitoring disabled"), 1)
         self.assertEqual(published, [(0, [A, B]), (2, [B]), (12, [A, B]), (14, []), (16, [A])])
+
+    def run_supervisor(self, rounds, cfg=None, confirm=(), folder=None):
+        """Run the loop over (time, members) samples. Return the reloads and each round's report."""
+        cfg = cfg or config()
+        stopped, quitting = Mock(wraps=threading.Event()), Mock(spec=threading.Event)
+        reloads, reports = [], []
+        with tempfile.TemporaryDirectory() as temp, patch.object(health.subprocess, "Popen") as popen, \
+                patch.object(signal, "signal"), patch.object(health, "confirm") as confirmation, \
+                patch.object(health, "time") as clock, patch.object(health.Membership, "sample") as sample, \
+                patch.object(health.threading, "Event", side_effect=[stopped, quitting]), \
+                patch.object(health, "worker_count", return_value=2), \
+                patch.object(health.sys, "stderr", io.StringIO()) as log:
+            folder = Path(folder or temp)
+            results = iter(confirm)
+            waiting = list(rounds)
+            popen.return_value.poll.side_effect = lambda: None if waiting else 0
+
+            def report():
+                files = [folder / "rollout.json", folder / "rollout-status.json"]
+                reports.append(tuple(json.loads(file.read_text()) if file.exists() else None for file in files))
+
+            def start(*_):
+                report()
+                return popen.return_value
+
+            def check(_):
+                clock.monotonic.return_value, members = waiting[0]
+                return {"primary": [], "connector": [], **members}
+
+            def render(members, *_):
+                reloads.append((clock.monotonic(), members["apis"]))
+                return "config"
+
+            def confirmed(*_):
+                error = next(results, None)
+                if error:
+                    # A failed attempt goes straight to the next sample.
+                    waiting.pop(0)
+                    raise error
+
+            popen.side_effect = start
+            confirmation.side_effect = confirmed
+            sample.side_effect = check
+            quitting.wait.side_effect = lambda _: (report(), waiting.pop(0))
+            clock.monotonic.return_value = 0
+            health.supervise(cfg, ["nginx"], folder / "nginx.conf", render)
+            self.log = log.getvalue()
+        return reloads, reports
+
+    def test_release_progress_never_reloads_and_completes_only_for_the_applied_pools(self):
+        cfg = config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                     GATEWAY_CONNECTOR_UPSTREAMS="pods:5210")
+        old, new = "a" * 40, "b" * 40
+
+        def pools(*peers, rollout=None):
+            return {"apis": list(peers), "rollout": [rollout] if rollout else []}
+
+        def pending(replicas):
+            return None, {"complete": False, "commitHash": None, "replicas": replicas}
+
+        def complete(commit):
+            report = {"commitHash": commit, "replicas": 2}
+            return report, {"complete": True, **report}
+
+        rounds = [(0, pools(A, B)), (1, pools(A, B, rollout=old)), (2, pools(A, B)), (3, pools(A, B, rollout=old)),
+                  # The replacement qualifies before nginx may add it to the pool.
+                  (4, pools(B)), (5, pools(A, B, rollout=new)), (14, pools(A, B, rollout=new))]
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("rollout", "rollout-status"):
+                (Path(folder) / f"{name}.json").write_text(json.dumps({"complete": True, "commitHash": old}))
+            reloads, reports = self.run_supervisor(rounds, cfg, folder=folder)
+        self.assertEqual(reloads, [(0, [A, B]), (4, [B]), (14, [A, B])])
+        self.assertEqual(reports, [pending(0), pending(2), complete(old), pending(2), complete(old),
+                                   pending(1), pending(1), complete(new)])
+
+    def test_a_report_that_cannot_be_written_withdraws_the_previous_completion(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(health.sys, "stderr", io.StringIO()) as log:
+            report = health.RolloutReport(Path(folder))
+            report.publish("a" * 40, 2)
+            self.assertEqual(sorted(path.name for path in Path(folder).iterdir()), ["rollout-status.json", "rollout.json"])
+            with patch.object(Path, "write_text", side_effect=OSError("no space")):
+                report.publish("b" * 40, 2)
+            self.assertEqual(list(Path(folder).iterdir()), [])
+            self.assertIn("no space", log.getvalue())
+            report.publish("b" * 40, 2)
+            self.assertEqual(json.loads((Path(folder) / "rollout.json").read_text()),
+                             {"commitHash": "b" * 40, "replicas": 2})
+
+    def test_an_unconfirmed_reload_keeps_serving_and_retries_with_the_latest_members(self):
+        failed = health.Unconfirmed("nginx did not activate the updated readiness configuration")
+        rounds = [(0, {"apis": [A, B]}), (1, {"apis": [A, B]}), (2, {"apis": [B]}), (3, {"apis": [A, B]}),
+                  (4, {"apis": [A, B]})]
+        # The pool is back to the last confirmed one, but nginx can still apply the other late.
+        reloads, _ = self.run_supervisor(rounds, confirm=[None, None, failed, None])
+        self.assertEqual(reloads, [(0, [A, B]), (2, [B]), (3, [A, B])])
+        self.assertEqual(self.log.count("retrying once"), 1)
+
+    def test_a_configuration_nginx_keeps_refusing_still_stops_the_gateway(self):
+        failed = health.Unconfirmed("nginx did not activate the updated readiness configuration")
+        with self.assertRaisesRegex(RuntimeError, "did not activate"):
+            self.run_supervisor([(0, {"apis": [A]})] * 3, confirm=[None, failed, failed])
+        # The first configuration has nothing to fall back to.
+        with self.assertRaisesRegex(RuntimeError, "did not activate"):
+            self.run_supervisor([(0, {"apis": [A]})], confirm=[failed])
 
     def test_quit_without_procfs_honors_the_first_deadline_and_reaps_stalled_workers(self):
         handlers = {}
@@ -188,9 +316,7 @@ class ReadinessTest(unittest.TestCase):
                      GATEWAY_CONNECTOR_UPSTREAMS="pods:5210")
         initial = gateway.render(TABLE, cfg, "/mime")
         self.assertEqual(initial.count("location = /_gateway/rollout-status {"), 2)
-        self.assertIn('{"complete": false, "commitHash": null, "replicas": 0}', initial)
-        with self.assertRaisesRegex(ValueError, "invalid rollout revision"):
-            gateway.render(TABLE, cfg, "/mime", {"apis": [A], "rollout": ["invalid"]})
+        self.assertEqual(initial.count("alias /tmp/gateway/rollout-status.json;"), 2)
 
     def test_only_buffered_ordinary_api_writes_use_the_dispatch_socket(self):
         text = gateway.render({**TABLE, "deploy": ["/entities"]}, config(), "/mime")
@@ -271,6 +397,14 @@ class ReadinessTest(unittest.TestCase):
         self.assertNotIn("independent", healthy)
         self.assertEqual(health.reload_interval(failed, healthy), health.MIN_RELOAD_INTERVAL)
         self.assertEqual(health.reload_interval(healthy, failed), health.MIN_RELOAD_INTERVAL)
+
+    def test_the_gateway_is_ready_while_any_process_can_take_api_traffic(self):
+        for members, status in [({}, 503), ({"primary": [A], "connector": [A]}, 503), ({"apis": [A]}, 200),
+                                ({"independent": [A]}, 200)]:
+            with self.subTest(members=members):
+                text = gateway.render(TABLE, config(), "/mime", {"apis": [], "primary": [], "connector": [], **members})
+                ready = text.split("location = /_gateway/ready {", 1)[1].split("\n}", 1)[0]
+                self.assertIn(f"return {status} ", ready)
 
     def test_two_timeouts_withdraw_one_role_and_recovery_needs_two_passes(self):
         membership = health.Membership(config())

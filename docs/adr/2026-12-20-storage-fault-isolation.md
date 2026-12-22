@@ -63,13 +63,37 @@ An explicit failure or timeout invalidates it immediately.
   interval. The gateway still withdraws a peer on the first explicit
   refusal. Startup, write and collection checks have no such grace period.
 - The gateway fallback covers selected Places queries, content status and
-  deployment listings, auth requests and auth Socket.IO. Match the method
+  deployment listings, auth requests, auth Socket.IO, the LiveKit webhook,
+  server scene adapters and the scene room listing. Match the method
   and normalized path at dispatch, including after buffering a request.
   New routes default to full readiness. Check their storage dependencies
   and add routing tests before extending the list.
+- `/_gateway/ready` returns 200 while the gateway has a full or a fallback
+  peer. Removing every gateway from a load balancer during a shared storage
+  outage would also stop the routes this decision keeps. A gateway that
+  alone cannot reach any process has neither and returns 503.
 - WebSocket upgrades on `/ws` still require the connector lease and broker.
   A client may have to reconnect when that owner is replaced. Cast stays
   on its designated process.
+
+### Callers of the ordinary Service
+
+The fallback exists only at an active gateway. The ordinary Service has no
+ready pod while every API fails storage, so its callers lose routes that need
+no storage too. The LiveKit webhook and the multiplayer controller's room
+and adapter calls use only PostgreSQL, LiveKit and the broker. A deployment can point them
+at the gateway's `/comms-gatekeeper` paths. Do that with at least two
+gateways, or each gateway replacement interrupts them.
+
+We accept the outage for the other callers:
+
+- Community chat tokens. `/internal/message-router` stays off the public
+  gateway, and the router retries.
+- Sites server rendering. It mixes routes with and without storage. Through
+  the gateway, all visitors would share the rate limit of one Sites address.
+- Scene insights access checks, which read content, Worlds and Lambdas routes
+  outside the fallback list.
+- Scene storage for hosted scenes. Its gateway has no active readiness.
 
 ### Mutation safety
 

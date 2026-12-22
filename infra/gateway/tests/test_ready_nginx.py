@@ -1,4 +1,5 @@
 """Run with GATEWAY_TEST_NGINX=nginx (or its path) and optionally GATEWAY_TEST_MIME."""
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection, HTTPResponse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -33,14 +34,21 @@ if (folder / "pods").exists():
     original = socket.getaddrinfo
     def addresses(host, port, *args, **kwargs):
         if host == "api-peers":
-            return [item for ip in (folder / "pods").read_text().split()
-                    for item in original(ip, port, *args, **kwargs)]
+            pods = (folder / "pods").read_text()
+            if pods == "unresolvable":
+                raise socket.gaierror(socket.EAI_AGAIN, "resolver unavailable")
+            return [item for ip in pods.split() for item in original(ip, port, *args, **kwargs)]
         return original(host, port, *args, **kwargs)
     socket.getaddrinfo = addresses
 render = gateway.render
 def isolated(*args, **kwargs):
-    return (render(*args, **kwargs)
-            .replace("listen 8080", "listen 127.0.0.1:" + port)
+    if (folder / "broken").exists():
+        return "broken;"
+    text = render(*args, **kwargs)
+    # The scene storage port is the public one in that mode.
+    if "listen 8081" in text:
+        text = text.replace("listen 8080", f"listen unix:{folder}/health.sock").replace("listen 8081", "listen 8080")
+    return (text.replace("listen 8080", "listen 127.0.0.1:" + port)
             .replace("worker_processes auto", "worker_processes 2"))
 gateway.render = isolated
 sys.exit(gateway.main(folder=folder))
@@ -63,12 +71,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         peer = self.server
-        if self.path == "/health/ready":
+        if self.path.startswith("/world-storage/") and peer.drops_reads:
+            peer.reads += 1
+            self.close_connection = True
+        elif self.path == "/health/ready":
             self.reply(200 if peer.ready else 503)
         elif self.path == "/health/connector":
             self.reply(200 if peer.connector else 503)
         elif self.path == "/health":
-            report = {"apiProcesses": 2, "details": {"postgres": {"status": peer.postgres, "required": False}}}
+            postgres = peer.postgres
+            if peer.failed_reports:
+                peer.failed_reports -= 1
+                postgres = "fail"
+            report = {"apiProcesses": 2, "details": {"postgres": {"status": postgres, "required": False}}}
             self.reply(200 if peer.ready else 503, json.dumps(report).encode())
         elif self.path.startswith("/contents/"):
             self.send_response(200)
@@ -125,6 +140,7 @@ class Handler(BaseHTTPRequestHandler):
 @unittest.skipUnless(os.getenv("GATEWAY_TEST_NGINX"), "set GATEWAY_TEST_NGINX to run real nginx")
 class GatewayFixture(unittest.TestCase):
     headless = False
+    settings = {}
 
     def replica(self, name, address=(LOOPBACK, 0)):
         peer = ThreadingHTTPServer(address, Handler)
@@ -134,6 +150,9 @@ class GatewayFixture(unittest.TestCase):
         peer.ready = True
         peer.connector = name == b"A"
         peer.postgres = "pass"
+        peer.failed_reports = 0
+        peer.drops_reads = False
+        peer.reads = 0
         peer.writes = []
         peer.paths = []
         threading.Thread(target=peer.serve_forever, args=(0.05,), daemon=True).start()
@@ -172,6 +191,8 @@ class GatewayFixture(unittest.TestCase):
                    GATEWAY_APIS_UPSTREAMS=peers, GATEWAY_CONNECTOR_UPSTREAMS=peers,
                    GATEWAY_PRIMARY_UPSTREAMS=primary, GATEWAY_SITES_UPSTREAMS=primary,
                    GATEWAY_CONTENT_DIR=str(content))
+        env.update(self.settings)
+        self.folder = folder
         with socket.socket() as listener:
             listener.bind((LOOPBACK, 0))
             self.address = listener.getsockname()
@@ -195,19 +216,20 @@ class GatewayFixture(unittest.TestCase):
             except ProcessLookupError:
                 pass
 
-    def request(self, path, body=None, method=None, host="localhost"):
-        conn = HTTPConnection(*self.address, timeout=2)
+    def request(self, path, body=None, method=None, host="localhost", client=None, timeout=2):
+        conn = HTTPConnection(*self.address, timeout=timeout)
+        headers = {"Host": host, **({"X-Forwarded-For": client} if client else {})}
         try:
-            conn.request(method or ("GET" if body is None else "POST"), path, body, {"Host": host})
+            conn.request(method or ("GET" if body is None else "POST"), path, body, headers)
             response = conn.getresponse()
             self.headers = response.headers
             return response.status, response.read()
         finally:
             conn.close()
 
-    def expect_pool(self, path, *names):
+    def expect_pool(self, path, *names, within=12):
         expected = {(200, name) for name in names} or {(503, b"")}
-        deadline = time.monotonic() + 12
+        deadline = time.monotonic() + within
         observed = None
         # A graceful reload briefly overlaps workers with different pools.
         matched = False
@@ -224,6 +246,19 @@ class GatewayFixture(unittest.TestCase):
             matched = observed == expected
             time.sleep(0.1)
         self.fail(f"{path} expected {expected}, got {observed}\n{self.log.read_text()[-3000:]}")
+
+    def stall(self, peer):
+        """Leave new connections to this peer unanswered, as a node that vanished does."""
+        peer.shutdown()
+        for _ in range(64):
+            conn = socket.socket()
+            self.addCleanup(conn.close)
+            conn.settimeout(0.3)
+            try:
+                conn.connect(peer.server_address)
+            except TimeoutError:
+                return
+        self.fail("the listener still accepts connections")
 
     def open_socket(self):
         sock = socket.create_connection(self.address, timeout=3)
@@ -280,6 +315,35 @@ class RollingDeploymentTest(GatewayFixture):
         if commit:
             self.assertEqual(json.loads(body), {"replicas": replicas, "commitHash": commit})
 
+    def test_a_failed_report_updates_the_release_check_without_a_reload(self):
+        self.expect_rollout(2, "a" * 40)
+        self.expect_pool("/ping", b"A", b"B")
+        reloads = self.log.read_text().count("gateway revision ")
+        self.a.failed_reports = 1
+        deadline = time.monotonic() + 5
+        while self.request("/_gateway/rollout")[0] == 200:
+            self.assertLess(time.monotonic(), deadline, "the failed report left the release complete")
+            time.sleep(0.02)
+        self.expect_rollout(2, "a" * 40)
+        self.assertEqual(self.log.read_text().count("gateway revision "), reloads, self.log.read_text())
+
+    def test_only_a_gateway_that_reaches_a_process_is_ready(self):
+        ready = b"200\n"
+        self.expect_pool("/_gateway/ready", ready)
+        self.a.core_only = self.b.core_only = True
+        self.a.ready = self.b.ready = False
+        self.expect_pool("/ping")
+        self.expect_pool("/_gateway/ready", ready)
+        pods = self.pods.read_text()
+        self.pods.write_text("unresolvable")
+        self.expect_pool("/_gateway/ready", within=20)
+        self.assertEqual(self.request("/_gateway/healthz")[0], 200)
+        self.pods.write_text(pods)
+        self.expect_pool("/_gateway/ready", ready)
+        self.stall(self.a)
+        self.stall(self.b)
+        self.expect_pool("/_gateway/ready")
+
     def test_surge_and_replacement_keep_http_available_during_connector_handoff(self):
         self.expect_pool("/ping", b"A", b"B")
         self.expect_pool("/ws", b"A")
@@ -321,7 +385,93 @@ class RollingDeploymentTest(GatewayFixture):
         self.expect_rollout(2, "b" * 40)
 
 
+@unittest.skipUnless(sys.platform == "linux", "requires the Linux loopback subnet")
+class ClientAffinityTest(GatewayFixture):
+    headless = True
+    settings = {"GATEWAY_TRUSTED_PROXY_CIDRS": f"{LOOPBACK}/32"}
+
+    def test_only_the_clients_of_a_joining_or_leaving_peer_move(self):
+        def owners():
+            return {client: self.request("/social-rpc", client=client)[1]
+                    for client in (f"198.51.100.{host}" for host in range(1, 201))}
+
+        self.expect_pool("/ping", b"A", b"B")
+        two = owners()
+        self.assertEqual(set(two.values()), {b"A", b"B"})
+        self.pods.write_text("127.0.0.1 127.0.0.2 127.0.0.3")
+        self.expect_pool("/ping", b"A", b"B", b"C")
+        three = owners()
+        self.assertEqual({three[client] for client in two if three[client] != two[client]}, {b"C"})
+        self.pods.write_text("127.0.0.2 127.0.0.3")
+        self.expect_pool("/ping", b"B", b"C")
+        rolled = owners()
+        self.assertEqual({three[client] for client in three if rolled[client] != three[client]}, {b"A"})
+
+
+@unittest.skipUnless(sys.platform == "linux", "requires the Linux loopback subnet")
+class SceneStorageTest(GatewayFixture):
+    settings = {"GATEWAY_MODE": "scene-storage", "GATEWAY_ACTIVE_READINESS": "false",
+                "GATEWAY_CONNECTOR_UPSTREAMS": ""}
+
+    def test_a_broken_connection_never_repeats_a_write(self):
+        self.expect_pool("/values/k", b"A", b"B")
+        for peer in (self.a, self.b):
+            peer.dispatched = peer.release = threading.Event()
+            peer.release.set()
+        self.assertEqual(self.request("/values/disconnect", b"once", "PUT")[0], 502)
+        self.assertEqual(self.a.writes + self.b.writes, [b"once"])
+        self.assertEqual(self.a.paths + self.b.paths, ["/world-storage/values/disconnect"])
+
+    def test_a_broken_connection_repeats_a_read(self):
+        self.expect_pool("/values/k", b"A", b"B")
+        self.a.drops_reads = True
+        for _ in range(4):
+            self.assertEqual(self.request("/values/k"), (200, b"B"))
+        self.assertGreater(self.a.reads, 0)
+
+
 class ReadyNginxTest(GatewayFixture):
+    @unittest.skipUnless(sys.platform == "linux", "a full Linux accept queue drops connection attempts")
+    def test_unanswered_connections_fail_within_the_connect_timeout(self):
+        self.b.ready = False
+        self.expect_pool("/ping", b"A")
+        self.stall(self.a)
+
+        def fail(path, body=None):
+            started = time.monotonic()
+            status, _ = self.request(path, body, timeout=8)
+            return status, time.monotonic() - started
+
+        # An API read, a buffered write and a Sites page, before readiness withdraws the peer.
+        with ThreadPoolExecutor() as clients:
+            replies = [clients.submit(fail, *args) for args in (("/ping",), ("/write", b"body"), ("/",))]
+            for reply in replies:
+                status, seconds = reply.result()
+                self.assertEqual(status, 504)
+                self.assertLess(seconds, 4)
+
+    def test_a_refused_configuration_keeps_serving_and_is_tried_twice(self):
+        self.expect_pool("/ping", b"A", b"B")
+        broken = self.folder / "broken"
+        broken.touch()
+        self.b.ready = False
+
+        def wait_for(condition, seconds):
+            deadline = time.monotonic() + seconds
+            while not condition():
+                self.assertLess(time.monotonic(), deadline, self.log.read_text()[-2000:])
+                self.assertEqual(self.request("/ping")[0], 200)
+                time.sleep(0.2)
+
+        wait_for(lambda: 'unknown directive "broken"' in self.log.read_text(), 8)
+        broken.unlink()
+        wait_for(lambda: "retrying once" in self.log.read_text(), 16)
+        self.expect_pool("/ping", b"A")
+        broken.touch()
+        self.b.ready = True
+        self.assertNotEqual(self.gateway.wait(timeout=45), 0)
+        self.assertIn("did not activate", self.log.read_text().splitlines()[-1])
+
     def test_idle_handoff_reloads_directly_to_the_new_connector(self):
         self.expect_pool("/ws", b"A")
         # Let the startup reload cooldown elapse so an empty pool would
@@ -459,20 +609,26 @@ class ReadyNginxTest(GatewayFixture):
         self.a.core_only = self.b.core_only = True
         self.a.ready = self.b.ready = False
         self.expect_pool("/ping")
-        self.assertEqual(self.request("/_gateway/ready")[0], 503)
+        self.assertEqual(self.request("/_gateway/ready")[0], 200)
         for path in ["/places/api/places?limit=1", "/content/deployments?limit=1", "/content/status",
-                     "/auth-api/socket.io", "/ws"]:
+                     "/comms-gatekeeper/v1/scene-rooms?occupied=true",
+                     "/comms-gatekeeper/v1/scene-rooms/name.dcl.eth/bafkreiscene", "/auth-api/socket.io", "/ws"]:
             self.assertEqual(self.request(path)[0], 200, path)
-        for path in ["/auth-api/requests", "/auth-api/v2/requests/123-456/resume"]:
-            self.assertEqual(self.request(path, b"auth")[0], 200, path)
-        self.assertEqual((self.a.writes + self.b.writes).count(b"auth"), 2)
+        for path in ["/auth-api/requests", "/auth-api/v2/requests/123-456/resume",
+                     "/comms-gatekeeper/livekit-webhook", "/comms-gatekeeper/get-server-scene-adapter"]:
+            self.assertEqual(self.request(path, b"allowed")[0], 200, path)
+        self.assertEqual((self.a.writes + self.b.writes).count(b"allowed"), 4)
         for path in ["/camera-reel-service/api/images", "/content/entities", "/gc",
-                     "/places/api/places/asset", "/private", "/content/status"]:
+                     "/places/api/places/asset", "/private", "/content/status",
+                     "/comms-gatekeeper/get-scene-adapter", "/comms-gatekeeper/v1/scene-rooms"]:
             self.assertEqual(self.request(path, b"blocked")[0], 503, path)
+        for path in ["/comms-gatekeeper/report-user/id", "/comms-gatekeeper/v1/scene-rooms/realm"]:
+            self.assertEqual(self.request(path)[0], 503, path)
         self.assertNotIn(b"blocked", self.a.writes + self.b.writes)
         self.assertEqual(self.request("/contents/file")[0], 503)
         self.a.core_only = self.b.core_only = False
         self.expect_pool("/content/status")
+        self.assertEqual(self.request("/_gateway/ready")[0], 503)
         self.a.ready = True
         self.expect_pool("/ping", b"A")
         self.assertEqual(self.request("/write", b"restored"), (200, b"A"))
