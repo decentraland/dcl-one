@@ -48,7 +48,8 @@ const CRASH_MESSAGES = {
   panic: 'the engine panicked and its own report did not arrive',
   gpu: 'the GPU device was lost',
   runtime: 'the engine logged the same fatal error every frame',
-  watchdog: 'the engine stopped responding'
+  watchdog: 'the engine stopped responding',
+  worker: 'the async worker was lost'
 }
 const OTHER_CRASH = 'the engine stopped after an error'
 
@@ -58,7 +59,7 @@ const OTHER_CRASH = 'the engine stopped after an error'
  * line, its trailing space part of the format, `PanicException: message`, the marker line), with a
  * fixed message for `source`. It holds no text from the engine or the page: only the engine
  * scrubs credentials (crates/common/src/scrub.rs), and the harness only counts the exception.
- * @param {string} source what stopped the engine: `panic`, `gpu`, `runtime` (a flood), `watchdog`
+ * @param {string} source what stopped the engine: `panic`, `gpu`, `runtime` (a flood), `watchdog`, `worker`
  * @param {Date} [now]
  */
 export function crashBlock(source, now = new Date()) {

@@ -8,12 +8,7 @@
 /** Options the host decides for one launch (delivery `host` in the web param table, never a link's). */
 export type LaunchHostOptions = { holdWorld?: boolean; sessionId?: string; campaignAnonUserId?: string }
 
-/** The worker supplies a free-form source label for diagnostics. The HUD only displays the message. */
-export type EngineCrashHost = Window & {
-  __onEngineCrash?: (message: string, source: string) => void
-}
-
-type EngineWindow = EngineCrashHost & {
+type EngineWindow = Window & {
   engine_console_command?: (line: string) => Promise<string>
   __bevyReadyToLaunch?: boolean
   __bevyLaunch?: (realm?: string, position?: string, host?: LaunchHostOptions) => void

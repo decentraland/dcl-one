@@ -282,6 +282,22 @@ describe('session domain', () => {
     expect(h.driver.sentOf('teleport')).toEqual([{ kind: 'teleport', realm: DEFAULT_REALM, x: 10, y: 20, travelId: 3 }])
   })
 
+  it('a runtime crash from the watchdog sets a dismissable fatal; dismiss re-arms the watchdog', async () => {
+    const h = renderSession({ userId: null })
+    await enterAsGuest(h)
+    // Same-document engine: boot.js's crash watchdog calls window.__onEngineCrash directly.
+    act(() => {
+      ;(window as Window & { __onEngineCrash?: (m: string, s: string) => void }).__onEngineCrash?.('engine stalled', 'watchdog')
+    })
+    await waitFor(() => expect(h.session().fatalError).toEqual({ message: 'engine stalled', source: 'runtime' }))
+    // Dismiss must re-arm the watchdog (reset its `shown` flag) + clear the stashed panic,
+    // else a second genuine crash is swallowed / a stale panic is re-read.
+    act(() => h.session().dismissFatal())
+    expect(h.session().fatalError).toBeNull()
+    expect(h.driver.calls).toContain('rearmCrashWatchdog')
+    expect(h.driver.calls).toContain('clearEnginePanic')
+  })
+
   it('a synchronous launch panic sets a FATAL launch error (not the dismissable runtime crash)', async () => {
     const driver = new BootPanicDriver()
     driver.throwOnLaunch = true

@@ -29,18 +29,3 @@ export const DIALOG_TITLE: Record<DialogSource, string> = {
 export function isDialogSource(source: FatalError['source']): source is DialogSource {
   return source in DIALOG_TITLE
 }
-
-// A newer runtime report can upgrade a stall to a device loss or panic.
-// Keep the first launch failure so a later poll cannot obscure its cause.
-const priority = {
-  bridge: 0,
-  realm: 1,
-  runtime: 2,
-  launch: 3,
-  react: 3
-} satisfies Record<FatalError['source'], number>
-export function preferFatalError(previous: FatalError | null, next: FatalError): FatalError {
-  if (!previous || priority[next.source] > priority[previous.source]) return next
-  if (next.source === previous.source && (next.source === 'runtime' || next.source === 'realm')) return next
-  return previous
-}

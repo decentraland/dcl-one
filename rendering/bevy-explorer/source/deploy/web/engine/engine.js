@@ -38,7 +38,7 @@ function workerMessageHandler(name) {
   return (e) => {
     const data = e.data;
     if (!data) return;
-    if (data.__bevy_ready !== undefined) console.log(`[Main JS] ${name} worker ready`);
+    if (data.__bevy_ready !== undefined) console.log(`[Main JS] ${name} worker ${data.error === undefined ? "ready" : "failed"}`);
     else if (data.type) console.log(`[Main JS] ${name} worker: ${data.type}`);
   };
 }
@@ -93,10 +93,10 @@ function workerReady(worker) {
 }
 
 /**
- * Records an uncaught worker error as context for the crash watchdog. The
- * panic hook reports Rust panics directly, even if the engine keeps beating.
- * Other traps such as OOM can leave a lock held and stall the heartbeat,
- * which triggers the overlay with the recorded error.
+ * Records an uncaught worker error as context for the crash watchdog. A worker
+ * thread that traps (panic / OOM) while holding a lock can deadlock the other
+ * shared-memory threads with no exception on the main thread; the resulting
+ * heartbeat stall is what actually surfaces the overlay, with this as the reason.
  * @param {string} name - worker name for logging
  * @returns {(e: ErrorEvent) => void}
  */
@@ -465,6 +465,8 @@ export function start(options = {}) {
   asyncComputeWorkers.forEach((worker, i) => {
     worker.onerror = workerCrashHandler(`async ${i}`);
     worker.addEventListener("message", workerMessageHandler(`async ${i}`));
+    // its entry never returns: an error is a trap that ended it
+    workerReady(worker).catch((e) => window.__engineWorkerLost?.(e));
   });
   engineWorker.onerror = workerCrashHandler("engine");
   engineWorker.addEventListener("message", workerMessageHandler("engine"));

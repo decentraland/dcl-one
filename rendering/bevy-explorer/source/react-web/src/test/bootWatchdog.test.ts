@@ -4,8 +4,7 @@
 // boot.js is imported as the page does, over a stand-in for the engine module, with the stream the
 // host asked for (`window.__bevyPerfStream`). Its watchdog ticks on fake timers.
 
-import type { EngineCrashHost } from '@explorer-core/engine/engineRpc'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 // boot.js reads window.__serviceUrl as it is evaluated: the host defines it there
 import '../lib/baseDomain'
 // @ts-expect-error TS7016: plain JS served as is by the engine page, so it has no declarations
@@ -31,7 +30,7 @@ vi.mock('../../../deploy/web/engine/engine.js', () => ({
 }))
 
 type PageStream = { crash(source: string): unknown; panicked?(block: string): unknown }
-type PageWindow = EngineCrashHost & {
+type PageWindow = Window & {
   __bevyPerfStream?: { path: string; csv: boolean }
   __perfStream?: PageStream
   __perfAppend?: (name: string, text: string) => void
@@ -41,6 +40,8 @@ type PageWindow = EngineCrashHost & {
   __engineHeartbeat?: () => void
   reportEngineError?: (err: unknown, source?: string) => void
   __rearmCrashWatchdog?: () => void
+  __engineWorkerLost?: (err: unknown) => void
+  __onEngineCrash?: (message: string, source: string) => void
 }
 const page = window as PageWindow
 
@@ -71,6 +72,14 @@ function ticksUntil(done: () => boolean, limit = 30): number {
     ticks++
   }
   return ticks
+}
+
+/** `ticks` watchdog ticks of an engine that still draws. */
+function framesFor(ticks: number): void {
+  for (let i = 0; i < ticks; i++) {
+    page.__engineHeartbeat?.()
+    tick()
+  }
 }
 
 /** A stream of the page's own sender to a server that takes everything, for what boot.js does to one. */
@@ -184,59 +193,6 @@ describe('a crash the watchdog confirms', () => {
 })
 
 describe('an engine panic', () => {
-  it('ignores a page error quoting the panic marker', () => {
-    const host = vi.fn()
-    const crash = vi.fn()
-    page.__onEngineCrash = host
-    page.__perfStream = { crash }
-    page.__engineHeartbeat?.()
-    console.error('remote request failed: panicked at upstream')
-    tick()
-    expect(host).not.toHaveBeenCalled()
-    expect(crash).not.toHaveBeenCalled()
-  })
-
-  it.each([true, false])('preserves a panic after a GPU loss over a stall (dismiss before tick: %s)', (dismiss) => {
-    const host = vi.fn()
-    page.__onEngineCrash = host
-    page.__engineHeartbeat?.()
-    page.reportEngineError?.('stall', 'error')
-    ticksUntil(() => host.mock.calls.length > 0)
-    console.error('[gpu fatal] lost')
-    expect(host).toHaveBeenLastCalledWith('[gpu fatal] lost', 'gpu')
-    const panic = 'panicked at src/lib.rs:5:9: worker stopped'
-    console.error(panic)
-    if (dismiss) page.__rearmCrashWatchdog?.()
-    tick()
-    tick()
-    console.error('[gpu fatal] lost again')
-    expect(host).toHaveBeenCalledTimes(3)
-    expect(host).toHaveBeenLastCalledWith(panic, 'panic')
-  })
-
-  it('reports a worker panic during a recoverable stall and keeps it latched when frames resume', () => {
-    const host = vi.fn()
-    page.__onEngineCrash = host
-    page.__engineHeartbeat?.()
-    page.reportEngineError?.('a HUD request was rejected', 'unhandledrejection')
-    ticksUntil(() => host.mock.calls.length > 0)
-    expect(host).toHaveBeenCalledExactlyOnceWith('a HUD request was rejected', 'unhandledrejection')
-    page.__engineHeartbeat?.()
-    tick()
-    const panic = 'panicked at src/lib.rs:5:9:\nworker stopped'
-    console.error(panic)
-    for (let i = 0; i < 4; i++) {
-      page.__engineHeartbeat?.()
-      tick()
-    }
-    expect(host).toHaveBeenCalledTimes(2)
-    expect(host).toHaveBeenLastCalledWith(panic, 'panic')
-    page.__rearmCrashWatchdog?.()
-    page.__engineHeartbeat?.()
-    tick()
-    expect(host).toHaveBeenCalledTimes(2)
-  })
-
   it('whose block the engine handed over gets no second one from the console line that follows', async () => {
     const own = ownStream(engine.perfTake)
     page.__perfStream = own.stream
@@ -272,37 +228,13 @@ describe('an engine panic', () => {
     page.__onEngineCrash = host
     page.__engineHeartbeat?.()
     console.error('panicked at src/lib.rs:5:9:\nseeded panic')
-    // a panic is a crash on the next tick, without waiting for the heartbeat to stop
+    // the heartbeat stops: the panic corroborates the stall at once, rather than after a hang
     expect(ticksUntil(() => host.mock.calls.length > 0)).toBeLessThan(8)
     expect(host).toHaveBeenCalledExactlyOnceWith('panicked at src/lib.rs:5:9:\nseeded panic', 'panic')
-  })
-  it('on a worker the engine does not wait on is shown while the frames keep coming', () => {
-    page.__perfStream = { crash: vi.fn() }
-    const host = vi.fn()
-    page.__onEngineCrash = host
-    page.__engineHeartbeat?.()
-    console.error('panicked at crates/scene_runner/src/lib.rs:1:1:\nseeded worker panic')
-    // the async-compute worker is gone, but the engine thread keeps beating
-    for (let i = 0; i < 20; i++) {
-      page.__engineHeartbeat?.()
-      tick()
-    }
-    expect(host).toHaveBeenCalledExactlyOnceWith('panicked at crates/scene_runner/src/lib.rs:1:1:\nseeded worker panic', 'panic')
   })
 })
 
 describe('a stall', () => {
-  it('cannot replace a panic already shown to the host', () => {
-    const host = vi.fn()
-    page.__onEngineCrash = host
-    page.__engineHeartbeat?.()
-    const panic = 'panicked at src/lib.rs:5:9:\nworker failed'
-    console.error(panic)
-    tick()
-    vi.advanceTimersByTime(60_000)
-    expect(host).toHaveBeenCalledExactlyOnceWith(panic, 'panic')
-  })
-
   it('that an error corroborates is shown at once, and ends the benchmark run only once it lasts as long as a hang', () => {
     const crash = vi.fn()
     const host = vi.fn()
@@ -346,6 +278,129 @@ describe('a stall', () => {
     expect(ticksUntil(() => host.mock.calls.length > 0)).toBe(9)
     expect(host).toHaveBeenCalledWith(expect.stringContaining('The engine stopped responding'), 'watchdog')
     expect(crash).toHaveBeenCalledExactlyOnceWith('watchdog')
+  })
+})
+
+describe('when a panic is logged and the frames go on', () => {
+  let host: Mock<(message: string, source: string) => void>
+
+  beforeEach(() => {
+    host = vi.fn()
+    page.__onEngineCrash = host
+    console.error('panicked at bevy_mesh/src/mesh.rs:559:9:\nindex out of bounds')
+    framesFor(20)
+  })
+
+  it('should not report a crash: it cost one asset', () => {
+    expect(host).not.toHaveBeenCalled()
+  })
+})
+
+describe('when the async worker is lost', () => {
+  let host: Mock<(message: string, source: string) => void>
+  let crash: Mock<(source: string) => void>
+  let error: Error
+
+  beforeEach(() => {
+    host = vi.fn()
+    crash = vi.fn()
+    error = new Error('RuntimeError: unreachable')
+    page.__onEngineCrash = host
+    page.__perfStream = { crash }
+    page.__engineHeartbeat?.()
+  })
+
+  describe('and the frames go on', () => {
+    beforeEach(() => {
+      page.__engineWorkerLost?.(error)
+      framesFor(20)
+    })
+
+    it('should report it to the host once', () => {
+      expect(host).toHaveBeenCalledExactlyOnceWith('RuntimeError: unreachable', 'worker')
+    })
+
+    it('should end the benchmark run as a failure', () => {
+      expect(crash).toHaveBeenCalledExactlyOnceWith('worker')
+    })
+  })
+
+  describe('and it panicked just before', () => {
+    beforeEach(() => {
+      console.error('panicked at parry3d/src/shape/trimesh.rs:1:1:\nseeded panic')
+      page.__engineWorkerLost?.(error)
+      framesFor(1)
+    })
+
+    it('should give the panic as the reason', () => {
+      expect(host).toHaveBeenCalledExactlyOnceWith('panicked at parry3d/src/shape/trimesh.rs:1:1:\nseeded panic', 'worker')
+    })
+  })
+
+  describe('and another worker panicked long before', () => {
+    beforeEach(() => {
+      console.error('panicked at bevy_mesh/src/mesh.rs:559:9:\nindex out of bounds')
+      framesFor(5)
+      page.__engineWorkerLost?.(error)
+      framesFor(1)
+    })
+
+    it("should give the worker's own error as the reason", () => {
+      expect(host).toHaveBeenCalledExactlyOnceWith('RuntimeError: unreachable', 'worker')
+    })
+  })
+
+  describe('and the player dismisses the report', () => {
+    beforeEach(() => {
+      page.__engineWorkerLost?.(error)
+      framesFor(1)
+      page.__rearmCrashWatchdog?.()
+      framesFor(20)
+    })
+
+    it('should not report it again', () => {
+      expect(host).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('and a stall is being shown', () => {
+    beforeEach(() => {
+      page.reportEngineError?.('a HUD request was rejected', 'unhandledrejection')
+      ticksUntil(() => host.mock.calls.length > 0)
+      page.__engineWorkerLost?.(error)
+    })
+
+    describe('and the frames have not come back', () => {
+      beforeEach(() => {
+        tick()
+      })
+
+      it('should leave the stall as the only report', () => {
+        expect(host).toHaveBeenCalledExactlyOnceWith('a HUD request was rejected', 'unhandledrejection')
+      })
+    })
+
+    describe('and the frames come back', () => {
+      beforeEach(() => {
+        framesFor(5)
+      })
+
+      it('should report the lost worker after the stall', () => {
+        expect(host).toHaveBeenLastCalledWith('RuntimeError: unreachable', 'worker')
+      })
+    })
+  })
+
+  describe('and the engine had ended its own run', () => {
+    beforeEach(() => {
+      page.__engineExit?.()
+      page.__engineWorkerLost?.(error)
+      framesFor(1)
+    })
+
+    it('should not report a crash', () => {
+      expect(host).not.toHaveBeenCalled()
+    })
   })
 })
 

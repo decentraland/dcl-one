@@ -97,15 +97,19 @@ publish()
 
 // ---- crash watchdog + panic capture (ported from the old page, UI-less) -------------------------
 // Uncaught errors are only recorded as context; the real "is it dead" signal is the heartbeat the
-// Rust loop drives every frame, or a recorded panic from any engine thread. On a confirmed crash
-// the watchdog calls the HOST's callback (window.__onEngineCrash) — React shows the error modal;
-// there is no overlay here.
+// Rust loop drives every frame. On a confirmed stall, or when the async worker is lost
+// (__engineWorkerLost), the watchdog calls the HOST's callback (window.__onEngineCrash) — React shows
+// the error modal; there is no overlay here.
 ;(function () {
   let shown = false
-  // A worker panic, GPU loss or error flood can leave the heartbeat running.
-  // Only a host dismiss (__rearmCrashWatchdog) clears these crashes.
-  let latchedSource = null
+  // Set when the crash came from the FLOOD detector (or is a lost worker): there the heartbeat never
+  // stopped, so "frames resumed" is not evidence of recovery — only a host dismiss (__rearmCrashWatchdog)
+  // clears this latch. Without it the stall watchdog's auto-rearm would clear `shown` ~4s in,
+  // the still-running flood would re-trip, and the crash cycle would repeat forever.
+  let floodLatched = false
   let lastError = null
+  // why the async worker was lost, until the next tick with no crash showing reports it
+  let lostWorker = null
   let lastBeat = 0
   let beatsSeen = false
   let beatCount = 0
@@ -113,9 +117,10 @@ publish()
   const HANG_TICKS = 8 // ~16s with no corroborating error
   const ERROR_CONFIRM_TICKS = 2 // ~4s after a recorded error
 
-  // A render loop can keep beating while every frame throws the same error, e.g. a
-  // pipeline/attachment mismatch. Detect that failure independently of stalls and panics.
-  // Count the same fatal-class engine error repeating FATAL_REPEATS times within
+  // "Alive but rendering-dead" detector. The stall watchdog above only catches a FROZEN engine (the
+  // heartbeat stops). A render loop that keeps beating while every frame throws the SAME error — e.g. a
+  // wgpu pipeline/attachment mismatch that blanks the screen and spams the console — sails past it, so
+  // catch it by the flood: the same fatal-class engine error repeating FATAL_REPEATS times within
   // FATAL_WINDOW_MS ⇒ runtime crash. Scene (UGC) console.error lives in the sandbox WORKER's own
   // console and never reaches this main-thread patch, so this stream is engine-core only. Signatures are
   // whitespace-normalized but otherwise EXACT (numbers/urls kept) so distinct errors — different assets,
@@ -151,21 +156,11 @@ publish()
   }
 
   // `endsRun` (a reason for endRun) also ends the benchmark run; a crash without one leaves it going.
-  function crashPriority(source) {
-    if (source === 'panic') return 3
-    if (source === 'gpu' || source === 'runtime') return 2
-    return 1
-  }
-
   function crash(err, source, latch, endsRun) {
     // the engine ended its own run (an `AppExit`: the benchmark autopilot), so its frames stopping is no crash
-    if (window.__engineExited) return
-    // A lost device supersedes a recoverable stall. A panic also supersedes a
-    // device loss or error flood, even when the previous modal is still open.
-    const canEscalate = source === 'panic' || source === 'gpu'
-    if (shown && (!canEscalate || crashPriority(source) <= crashPriority(latchedSource))) return
+    if (shown || window.__engineExited) return
     shown = true
-    if (latch) latchedSource = source
+    if (latch) floodLatched = true
     const msg = errMessage(err)
     if (endsRun) endRun(endsRun)
     console.error('[crash watchdog]', source || 'error', err)
@@ -185,18 +180,15 @@ publish()
 
   // Re-arm from a clean slate (host dismissed the modal, or frames resumed).
   function rearm() {
-    // A dismiss can clear __bevyPanic before the next tick. Keep an unreported panic in lastError.
-    if (lastError?.source !== 'panic' || latchedSource === 'panic') {
-      lastError = null
-      window.__bevyPanic = undefined
-    }
     shown = false
-    latchedSource = null
+    floodLatched = false
+    lastError = null
     lastBeat = nowMs()
     missedTicks = 0
     recoverTicks = 0
     lastBeatCount = beatCount
     floodCounts.clear()
+    window.__bevyPanic = undefined
   }
   window.__rearmCrashWatchdog = rearm
 
@@ -213,6 +205,15 @@ publish()
     lastError = { err, source: source || 'error', at: nowMs(), appended: 0 }
   }
   window.reportEngineError = recordError
+
+  // CALLED BY engine.js: the async worker died, and its jobs with it (collision shapes, glyphs, NFT
+  // animations). Frames go on, so nothing else would show it, and models waiting for a shape stay
+  // hidden. A panic alone is no crash: a loader's costs one asset, and play goes on.
+  window.__engineWorkerLost = (err) => {
+    // the worker's own panic line arrives just before; an older panic is not its reason
+    const panic = window.__bevyPanic
+    lostWorker = panic && nowMs() - panic.at < WATCHDOG_MS ? panic.message : errMessage(err)
+  }
 
   // Collapse whitespace only (keep numbers/urls) so "the same error" groups but distinct ones don't.
   const signature = (msg) => String(msg).replace(/\s+/g, ' ').trim().slice(0, 300)
@@ -247,7 +248,7 @@ publish()
   console.error = function () {
     try {
       const first = arguments[0]
-      if (typeof first === 'string' && first.startsWith('panicked at ')) {
+      if (typeof first === 'string' && first.indexOf('panicked at') !== -1) {
         window.__bevyPanic = { message: String(first), at: nowMs() }
         // the benchmark's stream (below): the engine's panic hook handed over the panic's block and
         // the run ended before this line arrived; when the block did not arrive, the page ends it
@@ -298,15 +299,16 @@ publish()
     const advanced = beatCount !== lastBeatCount
     lastBeatCount = beatCount
 
-    // A worker can abort during a temporary stall. Report the panic before
-    // resumed frames can clear it. Further ticks leave the latched crash alone.
-    if (lastError?.source === 'panic') {
-      crash(lastError.err, 'panic', true, null)
+    if (lostWorker && !shown) {
+      crash(lostWorker, 'worker', true, 'worker')
+      lostWorker = null
       return
     }
-    if (latchedSource) return
     if (shown) {
-      // Two consecutive advances clear a transient stall.
+      // Frames back for two consecutive ticks → transient stall, re-arm. Never for a flood crash:
+      // there the frames never stopped (that's the whole point), so this would clear the latch and
+      // let the ongoing flood re-trip every few seconds. Only a host dismiss re-arms that one.
+      if (floodLatched) return
       recoverTicks = advanced ? recoverTicks + 1 : 0
       if (recoverTicks >= 2) {
         rearm()
