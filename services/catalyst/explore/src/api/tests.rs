@@ -2669,6 +2669,13 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
         doc,
         json!({"users": [{"wallet": "0x0000000000000000000000000000000000000002"}, {"wallet": "0xlocal"}]})
     );
+    for (wallet, entry) in [
+        ("0xABC0000000000000000000000000000000000001", Some(false)),
+        ("0xLocal", Some(true)),
+        ("0x0000000000000000000000000000000000000002", None),
+    ] {
+        assert_eq!(node.state.denylist.local(wallet), entry, "{wallet}");
+    }
     assert!(
         !node
             .state

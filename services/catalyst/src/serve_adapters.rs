@@ -1,5 +1,5 @@
 //! What `serve` hands Shop from Social and from Builder, Shop's answer Comms
-//! asks for, the population Comms gives Explore, Shop's LAND listings
+//! asks for, the operator's deny list entries Explore holds for Comms, the population Comms gives Explore, Shop's LAND listings
 //! Explore's map grid reads, the world layouts Worlds gives Explore's Registry
 //! route and Shop's catalogue Social's first-wear notices read: those crates
 //! build without each other, so these wrappers connect them here.
@@ -487,6 +487,15 @@ pub(super) struct ShopNameOwners(pub(super) Arc<shop::market::MarketplaceState>)
 impl comms::interfaces::NameOwnerReader for ShopNameOwners {
     async fn name_owner(&self, name: &str) -> Result<Option<Address>, String> {
         self.0.name_owner(name).await
+    }
+}
+
+/// The operator's entries on Explore's wallet deny list, as Comms' admission reads them.
+pub(super) struct ExplorerDenyListEntries(pub(super) Arc<explore::api::denylist::Snapshot>);
+
+impl comms::interfaces::DenyListEntries for ExplorerDenyListEntries {
+    fn entry(&self, wallet: &str) -> Option<bool> {
+        self.0.local(wallet)
     }
 }
 

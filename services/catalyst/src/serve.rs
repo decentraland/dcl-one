@@ -1596,6 +1596,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .add_revocation_sink(Arc::new(worlds::core::CommsRoomRevocations(
             comms_stage.gatekeeper.clone(),
         )));
+    comms_stage
+        .gatekeeper
+        .deny_list
+        .attach_operator_entries(Arc::new(adapters::ExplorerDenyListEntries(
+            explorer_api.denylist.clone(),
+        )));
     // The Registry's world manifest of a world held here comes from the worlds core.
     explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
     // A community exit re-decides admission to the worlds listing it.
