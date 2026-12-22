@@ -63,7 +63,8 @@ def lean():
              'return Ok(LeaseAttempt::Deferred(generation));', 'self.bounded(self.claim(conn, name)).await',
              'async fn release_on_session(', 'if !self.forget(name, acquisition)',
              'let mut change = LockChange', 'self.unlock(change.slot, name).await;', 'change.finished = true;',
-             'async fn unlock(', 'pg_advisory_unlock', 'if let Err(err) = unlocked', '*slot = None; self.lose_all(')
+             'async fn unlock(', 'pg_advisory_unlock', 'if let Err(err) = unlocked',
+             '*slot = None; self.lose_all("the lease connection failed while releasing"); return Err(err);')
     verified_reads()
     translated = history(fold)
     for term in ("start.epochs() == end.epochs()", "start.revisions() == end.revisions()",
