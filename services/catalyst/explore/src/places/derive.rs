@@ -117,6 +117,15 @@ fn str_array(v: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The longest title and description, in characters, a listing keeps.
+/// [`UPSERT_LOCAL_WORLDS`] cuts at the same lengths.
+const MAX_TITLE_CHARS: usize = 512;
+const MAX_DESCRIPTION_CHARS: usize = 4096;
+
+fn cut(text: String, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
 /// Creator categories follow the upstream active catalogue: at most three,
 /// deduplicated in tag order. Editorial categories are operator authority, and
 /// `poi` comes from the points-of-interest list ([`super::poi`]).
@@ -151,12 +160,14 @@ pub fn derive(
     let base = non_empty(scene.get("base").and_then(Value::as_str))
         .or_else(|| pointers.first().cloned())?;
     let display = m.get("display");
-    let title = non_empty(display.and_then(|d| d.get("title")).and_then(Value::as_str));
+    let title = non_empty(display.and_then(|d| d.get("title")).and_then(Value::as_str))
+        .map(|title| cut(title, MAX_TITLE_CHARS));
     let description = non_empty(
         display
             .and_then(|d| d.get("description"))
             .and_then(Value::as_str),
-    );
+    )
+    .map(|description| cut(description, MAX_DESCRIPTION_CHARS));
     let contact = m.get("contact");
     let contact_name = non_empty(contact.and_then(|c| c.get("name")).and_then(Value::as_str));
     let contact_email = non_empty(contact.and_then(|c| c.get("email")).and_then(Value::as_str));
@@ -530,15 +541,15 @@ const UPSERT_LOCAL_WORLDS: &str = r#"
                        ELSE '{}'::jsonb END,
            timezone('UTC', now()), u.world_name, true
     FROM (
-        SELECT w.name AS id, w.description, w.owner, w.content_rating,
+        SELECT w.name AS id, t.description, w.owner, w.content_rating,
                COALESCE(w.categories, '{}') AS categories, s.created_at AS deployed_at,
                COALESCE(NULLIF(btrim(s.meta->'scene'->>'base'), ''), s.parcels[1], '0,0') AS base_position,
-               COALESCE(w.title, NULLIF(btrim(s.meta->'display'->>'title'), '')) AS title,
+               t.title,
                CASE WHEN lower(btrim(s.meta->'worldConfiguration'->>'name')) = w.name
                     THEN btrim(s.meta->'worldConfiguration'->>'name') ELSE w.name END AS world_name,
                jsonb_build_object(
-                   'title', COALESCE(w.title, NULLIF(btrim(s.meta->'display'->>'title'), '')),
-                   'description', w.description,
+                   'title', t.title,
+                   'description', t.description,
                    'image', CASE WHEN COALESCE(w.thumbnail_hash, thumb.hash) IS NOT NULL
                                  THEN rtrim($1, '/') || '/contents/' || COALESCE(w.thumbnail_hash, thumb.hash) END,
                    'owner', w.owner,
@@ -572,6 +583,10 @@ const UPSERT_LOCAL_WORLDS: &str = r#"
             ORDER BY ws.created_at DESC, ws.entity_id
             LIMIT 1
         ) s
+        CROSS JOIN LATERAL (
+            SELECT left(COALESCE(w.title, NULLIF(btrim(s.meta->'display'->>'title'), '')), 512) AS title,
+                   left(w.description, 4096) AS description
+        ) t
         -- Read the thumbnail path from the selected metadata once per scene.
         LEFT JOIN LATERAL (
             SELECT file->>'hash' AS hash
@@ -2425,6 +2440,81 @@ mod tests {
             assert_eq!(raw["metadata_owner"], Value::Null, "{base}");
             assert_eq!(raw["metadata_creator"], Value::Null, "{base}");
         }
+    }
+
+    #[tokio::test]
+    async fn long_titles_and_descriptions_are_cut_alike_in_the_column_and_the_document() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "listing_text",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let title = "é".repeat(MAX_TITLE_CHARS + 1);
+        let description = "é".repeat(MAX_DESCRIPTION_CHARS + 1);
+        let deployment = scene(pool, "long", "1,1", &["1,1"], None).await;
+        scene(pool, "short", "2,2", &["2,2"], None).await;
+        world(pool, "long.dcl.eth", None, "unrestricted").await;
+        world(pool, "short.dcl.eth", None, "unrestricted").await;
+        sqlx::query(
+            "UPDATE content.deployments SET entity_metadata = jsonb_set(entity_metadata::jsonb,
+                 '{v,display}', jsonb_build_object('title', $2::text, 'description', $3::text))::json
+             WHERE id = $1",
+        )
+        .bind(deployment)
+        .bind(&title)
+        .bind(&description)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "WITH w AS (UPDATE worlds.worlds SET title = NULL, description = $2
+                        WHERE name = 'long.dcl.eth')
+             UPDATE worlds.world_scenes SET entity = jsonb_set(entity, '{metadata,display}',
+                 jsonb_build_object('title', $1::text))
+             WHERE world_name = 'long.dcl.eth'",
+        )
+        .bind(&title)
+        .bind(&description)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut index = None;
+        assert_eq!(walk(pool, &mut index, None, true).await.unwrap().derived, 4);
+        let rows = || {
+            sqlx::query_as::<_, (String, String, String, Value)>(
+                "SELECT xmin::text, title, description, raw FROM explore.place WHERE base_position = '1,1'
+                 UNION ALL
+                 SELECT xmin::text, title, description, raw FROM explore.place_world_local
+                 WHERE id = 'long.dcl.eth'",
+            )
+            .fetch_all(pool)
+        };
+        let first = rows().await.unwrap();
+        assert_eq!(first.len(), 2);
+        for (_, title, description, raw) in &first {
+            assert_eq!(title.chars().count(), MAX_TITLE_CHARS);
+            assert_eq!(description.chars().count(), MAX_DESCRIPTION_CHARS);
+            assert_eq!(raw["title"], title.as_str());
+            assert_eq!(raw["description"], description.as_str());
+        }
+
+        // The cut text is what the next passes compare: they write nothing.
+        walk(pool, &mut index, None, false).await.unwrap();
+        let mut edit = pool.begin().await.unwrap();
+        mark_world_dirty(&mut edit, "long.dcl.eth").await.unwrap();
+        mark_world_dirty(&mut edit, "short.dcl.eth").await.unwrap();
+        edit.commit().await.unwrap();
+        assert_eq!(
+            refresh_queued_worlds(pool, "/content", None).await.unwrap(),
+            2
+        );
+        assert_eq!(rows().await.unwrap(), first);
+        db.drop().await;
     }
 
     #[tokio::test]
