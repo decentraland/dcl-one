@@ -57,13 +57,21 @@ The tests and `test/run.mjs` are not part of the deployed scene (`.dclignore`). 
 
 ## Updating the glider
 
-The seven `Gliding_*.glb` clips in `assets/animations` reference four shared PNGs.
-Keep each image beside the clips and use `<CID>.png` for both its filename and its relative
-URI. Compute the CID from the PNG bytes with `hashV1` from `@dcl/hashing`. Remote players
-can load a glide clip by hash without a scene file map. That path uses the image filename
-without its extension as the content hash. Update all seven clips when an image changes.
-Embedding them in each clip makes the renderer upload a separate copy for every clip.
-Run `pnpm test` with Git LFS assets checked out to verify the references.
+The seven `Gliding_*.glb` clips in `assets/animations` reference four PNGs that they share. An image
+embedded in each clip would be uploaded to the GPU once per clip.
+
+After exporting the clips again or editing one of the images, run this with the Git LFS assets
+checked out:
+
+```sh
+pnpm run share-glider-textures
+pnpm test
+```
+
+The script moves embedded images out of the clips, names each image `<CID>.png` after its bytes,
+updates the clips and deletes the images it named before that no clip uses any more. The name
+matters: a player who receives a glide loads the clip by hash, without the scene's file map, and
+the engine then reads the image's file name as its content hash.
 
 ## Ground handling
 

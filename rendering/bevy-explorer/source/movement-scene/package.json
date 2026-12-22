@@ -20,6 +20,7 @@
     "deploy": "sdk-commands deploy",
     "export-native": "node ../scripts/scene-export.mjs . MovementScene ../assets/movement-scene --baseUrl ../",
     "export-web": "node ../scripts/scene-export.mjs . MovementScene ../deploy/web/movement-scene/static --baseUrl ../",
+    "share-glider-textures": "node scripts/share-glider-textures.mjs",
     "start": "sdk-commands start",
     "test": "node test/run.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit"
