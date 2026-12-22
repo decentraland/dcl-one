@@ -2051,11 +2051,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     velocity 0). The lumps of one burst show one side, as unity-explorer's do from one camera.
   - unity-explorer's lumps are lit meshes, which darken and warm with the scene's light. This
     engine draws particles unlit, so the scene tints its lumps by the time of day the sky shows
-    (`movement-scene/src/sky-tint.ts`). The tint at each of the sky preset's phases is fitted to
+    (`movement-scene/src/sky-tint.ts`). The tints for night, sunrise, day and sunset are fitted to
     unity-explorer's lumps in the test scene (sdk7-test-scenes, parcel 20,40) at 00:00, 06:30,
     12:00 and 18:30, by the p50 colour of the lumps' bodies; the ring takes the dust's tint, as
-    its own fit differs by at most 0.05 on a channel. At night unity-explorer's lumps are almost
-    flat (p50 to p90 luma 119 to 124 for a footstep, 119 to 125 for a landing, 117 to 124 for the
+    its own fit differs by at most 0.05 on a channel. The scene keys them by the hour of the day:
+    each holds over the hours around the one it is fitted at (night 20:31 to 04:05, sunrise 05:24
+    to 06:58, day 09:36 to 14:53, sunset 17:53 to 19:12), linear between them. At night
+    unity-explorer's lumps are almost flat (p50 to p90 luma 119 to 124 for a footstep, 119 to 125 for a landing, 117 to 124 for the
     ring), where ours keep the highlight and the rim baked into the sheet (120 to 151, 118 to 146,
     118 to 147 with a tint fitted by the p50, in the same capture). The night tint is fitted to
     their p90 instead, on the footstep, landing and ring lumps: ours comes to 117, 124 and 125, so

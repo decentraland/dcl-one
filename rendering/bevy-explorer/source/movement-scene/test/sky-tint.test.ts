@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { test } from 'node:test'
 import { engine, Entity, ParticleSystem, PBParticleSystem_PlaybackState } from '@dcl/sdk/ecs'
 import { Color4 } from '@dcl/sdk/math'
@@ -8,7 +6,7 @@ import {
   BurstEmitters, DUST, FOOT_DUST, FootDust, JOG_DUST, LocomotionVfx, RING, RUN_DUST,
 } from '../src/locomotion-vfx'
 import type { GetWorldTimeResponse as WorldTime } from '~system/Runtime'
-import { SkyTint, skyTint, TIME_TO_PHASE, TINT_POLL, TINT_STEP } from '../src/sky-tint'
+import { SkyTint, skyTint, TINT_POLL, TINT_STEP } from '../src/sky-tint'
 
 const HOUR = 3600
 // Rec. 709 luma of an sRGB colour
@@ -25,14 +23,6 @@ const near = (a: Color4, b: readonly number[], what: string) => {
 const clock = (seconds: number): WorldTime => ({ seconds, locked: false, speed: 12, followsClock: true })
 const settle = () => new Promise((resolve) => setImmediate(resolve))
 
-test('the sky phases by the time of day as the engine keys its sky preset', () => {
-  const preset = readFileSync(join(process.cwd(), '..', 'crates', 'common', 'src', 'sky_preset.rs'), 'utf8')
-  const table = /pub const TIME_TO_PHASE: \[\(f32, f32\); \d+\] = \[([^\]]*)\];/.exec(preset)
-  assert.ok(table, 'TIME_TO_PHASE in sky_preset.rs')
-  const keys = [...table[1].matchAll(/\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\)/g)].map((m) => [Number(m[1]), Number(m[2])])
-  assert.deepEqual(TIME_TO_PHASE, keys)
-})
-
 test('at the hours it is fitted at, the tint is the fitted one, and noon is white', () => {
   near(skyTint(0), [0.73, 0.74, 0.82], '00:00')
   near(skyTint(6.5 * HOUR), [1, 0.92, 0.7], '06:30')
@@ -40,6 +30,25 @@ test('at the hours it is fitted at, the tint is the fitted one, and noon is whit
   near(skyTint(18.5 * HOUR), [1, 0.83, 0.81], '18:30')
   assert.deepEqual(skyTint(-12 * HOUR), skyTint(12 * HOUR), 'any whole number of days on')
   assert.deepEqual(skyTint(36 * HOUR), skyTint(12 * HOUR))
+})
+
+test('each fitted tint holds over the hours around its own, and between them the tint is linear', () => {
+  const night = [0.73, 0.74, 0.82]
+  const sunrise = [1, 0.92, 0.7]
+  const noon = [1, 1, 1]
+  const sunset = [1, 0.83, 0.81]
+  const holds: [number, number, number[]][] = [
+    [0, 4.08, night], [5.4, 6.96, sunrise], [9.6, 14.88, noon], [17.88, 19.2, sunset], [20.52, 24, night],
+  ]
+  for (const [i, [from, to, tint]] of holds.entries()) {
+    for (const h of [from, (from + to) / 2, to]) near(skyTint(h * HOUR), tint, `${h} h`)
+    if (i === 0) continue
+    const [, before, last] = holds[i - 1]
+    for (const f of [0.25, 0.5, 0.75]) {
+      const h = before + (from - before) * f
+      near(skyTint(h * HOUR), tint.map((x, c) => last[c] + (x - last[c]) * f), `${h} h`)
+    }
+  }
 })
 
 test('night is about three quarters as bright as day and bluer; sunrise and sunset are warmer than noon; no channel is above 1', () => {

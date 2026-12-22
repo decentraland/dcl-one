@@ -6,45 +6,36 @@
 import { Color4 } from '@dcl/sdk/math'
 import type { GetWorldTimeResponse } from '~system/Runtime'
 
-// s: a day
-const DAY = 24 * 3600;
+const HOUR = 3600;
+const DAY = 24 * HOUR;
 
-// The sky's phase by the fraction of the day: 0 night, 0.25 sunrise, 0.5 day, 0.75 sunset, 1 night again. The engine's
-// sky preset keys its light, its ambient and its fog by these phases (`common::sky_preset::TIME_TO_PHASE`), linear
-// between keys, and the tint follows the same keys.
-export const TIME_TO_PHASE: readonly (readonly [number, number])[] = [
-  [0, 0], [0.17, 0], [0.225, 0.25], [0.29, 0.25], [0.4, 0.5], [0.62, 0.5], [0.745, 0.75], [0.8, 0.75], [0.855, 1],
-  [1, 1],
-];
-
-// The tint at each phase, sRGB: per channel, the one that brings the lumps to the colour of the reference client's
-// at that phase's hour (decisions.md has the fit). The ring takes the dust's tint. A channel stops at 1, as the engine
+type Rgb = readonly [number, number, number];
+// sRGB: per channel, the tint that brings the lumps to the colour of the reference client's in frames taken at 00:00,
+// 06:30, 12:00 and 18:30 (decisions.md has the fit). The ring takes the dust's tint. A channel stops at 1, as the engine
 // clamps a particle's colour there.
-const TINT_BY_PHASE: readonly (readonly [number, readonly [number, number, number]])[] = [
-  [0, [0.73, 0.74, 0.82]], // night: darker, bluish
-  [0.25, [1, 0.92, 0.7]], // sunrise: warm
-  [0.5, [1, 1, 1]], // day: the light the sheets are baked for
-  [0.75, [1, 0.83, 0.81]], // sunset: warm, pinkish
-  [1, [0.73, 0.74, 0.82]],
-];
+const NIGHT: Rgb = [0.73, 0.74, 0.82]; // darker, bluish
+const SUNRISE: Rgb = [1, 0.92, 0.7]; // warm
+const NOON: Rgb = [1, 1, 1]; // the light the sheets are baked for
+const SUNSET: Rgb = [1, 0.83, 0.81]; // warm, pinkish
 
-// Linear between the keys `[at, value]`, sorted by `at`, clamped outside them.
-function sample<T>(keys: readonly (readonly [number, T])[], at: number, lerp: (a: T, b: T, f: number) => T): T {
-  if (at <= keys[0][0]) return keys[0][1];
-  for (let i = 1; i < keys.length; i++) {
-    const [a, va] = keys[i - 1];
-    const [b, vb] = keys[i];
-    if (at <= b) return lerp(va, vb, (at - a) / (b - a));
-  }
-  return keys[keys.length - 1][1];
-}
+// The tint by the hour of the day: each fitted tint holds over the hours around the one it is fitted at, and between
+// them the tint is linear.
+const TINT_BY_HOUR: readonly (readonly [number, Rgb])[] = [
+  [0, NIGHT], [4.08, NIGHT],
+  [5.4, SUNRISE], [6.96, SUNRISE],
+  [9.6, NOON], [14.88, NOON],
+  [17.88, SUNSET], [19.2, SUNSET],
+  [20.52, NIGHT], [24, NIGHT],
+];
 
 // The tint at `seconds` past midnight, any whole number of days on.
 export function skyTint(seconds: number): Color4 {
-  const fraction = (((seconds / DAY) % 1) + 1) % 1;
-  const phase = sample(TIME_TO_PHASE, fraction, (a, b, f) => a + (b - a) * f);
-  const [r, g, b] = sample(TINT_BY_PHASE, phase, (a, b, f) => a.map((x, i) => x + (b[i] - x) * f) as [number, number, number]);
-  return Color4.create(r, g, b, 1);
+  const hour = (((seconds % DAY) + DAY) % DAY) / HOUR;
+  const next = TINT_BY_HOUR.findIndex(([at]) => at > hour);
+  const [from, a] = TINT_BY_HOUR[next - 1];
+  const [to, b] = TINT_BY_HOUR[next];
+  const f = (hour - from) / (to - from);
+  return Color4.create(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, 1);
 }
 
 // s, the scene's clock: how often the scene reads the sky's time.
