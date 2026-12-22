@@ -732,7 +732,7 @@ pub(crate) fn load_scene_javascript(
 /// over, so its limit grows with each connected region's parcel count; every other realm (a
 /// World, a preview, an editor) gives its scenes one fixed height limit.
 fn scene_bound_regions(parcels: &HashSet<IVec2>, realm: &CurrentRealm) -> Vec<BoundRegion> {
-    let city = !realm.config.lists_scenes() && !realm.is_local();
+    let city = realm.is_city();
     scene_regions(parcels.iter().copied())
         .into_iter()
         .map(|region| {

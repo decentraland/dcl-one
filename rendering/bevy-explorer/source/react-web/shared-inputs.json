@@ -150,6 +150,10 @@
           "kind": "regular"
         },
         {
+          "name": "realmKind.ts",
+          "kind": "regular"
+        },
+        {
           "name": "requestIds.ts",
           "kind": "regular"
         }
@@ -6874,6 +6878,10 @@
         },
         {
           "name": "minimapCamera.session.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "minimapImagery.test.tsx",
           "kind": "regular"
         },
         {
@@ -14002,7 +14010,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "157e8a54e0aeec9155a3b1d839a0cb74e00d7cddaf6c18aef4d6179d1e1f2715"
+      "sha256": "5770cb3b5b4ed54b5d84dfc9bb8254409250054e6d37de5d9eff1385c3568c41"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -14206,7 +14214,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/world.ts",
-      "sha256": "45ced23de53c56a95668db8ce25262e3a01a8dd88155adec9ab4399fbfc055ff"
+      "sha256": "00d1040e06431a424cafa0b6b672cb0131e761ab3dd64fee7a6e67911cf79b97"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
@@ -14514,7 +14522,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeScenePoll.test.ts",
-      "sha256": "6160decdfa12b30734462aa63208e687242f58d733ce0ddda9bd52baa7bfb048"
+      "sha256": "dff8132160159c9f876888a582e00682166ad880424f8a8e7447a051faa24300"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSession.test.ts",
@@ -14906,7 +14914,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "78befc499a80f54ca5ab4f71b9fa6b0932f19ef7541c661e6592c9b9e6d615f6"
+      "sha256": "042fc9497934435d3b37d0cf17279037543a875da15ee29856bebbb94c01e54b"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14950,7 +14958,11 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "d664a4eec04eb6c1702206c099cd48ed4a227156d428e53d94767d44dc44a9de"
+      "sha256": "f7afc9aa5aa5ac797ff928db019ff6092fca68ade4c033cfee7724bb8d1e66f1"
+    },
+    {
+      "path": "library/explorer-core/engine/realmKind.ts",
+      "sha256": "c85ce47f6e0f8c263ad71b7387d11eb04ed8775cef5d697c1a698a13bc4807f3"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -15134,7 +15146,7 @@
     },
     {
       "path": "library/explorer-core/features/map/atlas.ts",
-      "sha256": "0621089ed4596df45354256383d16838fd8a85d7842d944f13b38d5be3ed341d"
+      "sha256": "6b3210f64a851afdfce82ca1ae4833faa78bc2c1107ac8a97114b9aa3ffe9b5d"
     },
     {
       "path": "library/explorer-core/features/map/cityParcels.ts",
@@ -15614,7 +15626,7 @@
     },
     {
       "path": "library/explorer-core/test/minimap.test.ts",
-      "sha256": "6fe9f1b3b1080847fb89e336d139d155ea87779ff3609f0d5688235ff7fbb8d0"
+      "sha256": "dd4bb82217db6223704f5a9035725e810d386c3c260ea5e9d03ea3f646b291b3"
     },
     {
       "path": "library/explorer-core/test/mockOutfitDeletion.test.ts",
@@ -18326,7 +18338,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/MapCanvas.tsx",
-      "sha256": "c24846825c3bef4d366e575d94618d71c526c5e5fd3341a4d5b7ea87a8bea754"
+      "sha256": "3416d0c5e24bff706b4fa53ca38a7a1f650e8bbf2ed9aa318be6fdb85af2c4b8"
     },
     {
       "path": "library/ui/apps/hud/features/map/MapChrome.module.css",
@@ -18342,7 +18354,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/MapPage.tsx",
-      "sha256": "abbb53796c12111ac7dac55ebc1bd0e0737b464e877efe60b4e9d7a8328e2f2b"
+      "sha256": "25bc92720974f5f0671422f8d52aa92dbab24594f5f5ff75e69b1c26600d1660"
     },
     {
       "path": "library/ui/apps/hud/features/map/MapToolbar.tsx",
@@ -18450,7 +18462,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "sha256": "204360640218eebe177ef4805976e67a82d38d50e7f84bed8bfbac6459ec22e8"
+      "sha256": "f5a2a67bdfd62e895e1743af907ad64b9654b0546c77d7b3fa7c98babec45ab5"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
@@ -18730,7 +18742,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "547a37c157e57cd8350c89017e316219a0f71181a129a313b1465e8968b2ac1b"
+      "sha256": "1566f23b077ec7e99ee6dbbe770a2d6a973d081db6df6039ba9313cc780a4c1b"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19614,7 +19626,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/map.page.test.tsx",
-      "sha256": "07aee82d3b94016fcef0e6eb2c205ce4d68c0789adbc420eac3f98cdcf67b029"
+      "sha256": "d5ecdf36ef62027aab16e8d6d2994f3e7d8a54630e0d60e6e7660357c95eb1ab"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/mapPanel.test.tsx",
@@ -19633,8 +19645,12 @@
       "sha256": "928308c3660ff704eacd12bd0fd1877287bfa5463031da0bf13e29aa26a1d375"
     },
     {
+      "path": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "sha256": "c8ed32f78ea26b6dbc57fc6abd3adfbbb98bb72db34614e772e2582fb9a1a04d"
+    },
+    {
       "path": "library/ui/apps/hud/test/hosted/minimapRealm.test.tsx",
-      "sha256": "9180d923d6918d667994a5547be4619ace99c90d23a0212b71cf5eeb46038e13"
+      "sha256": "1dcaa57183228147067e25af8c4b5d6c6b5eeb7972ab066f75695c5a98972f73"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
@@ -24621,6 +24637,21 @@
     },
     {
       "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/engine/realmKind.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/engine/realmKind.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/engine/realmKind.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/atlas.ts",
       "to": "library/explorer-core/features/map/satellitePyramid.ts",
       "kind": "native:runtime"
     },
@@ -64381,6 +64412,66 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/minimapCamera.session.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "to": "library/explorer-core/features/map/atlas.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "to": "library/explorer-core/features/map/atlas.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "to": "library/explorer-core/features/map/atlas.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "to": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "to": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "to": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
@@ -96305,6 +96396,11 @@
       "kind": "test:runtime"
     },
     {
+      "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/world.ts",
+      "to": "library/explorer-core/engine/realmKind.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
       "to": "library/explorer-core/features/places/population.ts",
       "kind": "test:runtime"
@@ -97367,6 +97463,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/engine/realmKind.ts",
       "kind": "type"
     },
     {
@@ -100642,6 +100743,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/minimapCamera.session.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/minimapImagery.test.tsx",
       "kind": "type"
     },
     {
