@@ -529,8 +529,10 @@ pub(crate) fn handle_out_of_world(
 
     let (maybe_context, maybe_loadstate, maybe_collider_data) = scenes.get_mut(*scene).unwrap();
 
-    // A failed load is terminal, with or without a context: a scene whose main js could not be
-    // fetched has one and never ticks past its spawn tick.
+    // A failed load gets no further on this entity, with or without a context: a scene whose
+    // main js could not be fetched has one and never ticks past its spawn tick. After a failure
+    // that may pass the lifecycle loads the scene again later, as a new entity; the landing
+    // does not wait for that.
     if matches!(maybe_loadstate, Some(SceneLoading::Failed)) {
         debug!("failed, returning to world");
         end_landing(
