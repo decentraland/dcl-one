@@ -167,11 +167,12 @@ const RECOVERY_GAIT_BAND: f32 = 0.3;
 /// The most a recovering avatar hurries the clip its sender plays. A catch-up is drawn below that,
 /// but a state sent as its sender sped up can read any share of the speed drawn.
 const RECOVERY_PACE_MAX: f32 = 2.0;
-/// The drawn speeds, as shares of the sent one, at which a recovering avatar takes up the gait it
-/// was sent: up to the 1.7 times a catch-up is drawn at.
-const RECOVERY_SENT_TAKEN: (f32, f32) = (0.5, 1.7);
-/// The shares it keeps that gait at once it shows it: wider, so it does not flicker.
-const RECOVERY_SENT_KEPT: (f32, f32) = (0.4, RECOVERY_PACE_MAX);
+/// The drawn speeds at which a recovering avatar takes up the gait it was sent: from this share of
+/// the sent speed up to this multiple of the fastest a catch-up is drawn at
+/// ([`SentMotion::catch_up`]), which a steady one holds.
+const RECOVERY_SENT_TAKEN: (f32, f32) = (0.5, 1.05);
+/// Those it keeps that gait at once it shows it: wider, so it does not flicker.
+const RECOVERY_SENT_KEPT: (f32, f32) = (0.4, 1.2);
 
 /// What one state of a remote avatar says of its sender's motion on the ground.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -179,6 +180,8 @@ pub struct SentMotion {
     pub gait: Option<MoveKind>,
     /// Across the ground, m/s, the motion of the ground under the sender included; zero at rest.
     pub speed: f32,
+    /// The fastest a catch-up to it is drawn, as a multiple of that speed.
+    pub catch_up: f32,
 }
 
 /// The gait of a remote avatar recovering from lost states, by the damped speed it is drawn at.
@@ -199,7 +202,7 @@ fn recovery_gait(shown: MoveKind, sent: SentMotion, damped_speed: f32) -> MoveKi
         RECOVERY_SENT_TAKEN
     };
     let share = damped_speed / sent.speed;
-    if share <= fastest && (share >= slowest || gait == MoveKind::Walk) {
+    if share <= fastest * sent.catch_up && (share >= slowest || gait == MoveKind::Walk) {
         gait
     } else {
         drawn
@@ -3941,6 +3944,11 @@ mod recovery_gait_tests {
         let sent = |gait, speed| SentMotion {
             gait: Some(gait),
             speed,
+            catch_up: 1.7,
+        };
+        let slow_catch_up = SentMotion {
+            catch_up: 1.3,
+            ..sent(Walk, 2.0)
         };
         for (shown, sent, speed, gait) in [
             (Walk, sent(Walk, 7.5), 7.5, Walk),
@@ -3955,6 +3963,9 @@ mod recovery_gait_tests {
             (Walk, sent(Run, 6.0), 2.7, Walk),
             (Run, sent(Run, 6.0), 2.7, Run),
             (Jog, sent(Walk, 2.0), 3.8, Jog),
+            // a catch-up at its fastest
+            (Jog, sent(Walk, 2.0), 1.7 * 2.0, Walk),
+            (Jog, slow_catch_up, 1.7 * 2.0, Jog),
             (Walk, sent(Walk, 2.0), 3.8, Walk),
             (Run, sent(Idle, 0.0), 6.0, Run),
             (Idle, sent(Idle, 0.0), 6.0, Jog),

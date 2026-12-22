@@ -141,6 +141,11 @@ impl Shaping {
         }
     }
 
+    /// The fastest a catch-up is drawn across the ground, as a multiple of the sender's speed.
+    pub(crate) fn catch_up_share(&self) -> f64 {
+        1.0 + self.closing_share
+    }
+
     /// The longest correction a run-on's own error leaves across the ground, m: the run-on's
     /// reach at the sender's `speed`, or at the closing floor for a slower one. A longer one
     /// brings the avatar back from lost states.
@@ -1262,7 +1267,7 @@ fn closing_cap(speeds: &SenderSpeeds, shaping: &Shaping) -> f64 {
 /// stamps, which carry the jitter of the sender's uplink, so a queue that fills and drains packs
 /// states 100 ms apart into a few milliseconds and stretches the gaps around them.
 fn drawn_cap(speeds: &SenderSpeeds, shaping: &Shaping) -> f64 {
-    shaping.catch_up(speeds.across, 1.0 + shaping.closing_share)
+    shaping.catch_up(speeds.across, shaping.catch_up_share())
 }
 
 /// How fast a sender that walks on moving ground went across it at point `i`, m/s: the chord's
@@ -1275,7 +1280,7 @@ fn drawn_cap(speeds: &SenderSpeeds, shaping: &Shaping) -> f64 {
 /// path cannot draw moves one pair, and a state the uplink held up moves one pair further and the
 /// next one less, so neither reads as a carry. Nor does a sender whose velocity is how the body
 /// moves ([`Point::full_velocity`]).
-fn carried_walk_speed(points: &[Point], i: usize) -> f32 {
+pub(crate) fn carried_walk_speed(points: &[Point], i: usize) -> f32 {
     let end = &points[i];
     if end.full_velocity {
         return 0.0;

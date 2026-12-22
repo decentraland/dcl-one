@@ -4,7 +4,7 @@
 //! them. Past the newest state, and while a large correction brings the avatar back to its path,
 //! the receiver makes the motion up: the sent gait would walk an avatar that stands, and stand one
 //! that runs to where the states came back. There `animate` reads the gait and the clip's pace
-//! from the speed drawn ([`RemoteRecovery`]). It takes the received states and the drawn motion
+//! from the speed drawn, against the speed its sender moved at ([`RemoteRecovery`]). It takes the received states and the drawn motion
 //! alone.
 
 use bevy::prelude::*;
@@ -16,7 +16,7 @@ use crate::{
     animate::SentMotion,
     remote_timeline::{
         buffer::Point,
-        curve::{carried, RenderedPose},
+        curve::{carried, carried_walk_speed, RenderedPose},
     },
 };
 
@@ -37,6 +37,9 @@ pub(super) struct Recovery {
     active: bool,
     /// The sender stands on ground that moves it, or did when the correction still open began.
     carried: bool,
+    /// How fast the sender goes across ground that moves under its walk, m/s, where its positions
+    /// show that; zero otherwise.
+    carry: f32,
 }
 
 impl Recovery {
@@ -58,13 +61,21 @@ impl Recovery {
     ) {
         let next = points.partition_point(|point| point.s <= t_play);
         let offset = pose.offset.with_y(0.0).length();
+        let runs_on = pose.extrapolating && sent_moving;
+        let carry = next
+            .checked_sub(1)
+            .map_or(0.0, |at| carried_walk_speed(points, at));
+        // The positions show no carry for a few states after a loss: until they do, and to the end
+        // of the recovery, the ground does what it did.
+        if carry > 0.0 || !(self.active || runs_on) {
+            self.carry = carry;
+        }
         self.carried = !sent_moving
             && (self.on_moving_ground(points, next) || (self.carried && offset > END_OFFSET));
         if self.carried || pose.drawn_velocity.is_none() {
             self.active = false;
             return;
         }
-        let runs_on = pose.extrapolating && sent_moving;
         let past = points.last().map_or(0.0, |last| t_play - last.s);
         // The pair played spans the loss: the states say where it ends, not how it went.
         let in_gap = points.get(next).is_some_and(|next| !next.continuous);
@@ -117,7 +128,9 @@ impl RemoteTimeline {
                         .velocity
                         .map(|velocity| velocity.with_y(0.0).length())
                         .filter(|speed| *speed >= REST_SPEED)
-                        .unwrap_or(0.0),
+                        .unwrap_or(0.0)
+                        .max(self.recovery.carry),
+                    catch_up: self.sampler.shaping().catch_up_share() as f32,
                 })
         }))
     }
@@ -168,6 +181,8 @@ mod tests {
         carried: bool,
         /// The gait blend it sends while it moves.
         blend: f32,
+        /// The velocity it sends while it moves, m/s: some senders leave the ground's out.
+        sent_speed: f32,
         /// The speed it plays its scene's clips at.
         clip_speed: f32,
     }
@@ -181,6 +196,7 @@ mod tests {
                 carried: false,
                 // the top of the range, a run, which no drawn speed is read as
                 blend: 3.0,
+                sent_speed: SPEED,
                 clip_speed: 1.0,
             }
         }
@@ -207,7 +223,7 @@ mod tests {
                 translation: DclTranslation::from_bevy_translation(Vec3::NEG_Z * north),
                 rotation: DclQuat::default(),
                 velocity: if runs {
-                    Vec3::NEG_Z * SPEED
+                    Vec3::NEG_Z * self.sent_speed
                 } else {
                     Vec3::ZERO
                 },
@@ -466,26 +482,29 @@ mod tests {
         }
     }
 
-    /// A sender that walks on moving ground sends its walk with the ground's speed in it: the
-    /// avatar walks through the run-on, stands where that halts, and walks through the catch-up.
+    /// A sender walks on moving ground, and sends its walk with the ground's speed in it or without:
+    /// the avatar walks through the run-on, stands where that halts, and walks through the catch-up.
     #[test]
     fn a_walk_on_moving_ground_never_runs_in_a_loss() {
-        let drawn = play(
-            Sender {
-                blend: 1.0,
-                ..Default::default()
-            },
-            9.0,
-        );
-        for d in catch_up(&drawn, SPEED + 1.0) {
-            assert!(d.recovering, "{d:?}");
-            assert_eq!(d.clip, Clip::Walk, "{d:?}");
-        }
-        for d in between(&drawn, 1.0, 9.0) {
-            assert_ne!(d.clip, Clip::Run, "{d:?}");
-        }
-        for d in between(&drawn, HALTED, RESUMED) {
-            assert_eq!(d.clip, Clip::Idle, "{d:?}");
+        for sent_speed in [SPEED, 1.5] {
+            let drawn = play(
+                Sender {
+                    blend: 1.0,
+                    sent_speed,
+                    ..Default::default()
+                },
+                9.0,
+            );
+            for d in catch_up(&drawn, SPEED + 1.0) {
+                assert!(d.recovering, "sent {sent_speed} m/s: {d:?}");
+                assert_eq!(d.clip, Clip::Walk, "sent {sent_speed} m/s: {d:?}");
+            }
+            for d in between(&drawn, 1.0, 9.0) {
+                assert_ne!(d.clip, Clip::Run, "sent {sent_speed} m/s: {d:?}");
+            }
+            for d in between(&drawn, HALTED, RESUMED) {
+                assert_eq!(d.clip, Clip::Idle, "sent {sent_speed} m/s: {d:?}");
+            }
         }
     }
 
