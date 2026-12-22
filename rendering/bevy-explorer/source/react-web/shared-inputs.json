@@ -15786,7 +15786,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "6178f396f06778f7e25755ee77aa666a9dee313cb826ed8926aa0c6950f3c298"
+      "sha256": "10bd397f315d94f57e2cf18e3fd7ad35c382a4564250ac665456e09fc9a68c5a"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -18742,7 +18742,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "b389a7376ebd7d4e88a66bd3685644db68086e968c9387ae3ba0cd1494ec0c76"
+      "sha256": "be1b86eadfef186b8b32ffa9e9fbfd9373bccce3f502a1befd9e5465bb5ea141"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19850,7 +19850,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
-      "sha256": "6909c71388d871d3211de1a2c61641ba066305ced2910bf50ec2081a603dd759"
+      "sha256": "e73d45e537def511f0f2f0d78b24086115cbdc96c5d8a73d458fdc48df453a8f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
@@ -67728,6 +67728,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
       "kind": "test:runtime"
     },
     {

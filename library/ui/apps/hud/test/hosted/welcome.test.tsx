@@ -2,6 +2,7 @@ import { expectConsoleOutput } from '@explorer-core/test/console'
 import { act, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
+import { PLATFORM_BANNED_REFUSAL } from '@explorer-core/engine/protocol'
 import { FakeDriver, renderSession, type Harness } from '../harness'
 
 // The web engine: launched by the page, which reads the terms state before it does.
@@ -345,6 +346,42 @@ describe('welcome page', () => {
       expect(driver.sentOf('teleport')).toHaveLength(1)
       expect(h.session().travellingTo).toBe('club.dcl.eth')
       expect(h.session().travelError).toBeNull()
+    })
+  })
+
+  it.each([false, true])('retries a welcome World trip once when a platform ban lifts (native %s)', async (native) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=4,-2', async () => {
+      const driver = native ? manual() : new LaunchRecordingDriver(false)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: true, newProfile: false })
+      await waitFor(() => expect(driver.sentOf('acceptWelcome')).toHaveLength(1))
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      await waitFor(() => expect(driver.sentOf('teleport')).toHaveLength(1))
+      const trip = driver.last('teleport')!
+      const notice = (banned: boolean) => driver.emit({ kind: 'platformBan', ban: { banned, reason: '', customMessage: null, expiresAt: null } })
+      const refuse = (travelId: number) =>
+        driver.emit({ kind: 'travelResult', travelId, realm: trip.realm!, ok: false, message: PLATFORM_BANNED_REFUSAL })
+      notice(true)
+      // The stream and the trip's answer can arrive in either order.
+      if (native) notice(false)
+      refuse(trip.travelId!)
+      if (!native) {
+        expect(driver.sentOf('teleport')).toHaveLength(1)
+        notice(false)
+      }
+      await waitFor(() => expect(driver.sentOf('teleport')).toHaveLength(2))
+      expect(driver.last('teleport')).toMatchObject({ realm: 'club.dcl.eth', x: 4, y: -2 })
+      expect(h.session().platformBan.travelRefused).toBe(false)
+      notice(false)
+      expect(driver.sentOf('teleport')).toHaveLength(2)
+      notice(true)
+      refuse(driver.last('teleport')!.travelId!)
+      act(() => h.session().map.changeRealm('other.dcl.eth'))
+      notice(false)
+      expect(driver.sentOf('teleport')).toHaveLength(2)
+      expect(h.session().travellingTo).toBe('other.dcl.eth')
     })
   })
 

@@ -1770,7 +1770,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const welcomeLink = useRef<Destination>(null)
   const heldDest = useRef<Destination | undefined>(undefined)
   // A trip released by welcome is the host's to retry until the player enters.
-  const releasedDest = useRef<Destination | undefined>(undefined)
+  const releasedTrip = useRef<{ dest: Destination; refused: boolean; cleared: boolean } | undefined>(undefined)
   // Native only: the engine holds the world on its own realm rather than enter the launch's, which
   // its rule does not trust (`realmHeld`, lib/trustedRealm.ts; src/lib.rs). The launch gate has let
   // the realm through by the time a session exists, so it is travelled to, like a link held for the
@@ -1866,6 +1866,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [banConfirmed, setBanConfirmed] = useState(false)
   const platformBanRef = useRef(platformBan)
   platformBanRef.current = platformBan
+  // A ban keeps a linked World held. Its lift and the refusal can arrive in either order.
+  // Wait for both, then release this trip once. A new travel or sign-out retires the trip.
+  const updateLinkBan = useCallback((event: 'refused' | 'banned' | 'cleared') => {
+    const trip = releasedTrip.current
+    if (trip?.dest?.kind !== 'world') return
+    if (event === 'refused') trip.refused = true
+    else trip.cleared = event === 'cleared'
+    if (!trip.refused || !trip.cleared) return
+    setBanRefusedTravel(false)
+    heldDest.current = trip.dest
+    releaseLinkRef.current()
+  }, [])
   // the `signOuts` value of the re-check in flight
   const banRecheckPending = useRef<number | null>(null)
   const [editorMode, setEditorModeState] = useState<EditorHudMode>('off')
@@ -3269,8 +3281,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (msg.travelId !== travelSeq.current) break
           setTravellingTo(null)
           if (!msg.ok) {
-            if (banned) setBanRefusedTravel(true)
-            else if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
+            if (banned) {
+              setBanRefusedTravel(true)
+              updateLinkBan('refused')
+            } else if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
           }
           if (lobbyRef.current) {
             if (msg.ok) setLobby(false)
@@ -3519,6 +3533,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'platformBan':
           setPlatformBan(msg.ban.banned ? msg.ban : null)
+          updateLinkBan(msg.ban.banned ? 'banned' : 'cleared')
           if (!msg.ban.banned) setBanConfirmed(false)
           break
         case 'autoGraphics':
@@ -3719,6 +3734,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // A realm change from the HUD: the loader shows from the request until the engine reports the
   // outcome (it validates the destination before leaving the current realm).
   const travel = useCallback((msg: ChangeRealmRequest | (TeleportRequest & { realm: string })) => {
+    releasedTrip.current = undefined
     setLobbyOpen(false)
     const travelId = ++travelSeq.current
     for (const id of gotoReplies.current.keys()) {
@@ -4449,11 +4465,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         return
       }
       setPlatformBan(ban.banned ? ban : null)
+      updateLinkBan(ban.banned ? 'banned' : 'cleared')
       setBanConfirmed(ban.banned)
     } finally {
       if (banRecheckPending.current === signOut) banRecheckPending.current = null
     }
-  }, [bridgeCall])
+  }, [bridgeCall, updateLinkBan])
   const fetchSatelliteTile = useCallback(
     async (path: string): Promise<string | null> => {
       const msg = await bridgeCall('satelliteTile', (requestId) => ({ kind: 'getSatelliteTile', requestId, path }))
@@ -4867,8 +4884,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     heldDest.current = undefined
     welcomeLink.current = null
     if (dest === undefined || lobbyRef.current) return false
-    releasedDest.current = dest
     travelFromLobby(dest)
+    releasedTrip.current = { dest, refused: false, cleared: false }
     return true
   }, [travelFromLobby])
   const releaseLinkRef = useRef(releaseLink)
@@ -5624,8 +5641,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     welcomeLink.current = null
     // Re-arm only a trip sent by welcome. The engine retries a direct link itself.
     if (urlDestination.current?.kind !== 'world') heldDest.current = undefined
-    else heldDest.current ??= releasedDest.current
-    releasedDest.current = undefined
+    else heldDest.current ??= releasedTrip.current?.dest
+    releasedTrip.current = undefined
     visitedTitle.current = ''
     pendingLogin.current = null
     // nothing to put back: a /hud_login's sign-in the engine still holds goes with the rest
@@ -6199,7 +6216,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => {
     if (phase === 'world') {
       urlDestination.current = null
-      releasedDest.current = undefined
+      releasedTrip.current = undefined
     }
   }, [phase])
 
