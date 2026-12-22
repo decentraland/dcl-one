@@ -5454,6 +5454,43 @@ or changed history rolls back that transaction. The next pass reads the
 current publication. An already delivered notice whose recipient changes
 in a deep reorganization still requires reconciliation.
 
+For Shop, published chain logs serve as durable notification intents.
+Each log producer checks its own `shop.notification_cursor` and the
+published range. Orders and accepted bids use partial indexes. Other
+producers check up to 32 logs. A missing cursor still uses its original
+cutover floor. An empty range leaves the row unlocked. A hit or full
+probe starts the locked page read, where the handler resolves recipients,
+applies catalogue waits and queues notifications with cursor advancement.
+An empty locked page may advance past at least 32 unrelated logs. It checks
+all required publications and verifies the absence of matching logs in the
+same statement, bounded by the slowest index. Trade events use the configured
+chain for each network. Bids and sales may use the latest published fold
+while the walk advances. Sales also keep the pass's original ceiling.
+Transfers and rental starts require fully caught-up folds. Replay seeds
+stay unchanged. A reorg rewind, or an NFT backfill that reaches the last
+1,000 blocks, locks every affected cursor before it commits, even one
+still below the range, so a page cannot step past the changed logs. An
+older backfill is history and locks no cursor. The sales history repair
+takes no cursor lock and can add a mint below the published block, so an
+empty page never advances the mint cursor. A repaired sale below one already
+handled is not announced.
+A zero lag gauge includes a verified absence of pending events even when
+the stored cursor trails the publication.
+A signed `shop.tip_claim` is required for a tip. A MANA publication with
+no claims needs no settlement or expiry transaction.
+
+Rental starts select up to 200 published rent logs in order. A new rental
+has its start and duration in the log. Only extensions and logs with an
+unknown extension flag need the history of the same contract and token,
+including period heads before the page.
+The end handler remembers the earliest future end for its current lease.
+It skips reconstruction only while the published block time has not passed
+that end, the cursor and history match, the height has not retreated and
+no new published rent or extension has appeared. The chain cursor's
+`sale_input_epoch` changes on a rebuild and `sale_history_revision` changes
+on a rewind. Losing the hint, the lease or publication requires another
+read of the durable periods. Wall time alone cannot end a rental.
+
 The event intent, moderation hook and mail writers signal after commit.
 Only the outer transaction owner can signal a write made in a savepoint.
 An unavailable listener or an exhausted PostgreSQL notification queue
