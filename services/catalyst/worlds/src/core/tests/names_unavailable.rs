@@ -258,4 +258,8 @@ async fn owner_reconcile_shares_errors_and_records_unresolved_names() {
         (report.checked, report.updated, report.unresolved),
         (1, 0, 1)
     );
+    assert!(
+        report.check_outcome().is_err(),
+        "a pass no authority answered is repeated"
+    );
 }

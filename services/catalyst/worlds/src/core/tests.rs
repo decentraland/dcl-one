@@ -8624,6 +8624,81 @@ async fn the_quota_pass_blocks_owners_over_their_allowance_and_lifts_stale_block
 }
 
 #[tokio::test]
+async fn a_quota_pass_cut_short_fails_after_lifting_the_blocks_it_verified() {
+    let Some(database) =
+        crate::db::scratch::OwnedDatabase::new("quota-outage", crate::db::scratch::Schema::Full, 2)
+            .await
+    else {
+        return;
+    };
+    let f = fixture_on_pool(
+        database.pool.clone(),
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let old = chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(1);
+    let mut wallets = (1..=7).map(|n| Address::parse(&format!("0x{n:040x}")).unwrap());
+    let verified = wallets.next().unwrap();
+    let mut unchecked = Vec::new();
+    for wallet in wallets {
+        f.allowance.set(&wallet, None);
+        unchecked.push(wallet.as_str().to_string());
+    }
+    sqlx::query(
+        "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) \
+         SELECT wallet, $2, $2 FROM unnest($1::text[]) AS wallet",
+    )
+    .bind(
+        std::iter::once(verified.as_str().to_string())
+            .chain(unchecked.clone())
+            .collect::<Vec<_>>(),
+    )
+    .bind(old)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    let error = f.state.quota_pass().await.unwrap_err().to_string();
+    assert!(error.contains("6 of 7 wallets unchecked"), "{error}");
+    let kept: Vec<String> =
+        sqlx::query_scalar("SELECT wallet FROM worlds.quota_blocks ORDER BY wallet")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, unchecked);
+
+    for wallet in &unchecked {
+        f.allowance
+            .set(&Address::parse(wallet).unwrap(), Some(1000));
+    }
+    f.state.quota_pass().await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM worlds.quota_blocks")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    database.drop().await;
+}
+
+#[test]
+fn a_few_unresolved_names_do_not_fail_the_owner_reconcile() {
+    let outcome = |checked, unresolved| {
+        super::owners::ReconcileReport {
+            checked,
+            updated: 0,
+            unresolved,
+        }
+        .check_outcome()
+    };
+    assert!(outcome(0, 0).is_ok());
+    assert!(outcome(10, 5).is_ok());
+    assert!(outcome(10, 6).is_err());
+}
+
+#[tokio::test]
 async fn permission_allow_lists_reject_malformed_wallets_and_clear_on_null() {
     use super::notices::{PERMISSION_GRANTED, PERMISSION_REVOKED};
 

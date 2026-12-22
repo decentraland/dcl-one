@@ -106,6 +106,9 @@ pub use upload_limits::UploadLimits;
 /// Rows per multi-row access-log INSERT; the drain takes whatever is queued up to this.
 const ACCESS_LOG_BATCH: usize = 256;
 
+/// The first retry of a failed owner or quota pass.
+const MAINTENANCE_RETRY: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// `WORLDS_OWNER_RECONCILE_INTERVAL_SECS`' default: 12 h, as the upstream's job.
 pub const DEFAULT_OWNER_RECONCILE_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(12 * 3600);
@@ -538,7 +541,8 @@ impl CoreState {
 
     /// `worlds-maintenance` schedules `worlds-quota` and, with an ENS
     /// resolver or authorizing NAME reader, `worlds-owner-reconcile`
-    /// ([`owners`]). Each keeps its own fleet lease. `worlds-access-log`
+    /// ([`owners`]). Each keeps its own fleet lease and repeats a failed
+    /// pass after [`MAINTENANCE_RETRY`]. `worlds-access-log`
     /// drains the queue in batches and flushes on shutdown.
     /// `worlds-scene-eviction` runs hourly and `worlds-partial-upload-cleanup`
     /// registers before file maintenance starts.
@@ -549,7 +553,8 @@ impl CoreState {
                 group.register(
                     "worlds-owner-reconcile",
                     crate::jobs::PeriodicCfg::every(self.settings.owner_reconcile_interval)
-                        .with_jitter(std::time::Duration::from_secs(60)),
+                        .with_jitter(std::time::Duration::from_secs(60))
+                        .with_error_backoff(MAINTENANCE_RETRY),
                     move |_ctx| {
                         let state = state.clone();
                         async move {
@@ -557,7 +562,7 @@ impl CoreState {
                                 .await
                                 .map_err(|e| anyhow::anyhow!("reconciling world owners: {e:?}"))?;
                             tracing::info!(?report, "world owners reconciled");
-                            Ok(())
+                            report.check_outcome()
                         }
                     },
                 );
@@ -569,7 +574,8 @@ impl CoreState {
             let state = self.clone();
             group.register(
                 "worlds-quota",
-                crate::jobs::PeriodicCfg::every(quota::QUOTA_PASS_INTERVAL),
+                crate::jobs::PeriodicCfg::every(quota::QUOTA_PASS_INTERVAL)
+                    .with_error_backoff(MAINTENANCE_RETRY),
                 move |_ctx| {
                     let state = state.clone();
                     async move { state.quota_pass().await }

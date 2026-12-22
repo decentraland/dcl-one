@@ -19,6 +19,19 @@ pub struct ReconcileReport {
     pub unresolved: usize,
 }
 
+impl ReconcileReport {
+    /// A few unanswered names are normal. When most go unanswered the authority is down.
+    pub(super) fn check_outcome(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.unresolved * 2 <= self.checked,
+            "world owners unresolved for {} of {} worlds",
+            self.unresolved,
+            self.checked
+        );
+        Ok(())
+    }
+}
+
 use crate::policy::ReconciledHolder;
 type Key = (String, Option<Address>);
 type Waiter = tokio::sync::oneshot::Sender<Option<ReconciledHolder>>;
