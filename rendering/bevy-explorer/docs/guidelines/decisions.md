@@ -2841,6 +2841,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   controls are in the minimap's footer, as unity-explorer's.
   The end-to-end suite reads these buttons by name
   (`apps/bevy-explorer/e2e/specs/navbar.test.ts`).
+- **The rail is not gated by feature flags or wallet allow-lists.** unity-explorer hides
+  Friends, Nearby Voice, Camera, Discover's Events and Places rows and System's Report Bug row
+  behind remote feature flags, and Discover's Communities row behind a wallet allow-list. This
+  HUD reads no flag or allow-list for the rail and shows those entries without such conditions.
+  Not needed: a flag would only add a way to hide a working control, and nothing here calls for
+  one. An entry is still hidden when it does nothing in this build
+  (see "A control without a function is hidden, not shown disabled"), and a feature's backend
+  keeps its own eligibility rules whatever the rail shows.
 - **A guest signs out as unity-explorer's does.** Sign Out ends a guest's session and keeps the
   guest, and so does an account signing in. The next start does not sign the guest in on its own,
   and Play as guest brings the same guest back: on the web its kept sign-in, or its kept wallet
