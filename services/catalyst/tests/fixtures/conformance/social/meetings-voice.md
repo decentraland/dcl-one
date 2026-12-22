@@ -161,7 +161,7 @@ if the room still shows the speaker muted. A later mute or a demotion takes effe
   deployment: under a non-Decentraland realm's origin, `<origin>/comms-gatekeeper/...` and
   `<origin>/cast-presenter-service/presentations`; on a `decentraland.org`, `.zone` or `.today`
   realm, upstream's per-service hosts (`serviceUrl` in
-  `apps/creator-hub/packages/asset-packs/src/admin-toolkit-ui/fetch-utils.ts`).
+  `library/js-sdk-toolchain/packages/@dcl/sdk/src/cast/machine.ts`).
 
 ## Backlog
 
