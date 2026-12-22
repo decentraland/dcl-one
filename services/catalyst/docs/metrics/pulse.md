@@ -103,9 +103,11 @@ series are recorded once per base tick.
 `pulse_transport_received_bytes_total{transport}` and `pulse_transport_received_packets_total{transport}`
 count the payload of every packet a transport delivers to the server as a `Receive` event, when it
 arrives: a packet held behind a pending handshake is counted on arrival, not again when it is
-replayed. This includes packets the server then drops or treats as corrupt. WebTransport input that
-never reaches the server as `Receive` is not counted here: short datagrams, stream frames over the
-size cap and stale datagrams (the last are in `pulse_webtransport_drops_total`). `pulse_transport_sent_bytes_total{transport}` and
+replayed. This includes packets the server then drops or treats as corrupt. Input that never
+reaches the server as `Receive` is not counted here. For WebTransport that is short datagrams,
+stream frames over the size cap and stale datagrams (the last are in
+`pulse_webtransport_drops_total`). For ENet it is a packet refused at the receive limit, which
+arrives as `Event::ReceiveLimitExceeded`, so a flat received series does not mean no ENet input. `pulse_transport_sent_bytes_total{transport}` and
 `pulse_transport_sent_packets_total{transport}` count the payload of packets handed to a transport.
 For ENet that is a packet ENet accepted into a peer's queue. For WebTransport it is a datagram the
 session accepted, or a reliable frame at the moment its write to the stream completes; a frame
@@ -180,7 +182,9 @@ of the tier's steady-state deltas in the last tick that sent it any, divided by 
 So its buckets and quantiles describe staleness, but its `_count` is the number of samples, not of
 deltas: `pulse_deltas_sent_total` counts every delta. Staleness is measured on the simulation
 clock that stamps snapshots, in whole milliseconds. A snapshot stamped after the simulation's
-current time records 0. Buckets run from 1 millisecond to 1.024 seconds.
+current time records 0. A subject that leaves interest keeps its view for 3 to 4 s. If it comes
+back in that time, its delta counts as steady-state and can be a few seconds old, past the top
+bucket. Such deltas are included. Buckets run from 1 millisecond to 1.024 seconds.
 
 All of these are recorded once per base tick.
 
