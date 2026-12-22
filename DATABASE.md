@@ -871,6 +871,17 @@ are the same bucket. The
 [fleet-wide limits decision](docs/adr/2026-12-02-fleet-wide-rate-limits.md) states
 the two tiers and the failure rule.
 
+Sites spends from the same table before each Discord provider request.
+`sites-discord-verify` keys hCaptcha attempts by client IPv4 or IPv6 /64.
+It holds five attempts and restores one every two minutes.
+`sites-discord-invite` uses the single key `all` across clients after a
+successful challenge. It holds ten attempts and restores one every twelve
+seconds. Each local admission costs one conditional upsert through the Sites
+write pool. Sites releases the connection before provider I/O and uses its
+local budget alone when the store is absent, fails or exceeds 250 ms.
+Each process retains up to 10,000 verification keys, removing full buckets
+on the next spend after a minute. No token or invite is stored.
+
 Workload. One statement per spend the process's own bucket admitted: a
 conditional upsert by primary key that moves `full_at` only when the spend fits,
 decided on the row version it locked, plus one keyed read of the same row for the

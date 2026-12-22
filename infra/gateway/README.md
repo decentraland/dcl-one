@@ -467,6 +467,23 @@ Discord channel. Set these values on the Sites server only.
 - `DISCORD_INVITE_CHANNEL_ID` is the numeric channel ID. Mount
   `DISCORD_BOT_TOKEN` as a secret.
 
+With `PUBLIC_CATALYST_URL`, the Discord page redirects alias hosts to
+that origin before presenting a challenge. Without it, Sites uses the
+request host and the scheme forwarded by the gateway. Keep Sites behind
+a trusted proxy that replaces `X-Forwarded-Proto` and `X-Forwarded-For`.
+Restrict access to the Sites listener to the gateway. Express accepts the
+scheme from loopback and private network peers and keeps the original
+`Host` for React Router's origin check.
+
+The action for `/discord` and `/discord.data` allows a burst of five
+verifications per IPv4 or IPv6 /64, restoring one every two minutes.
+Solved challenges share a burst of ten Discord requests, restoring one
+every twelve seconds. Exhausted budgets return HTTP 429. Configure
+`CATALYST_DATABASE_URL` for shared limits. When the store is unavailable
+or takes longer than 250 ms, each Sites process uses its local budget.
+After 10,000 active networks, additional networks share 256 local
+buckets. The database still accounts for each network separately.
+
 Allow outbound HTTPS to `api.hcaptcha.com` and `discord.com`. The page
 loads the hCaptcha widget in the browser. An accepted challenge creates
 a single-use invite valid for ten minutes. Provider failures require a
