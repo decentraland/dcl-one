@@ -43,6 +43,12 @@ def isolated(*args, **kwargs):
             .replace("listen 8080", "listen 127.0.0.1:" + port)
             .replace("worker_processes auto", "worker_processes 2"))
 gateway.render = isolated
+if hasattr(gateway, "render_files"):
+    render_files = gateway.render_files
+    gateway.render_files = lambda *args, **kwargs: (
+        render_files(*args, **kwargs).replace("worker_processes auto", "worker_processes 2"))
+    gateway.render = lambda *args, **kwargs: (
+        isolated(*args, **kwargs).replace("proxy_read_timeout 30s", "proxy_read_timeout 2s"))
 sys.exit(gateway.main(folder=folder))
 """
 
@@ -77,6 +83,10 @@ class Handler(BaseHTTPRequestHandler):
             negotiated = self.headers.get("X-Storage-Cache-Handoff") == "1" and not filename.startswith("legacy-")
             cache = "X-Storage-Cache-Control" if negotiated else "Cache-Control"
             self.send_header(cache, "public, max-age=31536000, immutable")
+            for name, value in {"Content-Type": "image/png", "ETag": '"tag"', "Content-Length": "0",
+                                "Content-Security-Policy": "sandbox",
+                                "Access-Control-Expose-Headers": "ETag"}.items():
+                self.send_header(name, value)
             self.end_headers()
         elif self.path == "/ws" and self.headers.get("Upgrade") == "websocket":
             self.protocol_version = "HTTP/1.1"
@@ -149,6 +159,9 @@ class GatewayFixture(unittest.TestCase):
         content = folder / "content"
         content.mkdir()
         (content / "available").write_bytes(b"blob")
+        self.blob = content / "large"
+        with self.blob.open("wb") as blob:
+            blob.truncate(64 * 1024 * 1024)
         table = folder / "routes.json"
         table.write_text(json.dumps(TABLE))
         mime = folder / "mime.types"
@@ -177,13 +190,17 @@ class GatewayFixture(unittest.TestCase):
             self.address = listener.getsockname()
         self.log = folder / "gateway.log"
         self.access = folder / "access.log"
-        with self.log.open("wb") as log, self.access.open("wb") as access:
-            self.gateway = subprocess.Popen(
-                [sys.executable, "-B", "-c", START_GATEWAY, folder, str(self.address[1]),
-                 "--table", table, "--nginx", Path(nginx).resolve(),
-                 "--mime", Path(os.getenv("GATEWAY_TEST_MIME", mime)).resolve()],
-                cwd=GATEWAY, env=env, start_new_session=True, stdout=access, stderr=log)
+        self.command = [sys.executable, "-B", "-c", START_GATEWAY, folder, str(self.address[1]),
+                        "--table", table, "--nginx", Path(nginx).resolve(),
+                        "--mime", Path(os.getenv("GATEWAY_TEST_MIME", mime)).resolve()]
+        self.env = env
+        self.start_gateway()
         self.addCleanup(self.stop_gateway)
+
+    def start_gateway(self):
+        with self.log.open("ab") as log, self.access.open("ab") as access:
+            self.gateway = subprocess.Popen(self.command, cwd=GATEWAY, env=self.env, start_new_session=True,
+                                            stdout=access, stderr=log)
 
     def stop_gateway(self):
         self.gateway.terminate()
@@ -533,3 +550,99 @@ class ReadyNginxTest(GatewayFixture):
         b.ready = True
         self.expect_pool("/ping", b"B")
         self.assertEqual(self.request("/_gateway/ready")[0], 200)
+
+
+class FileServerTest(GatewayFixture):
+    def file_readers(self):
+        """The processes that have the large blob open."""
+        readers = set()
+        for link in Path("/proc").glob("[0-9]*/fd/*"):
+            try:
+                if link.readlink() == self.blob:
+                    readers.add(int(link.parts[2]))
+            except OSError:
+                pass
+        return readers
+
+    def hang_file_reads(self):
+        """Stop each process a download makes read the blob, as a hung mount does."""
+        for _ in range(4):
+            conn = HTTPConnection(*self.address, timeout=1)
+            self.addCleanup(conn.close)
+            conn.request("GET", "/contents/large", headers={"Host": "localhost"})
+            try:
+                conn.getresponse()
+            except TimeoutError:
+                return
+            for pid in self.file_readers():
+                os.kill(pid, signal.SIGSTOP)
+                self.addCleanup(self.resume, pid)
+        self.fail("downloads still reach a process that can read the blob")
+
+    @staticmethod
+    def resume(pid):
+        try:
+            os.kill(pid, signal.SIGCONT)
+        except ProcessLookupError:
+            pass
+
+    @unittest.skipUnless(sys.platform == "linux", "requires procfs")
+    def test_a_hung_content_mount_fails_only_file_downloads(self):
+        self.expect_pool("/ping", b"A", b"B")
+        self.hang_file_reads()
+        for path in ("/_gateway/healthz", "/", "/ping", "/_gateway/ready"):
+            for _ in range(4):
+                self.assertEqual(self.request(path)[0], 200, path)
+        self.assertEqual(self.request("/write", b"body")[0], 200)
+        conn = HTTPConnection(*self.address, timeout=6)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/contents/available", headers={"Host": "localhost"})
+        with conn.getresponse() as response:
+            self.assertEqual(response.status, 503)
+            self.assertEqual(response.headers["Retry-After"], "5")
+            self.assertEqual(response.headers.get_all("Cache-Control"), ["no-store"])
+        # A pool change and a planned stop must not wait for the mount.
+        self.b.ready = False
+        self.expect_pool("/ping", b"A")
+        self.gateway.send_signal(signal.SIGTERM)
+        self.assertEqual(self.gateway.wait(timeout=4), 0)
+        self.assertEqual(self.file_readers(), set())
+
+    @unittest.skipUnless(sys.platform == "linux", "requires procfs")
+    def test_file_downloads_return_after_the_file_server_dies(self):
+        self.expect_pool("/contents/available", b"blob")
+        self.hang_file_reads()
+        os.kill(int((self.log.parent / "files.pid").read_text()), signal.SIGKILL)
+        self.expect_pool("/contents/available", b"blob")
+        self.assertIn("file server exited; restarting it", self.log.read_text())
+        self.assertEqual(self.request("/ping")[0], 200)
+
+    def test_a_killed_gateway_starts_again_in_the_same_directory(self):
+        self.expect_pool("/contents/available", b"blob")
+        groups = {self.gateway.pid}
+        if (self.log.parent / "files.pid").exists():
+            groups.add(int((self.log.parent / "files.pid").read_text()))
+        for group in groups:
+            os.killpg(group, signal.SIGKILL)
+        self.gateway.wait()
+        self.assertTrue((self.log.parent / "status.sock").exists())
+        self.start_gateway()
+        self.expect_pool("/contents/available", b"blob")
+        self.assertEqual(self.request("/write", b"body")[0], 200)
+
+    def test_a_handoff_keeps_the_apis_headers(self):
+        self.expect_pool("/ping", b"A", b"B")
+        self.assertEqual(self.request("/contents/available"), (200, b"blob"))
+        for name, value in {"Content-Type": "image/png", "ETag": '"tag"', "Content-Security-Policy": "sandbox",
+                            "Access-Control-Expose-Headers": "ETag", "Content-Length": "4"}.items():
+            self.assertEqual(self.headers.get_all(name), [value], name)
+        modified = self.headers["Last-Modified"]
+        for headers, expected in (({"Range": "bytes=0-1"}, (200, b"blob")),
+                                  ({"If-Modified-Since": modified}, (304, b"")),
+                                  ({"X-Accel-Redirect": "/__protected_storage/large"}, (200, b"blob"))):
+            conn = HTTPConnection(*self.address, timeout=4)
+            self.addCleanup(conn.close)
+            conn.request("GET", "/contents/available", headers={"Host": "localhost", **headers})
+            with conn.getresponse() as response:
+                self.assertEqual((response.status, response.read()), expected, headers)
+        self.assertEqual(self.request("/__protected_storage/available")[0], 404)

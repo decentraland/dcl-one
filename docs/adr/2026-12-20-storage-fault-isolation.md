@@ -93,6 +93,26 @@ Staged cleanup returns the failed key and any unsettled tail to the caller
 for a new admission. A failed mount check stops collection. An operation
 already inside the kernel may still finish. No health check makes filesystem and database changes atomic.
 
+### File downloads at the gateway
+
+The gateway serves handed-over files from its own mount, which can hang while
+every API stays healthy. Nginx opens and reads files on its event loop. As many
+stuck downloads as it has workers would then stop every route, including the
+gateway's health check.
+
+An active gateway therefore reads files in a second nginx behind a private
+socket, with a deadline and a limit on downloads in flight. A hung mount
+fails only file downloads. The API still authorizes, pins and describes every
+file, and answers ranges itself. The extra copy costs gateway CPU.
+
+- `aio threads` moves reads off the event loop but still opens files on it.
+- Streaming every file through the API removes the gateway's mount. It also
+  sends all file traffic through the API processes and needs a renewed
+  pin for each large transfer.
+
+A hung mount at one gateway leaves its downloads failing until the mount
+recovers. The gateway stays ready, because its other routes work.
+
 ## Operations and trade-offs
 
 Treating a failed probe as a full readiness pass would let Kubernetes

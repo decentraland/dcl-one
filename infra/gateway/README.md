@@ -361,6 +361,20 @@ If the gateway cannot open the file, it returns 503 with `Retry-After: 5`
 and `Cache-Control: no-store`. With an API that always sends ordinary
 `Cache-Control`, nginx retains that policy alongside `no-store` on errors.
 Direct requests to the internal location receive 404.
+
+With active readiness a second nginx, started by the supervisor, reads the
+files. The gateway asks it over a private Unix socket in `/tmp/gateway`.
+If the mount hangs, only that nginx waits for it. A new download gets the 503
+above after 30 seconds, one already in progress is cut after 30 seconds, and
+health checks, Sites and API requests keep working. At most 256 downloads per
+nginx worker can be in flight, slow clients included. More get the 503 at once,
+so waiting downloads never use up the gateway's connections. Each download
+takes two of a worker's 1,024 connection slots and a 32 KiB buffer. The
+supervisor restarts the file server if it exits. Alert on `file server exited`
+in its log. Without active readiness the gateway's own workers read the files,
+and a hung mount can block every request. Use a local disk there, or turn
+off file handoff.
+
 Check the bytes through each gateway after publication. If a
 gateway reads a separately replicated copy, include that copy in the
 [storage checks](../../services/catalyst/docs/storage.md)
@@ -436,7 +450,8 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 ## Access log
 
 Both servers log each request to stdout in nginx's `combined` format followed by `$request_time` and
-`$upstream_response_time` (seconds; `-` when no upstream was asked, a comma-separated list after a retry).
+`$upstream_response_time` (seconds; `-` when no upstream was asked, a comma-separated list after a retry,
+and with active readiness the API's time and the file server's separated by ` : ` for a file download).
 The scene storage server logs the connection's address and `-` for the referrer and the user agent.
 With active readiness enabled the public log appends `request_id=<id>`. Match this field
 to the private `gateway dispatch` line to identify the API replica that handled a write.

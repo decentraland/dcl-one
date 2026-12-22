@@ -4,6 +4,7 @@ from enum import Enum
 from http.client import HTTPConnection, HTTPException
 import ipaddress
 import json
+import os
 import re
 import signal
 import socket
@@ -378,8 +379,37 @@ class WorkerWatch:
         self.high = high
 
 
-def supervise(cfg, command, conf, render):
+class FileServer:
+    """The nginx that reads the content tree. A hung mount ignores every signal but SIGKILL."""
+
+    def __init__(self, command, sock):
+        self.command, self.sock = command, sock
+        self.start()
+
+    def start(self):
+        self.sock.unlink(missing_ok=True)
+        self.process = subprocess.Popen([*self.command, "-g", "daemon off;"], start_new_session=True)
+
+    def stop(self):
+        try:
+            os.killpg(self.process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.process.wait()
+
+    def ensure(self):
+        if self.process.poll() is not None:
+            print("warning: the gateway file server exited; restarting it", file=sys.stderr, flush=True)
+            self.stop()
+            self.start()
+
+
+def supervise(cfg, command, conf, render, files=None):
     membership = Membership(cfg)
+    # A killed nginx leaves its sockets behind, and the next one can't bind to them.
+    for name in ("status.sock", "dispatch.sock"):
+        (conf.parent / name).unlink(missing_ok=True)
+    files = FileServer(files, conf.parent / "files.sock") if files else None
     # Allow three HTTP probes per destination even while DNS is pending.
     destinations = MAX_PODS + 1 if membership.headless else len(membership.endpoints)
     executor = ThreadPoolExecutor(max_workers=4 * destinations)
@@ -413,6 +443,8 @@ def supervise(cfg, command, conf, render):
         public_workers = None
         while not stopped.is_set() and nginx.poll() is None:
             started = time.monotonic()
+            if files:
+                files.ensure()
             if draining:
                 # Includes every previous generation, even requests that fit
                 # entirely in memory. Without procfs use the full drain budget.
@@ -469,3 +501,5 @@ def supervise(cfg, command, conf, render):
         if nginx.poll() is None and not stopped.is_set():
             nginx.terminate()
             nginx.wait()
+        if files:
+            files.stop()
