@@ -2136,8 +2136,9 @@ mod tests {
         for contents in ["", "S\t1700000000000\t0xabc\t1700000000000\n"] {
             std::fs::write(dir.journal(), contents).unwrap();
             for initialize in [false, true] {
-                let unverified =
-                    HandshakeReplayPolicy::retained(true, SKEW, 4, &dir.0, initialize, SIGNED);
+                let unverified = HandshakeReplayPolicy::retained_after_restart(
+                    SKEW, 4, &dir.0, initialize, SIGNED,
+                );
                 assert_eq!(
                     unverified.err().map(|error| error.kind()),
                     Some(std::io::ErrorKind::InvalidData),
