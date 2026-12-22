@@ -1284,7 +1284,8 @@ async fn rows_among(
 }
 
 /// The scene content lists' part of [`rows_among`]: a scan of every world scene (and pending
-/// upload) row at most `max_age` transactions old, served by no index.
+/// upload) row at most `max_age` transactions old, served by no index. The keys are unnested
+/// because a cached generic plan of `= ANY` compares every file with every key.
 async fn scene_rows_among(
     conn: &mut sqlx::PgConnection,
     keys: &[String],
@@ -1296,7 +1297,7 @@ async fn scene_rows_among(
            UNION ALL SELECT entity FROM worlds.retired_world_scenes WHERE age(xmin) <= $3 \
            UNION ALL SELECT entity FROM worlds.pending_scenes WHERE $2 AND age(xmin) <= $3) s \
          CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.entity -> 'content') = 'array' THEN s.entity -> 'content' ELSE '[]'::jsonb END) e \
-         WHERE e ->> 'hash' = ANY($1)",
+         WHERE e ->> 'hash' IN (SELECT unnest($1))",
     )
     .bind(keys)
     .bind(pending)
