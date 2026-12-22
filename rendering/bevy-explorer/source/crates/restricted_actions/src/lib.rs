@@ -2276,10 +2276,14 @@ pub fn handle_eth_async(
             continue;
         }
 
+        let caller = response.clone();
         tasks.push((
             response.clone(),
-            IoTaskPool::get()
-                .spawn_compat(remote_send_async(body.clone(), wallet.auth_chain().ok())),
+            IoTaskPool::get().spawn_compat(remote_send_async(
+                body.clone(),
+                wallet.auth_chain().ok(),
+                move || caller.is_cancelled(),
+            )),
         ));
     }
 

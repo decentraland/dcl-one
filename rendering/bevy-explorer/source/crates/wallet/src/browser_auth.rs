@@ -4,7 +4,7 @@ use anyhow::anyhow;
 use bevy::prelude::*;
 use common::{rpc::RPCSendableMessage, structs::ChainLink, util::AsH160};
 use http::StatusCode;
-use std::{str::FromStr, time::Duration};
+use std::{ops::RangeInclusive, str::FromStr, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,116 +21,174 @@ struct CreateRequest {
     pub auth_chain: Option<SimpleAuthChain>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializedRequest {
     request_id: String,
     code: Option<i32>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ServerResponse {
-    sender: String,
-    result: Option<serde_json::Value>,
-    error: Option<ServerResponseError>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ServerResponseError {
-    message: String,
+    expiration: Option<String>,
+    /// Reads the outcome again until it is acknowledged; a server without receipts sends none.
+    /// Only for the bodies sent back to that server: never logged, never in a url.
+    resume_token: Option<String>,
 }
 
 fn auth_front_url() -> String {
     common::base_domain::url(common::base_domain::Service::AuthPage, "/requests")
 }
-fn auth_server_endpoint_url() -> String {
-    common::base_domain::url(common::base_domain::Service::AuthApi, "/requests")
-}
-const AUTH_SERVER_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const AUTH_SERVER_TIMEOUT: Duration = Duration::from_secs(600);
 
-async fn fetch_server(req_id: String) -> Result<(Address, serde_json::Value), anyhow::Error> {
-    let start_time = web_time::Instant::now();
-    let mut attempt = 0;
-    loop {
-        debug!("trying req_id {:?} attempt ${attempt}", req_id);
-        if web_time::Instant::now()
-            .checked_duration_since(start_time)
-            .unwrap_or_default()
-            >= AUTH_SERVER_TIMEOUT
-        {
-            return Err(anyhow!("timed out awaiting response"));
-        }
-        attempt += 1;
-
-        let url = format!("{}/{req_id}", auth_server_endpoint_url());
-        let response = platform::http_client_builder()
-            .use_native_tls()
-            .build()
-            .unwrap()
-            .get(&url)
-            .timeout(AUTH_SERVER_TIMEOUT)
-            .send()
-            .await;
-
-        match response {
-            Ok(response) => {
-                if response.status().is_success() {
-                    let text = response.text().await?;
-                    if text.is_empty() {
-                        async_std::task::sleep(AUTH_SERVER_RETRY_INTERVAL).await;
-                        continue;
-                    }
-                    match serde_json::from_str::<ServerResponse>(&text) {
-                        Ok(inner) => {
-                            if let Some(t) = inner.result {
-                                return Ok((
-                                    inner.sender.as_h160().ok_or(anyhow!(
-                                        "valid response but couldn't convert signer: {:?}",
-                                        inner.sender
-                                    ))?,
-                                    t,
-                                ));
-                            }
-                            if let Some(err) = inner.error {
-                                anyhow::bail!("remote server returned error: {}", err.message);
-                            }
-                            anyhow::bail!("invalid response (no response or reason)");
-                        }
-                        Err(e) => {
-                            anyhow::bail!("error parsing json as ServerResponse: {:?}", e)
-                        }
-                    }
-                } else {
-                    if response.status() == StatusCode::NOT_FOUND {
-                        async_std::task::sleep(AUTH_SERVER_RETRY_INTERVAL).await;
-                        continue;
-                    }
-
-                    anyhow::bail!("Success fetching task but then fail: {:?}", response);
-                }
-            }
-            Err(error) => {
-                if error.is_timeout() {
-                    continue;
-                }
-                anyhow::bail!("Error fetching task: {:?}", error);
-            }
-        }
-    }
+struct RequestTiming {
+    /// Between polls. Doubles with each failed poll in a row, up to `longest_wait`.
+    poll_interval: Duration,
+    longest_wait: Duration,
+    call_timeout: Duration,
+    acknowledge_timeout: Duration,
+    /// The least and the most a request is waited for, whatever the local clock makes of its
+    /// expiry.
+    lifetime: RangeInclusive<Duration>,
 }
 
-async fn init_request(request: CreateRequest) -> Result<InitializedRequest, anyhow::Error> {
-    let body = serde_json::to_string(&request).expect("valid json");
+const REQUEST_TIMING: RequestTiming = RequestTiming {
+    poll_interval: Duration::from_secs(1),
+    longest_wait: Duration::from_secs(5),
+    call_timeout: Duration::from_secs(15),
+    acknowledge_timeout: Duration::from_secs(2),
+    // the servers keep a request for five minutes
+    lifetime: Duration::from_secs(300)..=Duration::from_secs(600),
+};
 
-    let response = platform::http_client_builder()
+fn http_client() -> reqwest::Client {
+    platform::http_client_builder()
         .use_native_tls()
         .build()
         .unwrap()
-        .post(auth_server_endpoint_url())
-        .header("Content-Type", "application/json")
-        .timeout(AUTH_SERVER_TIMEOUT)
-        .body(body)
+}
+
+/// What the wallet answered: its result, or the message of its refusal.
+type Outcome = Result<serde_json::Value, String>;
+
+enum Poll {
+    Pending,
+    Answered(Outcome),
+    /// The server gave the outcome out already, or the request expired.
+    Gone,
+}
+
+fn parse_outcome(text: &str) -> Result<Outcome, anyhow::Error> {
+    let mut outcome: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text)?;
+    match (outcome.remove("result"), outcome.remove("error")) {
+        (Some(result), _) if !result.is_null() => Ok(Ok(result)),
+        (_, Some(error)) if !error.is_null() => Ok(Err(error["message"]
+            .as_str()
+            .map_or_else(|| error.to_string(), str::to_owned))),
+        (Some(null), _) => Ok(Ok(null)),
+        (None, _) => anyhow::bail!("an outcome with no result or error"),
+    }
+}
+
+async fn poll_outcome(
+    auth_api: &str,
+    request: &InitializedRequest,
+    timing: &RequestTiming,
+) -> Result<Poll, anyhow::Error> {
+    let id = &request.request_id;
+    let call = match &request.resume_token {
+        Some(token) => http_client()
+            .post(format!("{auth_api}/v2/requests/{id}/resume"))
+            .json(&serde_json::json!({ "resumeToken": token })),
+        None => http_client().get(format!("{auth_api}/requests/{id}")),
+    };
+    let response = call
+        .timeout(timing.call_timeout)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)?;
+    match response.status() {
+        // expired, or a replica that doesn't know the request or the route
+        StatusCode::NOT_FOUND => return Ok(Poll::Pending),
+        StatusCode::GONE if request.resume_token.is_none() => return Ok(Poll::Gone),
+        _ => (),
+    }
+    let text = async { response.error_for_status()?.text().await }
+        .await
+        .map_err(reqwest::Error::without_url)?;
+    if text.is_empty() {
+        return Ok(Poll::Pending);
+    }
+    parse_outcome(&text).map(Poll::Answered)
+}
+
+/// Lets the server forget a delivered outcome. Best effort: it does at the expiry anyway.
+async fn acknowledge_outcome(auth_api: &str, request: &InitializedRequest, timing: &RequestTiming) {
+    let Some(token) = &request.resume_token else {
+        return;
+    };
+    let id = &request.request_id;
+    let sent = http_client()
+        .post(format!("{auth_api}/v2/requests/{id}/acknowledge"))
+        .json(&serde_json::json!({ "resumeToken": token }))
+        .timeout(timing.acknowledge_timeout)
+        .send()
+        .await;
+    if let Err(e) = sent {
+        debug!("outcome not acknowledged: {}", e.without_url());
+    }
+}
+
+fn outcome_unknown(reason: &str) -> anyhow::Error {
+    anyhow!(
+        "the outcome of this request is unknown: {reason}. It may have been approved: check the \
+         account's activity before trying again"
+    )
+}
+
+/// Waits for the outcome of a request whose page is open. The request can be approved until it
+/// expires, so a failed poll says nothing about it and only the wallet's refusal is a failure.
+async fn await_outcome(
+    auth_api: &str,
+    request: &InitializedRequest,
+    timing: &RequestTiming,
+) -> Result<serde_json::Value, anyhow::Error> {
+    let start = web_time::Instant::now();
+    let lifetime = request
+        .expiration
+        .as_deref()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .and_then(|at| (at.to_utc() - chrono::Utc::now()).to_std().ok())
+        .unwrap_or_default()
+        .clamp(*timing.lifetime.start(), *timing.lifetime.end());
+    let mut failures = 0u32;
+    loop {
+        match poll_outcome(auth_api, request, timing).await {
+            Ok(Poll::Answered(outcome)) => {
+                acknowledge_outcome(auth_api, request, timing).await;
+                return outcome.map_err(|e| anyhow!("remote server returned error: {e}"));
+            }
+            Ok(Poll::Gone) => return Err(outcome_unknown("the server no longer holds it")),
+            Ok(Poll::Pending) => failures = 0,
+            Err(e) => {
+                failures += 1;
+                warn!("polling a signing request failed ({failures} in a row): {e}");
+            }
+        }
+        let left = lifetime.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Err(outcome_unknown("no answer came before it expired"));
+        }
+        let wait = timing.poll_interval * 2u32.pow(failures.saturating_sub(1).min(8));
+        async_std::task::sleep(wait.min(timing.longest_wait).min(left)).await;
+    }
+}
+
+async fn init_request(
+    auth_api: &str,
+    request: CreateRequest,
+    timing: &RequestTiming,
+) -> Result<InitializedRequest, anyhow::Error> {
+    let response = http_client()
+        .post(format!("{auth_api}/requests?outcomeAck=1"))
+        .json(&request)
+        .timeout(timing.call_timeout)
         .send()
         .await?;
 
@@ -144,35 +202,56 @@ async fn init_request(request: CreateRequest) -> Result<InitializedRequest, anyh
     }
 }
 
-async fn finish_request(request_id: String) -> Result<(Address, serde_json::Value), anyhow::Error> {
-    let url = format!(
-        "{}/{request_id}?targetConfigId=alternative",
-        auth_front_url()
-    );
-    opener::open_browser(url)?;
-
-    fetch_server(request_id).await
-}
-
-pub async fn remote_send_async(
-    message: RPCSendableMessage,
-    auth_chain: Option<SimpleAuthChain>,
+/// Creates the request once and opens its page once. The server picks the id and only its answer
+/// says it, so a request whose answer was lost has no page and can never be approved.
+async fn approve_in_browser(
+    auth_api: &str,
+    request: CreateRequest,
+    timing: &RequestTiming,
+    abandoned: impl FnOnce() -> bool,
+    open_page: impl FnOnce(&str) -> Result<(), anyhow::Error>,
 ) -> Result<serde_json::Value, anyhow::Error> {
-    let req = init_request(CreateRequest {
-        method: message.method,
-        params: message.params,
-        auth_chain,
-    })
-    .await?;
+    let request = init_request(auth_api, request, timing)
+        .await
+        .map_err(|e| anyhow!("nothing was opened for approval: {e}"))?;
 
     println!(
         "send_async code (tbd integrate into flow properly when there's a test case): {:?}",
-        req.code
+        request.code
     );
 
-    finish_request(req.request_id)
-        .await
-        .map(|(_, payload)| payload)
+    if abandoned() {
+        anyhow::bail!("nothing was opened for approval: the scene is gone");
+    }
+    open_page(&request.request_id)?;
+    await_outcome(auth_api, &request, timing).await
+}
+
+/// Asks the player's wallet, on a page in the browser. `abandoned` is whether the caller stopped
+/// waiting, asked before the page opens.
+pub async fn remote_send_async(
+    message: RPCSendableMessage,
+    auth_chain: Option<SimpleAuthChain>,
+    abandoned: impl FnOnce() -> bool,
+) -> Result<serde_json::Value, anyhow::Error> {
+    approve_in_browser(
+        &common::base_domain::service(common::base_domain::Service::AuthApi),
+        CreateRequest {
+            method: message.method,
+            params: message.params,
+            auth_chain,
+        },
+        &REQUEST_TIMING,
+        abandoned,
+        |request_id| {
+            let url = format!(
+                "{}/{request_id}?targetConfigId=alternative",
+                auth_front_url()
+            );
+            Ok(opener::open_browser(url)?)
+        },
+    )
+    .await
 }
 
 /// The auth-server sign-in relay (`dcl_personal_sign` via `/requests`) was retired in 2026-07.
@@ -334,3 +413,6 @@ pub fn parse_auth_identity(payload: &str) -> Result<AuthIdentity, anyhow::Error>
         .map_err(|e| anyhow!("bad identity base64: {e}"))?;
     serde_json::from_slice(&json).map_err(|e| anyhow!("bad identity json: {e}"))
 }
+
+#[cfg(test)]
+mod tests;
