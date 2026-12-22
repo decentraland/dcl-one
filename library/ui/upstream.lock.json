@@ -2685,7 +2685,7 @@
           ]
         },
         "library/ui/figma/src/contract/manifest-identity.test.ts": {
-          "sha256": "b3fde14813364c3918d0db8d7e6cbe8298bffa35c8dc0470757d55d58e66d242",
+          "sha256": "8667d1f113362c8c966d4667b65c05816297d682a5a2daf8061a73249a655074",
           "fds": null,
           "deviation": [
             "manifest-name-identity"

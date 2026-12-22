@@ -5,7 +5,12 @@ import { createRuntime } from '../runtime.js'
 import { resolveBatch } from './batch.js'
 import type { FigmaSet } from './figma-index.js'
 import { MANIFEST_FILE, loadMappingManifest, manifestPath } from './mapping-manifest.js'
-import { checkMappingsReport, resolveComponent, type ResolveContext } from './resolve.js'
+import {
+  checkMappingsReport,
+  loadSource,
+  resolveComponent,
+  type ResolveContext
+} from './resolve.js'
 import { buttonSet, makeConsumer, makeLibrary, mappingSource } from './test-fixtures.js'
 
 type Result = Awaited<ReturnType<typeof resolveComponent>>
@@ -381,7 +386,7 @@ describe("the library's own mapped sets", () => {
     ],
     ['jump-in-button', { viewport: 'mobile', state: 'default' }, 'viewport="responsive"'],
     ['nav-bar', { theme: 'light' }, 'theme="light"'],
-    ['nav-menu-tab', { tab: 'shop' }, 'label="Shop" hasMenu'],
+    ['nav-menu-tab', { tab: 'shop' }, 'label={label} hasMenu'],
     ['nav-notifications-button', { state: 'open' }, 'state="open"'],
     ['nav-notifications-button', { state: 'closed' }, 'state="closed"'],
     ['PlaceCard', { product: 'explorer', state: 'default' }, 'product="explorer"'],
@@ -428,6 +433,58 @@ describe("the library's own mapped sets", () => {
           .map((w) => w.details?.property)
           .sort()
       ).toEqual(gaps)
+  })
+
+  // A name the mapping declares goes around the manifest, so the mapping itself has to refuse the value.
+  it('should refuse a declared name for each property given a value the design lacks', async () => {
+    const source = await loadSource(context)
+    if ('error' in source) throw new Error(source.error.message)
+    const entries = sets
+      .filter((set) => NAMED_BY_MANIFEST.includes(set.name))
+      .flatMap((set) => {
+        const mapping = source.mappings.find((item) => item.figma?.nodeId === set.setId)!
+        const { props } = set.variants[0]!
+        const names = [mapping.header.component!, mapping.id!]
+        return names.flatMap((name) =>
+          Object.keys(props).flatMap((wrong) => [
+            { name, variantProperties: { ...props, [wrong]: 'not-a-value' } },
+            ...Object.keys(props)
+              .filter((right) => right !== wrong)
+              .map((right) => ({
+                name,
+                variantProperties: { [right]: props[right], [wrong]: 'not-a-value' }
+              }))
+          ])
+        )
+      })
+    const accepted = (await all(entries)).flatMap((result, index) =>
+      result.ok ? [entries[index]] : []
+    )
+
+    expect(entries.length).toBeGreaterThan(NAMED_BY_MANIFEST.length)
+    expect(accepted).toEqual([])
+  })
+
+  it('should keep the label of a nav-menu-tab whose tab is not given', async () => {
+    const [result] = await all([{ name: 'nav-menu-tab', variantProperties: { state: 'hover' } }])
+
+    expect(answer(result!).usage).toBe('<NavMenuTab href={href} label={label} />')
+    expect(warning(result!, 'figma-identity-unverified')?.details?.notGiven).toEqual(['tab'])
+  })
+
+  it('should report that show-icons of segmented-switch-icon is not read', async () => {
+    const { props } = sets.find((set) => set.name === 'segmented-switch-icon')!.variants[0]!
+    const [result] = await all([
+      {
+        name: 'segmented-switch-icon',
+        variantProperties: props,
+        booleanProperties: { 'show-icons#17857:172': 'false', 'show-labels#17857:215': 'true' }
+      }
+    ])
+
+    expect(warning(result!, 'unmapped-figma-property')?.details?.property).toBe(
+      'show-icons#17857:172'
+    )
   })
 
   it('should refuse the add tile of PlaceCard', () => {
