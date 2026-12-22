@@ -44,7 +44,8 @@ def checkpoints(url):
     source = (MARKET / "collections_index.rs").read_text()
     upsert, = re.findall(r'"(INSERT INTO shop\.collection_walk \(network, epoch, checked_through\) VALUES .*?)"',
                          source, re.S)
-    upsert = upsert.replace("\\\n", " ")
+    # Rust drops the newline and the indentation after a continued line.
+    upsert = re.sub(r"\\\s+", "", upsert)
     schema = (ROOT / "schemas/30_shop.sql").read_text()
     table, = re.findall(r"CREATE TABLE shop\.collection_walk \(.*?\n\);", schema, re.S)
     sql = f"{table}\nPREPARE apply(text,bigint,bigint) AS WITH changed AS ({upsert} RETURNING 1) SELECT count(*) FROM changed;\n"

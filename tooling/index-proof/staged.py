@@ -1,10 +1,14 @@
 """Translate the supported staged sales predicate and check guard placement."""
 import re
-from guards import SERVICE
+from guards import SERVICE, uncommented
 
 MARKET = SERVICE / 'shop/src/market'
 FOLD = MARKET / 'sale_fold'
 RUNTIME = SERVICE / 'chain-index/src/runtime'
+
+
+def rust(path):
+    return uncommented(path.read_text())
 
 
 def sequence(source, *parts):
@@ -29,7 +33,7 @@ def history(source):
 
 
 def lean():
-    fold = (FOLD / 'mod.rs').read_text().split('async fn run_pass(', 1)[1].split('\n}', 1)[0]
+    fold = rust(FOLD / 'mod.rs').split('async fn run_pass(', 1)[1].split('\n}', 1)[0]
     sequence(fold, 'prepare(pool, rpc, net, retry_budget).await?', 'sqlx::Connection::begin',
              'ORDER BY indexer FOR UPDATE', 'changes(&mut tx, net).await? == pending',
              'sales history changed during fold', 'marker(&mut tx, net).await? == previous',
@@ -39,23 +43,27 @@ def lean():
              'tx.commit().await?')
     if fold.count('tx.commit()') != 1:
         raise ValueError('Review sales commit paths')
-    sequence((FOLD / 'settlements.rs').read_text(), 'ensure!(executions == expected,',
+    sequence(rust(FOLD / 'settlements.rs'), 'ensure!(executions == expected,',
              'evidence.remove(&position)', 'ensure!(slice.len() == splits.len(),',
              'for (p, split) in slice.iter().zip(splits)', 'save(conn, net, p, split).await?')
-    sequence((FOLD / 'creators.rs').read_text(),
+    sequence(rust(FOLD / 'creators.rs'),
              'AND a.seller IS NULL AND a.contract_address=$6',
              '(l.block_number,l.bought_log,l.ordinal,l.contract_address,l.issue_log)=($2,$3,$4,$6,$7)',
              'ensure!(updated.rows_affected() == 1,')
-    sequence((RUNTIME / 'walker.rs').read_text(), 'check_coverage(from, to, window.reached, &window.logs)?',
+    sequence(rust(RUNTIME / 'walker.rs'), 'check_coverage(from, to, window.reached, &window.logs)?',
              'before.same_block(&after.value)', 'header.number == window.reached',
              'check_end_evidence(&window.logs, &times.value, &header)?', 'Ok(VerifiedWindow',
              'hash.eq_ignore_ascii_case(&header.hash)', 'hex_to_i64(timestamp) == Some(header.timestamp)',
              '*time == header.timestamp')
-    sequence((SERVICE / 'jobs/src/lib.rs').read_text(), "impl Drop for LockChange",
+    sequence(rust(SERVICE / 'jobs/src/lib.rs'), "impl Drop for LockChange",
              'if !self.finished { self.slot.take(); self.leases.lose_all(',
-             'let mut change = LockChange', 'self.acquire_on_session(change.slot, name).await;',
-             'change.finished = true;', 'async fn release_on_session(', 'if !self.forget(name, acquisition)',
-             'let mut change = LockChange', 'pg_advisory_unlock', 'change.finished = true;')
+             'pub async fn try_acquire(', 'self.try_acquire_with_rollout(name, None)',
+             'let mut change = LockChange', 'self.acquire_on_session(change.slot, name, rollout).await;',
+             'change.finished = true;', 'if rollout.defer(generation) => { self.unlock(slot, name).await?;',
+             'return Ok(LeaseAttempt::Deferred(generation));', 'self.bounded(self.claim(conn, name)).await',
+             'async fn release_on_session(', 'if !self.forget(name, acquisition)',
+             'let mut change = LockChange', 'self.unlock(change.slot, name).await;', 'change.finished = true;',
+             'async fn unlock(', 'pg_advisory_unlock', 'if let Err(err) = unlocked', '*slot = None; self.lose_all(')
     verified_reads()
     translated = history(fold)
     for term in ("start.epochs() == end.epochs()", "start.revisions() == end.revisions()",
@@ -92,26 +100,26 @@ def generation(fold):
 
 
 def scheduling():
-    sequence((RUNTIME / 'schedule.rs').read_text(), 'pub fn lose_lease(', 'self.forget_checkpoint();',
+    sequence(rust(RUNTIME / 'schedule.rs'), 'pub fn lose_lease(', 'self.forget_checkpoint();',
              'self.next = Next::Shareable;', 'self.acquisition.take()', 'pub fn can_join(',
              'self.phase == Phase::Idle && (self.due <= now || self.invitable) && self.shared_checkpoint() == Some(at) && self.acquisition.as_ref().is_some_and(healthy)',
              'Next::SpendingRemainder) { Next::Fallback(budget) => budget,',
              'if alone || matches!(self.next, Next::SpendingRemainder) { Next::Solo',
              'self.next = Next::Fallback(budget);')
-    sequence((RUNTIME / 'scan.rs').read_text(), '!self.first_window_used || estimate.max(1) <= self.remaining',
+    sequence(rust(RUNTIME / 'scan.rs'), '!self.first_window_used || estimate.max(1) <= self.remaining',
              'self.remaining = self.remaining.saturating_sub(amount);', 'self.first_window_used |= amount > 0;')
-    sequence((MARKET / 'chain_jobs.rs').read_text(), 'running.remove(&id)', 'None => return,',
+    sequence(rust(MARKET / 'chain_jobs.rs'), 'running.remove(&id)', 'None => return,',
              'running.remove(&err.id())', 'Done::Crashed(err.to_string())', 'None => return,',
              'Done::Grouped(ends) =>', 'for &j in &members { slots[j].phase = Phase::Idle;',
              'a shared walk panicked', 'for &j in &members { slots[j].phase = Phase::Idle;', 'tainted: true,')
-    sequence((RUNTIME / 'admission.rs').read_text(), 'if now < previous.expires {',
+    sequence(rust(RUNTIME / 'admission.rs'), 'if now < previous.expires {',
              'expires: (now + previous.idle).min(previous.stop),', 'let limit = idle * 5;', 'let stop = start + limit;',
              'expires.min(stop)', 'biased;', 'result = &mut gate => return result,',
              'sleep_until(wake)', 'if now >= stop', 'if now >= expires')
 
 
 def verified_reads():
-    collection = (MARKET / 'collections_index.rs').read_text()
+    collection = rust(MARKET / 'collections_index.rs')
     sequence(collection, 'async fn pending_heights(', 'max_heights.saturating_add(1)',
              'WITH suffix AS (', 'WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE',
              '> GREATEST($2::bigint, $3::bigint)::numeric ORDER BY height LIMIT $4',
@@ -122,11 +130,11 @@ def verified_reads():
              'let pending = turn.len(); turn.truncate(max_heights);',
              'turn.truncate(ask.iter().take_while(|n| hashes.contains_key(*n)).count());',
              'let next_through = (pending > turn.len()) .then(|| turn.last().copied()) .flatten();')
-    sequence((RUNTIME / 'walker.rs').read_text(), 'let prefix = async {', 'window_times(',
+    sequence(rust(RUNTIME / 'walker.rs'), 'let prefix = async {', 'window_times(',
              'let predecessor = async {', 'read.value.number == number',
              'tokio::try_join!(biased; prefix, predecessor)?;', 'let after = source.header(to).await?;',
              'before.same_block(&after.value)', 'check_end_evidence(')
-    sequence((RUNTIME.parent / 'logs/timestamps.rs').read_text(),
+    sequence(rust(RUNTIME.parent / 'logs/timestamps.rs'),
              'conflicting log hashes', 'let hash = self.hashes.get(&n)?;',
              '(n, hash.to_ascii_lowercase())', 'Some(Arc::new((url.to_owned(), blocks)))',
              'headers.len() != heights.len()', 'h.number != *n', '!h.hash.eq_ignore_ascii_case(hash)',
@@ -136,7 +144,7 @@ def verified_reads():
 
 
 def adaptive():
-    sequence((RUNTIME / 'range.rs').read_text(), 'committed.checked_add(1)?',
+    sequence(rust(RUNTIME / 'range.rs'), 'committed.checked_add(1)?',
              'from.saturating_add(width.saturating_sub(1)).min(target)',
              'const FULL_BEFORE_PROBE: u8 = 4;', 'let maximum = maximum.max(1);',
              'ScanRange::after(committed, target, self.width)',
@@ -148,42 +156,42 @@ def adaptive():
              'if covered == self.width && self.width < self.maximum',
              'if self.full == Self::FULL_BEFORE_PROBE',
              'self.width.saturating_mul(2).min(self.maximum)')
-    sequence((MARKET / 'chain_walk.rs').read_text(), 'width.after(expected.0, target)',
+    sequence(rust(MARKET / 'chain_walk.rs'), 'width.after(expected.0, target)',
              'receipt.record(&mut out);', 'if window.portal_sends == 0',
              'width.observe(range, window.reached, window.shortening);',
              'expected = (out.indexed_to, Some(header.hash));')
-    sequence((MARKET / 'chain_group.rs').read_text(), 'width.after(leader.expected.0, target)',
+    sequence(rust(MARKET / 'chain_group.rs'), 'width.after(leader.expected.0, target)',
              'w.expected.0 = w.out.indexed_to;', 'survivors.push(w);',
              'if survivors.len() != readers { width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);',
              'else if window.portal_sends == 0', 'width.observe(range, window.reached, window.shortening);')
 
 
 def progress():
-    sequence((MARKET / 'committee_index.rs').read_text(),
+    sequence(rust(MARKET / 'committee_index.rs'),
              'const IDLE_DELAY_CAP: Option<std::time::Duration> = Some(std::time::Duration::from_secs(15));')
-    sequence((MARKET / 'chain_jobs.rs').read_text(),
+    sequence(rust(MARKET / 'chain_jobs.rs'),
              'let shared = matches!(done, Done::SharedMember(..));',
              'network_config.settings.idle_backoff && !shared && !alone && idle_publication(&o)',
              'slot.due = now + slot.cadence.next_delay(cfg.interval, idle);')
-    sequence((RUNTIME / 'schedule.rs').read_text(),
+    sequence(rust(RUNTIME / 'schedule.rs'),
              'let Some((head, cap)) = idle else { *self = Self::default(); return base; };',
              'if self.head.replace(head) != Some(head) { self.repeats = 0; } else { self.repeats = self.repeats.saturating_add(1); }',
              '0 | 1 => 1, 2 => 2, _ => 4,', 'base.saturating_mul(factor).min(cap.max(base))')
-    sequence((RUNTIME.parent / 'observe.rs').read_text(), 'fn enqueue(',
+    sequence(rust(RUNTIME.parent / 'observe.rs'), 'fn enqueue(',
              '.try_send((seq.fetch_add(1, Ordering::Relaxed), event))',
              '.is_err() { DROPS.handle(["queue"]).increment(1); }')
-    sequence((RUNTIME.parent / 'rpc.rs').read_text(), 'self.get_logs_with_cause(from, to, address, topics, budget)',
+    sequence(rust(RUNTIME.parent / 'rpc.rs'), 'self.get_logs_with_cause(from, to, address, topics, budget)',
              '.map(|(logs, end, sends, _)| (logs, end, sends))', 'let mut cause = Shortening::Unknown;',
              'crate::observe::begin(self, address, topics)',
              'if requests >= budget', 'requests += 1;', 'o.attempt(from, upper, requests)',
              'attempt.success(logs.len());', 'return Ok((logs, upper, requests, cause));',
              'return Ok((logs, from, requests, Shortening::Unknown));',
              'Some(logs) => Ok((logs, from, requests, Shortening::Unknown))')
-    sequence((RUNTIME.parent / 'logs.rs').read_text(), 'crate::observe::accepted(&self.rpc, read);')
+    sequence(rust(RUNTIME.parent / 'logs.rs'), 'crate::observe::accepted(&self.rpc, read);')
 
 
 def idle():
-    source = (MARKET / 'collections_index.rs').read_text()
+    source = rust(MARKET / 'collections_index.rs')
     sequence(source, 'CASE WHEN c.full_history THEN c.last_block END, w.checked_through',
              'let token = generation.map(|g| (g, epoch.unwrap_or(0)));', 'walk_row: epoch.is_some()',
              'async fn apply_revalidation(', 'pg_advisory_xact_lock',

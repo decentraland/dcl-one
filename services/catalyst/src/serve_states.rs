@@ -563,6 +563,7 @@ pub(super) async fn comms_states(
             jobs,
             archipelago.clone(),
             archipelago::CONNECTOR_ROLE_JOB,
+            non_empty(&config.node.connector_rollout_cohort),
             archipelago.clone(),
         )
     });

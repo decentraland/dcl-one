@@ -15,6 +15,7 @@ LAND_SCHEMA = "schemas/33_land_authz.sql"
 PROOF = "tooling/index-proof/"
 WORKFLOW = ".github/workflows/index-verification.yml"
 SWITCHES = {CATALYST + "config/src/shop.rs", CATALYST + "src/settings.rs"}
+SWITCH_FIELDS = (b"idle_backoff", b"adaptive_windows", b"share_timestamps")
 FILES = {
     *SWITCHES,
     SHOP_SCHEMA, LAND_SCHEMA, WORKFLOW,
@@ -82,13 +83,17 @@ def review_bytes(path, data):
     return b"".join(prefix) + data[offset:]
 
 
-def switches(data):
+def switch(data, field):
     # Include the full clap attribute and each runtime assignment, even
-    # when formatted across lines. Match removals by comparing both trees.
-    fields = rb"(?:adaptive_windows|share_timestamps)"
-    config = rb"#\[arg\([^]]*\)\]\s*pub marketplace_index_" + fields + rb"\s*:[^,]+,"
-    wiring = rb"\b" + fields + rb"\s*:[^,]+,"
-    return b"\n".join(re.findall(config + b"|" + wiring, data))
+    # when formatted across lines.
+    config = rb"#\[arg\([^]]*\)\]\s*pub marketplace_index_" + field + rb"\s*:[^,]+,"
+    wiring = rb"\b" + field + rb"\s*:[^,]+,"
+    return re.findall(config + b"|" + wiring, data)
+
+
+def switches(data):
+    # A tree can lack a switch. Match removals by comparing both trees.
+    return b"\n".join(found for field in SWITCH_FIELDS for found in switch(data, field))
 
 
 def reviewed():
@@ -99,6 +104,9 @@ def reviewed():
             continue
         data = (ROOT / p).read_bytes()
         if p in SWITCHES:
+            for field in SWITCH_FIELDS:
+                if len(switch(data, field)) != 1:
+                    raise SystemExit(f"Expected one supported {field.decode()} declaration in {p}")
             data = switches(data)
         if not p.startswith(MIGRATIONS) or INDEX_SQL.search(data):
             entries[p] = hashlib.sha256(review_bytes(p, data)).hexdigest()
