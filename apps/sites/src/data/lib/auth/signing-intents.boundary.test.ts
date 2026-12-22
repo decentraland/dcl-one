@@ -11,7 +11,16 @@ import { describe, expect, it } from "vitest";
 const REPO = join(__dirname, "../../../../../..");
 const ROOTS = ["apps/sites/src", "apps/bevy-explorer/src/play", "library"];
 
-/** Each module's code (`code`, see below), and its source as written (`raw`). */
+/** A module's code only (`code`): imports, strings and comments don't sign anything. */
+function codeOf(text: string): string {
+  return text
+    .replace(/^\s*(import|export)\s[^;]*?\sfrom\s+["'][^"']+["'];?/gm, "")
+    .replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""')
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/.*$/gm, "");
+}
+
+/** Each module's code (`codeOf`), and its source as written (`raw`). */
 function sources(): { code: Map<string, string>; raw: Map<string, string> } {
   const found = new Map<string, string>();
   const raw = new Map<string, string>();
@@ -22,13 +31,7 @@ function sources(): { code: Map<string, string>; raw: Map<string, string> } {
       if (/(^|\/)(node_modules|test|tests|dist|build)\//.test(path) || /(^|\/)testing\.tsx?$/.test(path)) continue;
       const text = readFileSync(join(REPO, path), "utf8");
       raw.set(path, text);
-      // Code only: imports, strings and comments don't sign anything.
-      const code = text
-        .replace(/^\s*(import|export)\s[^;]*?\sfrom\s+["'][^"']+["'];?/gm, "")
-        .replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""')
-        .replace(/\/\*[\s\S]*?\*\//g, "")
-        .replace(/\/\/.*$/gm, "");
-      found.set(path, code);
+      found.set(path, codeOf(text));
     }
   }
   return { code: found, raw };
@@ -36,11 +39,45 @@ function sources(): { code: Map<string, string>; raw: Map<string, string> } {
 
 const { code: FILES, raw: RAW } = sources();
 
-/** The modules that use `name`, its own modules (where it is defined: two may share a name) left out. */
+/**
+ * The names a module's imports and re-exports take from other modules, each by the name it has there: `{ name as other }`
+ * gives `name`. Type-only ones included, as a type's use counts in the code too. Read through the module's syntax, so a
+ * comment, a string or a module path names nothing.
+ */
+function importedNamesOf(text: string, tsx: boolean): Set<string> {
+  const names = new Set<string>();
+  for (const node of (parseAst(text, { lang: tsx ? "tsx" : "ts" }) as unknown as Node).body as Node[]) {
+    if (node.type === "ImportDeclaration") {
+      for (const spec of node.specifiers as Node[]) if (spec.type === "ImportSpecifier") names.add(nameOf(spec.imported)!);
+    } else if (node.type === "ExportNamedDeclaration" && node.source) {
+      for (const spec of node.specifiers as Node[]) names.add(nameOf(spec.local)!);
+    }
+  }
+  return names;
+}
+
+const IMPORTED = new Map<string, Set<string>>();
+const importedNames = (path: string): Set<string> => {
+  if (!IMPORTED.has(path)) IMPORTED.set(path, importedNamesOf(RAW.get(path)!, path.endsWith(".tsx")));
+  return IMPORTED.get(path)!;
+};
+
+/**
+ * Whether a module uses `name`: its code (`codeOf`) names it, or one of its imports or re-exports takes it, under any name
+ * (`importedNamesOf`, read only when its source names it at all).
+ */
+function moduleUses(name: string, code: string, raw: string, imported: () => Set<string>): boolean {
+  const word = new RegExp(`\\b${name}\\b`);
+  return word.test(code) || (word.test(raw) && imported().has(name));
+}
+
+/** The modules that use `name` (`moduleUses`), its own modules (where it is defined: two may share a name) left out. */
 function users(name: string, definedIn: string | readonly string[]): string[] {
   const own = typeof definedIn === "string" ? [definedIn] : definedIn;
-  const word = new RegExp(`\\b${name}\\b`);
-  return [...FILES].filter(([path, code]) => !own.includes(path) && word.test(code)).map(([path]) => path).sort();
+  return [...FILES]
+    .filter(([path, code]) => !own.includes(path) && moduleUses(name, code, RAW.get(path)!, () => importedNames(path)))
+    .map(([path]) => path)
+    .sort();
 }
 
 // A Magic client made on a network can sign on Ethereum (`magicClient(key, network)`): who makes one is read from each
@@ -302,6 +339,41 @@ describe("signing intents", () => {
   it.each(SIGNERS)("leave $name to its listed users", ({ name, definedIn, users: expected }) => {
     for (const own of typeof definedIn === "string" ? [definedIn] : definedIn) expect(FILES.get(own), own).toMatch(new RegExp(`\\b${name}\\b`));
     expect(users(name, definedIn)).toEqual([...expected].sort());
+  });
+
+  describe("read a module's uses", () => {
+    const uses = (text: string) => moduleUses("createManaListing", codeOf(text), text, () => importedNamesOf(text, false));
+
+    it.each([
+      ["a call", "await createManaListing(args);"],
+      ["a renamed import", 'import { createManaListing as list } from "@shop/market/lib/trades";\nawait list(args);'],
+      ["a renamed import among others, over lines", 'import {\n  ensureApproval,\n  createManaListing as list,\n} from "./trades";\nawait list(args);'],
+      ["a renamed type-only import", 'import type { createManaListing as Make } from "./trades";\ntype Again = typeof Make;'],
+      ["a renamed re-export", 'export { createManaListing as list } from "@shop/market/lib/trades";'],
+      ["a re-export by its name", 'export { createManaListing } from "@shop/market/lib/trades";'],
+    ])("count %s", (_, text) => {
+      expect(uses(text)).toBe(true);
+    });
+
+    it.each([
+      ["a module path", 'import { listing } from "./createManaListing";\nawait listing(args);'],
+      ["a side-effect import's path, without a semicolon, before an import", 'import "./createManaListing"\nimport { listing } from "./trades";\nawait listing(args);'],
+      ["a comment inside an import", 'import { /* createManaListing */ listing } from "./trades";\nawait listing(args);'],
+      ["an import inside a comment", '/*\nimport { createManaListing as list } from "./trades";\n*/'],
+      ["a string", 'const label = "createManaListing";'],
+      ["a comment", "// createManaListing(args)\n/* createManaListing */"],
+    ])("count nothing in %s", (_, text) => {
+      expect(uses(text)).toBe(false);
+    });
+
+    // A module's own definition and its wallet binding are read from its code alone.
+    it.each([
+      ["an import", 'import { createManaListing, intentProvider } from "./trades";'],
+      ["a re-export", 'export { createManaListing, intentProvider } from "./trades";'],
+      ["a comment inside an import", 'import { /* createManaListing intentProvider( */ listing } from "./trades";'],
+    ])("find neither a definition nor a call in %s", (_, text) => {
+      expect(codeOf(text)).not.toMatch(/\bcreateManaListing\b|\bintentProvider\(/);
+    });
   });
 
   it("build each purchase intent only at a purchase's confirmation point", () => {
