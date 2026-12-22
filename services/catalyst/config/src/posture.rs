@@ -1398,11 +1398,14 @@ fn scheme_of(s: &str) -> Option<String> {
     (b[end] == b':').then(|| s[..end].to_ascii_lowercase())
 }
 
+/// Stands for a URL whose host can't be read, in place of its text.
+const UNPARSEABLE: &str = "a URL that does not parse";
+
 /// The hosts a configured value names: each URL in it, wherever a scheme
 /// starts (comma lists, `1=` entries and `fixed-adapter:` prefixes
 /// included), and the bare `host[:port]` a `*_HOST` key or `NATS_URL` takes.
 /// A URL that does not parse but names a host (a special scheme, or `//`
-/// after the scheme) is returned whole, so it is refused rather than passed.
+/// after the scheme) is refused as [`UNPARSEABLE`]: it may hold a password.
 fn named_hosts(key: &str, value: &str) -> Vec<String> {
     let bare = key.ends_with("_HOST") || key.ends_with("NATS_URL");
     let mut hosts = Vec::new();
@@ -1415,7 +1418,7 @@ fn named_hosts(key: &str, value: &str) -> Vec<String> {
             if !token.starts_with('/') {
                 match url::Url::parse(&format!("x://{token}")) {
                     Ok(url) => hosts.extend(host_of(&url)),
-                    Err(_) => hosts.push(token.to_string()),
+                    Err(_) => hosts.push(UNPARSEABLE.to_string()),
                 }
             }
             continue;
@@ -1435,7 +1438,7 @@ fn named_hosts(key: &str, value: &str) -> Vec<String> {
                     if SPECIAL_SCHEMES.contains(&scheme.as_str())
                         || candidate[scheme.len() + 1..].starts_with("//") =>
                 {
-                    hosts.push(token.to_string())
+                    hosts.push(UNPARSEABLE.to_string())
                 }
                 Err(_) => {}
             }

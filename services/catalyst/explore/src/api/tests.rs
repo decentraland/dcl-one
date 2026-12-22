@@ -6702,13 +6702,10 @@ async fn registry_native_routes_preserve_wire_contract_and_replace_untrusted_ori
 #[test]
 fn registry_selects_and_validates_each_effective_base_independently() {
     let parse = |args: &[&str]| {
-        let mut argv = vec![
-            "catalyst",
-            "--database-url",
-            "postgres:///catalyst",
-            "--explorer-registry-source-url",
-            "https://old.example.org/",
-        ];
+        let mut argv = vec!["catalyst", "--database-url", "postgres:///catalyst"];
+        if !args.contains(&"--explorer-registry-source-url") {
+            argv.extend(["--explorer-registry-source-url", "https://old.example.org/"]);
+        }
         argv.extend_from_slice(args);
         Sources::from_config(&crate::config::Config::parse_for_tests(&argv).unwrap())
     };
@@ -6754,11 +6751,18 @@ fn registry_selects_and_validates_each_effective_base_independently() {
             .contains("EXPLORER_REGISTRY_SOURCE_URL")
     );
     for (key, label) in [
+        (
+            "--explorer-registry-source-url",
+            "EXPLORER_REGISTRY_SOURCE_URL",
+        ),
         (metadata, "EXPLORER_REGISTRY_METADATA_SOURCE_URL"),
         (policy, "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL"),
     ] {
         for bad in [
             "/",
+            "https://other.example.org/denylist",
+            "https://other.example.org/denylist/",
+            "http://localhost:8701/denylist",
             "https://other.example.org/?q=1",
             "https://local.example.org",
             "http://10.0.0.1/",

@@ -2159,6 +2159,15 @@ fn isolated_postures_check_explicit_flags_under_their_environment_keys() {
             check_flags(posture, &format!("{flag}=http://localhost:5147")).unwrap();
         }
         assert!(check_flags(posture, "--livekit-host=third.example.org:7880").is_err());
+        // An unescaped `/` in the password leaves no URL to read a host from.
+        for flag in [
+            "--nats-url=nats://user:example/pass@third.example.org",
+            "--explorer-lists-source-url=https://user:example/pass@third.example.org",
+        ] {
+            let error = check_flags(posture, flag).unwrap_err().to_string();
+            assert!(error.contains("names a URL that does not parse"), "{error}");
+            assert!(!error.contains("example"), "{error}");
+        }
         check_flags(posture, "--content-url=https://node.example.org/content").unwrap();
         check_flags(posture, "--shop-email-assets-url=https://cdn.example.org").unwrap();
         check_flags(posture, "--explorer-registry-denylist-source-url=").unwrap();

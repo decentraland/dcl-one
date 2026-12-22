@@ -49,8 +49,9 @@ The Explore Registry gateway selects two independent base URLs at startup.
 | `EXPLORER_REGISTRY_DENYLIST_SOURCE_URL` | `GET /denylist` and `HEAD /denylist` |
 
 Each omitted setting inherits `EXPLORER_REGISTRY_SOURCE_URL`. Each explicit
-blank disables forwarding for that group alone. The moderation base must
-name the Registry root. The gateway appends `/denylist`. This selection is
+blank disables forwarding for that group alone. Each base must name the
+Registry root. The gateway appends `/denylist` and the other routes, and
+startup refuses a base that already ends in `/denylist`. This selection is
 independent of the Content reader's `DENYLIST_URLS` and the wallet policy.
 Under `island` and `journey`, `serve`, `index` and `profile-images` check
 explicit command-line settings against the same host rules as environment
