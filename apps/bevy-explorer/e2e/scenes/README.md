@@ -72,9 +72,10 @@ reports. The spec's realm fails the files' first GETs.
 
 `audio`, parcel `0,32`, spawn at `(8, 0, 4)` facing the emitters: the scene of
 `specs/audio-events.test.ts`, in the workspace but not in `SCENES`, so without a reference, and
-left out of the visual specs' realm, so its sound plays only beside its own spec. Three boxes,
+left out of the visual specs' realm, so its sound plays only beside its own spec. Four boxes,
 each an emitter: `clip` (at `(4, 1.5, 8)`), an `AudioSource` that plays
-`assets/audio/tone_440_3s.mp3` once (3 s of a 440 Hz tone); `stream` (at `(8, 1.5, 8)`), an
+`assets/audio/tone_440_3s.mp3` once (3 s of a 440 Hz tone); `bad clip` (at `(4, 1.5, 12)`), an
+`AudioSource` of a path the scene's content does not have; `stream` (at `(8, 1.5, 8)`), an
 `AudioStream` of the scene's own `assets/audio/tone_440_loop.mp3` (the same tone for 20 s); and
 `bad stream` (at `(12, 1.5, 8)`), an `AudioStream` of a url nothing serves. `audio/generate-fixture.sh` writes both files with ffmpeg. It logs `audio ready` once all
 exist, `audio <name> state=<MediaState>` (`MS_LOADING`, `MS_PLAYING`, ...) for every `AudioEvent`

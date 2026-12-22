@@ -8,9 +8,10 @@ import { Color4, Vector3 } from '@dcl/sdk/math'
  * on the web) and AudioStreams (FFmpeg on the standalone, the page's media element on the web),
  * and the `AudioEvent`s they report.
  *
- * Three boxes facing the spawn, each an emitter:
+ * Four boxes facing the spawn, each an emitter:
  *   - `clip` (4, 1.5, 8): a 3 s tone (`assets/audio/tone_440_3s.mp3`, `generate-fixture.sh`)
  *     that plays once. The engine writes its `playing` back to false when it ends.
+ *   - `bad clip` (4, 1.5, 12): a clip path the scene's content does not have.
  *   - `stream` (8, 1.5, 8): the 20 s tone streamed from the scene's own content.
  *   - `bad stream` (12, 1.5, 8): a url nothing answers.
  *
@@ -43,6 +44,9 @@ export function main(): void {
   const clip = box(Vector3.create(4, 1.5, 8), Color4.create(0.9, 0.3, 0.2, 1))
   AudioSource.create(clip, { audioClipUrl: 'assets/audio/tone_440_3s.mp3', playing: true, loop: false, volume: 1 })
 
+  const badClip = box(Vector3.create(4, 1.5, 12), Color4.create(0.9, 0.7, 0.2, 1))
+  AudioSource.create(badClip, { audioClipUrl: 'assets/audio/missing.mp3', playing: true, loop: false, volume: 1 })
+
   const stream = box(Vector3.create(8, 1.5, 8), Color4.create(0.2, 0.7, 0.3, 1))
   AudioStream.create(stream, { url: 'assets/audio/tone_440_loop.mp3', playing: true, volume: 1 })
 
@@ -51,6 +55,7 @@ export function main(): void {
 
   const emitters: [string, Entity][] = [
     ['clip', clip],
+    ['bad clip', badClip],
     ['stream', stream],
     ['bad stream', badStream]
   ]
