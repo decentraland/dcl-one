@@ -81,8 +81,7 @@ fn source_speeds(recording: &Recording) -> (f32, f32) {
 }
 
 /// The fastest the avatar may move for a source whose top speed is `speed`: the playback's own cap
-/// on the drawn speed as shipped, 1.3 times that speed, path and a closing correction together, or
-/// 5 m/s for a source that stands.
+/// on the drawn speed as shipped, path and a closing correction together.
 fn catch_up_bound(speed: f32) -> f32 {
     let shipped = Shaping::default();
     shipped.share_of(speed, shipped.catch_up) as f32
@@ -220,15 +219,15 @@ macro_rules! bad_network_cells {
 // A start after a gap (jog, zigzag and jump under N7, N8 and N10) runs the travel the gap hid no
 // faster than 1.7 times the sender's speed by its packets, the gap's chord over its length at
 // least, and starts no earlier than the gap began (`buffer::start_secs`). Path and correction
-// together are drawn no faster than 1.3 times the path's speed (`curve::path_speed`), its chords
-// included. The model's server stamps a state with its arrival, so a queue on the sender's hop
-// packs a run of states close and their chords read faster than the sender went, and the path's
-// speed counts its height, where a cell measures the catch-up across the ground, so a jump's cap
-// is above it: the cells that list `CatchUp` list that. The Pulse server stamps a state with the
-// sender's time, which takes up to 250 ms of the queue back out. An avatar placed by a late teleport that the playhead
-// then jumps past (N8, N10) runs to the path instead of snapping there
-// (`curve::crosses_teleport`). An avatar in the air through an outage (`jump_n9`) stays where its
-// run-on ends until states come again.
+// together are drawn no faster than 1.3 times the path's speed (`curve::path_speed`). A cell lists
+// `CatchUp` where that speed is above the source's own across the ground:
+// - under N7 and N10, whose queue on the sender's hop packs states close: the model's server
+//   stamps a state with its arrival, so their chords read faster than the sender went
+// - in a jump, because the path's speed counts its height
+// The Pulse server stamps a state with the sender's time, which takes up to 250 ms of the queue
+// back out. An avatar placed by a late teleport that the playhead then jumps past (N8, N10) runs to
+// the path instead of snapping there (`curve::crosses_teleport`). An avatar in the air through an
+// outage (`jump_n9`) stays where its run-on ends until states come again.
 bad_network_cells! {
     jog_n7: Scenario::jog_start_stop(false), Net::N7 => [CatchUp(1.59)];
     jog_n8: Scenario::jog_start_stop(false), Net::N8 => [];

@@ -27,9 +27,7 @@ const DELAY_DEVIATIONS: f64 = 0.0;
 /// What the delay adds to the mean need, seconds. The wait for the server's tick spreads the
 /// needs of a sender that drifts against it over the tick's length, so their mean sits half a
 /// tick under the longest: 25 ms on the near tier's 50 ms tick, 50 ms on the middle tier's. The
-/// other 50 ms hide a state the link holds up: in the replication rig, 100 ms rather than 50 ms
-/// halved the visible velocity steps a minute on a link losing one state in ten, for 50 ms more
-/// of delay.
+/// other 50 ms cover a state that the link holds up.
 const DELAY_MARGIN_SECS: f64 = 0.100;
 
 /// How an avatar's delay follows from its needs: the shipped values are the constants above, and

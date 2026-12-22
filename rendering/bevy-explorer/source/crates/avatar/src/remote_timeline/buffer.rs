@@ -26,7 +26,7 @@ pub(super) const REST_POSITION: f32 = 0.01;
 const START_MIN_SECS: f64 = 1.0 / 60.0;
 const START_MAX_SECS: f64 = 0.1;
 /// A start from rest reaches at most this many times the sender's speed from its packets, so the
-/// travel a gap hid is run over, not dashed; the `catch-up` setting caps the drawn speed alone.
+/// travel a gap hid is run over, not dashed. The `catch-up` setting does not change this bound.
 const START_SPEED_SHARE: f64 = 1.0 + CLOSING_SHARE;
 /// A pair is a discontinuity, not interpolated, with the pose snapping at its end, when it is
 /// longer than this and lands further than this from where its own velocities carry its start,
