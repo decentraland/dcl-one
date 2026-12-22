@@ -76,6 +76,8 @@ async fn scene_with(io: &Arc<IpfsIo>, base: &str, file: &str, hash: &str) {
         connected: true,
         secret: None,
         spawn_parcel: None,
+        asked_as: String::new(),
+        content_server_override: None,
     }));
 }
 

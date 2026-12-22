@@ -1697,7 +1697,10 @@ fn load_active_entities(
     mut pending_teleport: Local<bool>,
     mut city_scenes: ResMut<SceneList>,
     mut analytics: EventWriter<RuntimeAnalytics>,
-    mut realm_fallback: Option<ResMut<RealmFallback>>,
+    (mut realm_fallback, landing): (
+        ResMut<RealmFallback>,
+        Query<(), (With<PrimaryUser>, With<OutOfWorld>)>,
+    ),
 ) {
     let teleport_components =
         |parcel: IVec2, spawn_point: Option<String>| -> (Transform, OutOfWorld) {
@@ -1713,6 +1716,7 @@ fn load_active_entities(
 
     if current_realm.is_changed() {
         *fetch_count = 100;
+        *consecutive_fetch_fail_count = 0;
         // drop current request
         *pointer_request = None;
         *city_scenes = SceneList::default();
@@ -2046,19 +2050,12 @@ fn load_active_entities(
         let retrieved_parcels = match task_result {
             Ok(res) => {
                 ipfas.ipfs().record_scene_batch(res.len());
-                if let Some(fallback) = realm_fallback.as_deref_mut() {
-                    fallback.scene_request_answered();
-                }
                 *consecutive_fetch_fail_count = 0;
                 *fetch_count = (*fetch_count * 2).min(1000);
                 res
             }
             Err(e) => {
                 report(count, false);
-                // a landing in a realm whose scenes cannot be fetched returns to the realm left
-                if let Some(fallback) = realm_fallback.as_deref_mut() {
-                    fallback.scene_request_failed();
-                }
                 warn!(
                     "failed to retrieve active scenes ({} parcels), will retry",
                     requested_parcels.len()
@@ -2072,6 +2069,18 @@ fn load_active_entities(
                 *fetch_count = (*fetch_count / 2).max(100);
                 if *fetch_count == 100 {
                     *consecutive_fetch_fail_count += 1;
+                }
+                // a landing waits on its own parcel: failures while nothing has resolved it, and
+                // no scene list is on its way to, can end a landing in a new realm
+                let landing_parcel = (focus.translation().xz()
+                    * Vec2::new(1.0 / 16.0, -1.0 / 16.0))
+                .floor()
+                .as_ivec2();
+                if !landing.is_empty()
+                    && pointers.get(landing_parcel).is_none()
+                    && !matches!(*city_scenes, SceneList::Pending { .. })
+                {
+                    realm_fallback.landing_request_failed(*consecutive_fetch_fail_count);
                 }
                 if *consecutive_fetch_fail_count == 10 {
                     warn!("failed to retrieve active scenes 10 times, aborting");

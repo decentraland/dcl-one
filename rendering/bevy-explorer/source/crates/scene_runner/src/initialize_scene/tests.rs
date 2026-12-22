@@ -851,6 +851,7 @@ fn realm_app(target: RealmInitialLocation) -> (App, Entity) {
         })
         .init_resource::<CurrentRealm>()
         .insert_resource(target)
+        .insert_resource(ipfs::RealmFallback::new(std::time::Duration::ZERO))
         .add_systems(PostUpdate, realm_lifecycle_systems());
     setup_lifecycle(app.world_mut());
     let player = app
@@ -1730,4 +1731,126 @@ fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
         storage_root(None, || "https://realm/about:1:2".to_owned()),
         "https://realm/about:1:2"
     );
+}
+
+/// A realm on loopback whose `GET /about` answers with `about` of its address and whose content
+/// server answers every request with a 503. Returns its address.
+fn realm_whose_content_fails(about: fn(&str) -> serde_json::Value) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let about = about(&address).to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let about = about.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
+                    return;
+                }
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let _ = reader.read_exact(&mut vec![0; length]);
+                let (status, body) = if request_line.starts_with("GET /about ") {
+                    ("200 OK", about)
+                } else {
+                    ("503 Service Unavailable", String::new())
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    address
+}
+
+fn city_about(address: &str) -> serde_json::Value {
+    serde_json::json!({
+        "configurations": { "map": { "sizes": [{ "left": 0, "right": 60, "top": 60, "bottom": 0 }] } },
+        "content": { "healthy": true, "publicUrl": format!("{address}/content") },
+    })
+}
+
+fn world_about(address: &str) -> serde_json::Value {
+    serde_json::json!({
+        "configurations": {
+            "scenesUrn": [format!("urn:decentraland:entity:bafyunread?=&baseUrl={address}/content/contents/")],
+        },
+        "content": { "healthy": true, "publicUrl": format!("{address}/content") },
+    })
+}
+
+/// The player, in the world of a realm, changes to `realm`, which is set.
+fn change_to(app: &mut App, player: Entity, realm: &str) {
+    // where the player stands, which a change to another realm keeps to come back to
+    app.world_mut()
+        .entity_mut(player)
+        .insert(Transform::from_xyz(8.0, 0.0, -8.0));
+    app.world_mut().send_event(ipfs::ChangeRealmEvent {
+        new_realm: realm.to_owned(),
+        content_server_override: None,
+        response: Default::default(),
+        report: false,
+    });
+    let about_url = format!("{realm}/about");
+    run_until(app, |app| {
+        app.world().resource::<CurrentRealm>().about_url == about_url
+    });
+}
+
+fn landing_failed(app: &App) -> bool {
+    app.world().resource::<ipfs::RealmFallback>().is_due()
+}
+
+// A landing in a city whose content server cannot name the landing parcel's scene is ended once
+// its requests fail in a row: the way back is due.
+#[test]
+fn a_landing_whose_city_cannot_resolve_its_parcel_is_ended() {
+    let (mut app, player) = realm_app_taking_changes();
+    change_to(&mut app, player, &realm_whose_content_fails(city_about));
+    assert!(app.world().entity(player).contains::<OutOfWorld>());
+
+    run_until(&mut app, landing_failed);
+}
+
+// A world whose scene definitions cannot be read at all fails its request as a city's content
+// server does, and its landing is ended the same way.
+#[test]
+fn a_landing_whose_world_scenes_cannot_be_read_is_ended() {
+    let (mut app, player) = realm_app_taking_changes();
+    change_to(&mut app, player, &realm_whose_content_fails(world_about));
+    assert!(app.world().entity(player).contains::<OutOfWorld>());
+
+    run_until(&mut app, landing_failed);
+}
+
+// A player in the world is not landing: failed requests for the parcels around them end nothing.
+#[test]
+fn failed_requests_around_a_player_in_the_world_end_no_landing() {
+    let (mut app, player) = realm_app_taking_changes();
+    app.add_event::<AppError>();
+    change_to(&mut app, player, &realm_whose_content_fails(city_about));
+    app.world_mut().entity_mut(player).remove::<OutOfWorld>();
+
+    // the loader gives up on the realm's scenes after ten failed requests
+    run_until(&mut app, |app| {
+        !app.world().resource::<Events<AppError>>().is_empty()
+    });
+    assert!(!landing_failed(&app));
 }

@@ -819,6 +819,8 @@ async fn loopback_realm(io: &Arc<IpfsIo>, server: &Server) -> PathBuf {
         connected: true,
         secret: None,
         spawn_parcel: None,
+        asked_as: String::new(),
+        content_server_override: None,
     }));
     PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
         SCENE.to_owned(),

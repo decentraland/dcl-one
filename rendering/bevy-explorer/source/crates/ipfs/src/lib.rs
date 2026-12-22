@@ -790,42 +790,46 @@ impl RealmInitialLocation {
     pub const BASE: Self = Self::Base { spawn_point: None };
 }
 
-/// Failed scene requests in a row that end a landing in a new realm, see [`RealmFallback`].
+/// Failed scene requests in a row that can end a landing in a new realm, see [`RealmFallback`].
 const REALM_LANDING_ATTEMPTS: usize = 3;
+
+/// How long a landing in a new realm waits before failed scene requests can end it: requests
+/// that fail fast are retried at once, so without it a short outage would end the landing.
+const REALM_LANDING_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a realm change waits for each answer it needs from the new realm: its about, its
 /// scene list, a world's manifest. A realm that takes the request and never answers would keep the
 /// change pending, with the player held on the loading screen until the HUD's two-minute limit
-/// ends it on Connection Error; bounded, the about (the change fails and the player stays) and then
-/// the scene list and the manifest (each left out, as when it fails) end well within that limit.
-#[cfg(not(test))]
+/// ends it on Connection Error. Bounded, the about (the change fails and the player stays) and then
+/// the scene list and the manifest (each left out, as when it fails) end within 90 s.
 const REALM_ANSWER_LIMIT: Duration = Duration::from_secs(30);
-#[cfg(test)]
-const REALM_ANSWER_LIMIT: Duration = Duration::from_secs(1);
-
-fn no_answer(what: &str) -> anyhow::Error {
-    anyhow!(
-        "the realm's {what} did not answer within {} s",
-        REALM_ANSWER_LIMIT.as_secs()
-    )
-}
 
 /// The way back from a realm change whose landing cannot fetch the new realm's scenes.
 ///
 /// A change is answered once the new realm is set, before the player lands. From then on the
-/// player waits out of world for scenes that can only come from the new realm's content server:
-/// if [`REALM_LANDING_ATTEMPTS`] scene requests in a row fail before the landing ends, the player
-/// is taken back to the realm the change left, on the parcel they stood on, and told the change
-/// failed. [`change_realm`] arms the way back when a change lands, the scene loader reports each
-/// of the new realm's scene requests, and [`return_after_a_failed_landing`] takes it. A landing
-/// that ends, a later change, and the way back itself disarm it.
-#[derive(Resource, Default)]
+/// player waits out of world for the landing parcel's scene, which only the new realm's content
+/// server can name. [`change_realm`] arms the way back when a change lands: the realm the change
+/// left, as it was asked for, with its content server and password, and the parcel the player
+/// stood on. The scene loader reports each failed request while the landing parcel is unresolved;
+/// once `REALM_LANDING_ATTEMPTS` of them fail in a row, no sooner than `landing_wait` after the
+/// change landed, `return_after_a_failed_landing` tells the player the change failed and changes
+/// back. A landing that ends disarms it, and the way back arms nothing. A later change asked for
+/// during the landing holds it: if that change fails the landing goes on with its way back, and if
+/// it lands its own way back is the same one.
+#[derive(Resource)]
 pub struct RealmFallback {
     armed: Option<RealmReturn>,
-    /// Scene requests failed in a row since the change landed.
-    failures: usize,
-    /// The realm the way back asked for, until [`change_realm`] issues it.
-    returning: Option<String>,
+    landing_wait: Duration,
+    /// The landing cannot fetch its scenes: take the way back.
+    due: bool,
+    /// The realm and password of the way back, until [`change_realm`] issues it.
+    returning: Option<(String, Option<String>)>,
+}
+
+impl Default for RealmFallback {
+    fn default() -> Self {
+        Self::new(REALM_LANDING_WAIT)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -834,27 +838,44 @@ struct RealmReturn {
     failed_realm: String,
     realm: String,
     content_server_override: Option<String>,
+    secret: Option<String>,
     parcel: IVec2,
+    /// When the change landed; none until it does.
+    landed_at: Option<Instant>,
     /// The player has been out of world since the change landed: back in world, it is over.
     left_world: bool,
 }
 
 impl RealmFallback {
-    /// A request for the current realm's scenes failed.
-    pub fn scene_request_failed(&mut self) {
-        if self.armed.is_some() {
-            self.failures += 1;
+    /// A way back whose landings wait `landing_wait` before failures can end them.
+    pub fn new(landing_wait: Duration) -> Self {
+        Self {
+            armed: None,
+            landing_wait,
+            due: false,
+            returning: None,
         }
     }
 
-    /// A request for the current realm's scenes was answered.
-    pub fn scene_request_answered(&mut self) {
-        self.failures = 0;
+    /// A request for the current realm's scenes failed while the landing parcel is unresolved,
+    /// the `failures`th in a row.
+    pub fn landing_request_failed(&mut self, failures: usize) {
+        let Some(landed_at) = self.armed.as_ref().and_then(|back| back.landed_at) else {
+            return;
+        };
+        if failures >= REALM_LANDING_ATTEMPTS && landed_at.elapsed() >= self.landing_wait {
+            self.due = true;
+        }
     }
 
-    fn arm(&mut self, back: Option<RealmReturn>) {
-        self.armed = back;
-        self.failures = 0;
+    /// Whether the way back is to be taken.
+    pub fn is_due(&self) -> bool {
+        self.due
+    }
+
+    fn disarm(&mut self) -> Option<RealmReturn> {
+        self.due = false;
+        self.armed.take()
     }
 }
 
@@ -863,29 +884,33 @@ impl RealmFallback {
 fn return_after_a_failed_landing(
     mut fallback: ResMut<RealmFallback>,
     player: Query<Has<OutOfWorld>, With<PrimaryUser>>,
-    mut changes: EventWriter<ChangeRealmEvent>,
+    mut changes: ParamSet<(EventReader<ChangeRealmEvent>, EventWriter<ChangeRealmEvent>)>,
     mut target: ResMut<RealmInitialLocation>,
     mut print: EventWriter<PrintConsoleLine>,
 ) {
-    let Some(back) = fallback.armed.as_mut() else {
+    let Some(back) = fallback
+        .armed
+        .as_mut()
+        .filter(|back| back.landed_at.is_some())
+    else {
         return;
     };
     match player.single() {
         Ok(true) => back.left_world = true,
         Ok(false) if back.left_world => {
-            fallback.arm(None);
+            fallback.disarm();
             return;
         }
         _ => (),
     }
-    if fallback.failures < REALM_LANDING_ATTEMPTS {
+    // a change asked for meanwhile goes ahead: it replaces the way back
+    if !fallback.due || !changes.p0().is_empty() {
         return;
     }
-    let back = fallback.armed.take().unwrap();
-    fallback.failures = 0;
+    let back = fallback.disarm().unwrap();
     warn!(
-        "the scenes of `{}` failed to load {} times: back to `{}` at {}",
-        back.failed_realm, REALM_LANDING_ATTEMPTS, back.realm, back.parcel
+        "the scenes of `{}` failed to load: back to `{}` at {}",
+        back.failed_realm, back.realm, back.parcel
     );
     print.write(PrintConsoleLine::new(format!(
         "🔴 Teleport was not fully successful to {} world!",
@@ -895,13 +920,13 @@ fn return_after_a_failed_landing(
         parcel: back.parcel,
         spawn_point: None,
     };
-    fallback.returning = Some(back.realm.clone());
-    // the player has been told above; a way back that fails leaves them where they are
-    changes.write(ChangeRealmEvent {
+    fallback.returning = Some((back.realm.clone(), back.secret));
+    changes.p1().write(ChangeRealmEvent {
         new_realm: back.realm,
         content_server_override: back.content_server_override,
         response: RpcResultSender::default(),
-        report: false,
+        // the player is told whether they got back
+        report: true,
     });
 }
 
@@ -980,17 +1005,11 @@ impl HeldRealmContentServer {
 pub struct InFlightRealmChange {
     id: u64,
     realm: String,
-    content_server_override: Option<String>,
     report: bool,
     /// The way back to arm once the change lands, see [`RealmFallback`].
     back: Option<RealmReturn>,
     result: RpcResultReceiver<Result<(), RealmChangeError>>,
 }
-
-/// The change that set the current realm: the realm as asked and its content server, and the about
-/// it landed on, which tells whether the realm has changed since by another way.
-#[derive(Default)]
-pub struct LandedRealmChange(Option<(String, String, Option<String>)>);
 
 #[derive(Clone, Serialize)]
 enum RealmChangeError {
@@ -1023,20 +1042,18 @@ pub fn change_realm(
     prompter: Option<Res<WorldPasswordPrompter>>,
     mut world_secret: ResMut<WorldCommsSecret>,
     (platform_ban, bounds): (Option<Res<PlatformBanStatus>>, Option<Res<PlayerBounds>>),
-    (mut commands, players, mut loading, held_content_server, mut fallback, mut landed): (
+    (mut commands, players, mut loading, held_content_server, mut fallback): (
         Commands,
         Query<(Entity, &Transform), With<PrimaryUser>>,
         EventWriter<LoadingEvent>,
         Option<Res<HeldRealmContentServer>>,
-        Option<ResMut<RealmFallback>>,
-        Local<LandedRealmChange>,
+        ResMut<RealmFallback>,
     ),
 ) {
     // Polled before the realm watch: a change's result is sent after its realm config, so a
     // success seen here is applied below in this same run.
     let mut released = false;
     let mut held_realm_entered = false;
-    let mut applied = None;
     let latest = ids.latest_request;
     in_flight.retain_mut(|change| {
         let result = match change.result.poll_once() {
@@ -1057,11 +1074,15 @@ pub fn change_realm(
         if change.id == latest {
             if result.is_err() {
                 *target = RealmInitialLocation::None;
-            } else {
-                applied = Some((change.realm.clone(), change.content_server_override.clone()));
-                if let Some(fallback) = fallback.as_deref_mut() {
-                    fallback.arm(change.back.take());
+                // the landing it interrupted goes on, and with it its way back
+                if let Some(earlier) = fallback.armed.as_mut() {
+                    earlier.landed_at.get_or_insert_with(Instant::now);
                 }
+            } else {
+                fallback.armed = change.back.take().map(|back| RealmReturn {
+                    landed_at: Some(Instant::now()),
+                    ..back
+                });
             }
             loading.write(LoadingEvent::RealmResolved {
                 id: change.id,
@@ -1101,6 +1122,7 @@ pub fn change_realm(
                     connected,
                     secret,
                     spawn_parcel,
+                    ..
                 }) = &*realm_change.borrow_and_update()
                 {
                     let mut config = about.configurations.clone().unwrap_or_default();
@@ -1130,13 +1152,6 @@ pub fn change_realm(
                 }
             }
         }
-    }
-    if let Some((realm, content_server_override)) = applied {
-        landed.0 = Some((
-            current_realm.about_url.clone(),
-            realm,
-            content_server_override,
-        ));
     }
 
     // the boot realm never lands in `in_flight`, so a lobby holds until it asks to enter a realm
@@ -1204,42 +1219,45 @@ pub fn change_realm(
             let (sx, rx) = RpcResultSender::channel();
             // the way back from this change, if its landing cannot fetch the new realm's scenes:
             // the realm being left, unless this change is itself a way back or leaves no realm the
-            // player was in (the boot realm before a lobby's choice)
-            let back = fallback.as_deref_mut().and_then(|fallback| {
-                fallback.arm(None);
-                let returning = fallback
-                    .returning
-                    .take()
-                    .is_some_and(|realm| realm == request.new_realm);
-                if returning || world_hold.is_some() || current_realm.about_url.is_empty() {
-                    return None;
-                }
-                let (realm, content_server_override) = match &landed.0 {
-                    Some((about_url, realm, content_server_override))
-                        if *about_url == current_realm.about_url =>
-                    {
-                        (realm.clone(), content_server_override.clone())
-                    }
-                    _ => (
-                        current_realm
-                            .about_url
-                            .strip_suffix("/about")
-                            .unwrap_or(&current_realm.about_url)
-                            .to_owned(),
-                        None,
-                    ),
-                };
-                Some(RealmReturn {
-                    failed_realm: request.new_realm.clone(),
-                    realm,
-                    content_server_override,
-                    parcel: players
-                        .single()
-                        .map(|(_, transform)| vec3_to_parcel(transform.translation))
-                        .ok()?,
-                    left_world: false,
-                })
+            // player was in (the boot realm before a lobby's choice). A change asked for while an
+            // earlier one is still landing goes back where that one would have.
+            let returning = fallback
+                .returning
+                .take()
+                .filter(|(realm, _)| *realm == request.new_realm);
+            if returning.is_some() {
+                fallback.disarm();
+            }
+            // the earlier landing's way back waits while this change is under way
+            fallback.due = false;
+            let earlier = fallback.armed.as_mut().map(|earlier| {
+                earlier.landed_at = None;
+                earlier.clone()
             });
+            let back = match (earlier, &returning) {
+                (_, Some(_)) => None,
+                (Some(earlier), None) => Some(RealmReturn {
+                    failed_realm: request.new_realm.clone(),
+                    left_world: false,
+                    ..earlier
+                }),
+                (None, None) if world_hold.is_some() => None,
+                (None, None) => ipfs
+                    .realm_config_receiver
+                    .borrow()
+                    .as_ref()
+                    .filter(|config| config.connected)
+                    .zip(players.single().ok())
+                    .map(|(config, (_, transform))| RealmReturn {
+                        failed_realm: request.new_realm.clone(),
+                        realm: config.asked_as.clone(),
+                        content_server_override: config.content_server_override.clone(),
+                        secret: config.secret.clone(),
+                        parcel: vec3_to_parcel(transform.translation),
+                        landed_at: None,
+                        left_world: false,
+                    }),
+            };
             ids.issued += 1;
             ids.latest_request = ids.issued;
             let latest_issued = latest_issued.get_or_insert_with(|| {
@@ -1265,7 +1283,6 @@ pub fn change_realm(
             in_flight.push(InFlightRealmChange {
                 id: ids.issued,
                 realm: request.new_realm.clone(),
-                content_server_override: content_server_override.clone(),
                 report: request.report,
                 back,
                 result: rx,
@@ -1284,13 +1301,17 @@ pub fn change_realm(
             let world = world_access::world_name(&new_realm)
                 .filter(|_| !server_mode())
                 .zip(wallet.as_deref().filter(|w| w.address().is_some()).cloned());
-            // re-entering the current world: its password is known
-            let known_secret = world
-                .as_ref()
-                .filter(|(world, _)| {
-                    world_access::world_name(&current_realm.about_url).as_ref() == Some(world)
-                })
-                .and_then(|_| world_secret.0.clone());
+            // re-entering the current world, or going back to the one a change left: its password
+            // is known
+            let known_secret = match returning {
+                Some((_, secret)) => secret,
+                None => world
+                    .as_ref()
+                    .filter(|(world, _)| {
+                        world_access::world_name(&current_realm.about_url).as_ref() == Some(world)
+                    })
+                    .and_then(|_| world_secret.0.clone()),
+            };
             let prompter = prompter.as_deref().cloned();
             let client = ipfs.client();
             let banned = platform_ban.is_some();
@@ -1398,6 +1419,10 @@ pub struct RealmConfig {
     pub secret: Option<String>,
     /// The parcel the realm (a world) spawns players on, from its manifest
     pub spawn_parcel: Option<IVec2>,
+    /// The realm as it was asked for, and the content server asked for with it: a change back to
+    /// this realm asks for them again
+    pub asked_as: String,
+    pub content_server_override: Option<String>,
 }
 
 fn server_retry_delay(
@@ -1436,6 +1461,8 @@ fn readiness_retry_delay(
 }
 
 pub struct IpfsIo {
+    /// How long a realm change waits for each answer of the new realm, `REALM_ANSWER_LIMIT`.
+    realm_answer_limit: Duration,
     /// Effective preview-only delay before a real outbound request, without holding a slot.
     preview_delay_ms: AtomicU32,
     is_preview: bool, // determines whether we always retry failed assets immediately
@@ -1498,6 +1525,7 @@ impl IpfsIo {
             static_files: static_paths,
             #[cfg(not(target_arch = "wasm32"))]
             allowed_file_roots: Default::default(),
+            realm_answer_limit: REALM_ANSWER_LIMIT,
             client: platform::http_client_builder()
                 .connect_timeout(Duration::from_secs(5))
                 .use_native_tls()
@@ -1655,11 +1683,13 @@ impl IpfsIo {
                 self.realm_config_sender
                     .send(Some(RealmConfig {
                         about_url: new_realm.clone(),
-                        address: new_realm,
+                        address: new_realm.clone(),
                         about: Default::default(),
                         connected: false,
                         secret: None,
                         spawn_parcel: None,
+                        asked_as: new_realm,
+                        content_server_override: None,
                     }))
                     .expect("channel closed");
             }
@@ -1679,6 +1709,8 @@ impl IpfsIo {
                 connected: true,
                 secret: None,
                 spawn_parcel: None,
+                asked_as: "manual value".to_owned(),
+                content_server_override: None,
             }))
             .expect("channel closed");
     }
@@ -1701,11 +1733,11 @@ impl IpfsIo {
         content_server_override: Option<String>,
         secret: Option<String>,
     ) -> Result<(), anyhow::Error> {
-        let mut retries = 0;
-        let mut about;
-        let mut final_url;
-        loop {
-            (final_url, about) = platform::within(REALM_ANSWER_LIMIT, async {
+        let limit = self.realm_answer_limit;
+        let no_answer = |what: &str| anyhow!("the realm's {what} did not answer within {limit:?}");
+        let (final_url, mut about) = platform::within(limit, async {
+            let mut retries = 0;
+            loop {
                 let about_raw = platform::TracedJsonResponse::send(
                     self.client.get(format!("{new_realm}/about")),
                 )
@@ -1715,26 +1747,25 @@ impl IpfsIo {
                     return Err(anyhow!("status: {}", about_raw.discard()));
                 }
                 let final_url = about_raw.url().to_string();
-                Ok((final_url, about_raw.json::<ServerAbout>().await?))
-            })
-            .await
-            .unwrap_or_else(|| Err(no_answer("about")))?;
-            if about.configurations.as_ref().is_some_and(|config| {
-                config
-                    .scenes_urn
-                    .as_ref()
-                    .is_some_and(|scenes| !scenes.is_empty())
-                    || config.map.is_some()
-            }) {
-                break;
+                let about = about_raw.json::<ServerAbout>().await?;
+                // with no scenes and no map data, we will not have much of value
+                // sometimes this occurs for misdeployed load balancers, so let's retry a couple of times
+                retries += 1;
+                if retries == 3
+                    || about.configurations.as_ref().is_some_and(|config| {
+                        config
+                            .scenes_urn
+                            .as_ref()
+                            .is_some_and(|scenes| !scenes.is_empty())
+                            || config.map.is_some()
+                    })
+                {
+                    return Ok((final_url, about));
+                }
             }
-            // with no scenes and no map data, we will not have much of value
-            // sometimes this occurs for misdeployed load balancers, so let's retry a couple of times
-            retries += 1;
-            if retries == 3 {
-                break;
-            }
-        }
+        })
+        .await
+        .unwrap_or_else(|| Err(no_answer("about")))?;
 
         // The destination answered: only now leave the current realm.
         self.realm_config_sender.send(None).expect("channel closed");
@@ -1746,28 +1777,23 @@ impl IpfsIo {
         write.about = None;
         drop(write);
 
-        if let Err(e) = platform::within(
-            REALM_ANSWER_LIMIT,
-            self.update_scene_urns(&mut about, &new_realm),
-        )
-        .await
-        .unwrap_or_else(|| Err(no_answer("scene list")))
+        if let Err(e) = platform::within(limit, self.update_scene_urns(&mut about, &new_realm))
+            .await
+            .unwrap_or_else(|| Err(no_answer("scene list")))
         {
             error!("failed to update scene urns: {e}");
         }
-        let spawn_parcel = match platform::within(
-            REALM_ANSWER_LIMIT,
-            self.world_spawn_parcel(&about, &new_realm),
-        )
-        .await
-        .unwrap_or_else(|| Err(no_answer("manifest")))
-        {
-            Ok(spawn_parcel) => spawn_parcel,
-            Err(e) => {
-                warn!("failed to fetch the world manifest: {e}");
-                None
-            }
-        };
+        let spawn_parcel =
+            match platform::within(limit, self.world_spawn_parcel(&about, &new_realm))
+                .await
+                .unwrap_or_else(|| Err(no_answer("manifest")))
+            {
+                Ok(spawn_parcel) => spawn_parcel,
+                Err(e) => {
+                    warn!("failed to fetch the world manifest: {e}");
+                    None
+                }
+            };
 
         let mut write = self.context.write().await;
         if let (Some(cs), Some(content)) = (&content_server_override, about.content.as_mut()) {
@@ -1788,6 +1814,8 @@ impl IpfsIo {
                 connected: true,
                 secret,
                 spawn_parcel,
+                asked_as: new_realm,
+                content_server_override,
             }))
             .expect("channel closed");
         Ok(())
@@ -2019,12 +2047,21 @@ impl IpfsIo {
                 IoTaskPool::get().spawn_compat(async move {
                     let mut results = Vec::default();
                     let loader = EntityDefinitionLoader;
+                    let mut unread = 0;
 
                     for path in paths.iter() {
                         let hash = path.context_free_hash().unwrap().unwrap();
                         let pathbuf = std::path::PathBuf::from(path);
-                        let Ok(mut reader) = ipfs.read(&pathbuf).await else {
-                            continue;
+                        let mut reader = match ipfs.read(&pathbuf).await {
+                            Ok(reader) => reader,
+                            Err(error) => {
+                                if failed_remotes::may_pass_on_retry(
+                                    &bevy::asset::AssetLoadError::AssetReaderError(error),
+                                ) {
+                                    unread += 1;
+                                }
+                                continue;
+                            }
                         };
 
                         if let Ok(ent) = loader.load_internal(&mut reader, &(), || hash).await {
@@ -2032,6 +2069,11 @@ impl IpfsIo {
                         }
                     }
 
+                    // none could be read for a reason that may pass (the content server, not the
+                    // scenes): asked for again
+                    if unread > 0 && unread == paths.len() {
+                        return Err(anyhow!("none of {unread} scene definitions could be read"));
+                    }
                     Ok(results)
                 })
             }
@@ -3112,19 +3154,22 @@ mod tests {
             .init_resource::<PreviewMode>()
             .init_resource::<WorldCommsSecret>()
             .insert_resource(RealmInitialLocation::None)
-            .init_resource::<RealmFallback>()
+            .insert_resource(RealmFallback::new(Duration::ZERO))
             .insert_resource(IpfsResource {
-                inner: Arc::new(IpfsIo::new(
-                    false,
-                    Box::new(MemoryAssetReader {
-                        root: Dir::default(),
-                    }),
-                    None,
-                    Default::default(),
-                    1,
-                    #[cfg(feature = "ipfs_debug")]
-                    tokio::sync::mpsc::unbounded_channel().0,
-                )),
+                inner: Arc::new(IpfsIo {
+                    realm_answer_limit: Duration::from_secs(1),
+                    ..IpfsIo::new(
+                        false,
+                        Box::new(MemoryAssetReader {
+                            root: Dir::default(),
+                        }),
+                        None,
+                        Default::default(),
+                        1,
+                        #[cfg(feature = "ipfs_debug")]
+                        tokio::sync::mpsc::unbounded_channel().0,
+                    )
+                }),
             })
             .add_systems(Update, (change_realm, return_after_a_failed_landing));
         let player = app
@@ -3497,11 +3542,9 @@ mod tests {
             .insert(OutOfWorld::default());
 
         // fewer failed scene requests than the attempts: the landing goes on
-        for _ in 1..REALM_LANDING_ATTEMPTS {
-            app.world_mut()
-                .resource_mut::<RealmFallback>()
-                .scene_request_failed();
-        }
+        app.world_mut()
+            .resource_mut::<RealmFallback>()
+            .landing_request_failed(REALM_LANDING_ATTEMPTS - 1);
         let lines = run_until_in(&mut app, &home, 20);
         assert_eq!(
             app.world().resource::<CurrentRealm>().about_url,
@@ -3512,8 +3555,9 @@ mod tests {
         // one more: back to the realm and parcel the change left, and the player is told
         app.world_mut()
             .resource_mut::<RealmFallback>()
-            .scene_request_failed();
-        let lines = run_until_in(&mut app, &home, usize::MAX);
+            .landing_request_failed(REALM_LANDING_ATTEMPTS);
+        let mut lines = run_until_in(&mut app, &home, usize::MAX);
+        lines.extend(run_until_in(&mut app, "", 5));
         assert_eq!(
             app.world().resource::<CurrentRealm>().about_url,
             format!("{home}/about")
@@ -3527,20 +3571,16 @@ mod tests {
         );
         assert_eq!(
             lines,
-            [format!(
-                "🔴 Teleport was not fully successful to {away} world!"
-            )]
+            [
+                format!("🔴 Teleport was not fully successful to {away} world!"),
+                format!("Realm set to `{home}`"),
+            ]
         );
 
         // the way back is no change to return from: its own failures leave the player there
         app.world_mut()
             .resource_mut::<RealmFallback>()
-            .scene_request_failed();
-        for _ in 0..REALM_LANDING_ATTEMPTS {
-            app.world_mut()
-                .resource_mut::<RealmFallback>()
-                .scene_request_failed();
-        }
+            .landing_request_failed(REALM_LANDING_ATTEMPTS);
         let lines = run_until_in(&mut app, &away, 20);
         assert_eq!(
             app.world().resource::<CurrentRealm>().about_url,
@@ -3549,6 +3589,84 @@ mod tests {
         assert!(lines.is_empty(), "{lines:?}");
         home_server.join().unwrap();
         away_server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_change_asked_for_while_landing_goes_back_where_the_landing_would_have() {
+        use super::*;
+
+        const ABOUT: &str = r#"{"configurations":{"map":{"sizes":[]}}}"#;
+        fn answer(i: usize, _: Option<&str>) -> String {
+            if i.is_multiple_of(2) {
+                ok_with_tag(ABOUT)
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned()
+            }
+        }
+        let (home, home_server) = scene_list_server(4, answer);
+        let (away, away_server) = scene_list_server(2, answer);
+        let (further, further_server) = scene_list_server(2, answer);
+        let (mut app, player) = realm_change_test_app();
+        change_realm_and_wait(&mut app, &home).expect("home");
+        change_realm_and_wait(&mut app, &away).expect("away");
+        app.world_mut()
+            .entity_mut(player)
+            .insert(OutOfWorld::default());
+        app.update();
+        // still landing in `away`
+        change_realm_and_wait(&mut app, &further).expect("further");
+        app.world_mut()
+            .resource_mut::<RealmFallback>()
+            .landing_request_failed(REALM_LANDING_ATTEMPTS);
+        let mut lines = run_until_in(&mut app, &home, usize::MAX);
+        lines.extend(run_until_in(&mut app, "", 5));
+        assert_eq!(
+            lines,
+            [
+                format!("🔴 Teleport was not fully successful to {further} world!"),
+                format!("Realm set to `{home}`"),
+            ]
+        );
+        home_server.join().unwrap();
+        away_server.join().unwrap();
+        further_server.join().unwrap();
+    }
+
+    #[test]
+    fn failures_end_a_landing_only_after_its_wait() {
+        use super::*;
+
+        let back = RealmReturn {
+            failed_realm: "away".to_owned(),
+            realm: "home".to_owned(),
+            content_server_override: None,
+            secret: None,
+            parcel: IVec2::ZERO,
+            landed_at: Some(Instant::now()),
+            left_world: true,
+        };
+        let mut waiting = RealmFallback::new(Duration::from_secs(3600));
+        waiting.armed = Some(back.clone());
+        waiting.landing_request_failed(REALM_LANDING_ATTEMPTS);
+        assert!(!waiting.is_due());
+
+        let mut waited = RealmFallback::new(Duration::ZERO);
+        waited.armed = Some(back.clone());
+        waited.landing_request_failed(REALM_LANDING_ATTEMPTS - 1);
+        assert!(!waited.is_due());
+        waited.landing_request_failed(REALM_LANDING_ATTEMPTS);
+        assert!(waited.is_due());
+
+        // a change that has not landed yet is not ended by the last realm's failures
+        let mut asked = RealmFallback::new(Duration::ZERO);
+        asked.armed = Some(RealmReturn {
+            landed_at: None,
+            ..back
+        });
+        asked.landing_request_failed(REALM_LANDING_ATTEMPTS);
+        assert!(!asked.is_due());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3578,11 +3696,9 @@ mod tests {
         app.world_mut().entity_mut(player).remove::<OutOfWorld>();
         app.update();
 
-        for _ in 0..REALM_LANDING_ATTEMPTS {
-            app.world_mut()
-                .resource_mut::<RealmFallback>()
-                .scene_request_failed();
-        }
+        app.world_mut()
+            .resource_mut::<RealmFallback>()
+            .landing_request_failed(REALM_LANDING_ATTEMPTS);
         let lines = run_until_in(&mut app, &home, 20);
         assert_eq!(
             app.world().resource::<CurrentRealm>().about_url,
