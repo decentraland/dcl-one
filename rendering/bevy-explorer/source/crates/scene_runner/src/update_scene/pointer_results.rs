@@ -1624,25 +1624,34 @@ fn send_action_event(
     consumers
 }
 
-/// Whether `entry`, one of a scene's entries on the target under the cursor, already settles
-/// where that scene hears `action`'s `ev_type` edge, so the target does not also take the edge as
-/// an unclaimed one. An action entry that takes the button settles it when it is for this edge
-/// (its own reach and priority decided whether the entity got it), or when it is out of its own
-/// reach (the scene offers the button on this entity only within a distance the player is
-/// outside of, which holds for the button's other edges too). A proximity entry is in reach
-/// while the target is a proximity candidate within the entry's distance.
-fn entry_settles_edge(
+/// How one of a scene's entries on the entity under the cursor bears on where the scene hears a
+/// button's press or release.
+enum EdgeClaim {
+    /// A `PetDown` entry for a press, a `PetUp` entry for a release: its own reach and priority
+    /// decided whether the entity got the edge.
+    Own,
+    /// An entry for another of the button's edges, within its own reach.
+    InReach,
+    /// The same, out of its own reach: the scene offers the button on this entity only within a
+    /// distance the player is outside of.
+    OutOfReach,
+}
+
+/// The [`EdgeClaim`] of `entry` on `action`'s `ev_type` edge: `None` unless it is a press,
+/// release or drag entry that takes the button. A proximity entry is in reach while the target
+/// is a proximity candidate within the entry's distance.
+fn entry_edge_claim(
     entry: &Entry,
     info: &PointerTargetInfo,
     proximity_distance: Option<f32>,
     ev_type: PointerEventType,
     action: InputAction,
-) -> bool {
+) -> Option<EdgeClaim> {
     if event_category(entry.event_type).is_none() || !entry_takes_button(entry, action) {
-        return false;
+        return None;
     }
     if entry.event_type == ev_type as i32 {
-        return true;
+        return Some(EdgeClaim::Own);
     }
     let in_reach = if ActionCandidateMode::Proximity.matches_entry(entry) {
         proximity_distance.is_some_and(|distance| {
@@ -1651,17 +1660,24 @@ fn entry_settles_edge(
     } else {
         info.cursor_reaches(entry)
     };
-    !in_reach
+    Some(if in_reach {
+        EdgeClaim::InReach
+    } else {
+        EdgeClaim::OutOfReach
+    })
 }
 
-/// Writes a press or release to the scene entity or player under the cursor, for each scene that
-/// has entries on it, did not get the edge through a matching entry (`consumers`) and whose
-/// entries leave the edge open: the cursor reaches one of them (the gate of the hover feedback)
-/// and none settles the edge ([`entry_settles_edge`]). While the pointer is on an interactive
-/// entity, a button edge its scene's entries do not speak for belongs to that entity. Scene UI is
-/// left out: a key pressed while the mouse rests on a scene UI element stays the scene root's.
-/// Adds the scenes written to to `consumers`. The edge is not one of the scene's own entries, so
-/// it does not count as a player action in that scene (`last_action_event`).
+/// Writes a press or release to the scene entity under the cursor, when its scene did not get
+/// the edge through a matching entry (`consumers`) and the scene's entries on the entity leave
+/// the edge open: the cursor reaches one of them (the gate of the hover feedback), none is for
+/// this edge, and those for the button's other edges are not all out of their own reach
+/// ([`EdgeClaim`]). While the pointer is on an interactive entity, a button edge its scene's
+/// entries do not speak for belongs to that entity. Two targets are left out. Scene UI: a key
+/// pressed while the mouse rests on a scene UI element stays the scene root's. A player's avatar:
+/// the SDK's `onPlayerClickedObservable` reports a click for every result a player gets, whatever
+/// its button or state, so a player gets only the results the scenes' entries ask for. Adds the
+/// scene written to to `consumers`. The edge is not one of the scene's own entries, so it does
+/// not count as a player action in that scene (`last_action_event`).
 fn send_unclaimed_action_event(
     pointer_requests: &Query<(Option<&SceneEntity>, Option<&ForeignPlayer>, &PointerEvents)>,
     scenes: &mut Query<(Entity, &mut RendererSceneContext, &GlobalTransform)>,
@@ -1675,58 +1691,53 @@ fn send_unclaimed_action_event(
     frame: u32,
     consumers: &mut Vec<Entity>,
 ) {
-    let Some(info) = target.filter(|info| info.ty != PointerTargetType::Ui) else {
+    let Some(info) = target.filter(|info| info.ty == PointerTargetType::World) else {
         return;
     };
-    let Ok((maybe_scene_entity, maybe_foreign_player, pe)) = pointer_requests.get(info.container)
-    else {
+    let Ok((Some(scene_entity), _, pe)) = pointer_requests.get(info.container) else {
         return;
     };
+    let scene = scene_entity.root;
+    if consumers.contains(&scene) {
+        return;
+    }
     let proximity_distance = proximity
         .0
         .iter()
         .find(|candidate| candidate.entity == info.container)
         .map(|candidate| candidate.distance);
 
-    let mut reached = Vec::new();
-    let mut settled = Vec::new();
-    for (scene, entry) in pe.iter_with_scene(maybe_scene_entity.map(|se| se.root)) {
-        if info.cursor_reaches(entry) && !reached.contains(&scene) {
-            reached.push(scene);
+    let (mut reached, mut own, mut in_reach, mut out_of_reach) = (false, false, false, false);
+    for entry in pe.iter() {
+        reached |= info.cursor_reaches(entry);
+        match entry_edge_claim(entry, info, proximity_distance, ev_type, action) {
+            Some(EdgeClaim::Own) => own = true,
+            Some(EdgeClaim::InReach) => in_reach = true,
+            Some(EdgeClaim::OutOfReach) => out_of_reach = true,
+            None => {}
         }
-        if entry_settles_edge(entry, info, proximity_distance, ev_type, action)
-            && !settled.contains(&scene)
-        {
-            settled.push(scene);
-        }
+    }
+    if !reached || own || (out_of_reach && !in_reach) {
+        return;
     }
 
-    let Some(scene_entity_id) = resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player)
-    else {
+    let Ok((_, mut context, scene_transform)) = scenes.get_mut(scene) else {
         return;
     };
-    for scene in reached {
-        if consumers.contains(&scene) || settled.contains(&scene) {
-            continue;
-        }
-        let Ok((_, mut context, scene_transform)) = scenes.get_mut(scene) else {
-            continue;
-        };
-        write_pointer_result(
-            &mut context,
-            scene_transform,
-            info,
-            scene_entity_id,
-            action,
-            ev_type,
-            None,
-            timestamp,
-            synthetic,
-            log,
-            frame,
-        );
-        consumers.push(scene);
-    }
+    write_pointer_result(
+        &mut context,
+        scene_transform,
+        info,
+        scene_entity.id,
+        action,
+        ev_type,
+        None,
+        timestamp,
+        synthetic,
+        log,
+        frame,
+    );
+    consumers.push(scene);
 }
 
 /// Maximum `priority` across this candidate's entries that match `(category,
@@ -2915,6 +2926,90 @@ mod action_event_tests {
     }
 
     #[test]
+    fn an_entity_that_listens_only_for_a_drag_in_reach_gets_the_press_and_the_release() {
+        let (mut app, scene) = app_with(vec![entry(
+            PointerEventType::PetDrag,
+            Some(InputAction::IaPrimary),
+            None,
+        )]);
+        press_key(&mut app, KeyCode::KeyE);
+        release_key(&mut app, KeyCode::KeyE);
+        assert_eq!(
+            results(&app, scene, UNDER_THE_CURSOR),
+            [PRIMARY_DOWN, PRIMARY_UP]
+        );
+        assert_eq!(results(&app, scene, SceneEntityId::ROOT), NOTHING);
+    }
+
+    #[test]
+    fn an_entry_out_of_reach_leaves_the_release_on_the_entity_while_another_is_in_reach() {
+        // a click handler within the default 10 m beside a proximity handler for any button
+        // within the default 3 m, from 8 m
+        let (mut app, scene) = app_with(vec![
+            entry(
+                PointerEventType::PetDown,
+                Some(InputAction::IaPrimary),
+                None,
+            ),
+            proximity_entry(PointerEventType::PetDown, InputAction::IaAny),
+        ]);
+        set_target(&mut app, |target| {
+            target.as_mut().unwrap().distance = FloatOrd(8.0);
+        });
+        press_key(&mut app, KeyCode::KeyE);
+        release_key(&mut app, KeyCode::KeyE);
+        assert_eq!(
+            results(&app, scene, UNDER_THE_CURSOR),
+            [PRIMARY_DOWN, PRIMARY_UP],
+            "the release follows the press the entry in reach took"
+        );
+        assert_eq!(results(&app, scene, SceneEntityId::ROOT), NOTHING);
+
+        press_key(&mut app, KeyCode::KeyF);
+        release_key(&mut app, KeyCode::KeyF);
+        assert_eq!(
+            results(&app, scene, UNDER_THE_CURSOR),
+            [PRIMARY_DOWN, PRIMARY_UP]
+        );
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [SECONDARY_DOWN, SECONDARY_UP],
+            "only the entry out of reach takes this button"
+        );
+    }
+
+    /// Makes the target a player's avatar, which the routing tells from a scene entity by the
+    /// target's type.
+    fn make_the_target_an_avatar(app: &mut App) {
+        set_target(app, |target| {
+            target.as_mut().unwrap().ty = PointerTargetType::Avatar;
+        });
+    }
+
+    #[test]
+    fn a_players_avatar_gets_only_the_edges_a_scene_listens_for() {
+        let (mut app, scene) = app_with(vec![entry(
+            PointerEventType::PetDown,
+            Some(InputAction::IaPrimary),
+            None,
+        )]);
+        make_the_target_an_avatar(&mut app);
+        press_key(&mut app, KeyCode::KeyE);
+        release_key(&mut app, KeyCode::KeyE);
+        press_key(&mut app, KeyCode::KeyF);
+        release_key(&mut app, KeyCode::KeyF);
+        assert_eq!(
+            results(&app, scene, UNDER_THE_CURSOR),
+            [PRIMARY_DOWN],
+            "one result for the press it listens for, none for its release or another key"
+        );
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [PRIMARY_UP, SECONDARY_DOWN, SECONDARY_UP]
+        );
+    }
+
+    #[test]
     fn only_a_button_the_entity_listens_for_counts_as_a_player_action_in_its_scene() {
         let acted = |app: &App, scene: Entity| {
             app.world()
@@ -2932,10 +3027,10 @@ mod action_event_tests {
         assert!(acted(&app, scene));
     }
 
-    /// [`app_with`] a second scene around the player, and the target carrying `first` as the
-    /// first scene's entries and `second` as the second's, as a player's avatar carries the
-    /// entries of each scene that sets them on it.
-    fn app_with_two_scenes_on_the_target(
+    /// [`app_with`] a second scene around the player, and the target a player's avatar carrying
+    /// `first` as the first scene's entries and `second` as the second's: only an avatar carries
+    /// the entries of each scene that sets them on it.
+    fn app_with_two_scenes_on_an_avatar(
         first: Vec<Entry>,
         second: Vec<Entry>,
     ) -> (App, Entity, Entity) {
@@ -2964,24 +3059,25 @@ mod action_event_tests {
                 ),
             ]),
         });
+        make_the_target_an_avatar(&mut app);
         (app, scene, other)
     }
 
     #[test]
-    fn a_target_with_entries_of_two_scenes_gives_each_scene_the_press_once() {
+    fn a_button_no_scene_listens_for_on_an_avatar_reaches_each_scenes_root() {
         let hover = || vec![entry(PointerEventType::PetHoverEnter, None, None)];
-        let (mut app, scene, other) = app_with_two_scenes_on_the_target(hover(), hover());
+        let (mut app, scene, other) = app_with_two_scenes_on_an_avatar(hover(), hover());
         press_key(&mut app, KeyCode::KeyF);
         for scene in [scene, other] {
-            assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [SECONDARY_DOWN]);
-            assert_eq!(results(&app, scene, SceneEntityId::ROOT), NOTHING);
+            assert_eq!(results(&app, scene, UNDER_THE_CURSOR), NOTHING);
+            assert_eq!(results(&app, scene, SceneEntityId::ROOT), [SECONDARY_DOWN]);
         }
     }
 
     #[test]
-    fn a_button_two_scenes_listen_for_on_one_target_is_repeated_at_neither_root() {
+    fn a_button_two_scenes_listen_for_on_one_avatar_is_repeated_at_neither_root() {
         let (mut app, scene, other) =
-            app_with_two_scenes_on_the_target(primary_only(None), primary_only(None));
+            app_with_two_scenes_on_an_avatar(primary_only(None), primary_only(None));
         press_key(&mut app, KeyCode::KeyE);
         for scene in [scene, other] {
             assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [PRIMARY_DOWN]);
@@ -2990,8 +3086,8 @@ mod action_event_tests {
     }
 
     #[test]
-    fn one_scenes_entry_for_a_button_leaves_the_other_scenes_press_on_the_target() {
-        let (mut app, scene, other) = app_with_two_scenes_on_the_target(
+    fn on_an_avatar_a_scene_hears_a_button_only_another_scene_listens_for_at_its_root() {
+        let (mut app, scene, other) = app_with_two_scenes_on_an_avatar(
             vec![entry(
                 PointerEventType::PetDown,
                 Some(InputAction::IaPrimary),
@@ -3005,13 +3101,10 @@ mod action_event_tests {
         );
         press_key(&mut app, KeyCode::KeyF);
         press_key(&mut app, KeyCode::KeyE);
-        for scene in [scene, other] {
-            assert_eq!(
-                results(&app, scene, UNDER_THE_CURSOR),
-                [SECONDARY_DOWN, PRIMARY_DOWN]
-            );
-            assert_eq!(results(&app, scene, SceneEntityId::ROOT), NOTHING);
-        }
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [PRIMARY_DOWN]);
+        assert_eq!(results(&app, scene, SceneEntityId::ROOT), [SECONDARY_DOWN]);
+        assert_eq!(results(&app, other, UNDER_THE_CURSOR), [SECONDARY_DOWN]);
+        assert_eq!(results(&app, other, SceneEntityId::ROOT), [PRIMARY_DOWN]);
     }
 
     #[test]

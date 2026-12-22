@@ -101,8 +101,8 @@ impl Stage {
 /// least `started + frames + 3`, so the default timeout never cuts a long hover short. While no
 /// target is resolved the job waits (a collider may still be loading), unless the aimed point is
 /// past the cursor ray's reach; a resolved target that is not the entity fails at once. A release
-/// is done once the scene logged the `PetUp` or the release has been played (a target with no
-/// `PetUp` entry logs none). A failure does not release a press itself:
+/// is done once the scene logged the `PetUp` or the release has been played (a release that
+/// goes to the scene root logs none for the entity). A failure does not release a press itself:
 /// [`ClickMachine::holds_press`] tells the caller to.
 pub struct ClickMachine {
     kind: ClickKind,
@@ -484,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn click_finishes_on_a_down_only_target() {
+    fn click_finishes_when_the_release_logs_nothing_for_the_entity() {
         let mut m = ClickMachine::new(ClickKind::Click, 7, 600, 0);
         let frame = |tick, down_logged, release_played| Observed {
             target: seen(7),
@@ -496,7 +496,8 @@ mod tests {
         assert_eq!(m.step(2, frame(10, false, false)), vec![Effect::Press]);
         assert!(m.step(3, frame(10, true, false)).is_empty());
         assert_eq!(m.step(4, frame(11, true, false)), vec![Effect::Release]);
-        // no PetUp entry, so no PetUp is ever logged: the played release is enough
+        // the release went to the scene root, so no PetUp is logged for the entity: the played
+        // release is enough
         assert!(m.step(5, frame(11, true, false)).is_empty());
         assert_eq!(
             m.step(6, frame(11, true, true)),
