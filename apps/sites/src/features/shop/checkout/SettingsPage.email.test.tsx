@@ -1,0 +1,267 @@
+// @vitest-environment jsdom
+// An email account turning off the Marketplace's permission to sell a collection, from the settings page, with its real
+// in-app signers: the thirdweb session's proxy and Magic's client. Only the chain, the relay, the proxy, Magic's frame and
+// the collection factories are stand-ins.
+import "../test-setup";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { decodeFunctionData, type Hex } from "viem";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const magic = vi.hoisted(() => ({ isLoggedIn: vi.fn(), request: vi.fn() }));
+vi.mock("magic-sdk", () => ({
+  Magic: class {
+    user = { isLoggedIn: magic.isLoggedIn };
+    rpcProvider = { request: magic.request };
+  },
+}));
+vi.mock("@magic-ext/oauth2", () => ({ OAuthExtension: class {} }));
+
+import { markMagicSession } from "@/data/lib/auth/magic-session";
+import { managedTypedDataCheck } from "@/data/lib/auth/managed-typed-data";
+import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
+import { recordSignIn } from "@/data/lib/auth/signin-kind";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
+import { decodeExecuteMetaTransaction } from "@shop/checkout/chain/metatx";
+import { ERC721_ABI } from "@shop/checkout/chain/abi";
+import { deployedOffChainMarketplaces, latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { CHAIN } from "@shop/model/chain";
+import { BOOK } from "@shop/payment/fixtures";
+import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { marketplaceOn } from "../market/testing-flags";
+import { createDemo, DemoShell, type DemoScenario } from "./demo";
+import SettingsPage from "./SettingsPage";
+
+const ACCOUNT = BOOK.buyer.toLowerCase();
+const HELD = BOOK.collection.toLowerCase();
+const SOLD = `0x${"5e".repeat(20)}`;
+const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address.toLowerCase();
+const SIGNATURE = `0x${"ab".repeat(64)}1b`;
+const approvalKey = (contract: string, operator = MARKET, chain: number = CHAIN.POLYGON) => `${chain}:${contract}:${ACCOUNT}:${operator}`;
+
+/** How many times each in-app signer signed, and what runs inside it before it answers. */
+let signed: number;
+let duringSignature: () => void;
+
+beforeEach(() => {
+  localStorage.clear();
+  Object.assign(window, { __DCL_PUBLIC__: { magicApiKey: "pk_test" } });
+  signed = 0;
+  duringSignature = () => undefined;
+  vi.stubGlobal("fetch", vi.fn(async (url: unknown) => {
+    if (!String(url).endsWith("/internal/thirdweb-sign")) throw new Error(`unexpected fetch ${String(url)}`);
+    signed += 1;
+    duringSignature();
+    return new Response(JSON.stringify({ signature: SIGNATURE }));
+  }));
+  magic.isLoggedIn.mockResolvedValue(true);
+  magic.request.mockImplementation(async ({ method }: { method: string }) => {
+    if (method === "eth_accounts") return [ACCOUNT];
+    if (method !== "eth_signTypedData_v4") throw new Error(`unexpected ${method}`);
+    signed += 1;
+    duringSignature();
+    return SIGNATURE;
+  });
+});
+
+afterEach(() => {
+  setThirdwebSession(null);
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+  delete (window as { __DCL_PUBLIC__?: unknown }).__DCL_PUBLIC__;
+});
+
+let sessions = 0;
+const withThirdweb = () => {
+  recordSignIn(ACCOUNT, "managed");
+  setThirdwebSession({ token: `example-session-${++sessions}`, address: ACCOUNT });
+};
+const withMagic = () => {
+  recordSignIn(ACCOUNT, "managed");
+  markMagicSession();
+};
+const signOut = () => {
+  setThirdwebSession(null);
+  localStorage.removeItem("dcl:auth:magic-session");
+};
+
+const sale = (contractAddress: string, type: string, network = "MATIC") => ({ id: `${type}-1`, itemId: "1", contractAddress, buyer: BOOK.creator, seller: ACCOUNT, price: "1", timestamp: 1, type, network, tokenId: "1", chainId: network === "MATIC" ? 137 : 1, txHash: "0x1" });
+
+/** The settings page of an email account that holds `HELD` and gave the Marketplace its permission over each of `granted`. */
+function settings(opts: Partial<DemoScenario> & { granted?: string[]; onChain?: (chain: ReturnType<typeof createDemo>["chain"]) => void; duringCheck?: () => void } = {}) {
+  const { granted = [HELD], onChain, duringCheck, ...scenario } = opts;
+  const demo = createDemo({
+    session: "web2",
+    ...scenario,
+    handlers: { nfts: () => ({ data: [{ nft: { contractAddress: HELD, chainId: 137 } }], total: 1 }), sales: () => ({ data: [], total: 0 }), ...scenario.handlers },
+  });
+  for (const contract of granted) demo.chain.approvals.set(approvalKey(contract), true);
+  onChain?.(demo.chain);
+  // Every collection asked about is one a Decentraland factory deployed.
+  const check = managedTypedDataCheck(() => async () => `0x${"0".repeat(63)}1`);
+  const provider = managedShopProvider(ACCOUNT, undefined, async (typed) => {
+    duringCheck?.();
+    await check(typed);
+  });
+  const methods: string[] = [];
+  const asked = { request: (r: Parameters<typeof provider.request>[0]) => (methods.push(r.method), provider.request(r)) };
+  const relay = demo.services.fetchImpl!;
+  // The relay's transaction takes effect: the permission is off once it is mined.
+  demo.services.fetchImpl = (async (...args: Parameters<typeof fetch>) => {
+    const res = await relay(...args);
+    if (demo.relay.state.mode !== "refuse" && demo.relay.state.mode !== "down" && demo.relay.state.confirm === "success") for (const c of revoked(demo.relay.posts)) demo.chain.approvals.set(approvalKey(c.contract, c.operator), c.approved);
+    return res;
+  }) as typeof fetch;
+  const page = (
+    <DemoShell demo={{ ...demo, host: { ...demo.host, provider: () => asked } }} path="/shop/settings">
+      <SettingsPage />
+    </DemoShell>
+  );
+  const view = render(page);
+  return { ...demo, methods, view };
+}
+
+/** The permission each relayed call sets. */
+function revoked(posts: unknown[]) {
+  return posts.map((post) => {
+    const [to, data] = (post as { transactionData: { params: [string, Hex] } }).transactionData.params;
+    const call = decodeExecuteMetaTransaction("functionSignature", data)!;
+    const { functionName, args } = decodeFunctionData({ abi: ERC721_ABI, data: call.functionData });
+    return { contract: to.toLowerCase(), functionName, operator: String(args![0]).toLowerCase(), approved: args![1] as boolean };
+  });
+}
+
+const sellingSwitch = (contract = HELD) => screen.findByRole("switch", { name: new RegExp(`^${contract.slice(0, 6)}.* for .*Marketplace`, "i") });
+const press = async (contract?: string) => {
+  const toggle = await sellingSwitch(contract);
+  await act(async () => fireEvent.click(toggle));
+};
+const gone = () => waitFor(() => expect(screen.queryByRole("group", { name: "Granted to the Marketplace" })).toBeNull());
+
+describe.each([
+  ["thirdweb", withThirdweb],
+  ["Magic", withMagic],
+])("the settings page of an email account signed in through %s", (_name, signIn) => {
+  it("turns off exactly the permission pressed, through the relay, with the trading switch off", async () => {
+    signIn();
+    primeRemoteFlags({ "dapps-shop-email-trading": false });
+    const demo = settings();
+    await press();
+    await gone();
+    expect(revoked(demo.relay.posts)).toEqual([{ contract: HELD, functionName: "setApprovalForAll", operator: MARKET, approved: false }]);
+    expect(signed).toBe(1);
+    expect(demo.methods).not.toContain("eth_sendTransaction");
+  });
+
+  it.each([
+    ["a sign-out", signOut, 0],
+    // A revocation is signed on a plain request, which isn't held to the press: the new sign-in may sign it, for nothing.
+    ["a new sign-in of the same account", signIn, 1],
+  ])("hands the relay nothing after %s while the collection is checked", async (_case, change, signatures) => {
+    signIn();
+    const demo = settings({ duringCheck: change });
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in again to turn this off. It's still on.");
+    expect([signed, demo.relay.posts.length]).toEqual([signatures, 0]);
+  });
+
+  it.each([
+    ["a sign-out", signOut],
+    ["a new sign-in of the same account", signIn],
+  ])("hands the relay nothing after %s while it is signed", async (_case, change) => {
+    signIn();
+    const demo = settings();
+    duringSignature = change;
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in again to turn this off. It's still on.");
+    expect([signed, demo.relay.posts.length]).toEqual([1, 0]);
+  });
+});
+
+describe("the settings page of an email account", () => {
+  beforeEach(withThirdweb);
+
+  it("enables only the Marketplace's permission to sell a Polygon collection", async () => {
+    marketplaceOn();
+    settings({
+      handlers: { nfts: () => ({ data: [{ nft: { contractAddress: HELD, chainId: 137 } }, { nft: { contractAddress: SOLD, chainId: 1 } }], total: 2 }) },
+      onChain: (chain) => {
+        chain.approvals.set(approvalKey(SOLD, latestOffChainMarketplace(CHAIN.ETHEREUM).address.toLowerCase(), 1), true);
+        chain.allowances.set(`137:${ACCOUNT}:${MARKET}`, 10n ** 18n);
+      },
+    });
+    const toggle = await sellingSwitch();
+    // The collection store's MANA, the Marketplace's, and the permission over a collection on Ethereum stay as they were.
+    await waitFor(() => expect(screen.getAllByRole("switch")).toHaveLength(4));
+    expect(screen.getAllByRole("switch").filter((s) => !(s as HTMLButtonElement).disabled)).toEqual([toggle]);
+    expect(screen.getByText(/stay listed but can't be bought/)).toBeInTheDocument();
+  });
+
+  it("lists the permission of a collection it sold from and no longer holds, and turns it off", async () => {
+    const demo = settings({ granted: [SOLD], handlers: { nfts: () => ({ data: [], total: 0 }), sales: ({ query }) => (query.get("type") === "bid" ? { data: [sale(SOLD, "bid")], total: 1 } : { data: [], total: 0 }) } });
+    await press(SOLD);
+    await gone();
+    expect(revoked(demo.relay.posts)).toEqual([expect.objectContaining({ contract: SOLD, approved: false })]);
+    expect(demo.shop.log.filter((r) => r.name === "sales").map((r) => [r.query.get("seller"), r.query.get("type")]).sort()).toEqual([[ACCOUNT, "bid"], [ACCOUNT, "order"]]);
+  });
+
+  it("lists a collection it holds and sold from once, for each marketplace that has its permission", async () => {
+    const older = deployedOffChainMarketplaces(CHAIN.POLYGON).find((m) => m.address.toLowerCase() !== MARKET)!.address.toLowerCase();
+    settings({ handlers: { sales: ({ query }) => ({ data: [sale(HELD, query.get("type")!)], total: 1 }) }, onChain: (chain) => chain.approvals.set(approvalKey(HELD, older), true) });
+    await waitFor(() => expect(within(screen.getByRole("group", { name: "Granted to the Marketplace" })).getAllByTestId("authorization")).toHaveLength(2));
+  });
+
+  it.each([
+    ["its sales can't be read", { sales: () => ({ status: 503, body: { error: "down" } }) }],
+    ["it holds more than the page reads", { nfts: () => ({ data: [{ nft: { contractAddress: HELD, chainId: 137 } }], total: 5000 }) }],
+    ["it sold more than the page reads", { sales: () => ({ data: [sale(SOLD, "order")], total: 5000 }) }],
+  ] as [string, DemoScenario["handlers"]][])("says that a permission may be missing when %s, and still lists the rest", async (_case, handlers) => {
+    settings({ handlers });
+    expect(await sellingSwitch()).toBeEnabled();
+    expect(await screen.findByText(/a permission to sell may be missing here/)).toBeInTheDocument();
+  });
+
+  it("doesn't say so when it read them all", async () => {
+    settings();
+    await sellingSwitch();
+    expect(screen.queryByText(/may be missing here/)).toBeNull();
+  });
+
+  it("says it is still on when the relay refused and sent nothing, and asks again on the next press", async () => {
+    const demo = settings({ relay: "refuse" });
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't turn this off right now. Try again later. It's still on.");
+    demo.relay.state.mode = "ok";
+    await press();
+    await gone();
+    expect(demo.methods).not.toContain("eth_sendTransaction");
+  });
+
+  it("says when it is limited", async () => {
+    const demo = settings({ relay: "refuse" });
+    demo.relay.state.refuseBody = { code: "rate_limited" };
+    demo.relay.state.refuseStatus = 429;
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Too many fee-free requests. Try again later. It's still on.");
+  });
+
+  it.each(["down", "reverted", "unconfirmed", "limited"] as const)("doesn't claim either way when the relay may have sent it (%s)", async (how) => {
+    const demo = settings({ relay: how === "down" ? "down" : how === "limited" ? "refuse" : "ok", confirm: how === "reverted" ? "reverted" : how === "unconfirmed" ? "none" : "success" });
+    if (how === "limited") Object.assign(demo.relay.state, { refuseEvidence: false, refuseStatus: 429, refuseBody: { code: "rate_limited" } });
+    await press();
+    await waitFor(() => expect(demo.relay.posts).toHaveLength(1));
+    // The wait for its receipt runs out.
+    if (how === "unconfirmed") vi.setSystemTime(Date.now() + 3_600_000);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("We couldn't tell whether this was turned off. Wait a few minutes, then reload this page to check.");
+    expect(alert).not.toHaveTextContent("still on");
+    expect(demo.methods).not.toContain("eth_sendTransaction");
+  });
+
+  it("drops the row when the chain says it is off, though the relay's answer was lost", async () => {
+    const demo = settings();
+    demo.relay.state.mode = "fail-after-send";
+    await press();
+    await gone();
+    expect(demo.relay.posts).toHaveLength(1);
+  });
+});
