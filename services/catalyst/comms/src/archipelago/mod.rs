@@ -55,13 +55,13 @@ pub async fn build_state(
     build_state_for_role(settings, gatekeeper, Some(logins), true, jobs).await
 }
 
-/// Wires the connector to the gatekeeper's bus. Every process receives the
-/// feed through `archipelago-feed`, which stops with the other jobs. The
-/// primary starts the gatekeeper's island subscriber with the returned state
-/// and keeps its socket jobs across connector lease loss and reacquisition.
+/// Wires the connector to the gatekeeper's bus. Every configured replica
+/// receives the feed. Connector candidates keep the outbound job across
+/// lease terms and run the island subscriber while holding the lease.
 ///
-/// Pass no recorder when Social writes are disabled. Only a primary records
-/// successful challenge handshakes. Replicas ignore any supplied recorder.
+/// Pass no recorder when Social writes are disabled. Connector candidates
+/// (`primary`) use it for successful handshakes while holding the lease.
+/// Non-candidates ignore any supplied recorder.
 pub async fn build_state_for_role(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
@@ -128,7 +128,9 @@ pub async fn build_state_for_role(
         ws_ping_gate: Default::default(),
         statistics,
         _statistics_subscription: statistics_subscription,
+        diagnostic_subscriptions: Default::default(),
         started_at: std::time::Instant::now(),
+        started_unix_secs: crate::casts::unix_secs(),
         started: std::sync::atomic::AtomicBool::new(false),
         sockets: Arc::new(tokio::sync::Semaphore::new(
             settings.server.max_sockets as usize,
@@ -143,6 +145,7 @@ pub async fn build_state_for_role(
                 .clamp(1, settings.server.max_sockets) as usize,
         ),
         restart: state::Restart::new(),
+        upgrade_probe: Default::default(),
         pending_handshakes_per_ip: state::IpSlots::new(
             settings.server.max_pending_handshakes_per_ip,
         ),
@@ -168,12 +171,12 @@ pub async fn build_state_for_role(
     Ok(state)
 }
 
-/// Record feed metrics everywhere and watch connected-wallet bans on the primary.
+/// Watch connected-wallet bans on the primary.
 pub fn spawn_jobs(state: &AppState, jobs: &Jobs) {
+    // During state construction, `feed::start` launches the publisher only on connector candidates.
     if state.primary {
         state.enforcement.spawn_jobs(jobs);
     }
-    metrics::start_metrics(state, jobs);
 }
 
 /// Routes for the shared root, complete Stats host, and distinct connector host.
@@ -242,6 +245,18 @@ pub(crate) mod test_support {
     /// `settings` over `bus`, with the feed job running on a registry nobody shuts down.
     pub(crate) async fn state_over(settings: Settings, bus: Arc<dyn NatsBus>) -> AppState {
         state_on(settings, bus, &Jobs::new()).await
+    }
+
+    /// Build the configured connector role without Social writes.
+    pub(super) async fn state_for_role(
+        bus: Arc<dyn NatsBus>,
+        primary: bool,
+        jobs: &Jobs,
+    ) -> AppState {
+        let gatekeeper = Arc::new(comms_state(lazy_pool()).with_bus(bus));
+        super::build_state_for_role(Settings::for_tests(), gatekeeper, None, primary, jobs)
+            .await
+            .expect("state")
     }
 
     /// `settings` over `bus`, with the feed job on `jobs`. The pool never connects: an
@@ -331,7 +346,7 @@ pub(crate) mod test_support {
         Arc::new(comms_state(lazy_pool()))
     }
 
-    pub(super) fn lazy_pool() -> PgPool {
+    pub(crate) fn lazy_pool() -> PgPool {
         PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_millis(500))
@@ -390,8 +405,14 @@ mod tests {
             super::spawn_jobs(&state, &jobs);
             let report = jobs.report();
             let registered = |name: &str| report.iter().any(|job| job.name == name);
-            assert!(registered("archipelago-feed"));
-            assert!(registered("archipelago-metrics"));
+            assert_eq!(
+                report
+                    .iter()
+                    .filter(|job| job.name == "archipelago-feed")
+                    .count(),
+                usize::from(primary)
+            );
+            assert!(!registered("archipelago-metrics"));
             assert!(!registered("archipelago-ban-sweep"));
             assert_eq!(
                 jobs.cache_reports()
@@ -427,7 +448,6 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn primary_checks_connected_wallets_across_terms_with_social_writes_off() {
         use super::test_support::{comms_state, lazy_pool};
-        use crate::gatekeeper::admission::cluster::ConnectorTerm;
         use crate::gatekeeper::moderation::test_support::StubBanStatus;
         use std::time::Duration;
 
@@ -444,7 +464,7 @@ mod tests {
         super::spawn_jobs(&state, &jobs);
         let wallet = "0x0000000000000000000000000000000000000001";
         for session in ["first", "reacquired"] {
-            state.clone().open().await;
+            super::begin_term(&state).await;
             assert!(!state.restart.is_cancelled());
             let (link, _events, _) = state.registry.on_peer_connected(wallet, session);
             assert!(!link.was_kicked());
@@ -455,7 +475,7 @@ mod tests {
             state
                 .registry
                 .on_peer_disconnected(wallet, session, link.id);
-            state.clone().close().await;
+            super::end_term(&state).await;
             assert!(state.restart.is_cancelled());
         }
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
@@ -574,6 +594,283 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_rollout_candidate_waits_for_the_listener_before_claiming_a_generation() {
+        use crate::jobs::{Jobs, LeaseSettings};
+        use std::time::Duration;
+
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let settings =
+            LeaseSettings::from_millis(uuid::Uuid::new_v4().to_string(), 3000, 3000).unwrap();
+        let jobs = Jobs::with_leases(pool.clone(), settings);
+        let gatekeeper = Arc::new(
+            super::test_support::comms_state(pool).with_bus(Arc::new(InProcessBus::new())),
+        );
+        let state = super::build_state_for_role(
+            Settings::for_tests(),
+            gatekeeper.clone(),
+            None,
+            true,
+            &jobs,
+        )
+        .await
+        .unwrap();
+        state.restart.close_term();
+        let job = gatekeeper.start_island_feed_leased(
+            &jobs,
+            state.clone(),
+            super::CONNECTOR_ROLE_JOB,
+            Some("new".into()),
+            state.clone(),
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !jobs.report().iter().any(|job| {
+                job.name == super::CONNECTOR_ROLE_JOB
+                    && job.progress.as_deref() == Some("standby: waiting for local readiness")
+            }) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            !jobs
+                .leases()
+                .unwrap()
+                .held()
+                .iter()
+                .any(|name| name == super::CONNECTOR_ROLE_JOB)
+        );
+        state
+            .started
+            .store(true, std::sync::atomic::Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !state.connector_ready().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        job.cancel();
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancellation_while_waiting_for_sockets_keeps_the_lease_fence_unpublished() {
+        use crate::gatekeeper::admission::cluster::ConnectorTerm;
+        use crate::jobs::{Jobs, LeaseSettings, Leases};
+        use tokio_util::sync::CancellationToken;
+
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let settings =
+            LeaseSettings::from_millis(uuid::Uuid::new_v4().to_string(), 3000, 3000).unwrap();
+        let leases = Arc::new(Leases::new(pool.clone(), settings));
+        let lease = leases
+            .try_acquire(super::CONNECTOR_ROLE_JOB)
+            .await
+            .unwrap()
+            .unwrap();
+        let jobs = Jobs::new();
+        let gatekeeper = Arc::new(
+            super::test_support::comms_state(pool).with_bus(Arc::new(InProcessBus::new())),
+        );
+        let state =
+            super::build_state_for_role(Settings::for_tests(), gatekeeper, None, true, &jobs)
+                .await
+                .unwrap();
+        let role = state
+            .gatekeeper
+            .connector_term
+            .get_or_init(Default::default);
+        state.restart.close_term();
+
+        // Check the job token and permanent shutdown independently. Resume
+        // the pending open even though the job normally drops it on cancel.
+        for shutdown in [false, true] {
+            let cancel = CancellationToken::new();
+            let socket = state.sockets.clone().acquire_owned().await.unwrap();
+            let mut opening = state.clone().open(lease.fence().clone(), &cancel);
+            assert!(futures::poll!(&mut opening).is_pending());
+            if shutdown {
+                state.restart.cancel();
+            } else {
+                cancel.cancel();
+            }
+            drop(socket);
+            assert!(!opening.await);
+            assert!(role.lock().is_none());
+            assert!(state.restart.is_cancelled());
+            assert!(!state.can_upgrade().await);
+            assert!(matches!(
+                state.lock_registration().await,
+                Err(super::state::RegistrationError::TermClosed)
+            ));
+            if !shutdown {
+                let fresh = CancellationToken::new();
+                assert!(state.clone().open(lease.fence().clone(), &fresh).await);
+                assert!(state.can_upgrade().await);
+                state.clone().close().await;
+                assert!(role.lock().is_none());
+            }
+        }
+        lease.release().await;
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
+    async fn registration_rejects_the_previous_generation_before_local_cancellation() {
+        use crate::gatekeeper::admission::cluster::ConnectorTerm;
+        use crate::jobs::{Jobs, LeaseSettings, Leases};
+        use crate::protocol::archipelago::archipelago::{
+            ChallengeRequestMessage, ClientPacket, ServerPacket, SignedChallengeMessage,
+            client_packet, server_packet,
+        };
+        use alloy::signers::{SignerSync, local::PrivateKeySigner};
+        use futures::{SinkExt, StreamExt};
+        use prost::Message as _;
+        use std::time::Duration;
+        use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let settings =
+            LeaseSettings::from_millis(uuid::Uuid::new_v4().to_string(), 3000, 3000).unwrap();
+        let leases = Arc::new(Leases::new(pool.clone(), settings));
+        let jobs = Jobs::new();
+        let gatekeeper = Arc::new(
+            super::test_support::comms_state(pool)
+                .with_bus(Arc::new(InProcessBus::new()))
+                .with_ban_status(Arc::new(
+                    crate::gatekeeper::moderation::test_support::StubBanStatus::default(),
+                )),
+        );
+        let state = super::build_state(
+            Settings::for_tests(),
+            gatekeeper,
+            Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
+            &jobs,
+        )
+        .await
+        .unwrap();
+        assert!(state.lock_registration().await.unwrap().is_none());
+        let role = state
+            .gatekeeper
+            .connector_term
+            .get_or_init(Default::default);
+        assert!(matches!(
+            state.lock_registration().await,
+            Err(super::state::RegistrationError::TermClosed)
+        ));
+        state
+            .started
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(!state.connector_ready().await);
+        let old = leases
+            .try_acquire(super::CONNECTOR_ROLE_JOB)
+            .await
+            .unwrap()
+            .unwrap();
+        state.restart.close_term();
+        let cancel = jobs.root_token();
+        assert!(state.clone().open(old.fence().clone(), &cancel).await);
+        assert!(state.lock_registration().await.unwrap().is_some());
+        assert!(state.connector_ready().await);
+        // Begin the real handshake on the owner. Move ownership after the
+        // challenge is issued but before submitting its valid signature.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let app = super::ws::routes().with_state(state.clone());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let signer = PrivateKeySigner::random();
+        let address = format!("{:#x}", signer.address());
+        let packet = |message| {
+            Message::Binary(
+                ClientPacket {
+                    message: Some(message),
+                    ..Default::default()
+                }
+                .encode_to_vec()
+                .into(),
+            )
+        };
+        ws.send(packet(client_packet::Message::ChallengeRequest(
+            ChallengeRequestMessage {
+                address: address.clone(),
+            },
+        )))
+        .await
+        .unwrap();
+        let frame = ws.next().await.unwrap().unwrap().into_data();
+        let Some(server_packet::Message::ChallengeResponse(response)) =
+            ServerPacket::decode(frame).unwrap().message
+        else {
+            panic!("expected challenge")
+        };
+        old.release().await;
+        let current = leases
+            .try_acquire(super::CONNECTOR_ROLE_JOB)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!state.restart.is_cancelled());
+        assert!(matches!(
+            state.lock_registration().await,
+            Err(super::state::RegistrationError::StaleGeneration)
+        ));
+        let challenge = response.challenge_to_sign;
+        let chain = serde_json::json!([
+            {"type":"SIGNER","payload":address,"signature":""},
+            {"type":"ECDSA_SIGNED_ENTITY","payload":challenge,
+             "signature":signer.sign_message_sync(challenge.as_bytes()).unwrap().to_string()}
+        ]);
+        ws.send(packet(client_packet::Message::SignedChallenge(
+            SignedChallengeMessage {
+                auth_chain_json: chain.to_string(),
+            },
+        )))
+        .await
+        .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(reply, Message::Close(Some(frame)) if frame.code == CloseCode::Restart));
+        assert!(!state.registry.has_any_peer(&address));
+        task.abort();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state.can_upgrade().await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("probe must detect the superseded generation");
+        assert!(!state.connector_ready().await);
+        assert!(state.listener_ready());
+        state.clone().close().await;
+        assert!(role.lock().is_none());
+        assert!(state.clone().open(current.fence().clone(), &cancel).await);
+        // A fresh term ignores the stale generation even when no idle connection
+        // is available. Neither probes nor pre-auth upgrades queue for a slot.
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            held.push(state.gatekeeper.pool.acquire().await.unwrap());
+        }
+        assert!(state.connector_ready().await);
+        assert!(state.can_upgrade().await);
+        drop(held);
+        assert!(state.lock_registration().await.unwrap().is_some());
+        state.clone().close().await;
+        assert!(role.lock().is_none());
+        current.release().await;
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+
     /// A term's sockets hear its end, the next term waits for them, and the listener stays
     /// ready throughout: only a shutdown ends it.
     #[tokio::test]
@@ -645,7 +942,29 @@ mod tests {
     async fn every_replica_serves_remote_pulse_statistics_without_local_sockets() {
         use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         let bus = Arc::new(InProcessBus::new());
-        let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
+        let jobs = crate::jobs::Jobs::new();
+        let state = super::test_support::state_for_role(bus.clone(), false, &jobs).await;
+        let mounts = mounts(
+            state,
+            false,
+            Default::default(),
+            Arc::new(crate::content::Denylist::default()),
+        );
+        for router in [&mounts.root, &mounts.stats, &mounts.connector] {
+            let upgrade = Request::get("/ws")
+                .header("upgrade", "websocket")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                router.clone().oneshot(upgrade).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            status(&mounts.root, Method::GET, "/peers").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         let snapshot = Snapshot {
             members: vec![Member {
                 wallet: "0x00000000000000000000000000000000000000cc".into(),
@@ -659,12 +978,6 @@ mod tests {
         for frame in frames(&snapshot, uuid::Uuid::new_v4(), 1, 65536).unwrap() {
             bus.inject(SNAPSHOTS_SUBJECT, &frame);
         }
-        let mounts = mounts(
-            state,
-            false,
-            Default::default(),
-            Arc::new(crate::content::Denylist::default()),
-        );
         let response = mounts
             .root
             .oneshot(
@@ -1022,7 +1335,7 @@ mod tests {
 
 /// The lease of the connector role (`CONNECTOR_ROLE_LEASED`): its holder admits the connector
 /// sockets and runs the island subscriber.
-pub const CONNECTOR_ROLE_JOB: &str = "comms-connector-primary";
+pub use crate::gatekeeper::CONNECTOR_ROLE_JOB;
 
 /// How long a closing term or a shutdown waits for its sockets.
 const SOCKET_DRAIN: std::time::Duration = std::time::Duration::from_secs(18);
@@ -1060,11 +1373,38 @@ pub async fn end_term(state: &AppState) {
 
 #[async_trait::async_trait]
 impl crate::gatekeeper::admission::cluster::ConnectorTerm for AppStateInner {
-    async fn open(self: Arc<Self>) {
-        begin_term(&self).await;
+    fn listener_ready(&self) -> bool {
+        AppStateInner::listener_ready(self)
+    }
+
+    async fn open(
+        self: Arc<Self>,
+        fence: crate::jobs::Fence,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> bool {
+        sockets_gone(&self).await;
+        let mut role = self
+            .gatekeeper
+            .connector_term
+            .get()
+            .expect("leased subscriber")
+            .lock();
+        self.restart.try_open_term(|| {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            *role = Some(fence);
+            true
+        })
     }
 
     async fn close(self: Arc<Self>) {
+        *self
+            .gatekeeper
+            .connector_term
+            .get()
+            .expect("leased subscriber")
+            .lock() = None;
         end_term(&self).await;
     }
 }
@@ -1082,4 +1422,7 @@ pub async fn shutdown(state: &AppState) {
         let remaining = cap as usize - state.handlers.available_permits();
         tracing::warn!(remaining, "socket teardown exceeded shutdown budget");
     }
+    // Non-candidates release diagnostics after socket drain. Candidates keep them
+    // until job shutdown cancels `archipelago-feed`.
+    state.diagnostic_subscriptions.lock().clear();
 }

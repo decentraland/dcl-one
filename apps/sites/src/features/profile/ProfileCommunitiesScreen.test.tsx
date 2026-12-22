@@ -21,10 +21,13 @@ vi.mock("@/data/lib/catalyst/social/profile-communities", () => ({
 vi.mock("@/core/lib/telemetry/track", () => ({ track: net.track }));
 vi.mock("@/data/lib/auth/index", () => ({ useAuth: () => auth.state }));
 
+import { SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
+
 import type { ProfileCommunity } from "@/data/lib/catalyst/social/profile-communities";
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { profileKeys } from "@/data/lib/profile/queries";
 
+import { ProfileShell } from "./ProfileShell";
 import { ProfileCommunitiesScreen } from "./ProfileCommunitiesScreen";
 
 const A = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
@@ -46,17 +49,24 @@ const listed = (over: Partial<ProfileCommunity> = {}): ProfileCommunity => ({
 });
 const page = (communities: ProfileCommunity[], total = communities.length) => ({ communities, total });
 
-function show({ own = false, vm = { ...emptyProfile(A), name: "Alice" } as ProfileVM } = {}) {
+function show({
+  own = false,
+  vm = { ...emptyProfile(A), name: "Alice" } as ProfileVM,
+  locale,
+}: { own?: boolean; vm?: ProfileVM; locale?: SitesLocale } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfileCommunitiesScreen profile={vm} own={own} tabs={tabs} onTab={vi.fn()} sid="sid-1" /> }],
+    [{ path: "*", element: <ProfileShell profile={vm} own={own} tabs={tabs} active="communities" onTab={vi.fn()}>
+      <ProfileCommunitiesScreen profile={vm} own={own} sid="sid-1" />
+    </ProfileShell> }],
     { initialEntries: [`/profile/${A}/communities`] },
   );
-  render(
+  const app = (
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  render(locale ? <SitesLocaleContext.Provider value={{ locale, onSelect: () => {} }}>{app}</SitesLocaleContext.Provider> : app);
   return client;
 }
 
@@ -199,6 +209,31 @@ describe("profile communities, the member's own profile", () => {
     expect(within(joined.closest("li")!).getByText("1 Members")).toBeTruthy();
     expect(net.fetchMyCommunities).toHaveBeenCalledWith(identity, expect.anything());
     expect(net.fetchMemberCommunities).not.toHaveBeenCalled();
+  });
+
+  it("writes each card's role and members count in the site's language", async () => {
+    net.fetchMyCommunities.mockResolvedValue(
+      page([
+        listed({ role: "owner", membersCount: 1343 }),
+        listed({ id: "c2", name: "Explorers", membersCount: 1 }),
+        listed({ id: "c3", name: "Wardens", role: "moderator" }),
+      ]),
+    );
+
+    show({ own: true, locale: "es" });
+
+    const owned = within((await screen.findByRole("link", { name: /Builders/ })).closest("li")!);
+    expect(owned.getByText("Propietario")).toBeTruthy();
+    // Keep the non-breaking space that some ICU versions insert before the compact unit.
+    const count = new Intl.NumberFormat("es-ES", { notation: "compact" }).format(1343);
+    expect(owned.getByText(`${count} miembros`, { collapseWhitespace: false })).toBeTruthy();
+    expect(owned.queryByText("Owner")).toBeNull();
+    expect(owned.queryByText(/Members/)).toBeNull();
+    const joined = within(screen.getByRole("link", { name: /Explorers/ }).closest("li")!);
+    expect(joined.getByText("1 miembro")).toBeTruthy();
+    const moderated = within(screen.getByRole("link", { name: /Wardens/ }).closest("li")!);
+    expect(moderated.getByText("Moderador")).toBeTruthy();
+    expect(moderated.queryByText(/miembro/)).toBeNull();
   });
 
   it("reads the public list while no identity signs for the profile", async () => {

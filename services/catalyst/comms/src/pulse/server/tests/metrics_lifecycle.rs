@@ -94,11 +94,23 @@ async fn a_rate_limit_disconnect_counts_once() {
     authed(&mut server, 1, "0xabc");
     server.gameplay_limiter = GameplayRateLimiter::new(1, 1, 1, 1);
 
-    let input = client_msg(client_message::Message::Input(PlayerStateInput {
-        state: Some(valid_state(0)),
-    }));
-    assert_eq!(server.dispatch(1, 0, &input, 0, 1000), Action::Applied);
-    let action = server.dispatch(1, 0, &input, 0, 1000);
+    // The bucket refills once per second. Drop the second input each time until the
+    // overflow has lasted long enough to disconnect the peer.
+    use crate::pulse::hardening::INPUT_SUSTAINED_OVERFLOW_MS;
+    let mut drops = 0;
+    let action = loop {
+        let elapsed = drops * 1000;
+        let now = 1000 + elapsed;
+        // Vary the position so duplicate suppression cannot account for the drop.
+        let x = drops * 2;
+        assert_eq!(server.dispatch(1, 0, &input_at(x), 0, now), Action::Applied);
+        let overflow = server.dispatch(1, 0, &input_at(x + 1), 0, now);
+        if elapsed >= INPUT_SUSTAINED_OVERFLOW_MS {
+            break overflow;
+        }
+        assert_eq!(overflow, Action::Ignore);
+        drops += 1;
+    };
     assert_eq!(
         action,
         Action::Reject {
@@ -114,7 +126,15 @@ async fn a_rate_limit_disconnect_counts_once() {
     server.apply(&mut transports, 1, action, 0).await.unwrap();
     server.flush_metrics(&mut transports);
 
-    assert_only(&handle.render(), DisconnectReason::InputRateExceeded, 1);
+    let rendered = handle.render();
+    assert_only(&rendered, DisconnectReason::InputRateExceeded, 1);
+    assert_eq!(
+        reading(
+            &rendered,
+            r#"pulse_messages_ignored_total{transport="enet",reason="input_rate"}"#,
+        ),
+        u64::from(drops)
+    );
 }
 
 #[tokio::test]
@@ -423,6 +443,7 @@ async fn unauthenticated_input_counts_ignored_unauthenticated() {
         .unwrap();
     let input = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(PlayerState::default()),
+        sample_ms: None,
     }));
     for _ in 0..2 {
         assert_eq!(
@@ -561,6 +582,7 @@ fn input_queued_behind_an_ended_peer_counts_pending_disconnect_on_its_transport(
 
         let input = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(PlayerState::default()),
+            sample_ms: None,
         }));
         assert_eq!(
             server.dispatch(wt_peer, channel::UNRELIABLE_SEQUENCED, &input, 0, 0),
@@ -638,6 +660,7 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
 
     let input = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(PlayerState::default()),
+        sample_ms: None,
     }));
     let join = client_msg(client_message::Message::ApplicationJoin(
         ApplicationJoin::default(),
@@ -685,6 +708,19 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
             Box::new(|server| authenticated(server, FEATURE_APPLICATION_RELAY)),
             channel::UNRELIABLE_SEQUENCED,
             &join,
+        ),
+        (
+            IgnoredReason::InputRate,
+            Box::new(|server| {
+                authenticated(server, 0);
+                server.gameplay_limiter = GameplayRateLimiter::new(1, 1, 1, 1);
+                assert_eq!(
+                    server.gameplay_limiter.admit_input(1, 1000),
+                    InputVerdict::Accept
+                );
+            }),
+            channel::UNRELIABLE_SEQUENCED,
+            &input,
         ),
         (
             IgnoredReason::SceneContentRate,

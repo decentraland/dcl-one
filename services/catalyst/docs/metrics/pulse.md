@@ -71,7 +71,9 @@ not a new acceptance.
 `pulse_messages_ignored_total{transport,reason}` counts messages from a connected peer that the
 server dropped without a reply or a disconnect. `reason` is `unauthenticated`, `pending_disconnect`
 (the peer is already being ended), `relay_not_enabled`, `not_pending_auth`, `already_authenticated`,
-`wrong_channel`, `scene_content_rate`, `avatar_not_admitted` or `empty_message`.
+`wrong_channel`, `scene_content_rate`, `avatar_not_admitted`, `empty_message` or `input_rate`.
+An input burst over budget counts as `input_rate` for each dropped packet. Sustained overflow
+ends the connection and counts once under `pulse_disconnects_total{reason="input_rate_exceeded"}`.
 
 `pulse_corrupted_packets_total{transport}` counts packets that failed to decode, malformed
 WebTransport input (a stream frame over the message cap but within twice it, or a datagram too short

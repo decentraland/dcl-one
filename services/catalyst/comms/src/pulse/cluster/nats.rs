@@ -637,8 +637,7 @@ async fn serve_completions(shared: &Shared, client: &async_nats::Client) {
     let Ok(mut completions) = client.subscribe(Completion::SUBJECTS).await else {
         return;
     };
-    let mut retry = tokio::time::interval(Duration::from_millis(1000));
-    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut retries = std::pin::pin!(retry_takeovers(shared));
     loop {
         tokio::select! {
             message = completions.next() => {
@@ -648,17 +647,34 @@ async fn serve_completions(shared: &Shared, client: &async_nats::Client) {
                     queue_snapshot(shared, snapshot);
                 }
             }
-            _ = retry.tick() => {
-                let budget = shared.outbox.lock().capacity();
-                for snapshot in shared.current.retained_hints_checked(budget, Some(&shared.control)) {
-                    let change = snapshot_change(snapshot);
-                    let admitted = shared.outbox.lock()
-                        .try_queue_retry(change.subject(), change.encode());
-                    if let Some(outcome) = admitted {
-                        record(outcome);
-                        shared.pending.notify_one();
-                    }
-                }
+            _ = &mut retries => return,
+        }
+    }
+}
+
+/// Reconnect immediately recovers outstanding work. A live feed already
+/// queued the first hint, so throttle retries even during a burst of changes.
+async fn retry_takeovers(shared: &Shared) {
+    let mut retry = shared.current.retry_signal();
+    let mut reconnect = *retry.borrow();
+    while retry.wait_for(|armed| *armed).await.is_ok() {
+        if !reconnect {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        reconnect = false;
+        let budget = shared.outbox.lock().capacity();
+        for snapshot in shared
+            .current
+            .retained_hints_checked(budget, Some(&shared.control))
+        {
+            let change = snapshot_change(snapshot);
+            let admitted = shared
+                .outbox
+                .lock()
+                .try_queue_retry(change.subject(), change.encode());
+            if let Some(outcome) = admitted {
+                record(outcome);
+                shared.pending.notify_one();
             }
         }
     }
@@ -949,6 +965,56 @@ fn next(shared: &Arc<Shared>) -> Option<(String, Vec<u8>, tokio::time::Instant)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_outstanding_takeovers_arm_retries_and_reconnect_recovers_them() {
+        let shared = feed_shared(1);
+        let install = |pass, session: &str| {
+            shared.current.replace(
+                pass,
+                Duration::from_secs(30),
+                vec![CurrentAssignment {
+                    wallet: "wallet".into(),
+                    session: session.into(),
+                    realm: "realm".into(),
+                    cluster_id: "room".into(),
+                    owner_epoch: 1,
+                    selected_origin: 2,
+                    owner_peer: 0,
+                    registration: None,
+                }],
+            )
+        };
+        install(1, "first");
+        let takeover = {
+            let mut retries = std::pin::pin!(retry_takeovers(&shared));
+            assert!(futures::poll!(&mut retries).is_pending());
+            tokio::time::advance(Duration::from_secs(60)).await;
+            assert!(futures::poll!(&mut retries).is_pending());
+            assert!(next(&shared).is_none());
+            let changed = install(2, "second");
+            assert!(futures::poll!(&mut retries).is_pending());
+            assert!(next(&shared).is_none());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(futures::poll!(&mut retries).is_pending());
+            assert!(next(&shared).is_some());
+            changed[0].pending_takeovers[0].takeover_id.clone()
+        };
+        let mut retries = std::pin::pin!(retry_takeovers(&shared));
+        assert!(futures::poll!(&mut retries).is_pending());
+        assert!(next(&shared).is_some());
+        shared.current.complete(
+            "wallet",
+            &crate::protocol::pulse::decentraland::pulse::TakeoverCompleted {
+                takeover_id: takeover,
+                revoke_before: 100,
+            },
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(futures::poll!(&mut retries).is_pending());
+        assert!(next(&shared).is_none());
+        assert!(!*shared.current.retry_signal().borrow());
+    }
 
     #[test]
     fn replies_stay_in_private_inboxes() {

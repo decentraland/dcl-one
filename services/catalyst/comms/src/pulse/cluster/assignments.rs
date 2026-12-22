@@ -94,6 +94,9 @@ pub struct CurrentAssignments {
     incarnation: String,
     native: crate::pulse::snapshot::NativeCurrent,
     view: Mutex<AssignmentView>,
+    // Retains the wake across link replacement. Cleared only by an empty
+    // retry scan under the same view lock as insertion.
+    retry: tokio::sync::watch::Sender<bool>,
 }
 
 impl Default for CurrentAssignments {
@@ -101,6 +104,7 @@ impl Default for CurrentAssignments {
         Self {
             incarnation: uuid::Uuid::new_v4().to_string(),
             native: Default::default(),
+            retry: tokio::sync::watch::Sender::new(false),
             view: Mutex::new(AssignmentView {
                 observed: tokio::time::Instant::now(),
                 valid_for: Duration::ZERO,
@@ -282,6 +286,8 @@ impl CurrentAssignments {
                         },
                         record.floor,
                     ));
+                    self.retry
+                        .send_if_modified(|armed| !std::mem::replace(armed, true));
                     record.potential = None;
                 }
             }
@@ -494,6 +500,10 @@ impl CurrentAssignments {
         })
     }
 
+    pub(crate) fn retry_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.retry.subscribe()
+    }
+
     #[cfg(test)]
     pub(crate) fn retained_hints(&self, budget: usize) -> Vec<PeerClusterSnapshot> {
         self.retained_hints_checked(budget, None)
@@ -524,6 +534,7 @@ impl CurrentAssignments {
             .collect();
         wallets.sort();
         if wallets.is_empty() {
+            self.retry.send_replace(false);
             view.hint_cursor = 0;
             return Vec::new();
         }
@@ -903,10 +914,17 @@ mod current_tests {
                 })
                 .collect()
         };
+        let retry = current.retry_signal();
         current.replace(1, Duration::from_secs(2), assignments("a"));
+        assert!(!*retry.borrow());
         current.replace(2, Duration::from_secs(2), assignments("b"));
+        assert!(*retry.borrow());
         current.replace(3, Duration::from_secs(2), vec![]);
         assert!(current.retained_hints(0).is_empty());
+        assert!(
+            *current.retry_signal().borrow(),
+            "reconnect must see retained work"
+        );
         let mut hinted = std::collections::HashSet::new();
         for _ in 0..3 {
             let batch = current.retained_hints(1);
@@ -1184,6 +1202,10 @@ mod current_tests {
         );
         assert!(current.lookup("wallet", "b").is_none());
         assert!(current.retained_hints(1).is_empty());
+        assert!(
+            !*current.retry_signal().borrow(),
+            "idle ledger must disarm retries"
+        );
         current.replace(3000, Duration::from_secs(2), vec![]);
         assert!(
             current

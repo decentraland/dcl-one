@@ -283,7 +283,7 @@ describe("slugify and decodeHtmlEntities", () => {
 describe("asCmsList", () => {
   describe("when the value is a list shape", () => {
     it("should keep only its entries", () => {
-      expect(asCmsList({ items: [{ sys: { id: "a" } }, null, { nope: 1 }], total: 9 })).toEqual({ items: [{ sys: { id: "a" } }], total: 9 });
+      expect(asCmsList({ items: [{ sys: { id: "a" } }, null, { nope: 1 }], total: 9 })).toEqual({ items: [{ sys: { id: "a" } }], total: 9, received: 3 });
     });
   });
 

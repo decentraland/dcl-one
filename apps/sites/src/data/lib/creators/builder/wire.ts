@@ -4,7 +4,7 @@ import type { ContractNetwork, Mappings } from '@dcl/schemas'
 import type { CollectionStatusCounts, CurationStatus, PaginatedResource } from '../collections'
 import type { CurationRequestStatus } from '../curation'
 import type { CollectionEventActor, CollectionEventPayload } from '../events'
-import type { ItemData, ItemMetrics, ItemType } from '../items'
+import type { ItemData, ItemMetrics, ItemType, UnsentChanges } from '../items'
 import type { SlotsCheque } from './linked'
 
 export type RemoteCollection = {
@@ -38,8 +38,8 @@ export type RemoteCollectionsPage = PaginatedResource<RemoteCollection> & { coun
 export type RemoteItem = {
   id: string
   name: string
-  description: string
-  thumbnail: string
+  description: string | null
+  thumbnail: string | null
   video?: string | null
   urn?: string | null
   eth_address: string
@@ -58,12 +58,14 @@ export type RemoteItem = {
   isMappingComplete?: boolean
   type: ItemType
   data: ItemData
-  metrics?: ItemMetrics
+  metrics?: ItemMetrics | null
   contents: Record<string, string>
   content_hash?: string | null
   local_content_hash?: string | null
   /** Linked items: the hash of the entity the Catalyst holds, null until the item is approved. */
   catalyst_content_hash?: string | null
+  unsent_changes?: UnsentChanges
+  approved_thumbnail?: string | null
   created_at: string
   updated_at: string
 }

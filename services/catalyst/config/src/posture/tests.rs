@@ -596,17 +596,27 @@ fn an_explicit_variable_or_its_file_wins_even_empty() {
     assert_eq!(got["EXPLORER_MIRRORS_ENABLED"], "true");
 }
 
-/// A testnet mirror reads the marketplace subgraph lamb2 defaults to; a
-/// mainnet one reads LAND and DCL NAMEs from its own indexes, the subgraph a
-/// settable fallback.
+/// A Sepolia mirror reads Sepolia's marketplace subgraph and an unknown
+/// network mainnet's, as its collections subgraphs; a mainnet one reads LAND
+/// and DCL NAMEs from its own indexes, the subgraph a settable fallback.
 #[test]
-fn a_mirror_reads_the_subgraphs_lamb2_defaults_to() {
-    let testnet = expanded(Posture::Mirror, &[("ETH_NETWORK", "sepolia")]);
+fn a_testnet_mirror_reads_sepolias_marketplace_subgraph() {
+    for network in ["sepolia", "ethereum-sepolia"] {
+        let testnet = expanded(Posture::Mirror, &[("ETH_NETWORK", network)]);
+        assert_eq!(
+            testnet["MARKETPLACE_SUBGRAPH_URL"].as_str(),
+            "https://subgraph.decentraland.org/marketplace-sepolia",
+            "{network}"
+        );
+    }
+    let unknown = expanded(Posture::Mirror, &[("ETH_NETWORK", "goerli")]);
     assert_eq!(
-        testnet["MARKETPLACE_SUBGRAPH_URL"].as_str(),
+        unknown["MARKETPLACE_SUBGRAPH_URL"].as_str(),
         "https://subgraph.decentraland.org/marketplace"
     );
     assert!(!expanded(Posture::Mirror, &[]).contains_key("MARKETPLACE_SUBGRAPH_URL"));
+    let mainnet = expanded(Posture::Mirror, &[("ETH_NETWORK", "mainnet")]);
+    assert!(!mainnet.contains_key("MARKETPLACE_SUBGRAPH_URL"));
     // LAND rights read the land-authz index alone: no posture names the
     // land-manager subgraph (a value left in an environment is no Config
     // variable, so the process never reads it).
@@ -1437,6 +1447,8 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         "RPC_UPSTREAM_MAINNET",
         "ABGEN_UPSTREAM_AB_CDN",
         "SATELLITE_MAPS_UPSTREAM_URL",
+        "SATELLITE_MAPS_BASE_SOURCE_URL",
+        "SATELLITE_MAPS_BASE_SOURCE_VERSION",
         "BVIMPOSTERS_UPSTREAM_URL",
         "EXPLORER_REGISTRY_SOURCE_URL",
         "OPENSEA_FALLBACK_URL",
@@ -1482,6 +1494,50 @@ fn satellite_maps_use_the_dcl_dev_prefix_in_mirror() {
             value
         );
     }
+}
+
+/// Mirror reads the community repository's base chunks at one commit; island and journey read none.
+#[test]
+fn satellite_base_chunks_are_pinned_to_a_commit_in_mirror() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let mirror = (ENV, "mirror");
+    let (url, version) = (
+        "SATELLITE_MAPS_BASE_SOURCE_URL",
+        "SATELLITE_MAPS_BASE_SOURCE_VERSION",
+    );
+    let c = parsed(&[db, mirror]).ab_cdn;
+    for place in ["{version}", "{col}", "{row}"] {
+        assert!(c.satellite_maps_base_source_url.contains(place), "{place}");
+    }
+    assert!(
+        c.satellite_maps_base_source_url.starts_with(
+            "https://media.githubusercontent.com/media/genesis-city/parcels/{version}/"
+        ),
+        "{}",
+        c.satellite_maps_base_source_url
+    );
+    // a commit, not a branch: nothing the repository gets later reaches a client
+    let commit = &c.satellite_maps_base_source_version;
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{commit}"
+    );
+    for pairs in [
+        vec![db],
+        vec![db, (ENV, "island")],
+        vec![db, (ENV, "journey")],
+    ] {
+        let c = parsed(&pairs).ab_cdn;
+        assert!(c.satellite_maps_base_source_url.is_empty());
+        assert!(c.satellite_maps_base_source_version.is_empty());
+    }
+    // either is the operator's to change, or to blank
+    let c = parsed(&[db, mirror, (url, ""), (version, "")]).ab_cdn;
+    assert!(c.satellite_maps_base_source_url.is_empty());
+    assert!(c.satellite_maps_base_source_version.is_empty());
+    let c = parsed(&[db, mirror, (version, "next")]).ab_cdn;
+    assert_eq!(c.satellite_maps_base_source_version, "next");
+    assert!(!c.satellite_maps_base_source_url.is_empty());
 }
 
 /// The asset-bundle function is invoked only where an operator names it, under every posture.
@@ -1633,7 +1689,13 @@ fn mirror_follows_decentraland_and_derives_the_trade_rpcs() {
     c.derive_trade_rpc_urls();
     assert!(c.node.sync_enabled && !c.node.serve_unsynced);
     assert!(c.content.sync_source.contains("peer.decentraland.org"));
-    assert!(c.explore.explorer_mirrors_enabled && c.social.communities_mirror_upstream);
+    assert!(c.explore.explorer_mirrors_enabled);
+    assert!(!c.social.communities_mirror_upstream);
+    assert!(!c.explore.places_mirror_upstream);
+    assert!(!c.explore.events_mirror_upstream);
+    assert!(c.explore.events_poster_upstream_url.is_empty());
+    assert!(!c.explore.worlds_mirror_upstream);
+    assert!(!c.worlds_content.worlds_content_mirror_enabled);
     assert!(c.marketplace.marketplace_nft_index_enabled && c.land_authz.land_authz_index_enabled);
     assert!(c.marketplace.marketplace_collections_index_enabled);
     assert!(c.shop.credits_usage_index_enabled);

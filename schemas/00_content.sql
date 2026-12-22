@@ -33,6 +33,15 @@ END $$;
 CREATE SCHEMA content;
 CREATE SCHEMA meta;
 
+-- Provider identity only, never the credential-bearing URL.
+CREATE TABLE meta.index_head (
+    endpoint bytea NOT NULL CHECK (octet_length(endpoint) = 32),
+    chain_id bigint NOT NULL,
+    height bigint NOT NULL CHECK (height >= 0),
+    observed_at timestamp without time zone NOT NULL,
+    PRIMARY KEY (endpoint, chain_id)
+);
+
 CREATE TABLE meta.schema (
     id integer PRIMARY KEY CHECK (id = 1),
     identity text NOT NULL,

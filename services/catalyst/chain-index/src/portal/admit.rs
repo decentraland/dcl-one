@@ -669,6 +669,7 @@ impl<S: LogSource> AdmittedPortal<'_, S> {
             charge: logical.max(sent.logs + whole),
             requests: sent.anchor + sent.logs + whole,
             portal_sends: sent.portal,
+            shortening: w.shortening,
             logs: w.logs,
             reached: w.reached,
         })
@@ -846,6 +847,7 @@ impl<S: LogSource> LogSource for AdmittedPortal<'_, S> {
             logs,
             reached,
             requests: sent.anchor + sent.logs,
+            shortening: Default::default(),
             charge: logical.max(sent.logs),
             portal_sends: sent.portal,
         })
