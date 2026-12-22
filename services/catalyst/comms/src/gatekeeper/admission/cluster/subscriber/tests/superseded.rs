@@ -365,8 +365,9 @@ async fn two_owners_of_one_takeover_send_each_removal_once() {
         for store in &stores {
             d.pass_quarantine(store).await;
         }
-        for (store, owner) in stores.iter().zip(&owners) {
-            let due = claim(store).await;
+        // Both claim before either starts: a claim skips a receipt whose removal is under way.
+        let claims = [claim(&stores[0]).await, claim(&stores[1]).await];
+        for (due, owner) in claims.into_iter().zip(&owners) {
             *owner.gateway.remove_pause.lock() = Some(Arc::new(Notify::new()));
             owner
                 .subscriber
