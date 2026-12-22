@@ -542,7 +542,12 @@ async fn scene_ipc_in(
                 });
                 let global_sx = global_senders
                     .entry(new_scene_info.presence_context)
-                    .or_insert_with(|| tokio::sync::broadcast::channel(1000).0);
+                    .or_insert_with(|| {
+                        tokio::sync::broadcast::channel(
+                            common::structs::SCENE_GLOBAL_UPDATE_CAPACITY,
+                        )
+                        .0
+                    });
                 let renderer_sender = SceneResponseSender::new(scene, scene_sx.clone());
                 match spawn_scene(
                     in_v8,
