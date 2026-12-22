@@ -3663,12 +3663,21 @@ mod read_file_tests {
                 "{name} was read"
             );
         }
-        let file = read_file(&mut app, "scene", "data/Config.json").unwrap();
-        assert_eq!(file.content, b"served");
-        assert_eq!(file.hash, "config");
-        let asked = asked.lock().unwrap();
-        assert_eq!(asked.len(), 1, "{asked:?}");
-        assert_eq!(asked[0].line, "GET /contents/config HTTP/1.1");
+        assert!(asked.lock().unwrap().is_empty());
+        // the asset path drops an empty or `.` segment before the file name, and a trailing `/`
+        for name in [
+            "data/Config.json",
+            "data//Config.json",
+            "data/./Config.json",
+            "data/Config.json/",
+        ] {
+            let file = read_file(&mut app, "scene", name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(file.content, b"served", "{name}");
+            assert_eq!(file.hash, "config", "{name}");
+        }
+        for request in asked.lock().unwrap().iter() {
+            assert_eq!(request.line, "GET /contents/config HTTP/1.1");
+        }
     }
 
     // the content server names the scene: here the id's tail and a mapped file name join into an

@@ -2076,22 +2076,23 @@ impl IpfsIo {
         scene_hash: &str,
         file: &str,
     ) -> Result<(PathBuf, String), anyhow::Error> {
-        let path = IpfsPath::new(IpfsType::new_content_file(
+        let read_path = PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
             scene_hash.to_owned(),
             file.to_owned(),
-        ));
+        )));
+        // check what the reader will take from the path: the content server chose the scene's id,
+        // and with a separator in it that is another scene and file
+        let path = IpfsPath::new_from_path(&read_path)?
+            .filter(|path| path.scene_hash() == Some(scene_hash))
+            .ok_or_else(|| {
+                anyhow!("readFile: {file:?} has no path of its own in the scene's content")
+            })?;
         if path.content_path().is_some_and(ipfs_path::is_url) {
             anyhow::bail!("readFile: {file:?} is a url; a scene reads only its own content files");
         }
         let hash = path
             .hash(&*self.context.read().await)
             .ok_or_else(|| anyhow!("readFile: {file:?} is not in the scene's content"))?;
-        // the content server chose the scene's id: with a separator in it, the reader would take
-        // another scene and file from the path than the ones checked above
-        let read_path = PathBuf::from(&path);
-        if IpfsPath::new_from_path(&read_path)?.as_ref() != Some(&path) {
-            anyhow::bail!("readFile: {file:?} has no path of its own in the scene's content");
-        }
         Ok((read_path, hash))
     }
 
