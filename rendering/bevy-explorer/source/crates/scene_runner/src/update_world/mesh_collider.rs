@@ -171,8 +171,9 @@ pub(crate) enum ShapeRequest {
     Unavailable,
 }
 
-/// A mesh with at least this many triangles has its shape built off the main thread.
-const ASYNC_SHAPE_TRIANGLES: usize = 2048;
+/// A mesh with at least this many triangles has its shape built off the main thread. A smaller
+/// one takes a few ms on web, less than hiding its model for a frame or more is worth.
+const ASYNC_SHAPE_TRIANGLES: usize = 8192;
 
 impl ColliderShapes {
     /// The unscaled shape of the collider mesh `mesh`: the copy something still holds, else one
