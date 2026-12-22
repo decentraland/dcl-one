@@ -5,6 +5,7 @@ import Text from '/@/atoms/Text';
 import { useDispatch, useSelector } from '#store';
 import { useAuth } from '/@/hooks/useAuth';
 import { useFeatureFlags } from '/@/hooks/useFeatureFlags';
+import { cx } from '/@/lib/cx';
 import { placePath, type Place } from '/@/lib/places';
 import { hasInsights } from '/@/lib/sceneInsights';
 import { hasGatekeeper, type SceneTarget } from '/@/lib/sceneTools';
@@ -201,15 +202,22 @@ export function PlacePage() {
           {menu.map(group => (
             <div
               key={group.label}
+              role="group"
+              aria-labelledby={`place-menu-${group.items[0].value}`}
               className={styles.group}
             >
-              <span className={styles.groupLabel}>{group.label}</span>
-              <div className={tabStyles.menu}>
+              <span
+                id={`place-menu-${group.items[0].value}`}
+                className={styles.groupLabel}
+              >
+                {group.label}
+              </span>
+              <div className={styles.groupLinks}>
                 {group.items.map(item => (
                   <NavLink
                     key={item.value}
                     to={placePath(place, item.value === 'overview' ? undefined : item.value)}
-                    className={tabStyles.link}
+                    className={cx(tabStyles.link, styles.tab)}
                     aria-current={item.value === section ? 'page' : undefined}
                     end
                   >

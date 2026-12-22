@@ -26,24 +26,24 @@
 }
 
 .layout {
-  display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
-  gap: 40px;
-}
-
-.menu {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  position: sticky;
-  top: 16px;
-  align-self: start;
+  gap: 32px;
+}
+
+/* The place's sections are a tab bar under its header: the app's own sections are the sidebar. */
+.menu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 40px;
+  border-bottom: 1px solid var(--palette-whiteTransparent-soft);
 }
 
 .group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
 }
 
 .groupLabel {
@@ -52,6 +52,26 @@
   font-weight: var(--type-overline-weight);
   letter-spacing: var(--type-overline-letter-spacing);
   text-transform: uppercase;
+  opacity: 0.7;
+}
+
+.groupLinks {
+  display: flex;
+  gap: 24px;
+}
+
+.tab.tab {
+  padding: 10px 4px 12px;
+  white-space: nowrap;
+}
+
+.tab.tab[aria-current="page"]::after {
+  top: auto;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  width: auto;
+  height: 2px;
 }
 
 .body {

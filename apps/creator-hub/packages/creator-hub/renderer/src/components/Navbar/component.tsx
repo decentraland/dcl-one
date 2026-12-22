@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { cx } from '/@/lib/cx';
 import { useDispatch, useSelector } from '#store';
@@ -16,6 +16,18 @@ import { CreateButton } from '../CreateButton';
 import { Header } from '../Header';
 import { NotificationDot } from '../NotificationDot';
 import { LogoMenu } from './LogoMenu';
+import {
+  EarnIcon,
+  HomeIcon,
+  LearnIcon,
+  ManageIcon,
+  MoreIcon,
+  PlacesIcon,
+  ScenesIcon,
+  SettingsIcon,
+  SidebarIcon,
+  TemplatesIcon,
+} from './icons';
 import './styles.css';
 
 export enum NavbarItem {
@@ -30,6 +42,28 @@ export enum NavbarItem {
   MORE = 'more',
 }
 
+const COLLAPSED_KEY = 'creator-hub.sidebar.collapsed';
+
+const ICONS: Record<NavbarItem, () => ReactNode> = {
+  [NavbarItem.HOME]: HomeIcon,
+  [NavbarItem.SCENES]: ScenesIcon,
+  [NavbarItem.TEMPLATES]: TemplatesIcon,
+  [NavbarItem.COLLECTIONS]: TemplatesIcon,
+  [NavbarItem.PLACES]: PlacesIcon,
+  [NavbarItem.MANAGE]: ManageIcon,
+  [NavbarItem.EARN]: EarnIcon,
+  [NavbarItem.LEARN]: LearnIcon,
+  [NavbarItem.MORE]: MoreIcon,
+};
+
+function readCollapsed() {
+  try {
+    return localStorage.getItem(COLLAPSED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 function MenuItem(props: {
   item: NavbarItem;
   active: NavbarItem;
@@ -42,6 +76,7 @@ function MenuItem(props: {
   'data-testid'?: string;
 }) {
   const isActive = props.active === props.item;
+  const Icon = ICONS[props.item];
   return !props.disable ? (
     <Link
       to={`/${props.item}`}
@@ -50,6 +85,7 @@ function MenuItem(props: {
       aria-label={props.label}
       data-testid={props['data-testid']}
     >
+      <Icon />
       <span className="label">
         {t(`navbar.menu.${props.item}`)}
         {props.children}
@@ -78,6 +114,18 @@ export function Navbar(props: { active: NavbarItem }) {
   const [openAbout, setOpenAbout] = useState(false);
   const [settingsTab, setSettingsTab] = useState(SettingsTab.SCENES);
   const [autoCheckForUpdates, setAutoCheckForUpdates] = useState(false);
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+
+  const handleToggleCollapsed = useCallback(() => {
+    setCollapsed(current => {
+      try {
+        localStorage.setItem(COLLAPSED_KEY, String(!current));
+      } catch {
+        // A sidebar that forgets its state is better than one that cannot close.
+      }
+      return !current;
+    });
+  }, []);
 
   const handleOpenAbout = useCallback(() => setOpenAbout(true), []);
   const handleCloseAbout = useCallback(() => setOpenAbout(false), []);
@@ -101,17 +149,34 @@ export function Navbar(props: { active: NavbarItem }) {
     dispatch(actions.setOpenAppSettingsModal(false));
   }, [dispatch]);
 
+  const sidebarLabel = collapsed ? t('navbar.show_sidebar') : t('navbar.hide_sidebar');
+
   return (
-    <Header classNames={cx('Navbar')}>
-      <>
-        <div className="logo">
-          <LogoMenu
-            onClickAbout={handleOpenAbout}
-            onClickSettings={handleOpenSettings}
-            onClickCheckForUpdates={handleCheckForUpdates}
-          />
+    <>
+      <Header classNames={cx('Navbar')}>
+        <>
+          <div className="logo">
+            <LogoMenu
+              onClickAbout={handleOpenAbout}
+              onClickSettings={handleOpenSettings}
+              onClickCheckForUpdates={handleCheckForUpdates}
+            />
+            <span className="title">{t('navbar.title')}</span>
+          </div>
+        </>
+        <></>
+      </Header>
+      <aside
+        className="Sidebar"
+        data-collapsed={collapsed ? 'true' : undefined}
+      >
+        <div className="create">
+          <CreateButton iconOnly={collapsed} />
         </div>
-        <div className="menu">
+        <nav
+          className="menu"
+          aria-label={t('navbar.sections')}
+        >
           <MenuItem
             data-testid="navbar-menu-home"
             item={NavbarItem.HOME}
@@ -161,24 +226,37 @@ export function Navbar(props: { active: NavbarItem }) {
             item={NavbarItem.MORE}
             active={props.active}
           />
-        </div>
-      </>
-      <>
-        <div className="actions">
-          <CreateButton />
-        </div>
-        <AppSettings
-          open={openAppSettings}
-          initialTab={settingsTab}
-          autoCheckForUpdates={autoCheckForUpdates}
-          onClose={handleCloseSettings}
-        />
-        <About
-          open={openAbout}
-          version={version}
-          onClose={handleCloseAbout}
-        />
-      </>
-    </Header>
+          <button
+            type="button"
+            className="menu-item"
+            data-testid="navbar-menu-settings"
+            onClick={handleOpenSettings}
+          >
+            <SettingsIcon />
+            <span className="label">{t('navbar.settings')}</span>
+          </button>
+        </nav>
+        <button
+          type="button"
+          className="collapse"
+          aria-expanded={!collapsed}
+          onClick={handleToggleCollapsed}
+        >
+          <SidebarIcon />
+          <span className="label">{sidebarLabel}</span>
+        </button>
+      </aside>
+      <AppSettings
+        open={openAppSettings}
+        initialTab={settingsTab}
+        autoCheckForUpdates={autoCheckForUpdates}
+        onClose={handleCloseSettings}
+      />
+      <About
+        open={openAbout}
+        version={version}
+        onClose={handleCloseAbout}
+      />
+    </>
   );
 }

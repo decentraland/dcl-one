@@ -442,7 +442,12 @@
         "contact_support": "联系支持",
         "discord": "Discord"
       }
-    }
+    },
+    "sections": "版块",
+    "settings": "设置",
+    "hide_sidebar": "隐藏侧边栏",
+    "show_sidebar": "显示侧边栏",
+    "title": "Creator Hub"
   },
   "modal": {
     "cancel": "取消",

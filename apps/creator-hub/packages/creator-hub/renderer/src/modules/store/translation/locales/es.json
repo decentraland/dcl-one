@@ -442,7 +442,12 @@
         "contact_support": "Contactar Soporte",
         "discord": "Discord"
       }
-    }
+    },
+    "sections": "Secciones",
+    "settings": "Configuración",
+    "hide_sidebar": "Ocultar barra lateral",
+    "show_sidebar": "Mostrar barra lateral",
+    "title": "Creator Hub"
   },
   "modal": {
     "cancel": "Cancelar",

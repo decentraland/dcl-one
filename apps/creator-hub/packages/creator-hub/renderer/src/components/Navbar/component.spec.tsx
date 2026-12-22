@@ -1,6 +1,6 @@
 import { Provider } from 'react-redux';
 import { MemoryRouter } from 'react-router';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { flatten } from '/@/modules/store/translation/flatten';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -130,7 +130,10 @@ describe('Navbar', () => {
       return store;
     }
 
-    const dot = () => screen.getByRole('navigation').querySelector('[aria-hidden="true"]');
+    const dot = () =>
+      screen
+        .getByRole('navigation', { name: 'Sections' })
+        .querySelector('span[aria-hidden="true"]');
 
     afterEach(() => {
       auth.isSignedIn = true;
@@ -222,7 +225,10 @@ describe('Navbar', () => {
       return store;
     }
 
-    const dot = () => screen.getByRole('navigation').querySelector('[aria-hidden="true"]');
+    const dot = () =>
+      screen
+        .getByRole('navigation', { name: 'Sections' })
+        .querySelector('span[aria-hidden="true"]');
 
     it('should show the dot on EARN and name the pending setup', async () => {
       renderNavbar(NavbarItem.HOME, await storeWithSetup());
@@ -269,6 +275,38 @@ describe('Navbar', () => {
         .getAllByRole('link')
         .filter(link => link.getAttribute('aria-current') === 'page');
       expect(current.map(link => link.textContent)).toEqual(['Templates']);
+    });
+  });
+  describe('when the sidebar is collapsed and opened again', () => {
+    afterEach(() => localStorage.clear());
+
+    it('should keep every section name, and remember the choice', () => {
+      renderNavbar(NavbarItem.HOME);
+      fireEvent.click(screen.getByRole('button', { name: 'Hide Sidebar' }));
+
+      expect(localStorage.getItem('creator-hub.sidebar.collapsed')).toBe('true');
+      expect(screen.getByRole('link', { name: 'Places' })).toBeTruthy();
+      const show = screen.getByRole('button', { name: 'Show Sidebar' });
+      expect(show.getAttribute('aria-expanded')).toBe('false');
+
+      fireEvent.click(show);
+      expect(localStorage.getItem('creator-hub.sidebar.collapsed')).toBe('false');
+      expect(screen.getByRole('button', { name: 'Hide Sidebar' })).toBeTruthy();
+    });
+
+    it('should start collapsed when it was left collapsed', () => {
+      localStorage.setItem('creator-hub.sidebar.collapsed', 'true');
+      renderNavbar(NavbarItem.HOME);
+      expect(screen.getByRole('button', { name: 'Show Sidebar' })).toBeTruthy();
+    });
+  });
+
+  describe('when Settings is clicked', () => {
+    it('should open the app settings', () => {
+      const store = createTestStore();
+      renderNavbar(NavbarItem.HOME, store);
+      fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+      expect(store.getState().settings.openAppSettingsModal).toBe(true);
     });
   });
 });
