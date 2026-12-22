@@ -2,7 +2,7 @@ import { useContext, useRef, useState, type RefObject } from "react";
 import { useInfiniteQuery, useQueries } from "@tanstack/react-query";
 import { Link } from "react-router";
 
-import { Button, ProfileFriendsButton, ProfileFriendsDialog, Spinner } from "@dcl/one-ui";
+import { Button, ProfileFriendsButton, ProfileFriendsDialog, Spinner, useProfileCopy } from "@dcl/one-ui";
 import { getAvatarBackgroundColor, getDisplayName } from "@web-core/profile/avatarColor";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
@@ -21,18 +21,28 @@ function FriendProfile({ address, showMutual }: {
   const { data: profile, isPending, isError, refetch } = useProfile(address);
   const renderMember = useContext(RenderMemberProfile);
   const [tab, setTab] = useState<ProfileTab>("overview");
-  if (isPending) return <Spinner label="Loading profile" />;
+  const [mobileView, setMobileView] = useState<"menu" | "section">("menu");
+  const copy = useProfileCopy();
+  if (isPending) return <Spinner label={copy.friends.loadingProfile} />;
   if (isError && !profile) {
     return (
       <div role="alert">
-        <p>This profile could not be loaded.</p>
-        <Button onClick={() => void refetch()}>Try again</Button>
+        <p>{copy.friends.profileFailed}</p>
+        <Button onClick={() => void refetch()}>{copy.tryAgain}</Button>
       </div>
     );
   }
 
   return (
-    <ProfileDialogNavigation.Provider value={{ showMutual, selectTab: setTab }}>
+    <ProfileDialogNavigation.Provider value={{
+        showMutual,
+        mobileView,
+        showMenu: () => setMobileView("menu"),
+        selectTab: (next) => {
+          setTab(next);
+          setMobileView("section");
+        },
+      }}>
       {renderMember?.(profile ?? emptyProfile(address), Boolean(profile), tab)}
     </ProfileDialogNavigation.Provider>
   );

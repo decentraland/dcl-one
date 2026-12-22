@@ -9,9 +9,14 @@
 // no purchase or fee comes near. An NFT is approved only to one of those contracts, and moved only from the account's
 // own address. The older venues (the legacy marketplace, its bids, the rentals) are not among them: the Shop offers them
 // to browser wallets only, so an email account approves none of them, and only revokes what it may have approved there.
-// A call that buys, sells, bids or moves an NFT is signed only as the account confirmed it (`shop-wallet.ts`).
+// Every NFT of a collection is approved only to the chain's current off-chain marketplace, and only on a collection a
+// Decentraland factory deployed, whatever else its address is.
+// A call that buys, sells, bids, moves an NFT or approves all of them is signed only as the account confirmed it
+// (`shop-wallet.ts`).
 
 import { decodeFunctionData, parseAbi, toFunctionSelector, type Hex } from "viem";
+
+import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 
 import { isDecentralandCollection, trustedRpc, type RpcCall } from "../creators/chain/collectionFactories";
 import { ContractName, getContract, isRegistryContract } from "../creators/chain/contracts";
@@ -186,18 +191,21 @@ function metaTransactionCall(typedData: Record<string, unknown>): { from: string
   return { from: message.from.toLowerCase(), data: data as Hex };
 }
 
-/** Refuses a call that would hand the account's MANA or NFTs to anyone but Decentraland's contracts. */
-function checkOperation(typedData: Record<string, unknown>, chainId: number, contract: string): void {
+/**
+ * Refuses a call that would hand the account's MANA or NFTs to anyone but Decentraland's contracts. True for a grant of
+ * every NFT of the contract (`setApprovalForAll(operator, true)`), which only a collection a factory deployed may sign.
+ */
+function checkOperation(typedData: Record<string, unknown>, chainId: number, contract: string): boolean {
   const call = metaTransactionCall(typedData);
   const mana = isMana(chainId, contract);
   if (!call) {
     if (mana) refuse("The in-app wallet signs only MANA approvals for Decentraland's contracts.");
-    return;
+    return false;
   }
   const selector = call.data.slice(0, 10).toLowerCase();
   if (!SELECTORS.has(selector)) {
     if (mana) refuse("The in-app wallet signs only MANA approvals for Decentraland's contracts.");
-    return;
+    return false;
   }
   let decoded: ReturnType<typeof decodeFunctionData<typeof OPERATIONS>>;
   try {
@@ -211,20 +219,27 @@ function checkOperation(typedData: Record<string, unknown>, chainId: number, con
       const [spender, amount] = decoded.args;
       // A revocation grants nothing: MANA's allowance set to zero, or an NFT's approval cleared to the zero address. (On
       // an NFT the second argument is a token id, so a zero there is token #0, not a revocation.)
-      if (mana ? amount === 0n : spender.toLowerCase() === ZERO_ADDRESS) return;
+      if (mana ? amount === 0n : spender.toLowerCase() === ZERO_ADDRESS) return false;
       if (!isSpender(chainId, spender)) refuse("The in-app wallet approves only Decentraland's contracts.");
       if (mana && amount > MANA_ALLOWANCE_CEILING) refuse("The in-app wallet approves only what one purchase or fee needs.");
-      return;
+      return false;
     }
     case "setApprovalForAll": {
       const [operator, approved] = decoded.args;
-      if (mana || (approved && !isSpender(chainId, operator))) refuse("The in-app wallet approves only Decentraland's contracts.");
-      return;
+      if (mana) refuse("The in-app wallet approves only Decentraland's contracts.");
+      if (!approved) return false;
+      // Defence in depth: selling and accepting an offer are web3-only today, so no screen asks an email account for
+      // this grant. Should one, it is a listing's or an acceptance's, to the chain's current marketplace only. An offer
+      // on an older marketplace stays refused here, and the acceptance itself needs a relayed path before an email
+      // account can be granted this, or the grant would stand with nothing sent.
+      if (operator.toLowerCase() !== latestOffChainMarketplace(chainId).address) refuse("The in-app wallet approves only Decentraland's contracts.");
+      return true;
     }
     default: {
       // The transfers, single and batch: only the account's own NFTs, wherever the account sends them. (The in-app
       // wallet signs a transfer only for a recipient and an item the account confirmed: shop-wallet.ts.)
       if (mana || decoded.args[0].toLowerCase() !== call.from) refuse("The in-app wallet moves only the account's own items.");
+      return false;
     }
   }
 }
@@ -238,11 +253,15 @@ export function managedTypedDataCheck(rpc: () => RpcCall = lazyTrustedRpc()): Ma
   return async (typedData) => {
     const { domain, chainId, contract } = readDomain(typedData);
     // The call first: a refused one needs no collection lookup.
-    checkOperation(typedData as Record<string, unknown>, chainId, contract);
-    if (contractAt(chainId, contract) || isRegistryContract(chainId, contract)) return;
+    const grant = checkOperation(typedData as Record<string, unknown>, chainId, contract);
+    // A grant of every NFT is signed only on a collection, which only a factory proves, even at a contract's address.
+    if (!grant && (contractAt(chainId, contract) || isRegistryContract(chainId, contract))) return;
     if (domain.name !== COLLECTION_DOMAIN.name || domain.version !== COLLECTION_DOMAIN.version) {
       refuse("The in-app wallet signs only for Decentraland's contracts.");
     }
+    // A collection takes only meta-transactions. Typed data of another kind on its domain names a call none of the
+    // checks above read, so it is refused rather than left to the signer to honour its primary type.
+    if ((typedData as Record<string, unknown>).primaryType !== "MetaTransaction") refuse("The in-app wallet signs only calls it can read.");
     const key = `${chainId}:${contract}`;
     if (collections.has(key)) return;
     let found: boolean;

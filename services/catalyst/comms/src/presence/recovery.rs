@@ -246,7 +246,7 @@ impl Presence {
         let source = state.room_service();
         // Capture the unseen-room epoch BEFORE enumeration. A webhook for a
         // previously untracked room during the read cannot be lost at commit.
-        let unknown_generation = self.state.lock().unknown_generation;
+        let unknown_generation = self.state.lock().unseen.generation(scope);
         let started = Observation::now();
         let (before, refused) = self
             .inventory(&source, state.scenes.as_ref(), background, scope)
@@ -318,7 +318,7 @@ impl Presence {
         // The complete read goes on past an unanswered room, so one pass finds every room to re-home.
         let mut unanswered = None;
         while let Some(read) = reads.next().await {
-            let room = match read {
+            let mut room = match read {
                 Ok(room) => room,
                 Err(error @ (RecoveryFailure::Unanswered | RecoveryFailure::Deadline))
                     if background =>
@@ -339,6 +339,9 @@ impl Presence {
                 return Err(RecoveryFailure::Source);
             }
             budget.include(room.participants.len(), room.decoded_bytes())?;
+            // Internal Cast readers count against scan budgets but never occupy a player slot.
+            room.participants
+                .retain(|p| !p.identity.starts_with("cast-reader:"));
             rooms.push(room);
         }
         drop(reads);
@@ -377,8 +380,13 @@ impl Presence {
         })
     }
 
-    fn clean(current: &StateData, unknown: u64, generations: &HashMap<String, u64>) -> bool {
-        current.unknown_generation == unknown
+    fn clean(
+        current: &StateData,
+        scope: Option<&Scope>,
+        unknown: u64,
+        generations: &HashMap<String, u64>,
+    ) -> bool {
+        current.unseen.generation(scope) == unknown
             && generations.iter().all(|(name, generation)| {
                 current.generations.get(name).copied().unwrap_or(0) == *generation
             })
@@ -412,7 +420,7 @@ impl Presence {
         }
         let complete = {
             let mut current = self.state.lock();
-            if !Self::clean(&current, unknown, &generations) {
+            if !Self::clean(&current, None, unknown, &generations) {
                 return Err(RecoveryFailure::Changed);
             }
             if current
@@ -430,7 +438,7 @@ impl Presence {
                 rooms,
                 refused,
                 observed: Some(observed),
-                unknown_generation: unknown,
+                unseen: current.unseen.clone(),
             });
             current.complete = complete.clone();
             complete
@@ -558,7 +566,7 @@ impl Presence {
             }
             let mut current = self.state.lock();
             if !Arc::ptr_eq(&current.complete, &complete)
-                || !Self::clean(&current, unknown, &generations)
+                || !Self::clean(&current, Some(&scope), unknown, &generations)
             {
                 return Err(RecoveryFailure::Changed);
             }

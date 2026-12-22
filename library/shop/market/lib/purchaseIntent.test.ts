@@ -386,6 +386,16 @@ describe("a purchase paid with Credits", () => {
     const swapped = { ...typed, types: { ...typed.types, MetaTransaction: metaTx(STORE, "0x").types.MetaTransaction } };
     expect(outcome(intent, swapped)).toBe("types");
   });
+
+  it("takes the domain's type left out, as wallets derive it, but not another one, and a nonce only as a uint256 holds it", () => {
+    const intent = purchase([mint()]);
+    const typed = metaTx(MANAGER, useCredits(storeBuy([{}]), STORE.address));
+    const { EIP712Domain: declared, ...derived } = typed.types;
+    expect(outcome(intent, { ...typed, types: derived })).toEqual([0]);
+    expect(outcome(intent, { ...typed, types: { ...typed.types, EIP712Domain: declared.slice(0, 3) } })).toBe("types");
+    expect(outcome(intent, metaTx(MANAGER, useCredits(storeBuy([{}]), STORE.address), { nonce: (2n ** 256n - 1n).toString() }))).toEqual([0]);
+    expect(outcome(intent, metaTx(MANAGER, useCredits(storeBuy([{}]), STORE.address), { nonce: (2n ** 256n).toString() }))).toBe("message");
+  });
 });
 
 describe("a listing bought", () => {

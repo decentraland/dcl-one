@@ -154,6 +154,28 @@ class FinancialMigrationCases:
         self.sql(db, stage + row.replace('2026-01-02', '2026-01-04') + step.load.read_text())
         self.assertEqual(self.sql(db, blocks).split(), ['0', '0'])
 
+    def test_expired_node_offer_does_not_block_a_live_replacement(self):
+        db = self.fresh_db('rental_replacement')
+        folder = migrate.SOURCES / 'signatures-server'
+        self.sql(db, (ROOT / 'schemas/32_signatures.sql').read_text())
+        self.sql(db, '''
+            INSERT INTO signatures.rental_assets(contract_address,token_id,nft_id,network,chain_id,
+                category,search_text,nft_created_at,nft_updated_at,fetched_at)
+            VALUES ('asset',1,'asset','ethereum',1,'parcel','','2026-01-01','2026-01-01','2026-01-01');
+        ''')
+        rental_id = '11111111-1111-1111-1111-111111111111'
+        rental_stage = self.financial_stage(self.financial_step('signatures-server', 'rentals'))
+        rental_row = f"""INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,now() + interval '1 day',
+            ARRAY['0','0','0'],'signature','contract','open','target',1,NULL,
+            '2026-01-01','2026-11-01',NULL,'lessor','old-tenant');"""
+        rental_load = (folder / 'rentals.load.sql').read_text()
+        self.sql(db, rental_stage + rental_row + rental_load)
+        self.sql(db, "UPDATE signatures.rentals SET expiration=timezone('UTC',now()) - interval '1 day'")
+        replacement = rental_row.replace(rental_id, '22222222-2222-2222-2222-222222222222').replace('signature', 'second')
+        self.sql(db, rental_stage + replacement + rental_load)
+        self.assertEqual(self.sql(db, "SELECT signature FROM signatures.rentals WHERE status='open'").strip(), 'second')
+        self.assertEqual(self.sql(db, "SELECT cancel_reason FROM signatures.rentals WHERE signature='signature'").strip(), 'expired')
+
     def test_when_rental_parent_is_newer_it_should_preserve_listing_and_periods(self):
         db = self.fresh_db('financial_fix_rentals')
         folder = migrate.SOURCES / 'signatures-server'

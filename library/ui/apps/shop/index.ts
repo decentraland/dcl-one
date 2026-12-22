@@ -184,6 +184,7 @@ export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSug
 export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
 export { ShopApproveOffers, ShopOffersUnauthorized, type ShopApproveOffersProps, type ShopOffersUnauthorizedProps } from './ShopApproveOffers'
 export { ShopCancelOffer, ShopOfferCancelled, type ShopCancelOfferProps } from './ShopCancelOffer'
+export { ShopContractLink, type ShopContractLinkProps } from './ShopContractLink'
 export { ShopEthereumChecks, type ShopEthereumChecksProps } from './ShopEthereumChecks'
 export { ShopEthereumNotice, type ShopEthereumNoticeProps, type ShopEthereumNoticeReason } from './ShopEthereumNotice'
 export { ShopEthereumReview, type ShopEthereumBlock, type ShopEthereumItem, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'

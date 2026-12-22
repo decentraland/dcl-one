@@ -173,11 +173,11 @@ describe("inAppRequestProvider", () => {
 });
 
 describe("magicRequestProvider", () => {
-  function magic(loggedIn = true, account = ACCOUNT) {
+  function magic(loggedIn: unknown = true, account = ACCOUNT) {
     const rpc = {
       request: vi.fn(async ({ method }: { method: string }) => (method === "eth_accounts" ? [account] : "0xsig")),
     };
-    return { rpc, provider: magicRequestProvider(ACCOUNT, { rpcProvider: rpc, user: { isLoggedIn: async () => loggedIn } }) };
+    return { rpc, provider: magicRequestProvider(ACCOUNT, { rpcProvider: rpc, user: { isLoggedIn: async () => loggedIn as boolean } }) };
   }
 
   it("hands its own account's signatures to Magic as they came", async () => {
@@ -201,6 +201,30 @@ describe("magicRequestProvider", () => {
     expect((await rejection(p.request({ method: "eth_signTypedData_v4", params: [OTHER, "{}"] }))).code).toBe(4100);
     expect(rpc.request).not.toHaveBeenCalled();
     expect(ended.rpc.request).not.toHaveBeenCalled();
+  });
+
+  // An approved request may ask for typed data on any chain, Ethereum's included: only a login answer of exactly `true`
+  // proves the login.
+  it.each<[string, unknown, { method: string; params: unknown[] }]>([
+    ["a string", "yes", { method: "personal_sign", params: [stringToHex("hi"), ACCOUNT] }],
+    ["a number", 1, { method: "personal_sign", params: [stringToHex("hi"), ACCOUNT] }],
+    [
+      "a string, for typed data on Ethereum",
+      "yes",
+      {
+        method: "eth_signTypedData_v4",
+        params: [
+          ACCOUNT,
+          JSON.stringify({ domain: { name: "Token", chainId: 1 }, types: { Note: [{ name: "text", type: "string" }] }, primaryType: "Note", message: { text: "hi" } }),
+        ],
+      },
+    ],
+  ])("never signs under a login answer that is %s, asking Magic for no accounts", async (_, loggedIn, request) => {
+    const { rpc, provider: p } = magic(loggedIn);
+    const err = await rejection(p.request(request));
+    expect(err.message).toMatch(/sign-in has ended/);
+    expect(err.code).toBe(4100);
+    expect(rpc.request).not.toHaveBeenCalled();
   });
 
   it("never signs while Magic's session is another account's, whatever the site's marker says", async () => {

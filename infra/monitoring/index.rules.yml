@@ -88,7 +88,7 @@ groups:
         for: 15m
         labels: {team: operators, severity: warning}
         annotations:
-          summary: 'Sales receipt retries on {{ $labels.network }} keep exceeding the transaction budget'
+          summary: 'Sales receipt retries on {{ $labels.network }} keep exceeding the evidence preparation budget'
       - alert: CatalystIndexMirrorLagging
         expr: catalyst_index_mirror_age_seconds{job="catalyst-index"} > catalyst_index_mirror_age_limit_seconds
         for: 5m
