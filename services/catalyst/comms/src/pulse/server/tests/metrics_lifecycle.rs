@@ -177,8 +177,8 @@ async fn a_disconnect_is_counted_once_per_connection() {
 
 #[tokio::test]
 async fn a_relay_delivery_to_a_client_that_already_left_counts_no_server_disconnect() {
-    use crate::pulse::application_relay::state::Delivery;
     use crate::protocol::pulse::decentraland::pulse::ApplicationPeerLeft;
+    use crate::pulse::application_relay::state::Delivery;
 
     let (handle, _guard) = recorder();
     let mut transports = enet_transports(4).await;

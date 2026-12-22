@@ -289,7 +289,12 @@ fn scene_listener_msg(base: &[u8], aoi: Vec<SceneListenerAoi>, features: u32) ->
     ))
 }
 
-pub(super) fn one_realm_msg(base: &[u8], realm: &str, rects: Vec<ParcelRect>, features: u32) -> Vec<u8> {
+pub(super) fn one_realm_msg(
+    base: &[u8],
+    realm: &str,
+    rects: Vec<ParcelRect>,
+    features: u32,
+) -> Vec<u8> {
     scene_listener_msg(base, vec![aoi(realm, rects)], features)
 }
 
