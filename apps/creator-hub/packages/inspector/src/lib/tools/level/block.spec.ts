@@ -3,8 +3,9 @@ import type { Block } from './block';
 import { bakeBlock, blockMesh, blockPath, canonicalBlock, isBlockPath, readBlock } from './block';
 import type { Placement } from './place';
 import { closestOnAxis, toLocal, toScene } from './place';
-import type { Vec3 } from './solid';
-import type { Solid } from './solid';
+import { insetFace } from './reshape';
+import { makeSolid } from './shapes';
+import type { Solid, Vec3 } from './solid';
 import { boxSolid, pushPull } from './solid';
 import { plainMaterial } from './surface';
 
@@ -22,6 +23,29 @@ const twoColours = (): Block => {
     brick: plainMaterial('#ffffff', 'brick-0123456789abcdef.jpg'),
   };
   return { shapes: [{ solid }], materials };
+};
+
+/** A box with a square hole all the way through it from top to bottom. */
+const withWindow = (): Solid => {
+  const box = boxSolid({ x: 2, y: 1, z: 2 }, 'm');
+  const [top, bottom] = [1, 2];
+  const upper = insetFace(box, top, 0.5);
+  if ('problem' in upper) throw new Error(upper.problem);
+  const { vertices, faces, nextFaceId } = upper.solid;
+  const inner = faces.find(f => f.id === top)!.loop;
+  const below = inner.map(v => vertices.push([vertices[v][0], 0, vertices[v][2]]) - 1);
+  const sides = inner.map((v, i) => {
+    const j = (i + 1) % inner.length;
+    return { id: nextFaceId + i, material: 'm', loop: [inner[j], v, below[i], below[j]] };
+  });
+  return {
+    vertices,
+    nextFaceId: nextFaceId + sides.length,
+    faces: [
+      ...faces.filter(f => f.id !== top).map(f => (f.id === bottom ? { ...f, holes: [below] } : f)),
+      ...sides.map(s => ({ ...s, loop: s.loop.reverse() })),
+    ],
+  };
 };
 
 describe('when saving a block as a model', () => {
@@ -67,6 +91,38 @@ describe('when saving a block as a model', () => {
     const broken = { ...block, shapes: [{ solid: { ...solid, faces: solid.faces.slice(1) } }] };
     expect(readBlock(bakeBlock(broken))).toBeNull();
     expect(readBlock(new Uint8Array(40))).toBeNull();
+  });
+
+  it('should read a file saved before faces could have openings', () => {
+    const block = twoColours();
+    const text = Buffer.from(bakeBlock(block)).toString('latin1');
+    expect(text).toContain('"version":3');
+    const old = Buffer.from(text.replace('"version":3', '"version":2'), 'latin1');
+    expect(readBlock(new Uint8Array(old))).toEqual(block);
+    const newer = Buffer.from(text.replace('"version":3', '"version":4'), 'latin1');
+    expect(readBlock(new Uint8Array(newer))).toBeNull();
+  });
+
+  it('should keep openings and smooth faces', () => {
+    const solid = withWindow();
+    solid.faces[3] = { ...solid.faces[3], smooth: 40 };
+    const block: Block = { shapes: [{ solid }], materials: { m: plainMaterial('#ffffff') } };
+    expect(readBlock(bakeBlock(block))).toEqual(block);
+  });
+
+  it('should bend the shading of smooth faces round their corners only', () => {
+    const material = { m: plainMaterial('#ffffff') };
+    const solid = makeSolid('cylinder', { x: 2, y: 2, z: 2 }, 'x+', 'm');
+    const { normals, positions } = blockMesh({ shapes: [{ solid }], materials: material });
+    for (let i = 0; i < normals.length; i += 3) {
+      const [x, y, z] = normals.subarray(i, i + 3);
+      if (Math.abs(y) > 0.5) expect(Math.abs(y)).toBeCloseTo(1);
+      else {
+        // Straight out from the middle, as on a round one.
+        expect(x).toBeCloseTo(positions[i], 2);
+        expect(z).toBeCloseTo(positions[i + 2], 2);
+      }
+    }
   });
 
   it('should point every triangle out of the block', () => {

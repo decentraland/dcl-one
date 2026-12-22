@@ -46,6 +46,7 @@ import { createSceneRunPoster } from './scene-run-poster';
 import { createSelectionBridge } from './selection-bridge';
 import { createSpawnAreasBridge } from './spawn-areas-bridge';
 import { createSpawnGizmoBridge } from './spawn-gizmo-bridge';
+import { hasSceneFile } from '../../tools/active';
 import { createBrokenAssetsBridge } from './broken-assets-bridge';
 import { createAvatarHitboxesBridge } from './avatar-hitboxes-bridge';
 
@@ -810,7 +811,7 @@ export function registerBevyRenderer(): void {
         assets: {
           isValidSrc: src => {
             const catalog = selectAssetCatalog(store.getState());
-            return !!catalog?.assets.some(asset => asset.path === src);
+            return hasSceneFile(src, !!catalog?.assets.some(asset => asset.path === src));
           },
           onChange: onAssetCatalogChange,
         },

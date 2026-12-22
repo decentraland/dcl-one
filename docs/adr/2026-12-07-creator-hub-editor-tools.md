@@ -359,12 +359,18 @@ The tools' pictures (presets, textures) are files beside the bundle
 
 ### Level editor
 
-The tool `dcl.level` draws boxes, ramps and stairs and reshapes them by moving or extruding
-their faces.
+The tool `dcl.level` draws boxes, ramps, stairs, cylinders and arches. A creator reshapes them
+by moving or extruding faces, moving edges and corners, framing a smaller face inside one
+(inset) and cutting a line all the way around (loop cut), and combines blocks: cut one out of
+another, join them, or keep their overlap. The panel shows the first three shapes and the two
+face tools; the rest open from More tools, and the combine buttons show once several blocks are
+picked.
 
 - **Source and output are one file.** A block is an entity with a `GltfContainer` on
   `assets/level/block-<hash>.glb`. The model holds the drawn mesh, a collider and, in its
-  `extras`, the source: corners, faces and a material with a texture placement for each face.
+  `extras`, the source: corners, faces, and for each face its openings, material, texture
+  placement and shading. The source has a version (3), and version 2, from before openings and
+  shading, still opens.
   So copying the model, by a duplicate or a custom item, copies what is needed to edit it. The
   name is a hash of the block, so identical blocks share a file. An edit writes a new file and
   points only the edited entity at it.
@@ -375,9 +381,21 @@ their faces.
   inside out, or make two of its parts cross or touch is refused, and the panel says why. So is
   one that takes a block out of the scene's parcels or above its height limit; a block already
   outside can still be edited. Faces that end flat against another part of the same block are
-  refused too, though some of those would leave a valid volume.
+  refused too, though some of those would leave a valid volume. A face that a corner or edge move
+  bends out of flat is split into flat ones.
+- **Combining blocks** uses [Manifold](https://github.com/elalish/manifold) (`manifold-3d`,
+  Apache-2.0, a 602 KB WebAssembly file), which always gives closed shapes and says which source
+  face each result triangle came from. The tool puts those triangles back together into whole
+  faces, with openings where they have holes, and gives each the material and texture placement
+  of its source face, so the result is edited like any other block. The library runs in a worker
+  (`level-worker.js`) that starts with the first combine; nothing else loads it. Its licence
+  ships beside the worker (`public/LICENSE.manifold-3d`).
+- **Smooth shading** is a setting of each face: an angle in degrees, up to which its corners are
+  shaded round with the faces beside it. Cylinders and arches start with it on. It changes the
+  drawn mesh only.
 - **Collision:** the collider is the shape itself. Stairs collide as a ramp, so a player climbs
-  them smoothly, until a reshape leaves no ramp that fits, when they collide as drawn.
+  them smoothly, until a reshape leaves no ramp that fits or a cut goes through them, when they
+  collide as drawn.
 - **Merge** joins blocks into one entity and one model, whose parts stay editable.
 - **Limits:** a gauge shows triangles, entities, bodies, materials, textures and files against
   the scene's limits and leads with the count nearest its own. The creator docs give 200 files
@@ -394,8 +412,13 @@ their faces.
 - **Edit shape:** a tool can offer a way in from an entity's model (`EditorTool.editModel`).
   The inspector shows its button on the entity's GLTF section.
 
+- **Files just saved:** the list of the scene's files is read again when a tool closes. Until
+  then the Bevy viewport's missing-model marker counts a file the tool saved as present.
+
 ## Consequences
 
+- Edges and corners behind a block are not shown and can't be picked, so the creator turns the
+  camera: Bevy's `/editor_mesh` has no way to draw over the scene.
 - Terrain works in every client with no client or protocol change.
 - The ground is a heightfield with holes: no caves or overhangs, and the walkable floor stays
   at 0.

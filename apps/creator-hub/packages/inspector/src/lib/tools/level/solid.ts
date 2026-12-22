@@ -21,12 +21,21 @@ export type FaceUv = {
   axes?: [Vec3, Vec3];
 };
 
-export type SolidFace = { id: number; loop: number[]; material: string; uv?: FaceUv };
+export type SolidFace = {
+  id: number;
+  loop: number[];
+  /** Openings in the face, wound the other way, so the face is on the left of every edge. */
+  holes?: number[][];
+  material: string;
+  uv?: FaceUv;
+  /** Shaded as one curve with neighbours that are smooth too, up to this many degrees apart. */
+  smooth?: number;
+};
 
 export type Solid = { vertices: Vec3[]; faces: SolidFace[]; nextFaceId: number };
 
 /** Positions closer than this are one vertex (a tenth of a millimetre). */
-const WELD = 1e-4;
+export const WELD = 1e-4;
 const PARALLEL = 1e-4;
 
 export const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -81,8 +90,33 @@ export function bounds(points: Vec3[]): { min: Vec3; max: Vec3 } {
   return { min: pick(Math.min), max: pick(Math.max) };
 }
 
-/** Twice the face's area, pointing out of the block. */
-function areaVector(vertices: Vec3[], loop: number[]): Vec3 {
+type Loops = Pick<SolidFace, 'loop' | 'holes'>;
+
+/** The outline of a face, then its holes. */
+export const loopsOf = ({ loop, holes }: Loops): number[][] => (holes ? [loop, ...holes] : [loop]);
+
+/** The face with each of its loops changed; loops left without an area go. */
+export function mapLoops<F extends Loops>(face: F, change: (loop: number[]) => number[]): F {
+  const { holes, ...rest } = face;
+  const kept = holes?.map(change).filter(loop => loop.length > 2);
+  return { ...rest, loop: change(face.loop), ...(kept?.length ? { holes: kept } : {}) } as F;
+}
+
+/** A face's corners in the order its mesh and texture coordinates list them. */
+export const cornersOf = (face: Loops): number[] => loopsOf(face).flat();
+
+const eachEdge = (loop: number[], cb: (a: number, b: number) => void) =>
+  loop.forEach((a, i) => cb(a, loop[(i + 1) % loop.length]));
+
+/** Every edge of a face, with the face on its left. */
+export function faceEdges(face: Loops): Array<[number, number]> {
+  const edges: Array<[number, number]> = [];
+  for (const loop of loopsOf(face)) eachEdge(loop, (a, b) => edges.push([a, b]));
+  return edges;
+}
+
+/** Twice the loop's area, pointing out of the block. */
+export function areaVector(vertices: Vec3[], loop: number[]): Vec3 {
   const origin = vertices[loop[0]];
   const sum: Vec3 = [0, 0, 0];
   for (let i = 1; i + 1 < loop.length; i++) {
@@ -98,20 +132,79 @@ export const faceNormal = (solid: Solid, face: SolidFace): Vec3 =>
 export const findFace = (solid: Solid, id: number) => solid.faces.find(f => f.id === id);
 
 /** The two axes that keep a face's shape best when its third is dropped, in winding order. */
-function plane2d(normal: Vec3): (v: Vec3) => [number, number] {
+export function plane2d(normal: Vec3): (v: Vec3) => [number, number] {
   const [x, y, z] = normal.map(Math.abs);
   if (x >= y && x >= z) return normal[0] > 0 ? v => [v[1], v[2]] : v => [v[2], v[1]];
   if (y >= z) return normal[1] > 0 ? v => [v[2], v[0]] : v => [v[0], v[2]];
   return normal[2] > 0 ? v => [v[0], v[1]] : v => [v[1], v[0]];
 }
 
-type P2 = [number, number];
-const turn = (a: P2, b: P2, c: P2) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+export type P2 = [number, number];
+export const turn = (a: P2, b: P2, c: P2) =>
+  (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
 
-/** Triangles of a face as vertex indices, wound like the face. Handles concave faces. */
-export function triangulate(vertices: Vec3[], loop: number[]): number[] {
-  const to2d = plane2d(normalize(areaVector(vertices, loop)));
-  const rest = loop.map(index => ({ index, p: to2d(vertices[index]) }));
+/** Whether two segments cross or touch, other than at an end they share. */
+function segmentsMeet(a: P2, b: P2, c: P2, d: P2): boolean {
+  const eps = 1e-9;
+  const [abc, abd, cda, cdb] = [turn(a, b, c), turn(a, b, d), turn(c, d, a), turn(c, d, b)];
+  const apart = (p: number, q: number) => (p > eps && q > eps) || (p < -eps && q < -eps);
+  if (apart(abc, abd) || apart(cda, cdb)) return false;
+  if ([abc, abd, cda, cdb].some(t => Math.abs(t) > eps)) return true;
+  const k = Math.abs(b[0] - a[0]) > Math.abs(b[1] - a[1]) ? 0 : 1;
+  return (
+    Math.max(Math.min(a[k], b[k]), Math.min(c[k], d[k])) <=
+    Math.min(Math.max(a[k], b[k]), Math.max(c[k], d[k]))
+  );
+}
+
+type Corner = { index: number; p: P2 };
+
+/** One outline that walks in and out of each hole along a line that crosses nothing. */
+function bridged(outer: Corner[], holes: Corner[][]): Corner[] {
+  let path = outer;
+  const left = holes.slice();
+  while (left.length > 0) {
+    const edges = [path, ...left].flatMap(loop =>
+      loop.map((a, i): [Corner, Corner] => [a, loop[(i + 1) % loop.length]]),
+    );
+    const bridges = left.flatMap((hole, h) =>
+      path.flatMap((a, i) =>
+        hole.map((b, j) => ({ h, i, j, a, b, size: Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1]) })),
+      ),
+    );
+    bridges.sort((a, b) => a.size - b.size);
+    const clear = bridges.find(({ i, a, b }) => {
+      const n = path.length;
+      const [before, after] = [path[(i + n - 1) % n].p, path[(i + 1) % n].p];
+      // It leaves from the inside of the corner, which may be walked more than once.
+      const [l, r] = [turn(before, a.p, b.p) >= 0, turn(a.p, after, b.p) >= 0];
+      if (turn(before, a.p, after) >= 0 ? !(l && r) : !(l || r)) return false;
+      return edges.every(
+        ([c, d]) =>
+          [c.index, d.index].some(e => e === a.index || e === b.index) ||
+          !segmentsMeet(a.p, b.p, c.p, d.p),
+      );
+    });
+    if (!clear) return path;
+    const { h, i, j } = clear;
+    const [hole] = left.splice(h, 1);
+    path = [...path.slice(0, i + 1), ...hole.slice(j), ...hole.slice(0, j + 1), ...path.slice(i)];
+  }
+  return path;
+}
+
+/** How many triangles fill a face. */
+const triangleCount = (face: Loops) => cornersOf(face).length + 2 * (loopsOf(face).length - 1) - 2;
+
+/**
+ * Triangles of a face as vertex indices, wound like the face. Handles concave faces and holes.
+ * `normal` is the side to look from; the face's own without it.
+ */
+export function triangulate(vertices: Vec3[], face: Loops, normal?: Vec3): number[] {
+  const to2d = plane2d(normal ?? normalize(areaVector(vertices, face.loop)));
+  const corners = (loop: number[]) => loop.map(index => ({ index, p: to2d(vertices[index]) }));
+  const [outer, ...holes] = loopsOf(face).map(corners);
+  const rest = bridged(outer, holes);
   const out: number[] = [];
   const eps = 1e-9;
   while (rest.length > 3) {
@@ -124,9 +217,9 @@ export function triangulate(vertices: Vec3[], loop: number[]): number[] {
       if (turn(a.p, b.p, c.p) <= eps) continue;
       const blocked = rest.some(
         v =>
-          v !== a &&
-          v !== b &&
-          v !== c &&
+          v.index !== a.index &&
+          v.index !== b.index &&
+          v.index !== c.index &&
           turn(a.p, b.p, v.p) >= -eps &&
           turn(b.p, c.p, v.p) >= -eps &&
           turn(c.p, a.p, v.p) >= -eps,
@@ -141,13 +234,13 @@ export function triangulate(vertices: Vec3[], loop: number[]): number[] {
   return out;
 }
 
-function insideFace(vertices: Vec3[], loop: number[], normal: Vec3, point: Vec3): boolean {
+export function insideFace(vertices: Vec3[], face: Loops, normal: Vec3, point: Vec3): boolean {
   const to2d = plane2d(normal);
   const [px, py] = to2d(point);
   let inside = false;
-  for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
-    const [ax, ay] = to2d(vertices[loop[i]]);
-    const [bx, by] = to2d(vertices[loop[j]]);
+  for (const [a, b] of faceEdges(face)) {
+    const [ax, ay] = to2d(vertices[a]);
+    const [bx, by] = to2d(vertices[b]);
     if (ay > py !== by > py && px < ((bx - ax) * (py - ay)) / (by - ay) + ax) inside = !inside;
   }
   return inside;
@@ -165,7 +258,7 @@ export function raycastSolid(solid: Solid, origin: Vec3, dir: Vec3): SolidHit | 
     const distance = dot(normal, sub(solid.vertices[face.loop[0]], origin)) / facing;
     if (distance <= 0 || (best && distance >= best.distance)) continue;
     const point = along(origin, dir, distance);
-    if (insideFace(solid.vertices, face.loop, normal, point)) {
+    if (insideFace(solid.vertices, face, normal, point)) {
       best = { faceId: face.id, distance, point };
     }
   }
@@ -175,12 +268,7 @@ export function raycastSolid(solid: Solid, origin: Vec3, dir: Vec3): SolidHit | 
 /** Each edge once, as vertex indices. */
 export function solidEdges(solid: Solid): Array<[number, number]> {
   const edges: Array<[number, number]> = [];
-  for (const { loop } of solid.faces) {
-    loop.forEach((a, i) => {
-      const b = loop[(i + 1) % loop.length];
-      if (a < b) edges.push([a, b]);
-    });
-  }
+  for (const face of solid.faces) edges.push(...faceEdges(face).filter(([a, b]) => a < b));
   return edges;
 }
 
@@ -202,26 +290,23 @@ export type PushPull = { solid: Solid } | { problem: SolidProblem };
  * blocks edited into the same shape then make the same file. Face `n` of the list gets id `n + 1`.
  */
 export function canonical(solid: Solid): Solid {
-  const { vertices, loops } = compact(
-    solid.vertices,
-    solid.faces.map(f => f.loop),
-  );
+  const { vertices, faces } = compact(solid.vertices, solid.faces);
   return {
     vertices,
-    faces: solid.faces.map((f, i) => ({ ...f, id: i + 1, loop: loops[i] })),
-    nextFaceId: solid.faces.length + 1,
+    faces: faces.map((f, i) => ({ ...f, id: i + 1 })),
+    nextFaceId: faces.length + 1,
   };
 }
 
-/** Only the vertices the loops use, in order of first use. */
-function compact(vertices: Vec3[], loops: number[][]): { vertices: Vec3[]; loops: number[][] } {
+/** Only the vertices the faces use, in order of first use. */
+function compact(vertices: Vec3[], faces: SolidFace[]): { vertices: Vec3[]; faces: SolidFace[] } {
   const index = new Map<number, number>();
   const kept: Vec3[] = [];
   const keep = (v: number) => {
     if (!index.has(v)) index.set(v, kept.push(vertices[v]) - 1);
     return index.get(v)!;
   };
-  return { loops: loops.map(loop => loop.map(keep)), vertices: kept };
+  return { faces: faces.map(f => mapLoops(f, loop => loop.map(keep))), vertices: kept };
 }
 
 /**
@@ -267,32 +352,31 @@ function slide(solid: Solid, faceId: number, distance: number, newSides: boolean
   if (!face) return { problem: 'unsupported' };
   const normal = faceNormal(solid, face);
   const vertices = solid.vertices.slice();
-  const faces = solid.faces.map(f => ({ ...f, loop: f.loop.slice() }));
+  const faces = solid.faces.map(f => mapLoops(f, loop => loop.slice()));
   let nextFaceId = solid.nextFaceId;
 
   const moved = new Map<number, number>();
-  for (const v of face.loop) {
+  for (const v of new Set(cornersOf(face))) {
     moved.set(v, vertices.length);
     vertices.push(round(along(solid.vertices[v], normal, distance)));
   }
-  const target = faces.find(f => f.id === faceId)!;
-  target.loop = face.loop.map(v => moved.get(v)!);
+  const target = faces.findIndex(f => f.id === faceId);
+  faces[target] = mapLoops(face, loop => loop.map(v => moved.get(v)!));
 
-  face.loop.forEach((v, i) => {
-    const w = face.loop[(i + 1) % face.loop.length];
+  for (const [v, w] of faceEdges(face)) {
     const [v2, w2] = [moved.get(v)!, moved.get(w)!];
     const original = acrossEdge(solid, face, v, w);
     const neighbour = original && faces.find(f => f.id === original.id)!;
-    const at = neighbour?.loop.findIndex(
-      (a, k, loop) => a === w && loop[(k + 1) % loop.length] === v,
-    );
+    const meets = (loop: number[]) =>
+      loop.findIndex((a, k) => a === w && loop[(k + 1) % loop.length] === v);
+    const beside = neighbour && loopsOf(neighbour).find(loop => meets(loop) >= 0);
     const side = original && faceNormal(solid, original);
     // A wall that stands on this edge is covered as the face rises, so it always follows.
     const inward = cross(normal, sub(solid.vertices[w], solid.vertices[v]));
     const wall = side && dot(side, inward) > 0;
     const slides =
       side && (wall || !(newSides && distance > 0)) && Math.abs(dot(side, normal)) < PARALLEL;
-    if (slides && at! >= 0) neighbour!.loop.splice(at! + 1, 0, w2, v2);
+    if (slides && beside) beside.splice(meets(beside) + 1, 0, w2, v2);
     else
       faces.push({
         id: nextFaceId++,
@@ -301,7 +385,7 @@ function slide(solid: Solid, faceId: number, distance: number, newSides: boolean
         // A side runs in directions of its own, so it takes the size of the texture only.
         ...(face.uv ? { uv: { scale: face.uv.scale, offset: [0, 0], rotation: 0 } } : {}),
       });
-  });
+  }
 
   const result = tidy({ vertices, faces, nextFaceId });
   if (volume(result) < 1e-6 || !findFace(result, faceId)) return { problem: 'empty' };
@@ -320,10 +404,9 @@ function slide(solid: Solid, faceId: number, distance: number, newSides: boolean
  * faces meet there: it is the first one reached going through the inside of the block.
  */
 function acrossEdge(solid: Solid, face: SolidFace, v: number, w: number): SolidFace | undefined {
-  const candidates = solid.faces.filter(({ id, loop }) => {
-    if (id === face.id) return false;
-    return loop.some((a, k) => a === w && loop[(k + 1) % loop.length] === v);
-  });
+  const candidates = solid.faces.filter(
+    other => other.id !== face.id && faceEdges(other).some(([a, b]) => a === w && b === v),
+  );
   if (candidates.length < 2) return candidates[0];
   const normal = faceNormal(solid, face);
   const edge = sub(solid.vertices[w], solid.vertices[v]);
@@ -346,26 +429,24 @@ function collinear(a: Vec3, b: Vec3, c: Vec3): boolean {
 /** How often each directed edge is used. */
 function edgeCounts(faces: SolidFace[]): Map<string, number> {
   const count = new Map<string, number>();
-  for (const { loop } of faces) {
-    loop.forEach((a, i) => {
-      const key = `${a},${loop[(i + 1) % loop.length]}`;
+  for (const face of faces) {
+    for (const edge of faceEdges(face)) {
+      const key = `${edge}`;
       count.set(key, (count.get(key) ?? 0) + 1);
-    });
+    }
   }
   return count;
 }
 
 /** Weld, drop folded-back edges, split edges where a corner meets them, drop spare corners. */
-function tidy(solid: Solid): Solid {
+export function tidy(solid: Solid): Solid {
   const { vertices } = solid;
   const weld = vertices.map((v, i) => {
     const same = vertices.findIndex(o => length(sub(o, v)) < WELD);
     return same < 0 ? i : same;
   });
-  let faces = solid.faces.map(f => ({ ...f, loop: f.loop.map(v => weld[v]) }));
-
-  for (const face of faces) {
-    const { loop } = face;
+  const unfolded = (from: number[]) => {
+    const loop = from.map(v => weld[v]);
     for (let i = 0; i < loop.length && loop.length > 2; ) {
       const a = loop[(i + loop.length - 1) % loop.length];
       const b = loop[i];
@@ -378,23 +459,17 @@ function tidy(solid: Solid): Solid {
         i = 0;
       } else i++;
     }
-  }
-  faces = faces.filter(f => f.loop.length > 2);
+    return loop;
+  };
+  let faces = solid.faces.map(f => mapLoops(f, unfolded)).filter(f => f.loop.length > 2);
 
-  const eachEdge = (loop: number[], cb: (a: number, b: number) => void) =>
-    loop.forEach((a, i) => cb(a, loop[(i + 1) % loop.length]));
   const count = edgeCounts(faces);
   const isOpen = (a: number, b: number) => count.get(`${a},${b}`) !== count.get(`${b},${a}`);
-  const open = new Set<number>();
-  for (const { loop } of faces) {
-    eachEdge(loop, (a, b) => {
-      if (isOpen(a, b)) open.add(a).add(b);
-    });
-  }
+  const open = new Set(faces.flatMap(faceEdges).flatMap(([a, b]) => (isOpen(a, b) ? [a, b] : [])));
   if (open.size > 0) {
-    for (const face of faces) {
+    const split = (from: number[]) => {
       const loop: number[] = [];
-      eachEdge(face.loop, (a, b) => {
+      eachEdge(from, (a, b) => {
         loop.push(a);
         if (!isOpen(a, b)) return;
         const edge = sub(vertices[b], vertices[a]);
@@ -409,38 +484,31 @@ function tidy(solid: Solid): Solid {
           .sort((p, q) => p.t - q.t);
         loop.push(...between.map(p => p.v));
       });
-      face.loop = loop;
-    }
+      return loop;
+    };
+    faces = faces.map(f => mapLoops(f, split));
   }
 
-  const users = new Map<number, SolidFace[]>();
-  for (const face of faces)
-    for (const v of face.loop) users.set(v, [...(users.get(v) ?? []), face]);
+  const users = new Map<number, number[][]>();
+  for (const loop of faces.flatMap(loopsOf))
+    for (const v of loop) users.set(v, [...(users.get(v) ?? []), loop]);
+  const spare = new Set<number>();
   for (const [v, using] of users) {
-    const spare =
-      using.length === 2 &&
-      using.every(({ loop }) => {
-        const i = loop.indexOf(v);
-        const [a, c] = [loop[(i + loop.length - 1) % loop.length], loop[(i + 1) % loop.length]];
-        return loop.length > 3 && collinear(vertices[a], vertices[v], vertices[c]);
-      });
-    if (spare) for (const face of using) face.loop = face.loop.filter(o => o !== v);
+    const straight = using.every(all => {
+      const loop = all.filter(o => !spare.has(o));
+      const i = loop.indexOf(v);
+      const [a, c] = [loop[(i + loop.length - 1) % loop.length], loop[(i + 1) % loop.length]];
+      return loop.length > 3 && collinear(vertices[a], vertices[v], vertices[c]);
+    });
+    if (using.length === 2 && straight) spare.add(v);
   }
-
-  const { vertices: kept, loops } = compact(
-    vertices,
-    faces.map(f => f.loop),
-  );
-  return {
-    vertices: kept,
-    faces: faces.map((f, i) => ({ ...f, loop: loops[i] })),
-    nextFaceId: solid.nextFaceId,
-  };
+  faces = faces.map(f => mapLoops(f, loop => loop.filter(v => !spare.has(v))));
+  return { ...compact(vertices, faces), nextFaceId: solid.nextFaceId };
 }
 
 export function volume(solid: Solid): number {
   let six = 0;
-  for (const { loop } of solid.faces) {
+  for (const loop of solid.faces.flatMap(loopsOf)) {
     const [a, ...rest] = loop.map(v => solid.vertices[v]);
     for (let i = 0; i + 1 < rest.length; i++) six += dot(a, cross(rest[i], rest[i + 1]));
   }
@@ -452,9 +520,10 @@ export function solidProblem(solid: Solid): SolidProblem | null {
   const { vertices, faces } = solid;
   if (faces.length < 4 || volume(solid) < 1e-6) return 'empty';
   const ids = new Set<number>();
-  for (const { id, loop } of faces) {
-    if (ids.has(id) || new Set(loop).size !== loop.length) return 'unsupported';
-    ids.add(id);
+  for (const face of faces) {
+    if (ids.has(face.id)) return 'unsupported';
+    if (loopsOf(face).some(loop => new Set(loop).size !== loop.length)) return 'unsupported';
+    ids.add(face.id);
   }
   // Every edge is walked as often each way: once, or twice where two parts touch along it.
   const count = edgeCounts(faces);
@@ -464,13 +533,20 @@ export function solidProblem(solid: Solid): SolidProblem | null {
 
   const info = faces.map(face => {
     const normal = faceNormal(solid, face);
-    const triangles = triangulate(vertices, face.loop);
+    const triangles = triangulate(vertices, face);
     return { face, normal, offset: dot(normal, vertices[face.loop[0]]), triangles };
   });
   for (const { face, normal, offset, triangles } of info) {
-    if (triangles.length !== (face.loop.length - 2) * 3) return 'unsupported';
-    if (length(areaVector(vertices, face.loop)) < 1e-6) return 'unsupported';
-    if (face.loop.some(v => Math.abs(dot(normal, vertices[v]) - offset) > 1e-3))
+    if (triangles.length !== triangleCount(face) * 3) return 'unsupported';
+    const area = loopsOf(face).reduce((sum, l) => sum + dot(normal, areaVector(vertices, l)), 0);
+    if (area < 1e-6) return 'unsupported';
+    // An outline that crosses itself has triangles on top of each other.
+    let covered = 0;
+    for (let t = 0; t < triangles.length; t += 3) {
+      covered += length(areaVector(vertices, triangles.slice(t, t + 3)));
+    }
+    if (covered > area * 1.0001 + 1e-6) return 'unsupported';
+    if (cornersOf(face).some(v => Math.abs(dot(normal, vertices[v]) - offset) > 1e-3))
       return 'unsupported';
   }
   const edges = solidEdges(solid);
@@ -481,7 +557,7 @@ export function solidProblem(solid: Solid): SolidProblem | null {
       const db = dot(normal, vertices[b]) - offset;
       if (Math.abs(da) < WELD || Math.abs(db) < WELD || da > 0 === db > 0) continue;
       const point = along(vertices[a], sub(vertices[b], vertices[a]), da / (da - db));
-      if (insideFace(vertices, face.loop, normal, point)) return 'collides';
+      if (insideFace(vertices, face, normal, point)) return 'collides';
     }
     // A part pushed flat: two faces back to back in one plane.
     for (const other of info) {
@@ -489,7 +565,7 @@ export function solidProblem(solid: Solid): SolidProblem | null {
       for (let t = 0; t < other.triangles.length; t += 3) {
         const [p, q, r] = other.triangles.slice(t, t + 3).map(v => vertices[v]);
         const centre = [0, 1, 2].map(k => (p[k] + q[k] + r[k]) / 3) as Vec3;
-        touches ||= insideFace(vertices, face.loop, normal, centre);
+        touches ||= insideFace(vertices, face, normal, centre);
       }
     }
   }

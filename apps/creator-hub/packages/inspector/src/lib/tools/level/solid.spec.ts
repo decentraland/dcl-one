@@ -146,7 +146,7 @@ describe('when splitting a face into triangles', () => {
       [3, 0, 1],
       [3, 0, 0],
     ];
-    const triangles = triangulate(vertices, [0, 1, 2, 3, 4, 5, 6]);
+    const triangles = triangulate(vertices, { loop: [0, 1, 2, 3, 4, 5, 6] });
     expect(triangles).toHaveLength(15);
     let area = 0;
     for (let t = 0; t < triangles.length; t += 3) {

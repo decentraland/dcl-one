@@ -9,7 +9,8 @@ type Point = { x: number; y: number };
 const TOOL_BUTTON = 'button.editor-tool[title="Level editor"]';
 
 const panel = () => page.getByRole('region', { name: 'Level editor' });
-const toolbar = () => page.getByRole('toolbar', { name: 'Level editor tools' });
+const toolbar = () => page.getByRole('toolbar', { name: 'Level editor tools', exact: true });
+const more = () => page.getByRole('toolbar', { name: 'More level editor tools' });
 
 class LevelPageObject {
   /** Open the level editor from the toolbar and wait for its controls over the viewport. */
@@ -25,12 +26,13 @@ class LevelPageObject {
     await toolbar().waitFor({ state: 'detached' });
   }
 
-  /** Pick one of the tools: Box, Ramp, Stairs, Push / pull or Extrude. */
+  /** Pick one of the tools, opening More tools for one that is there. */
   async tool(name: string) {
-    await toolbar().getByRole('button', { name, exact: true }).click();
-    await toolbar()
-      .getByRole('button', { name, exact: true, pressed: true })
-      .waitFor({ state: 'visible' });
+    const always = (await toolbar().getByRole('button', { name, exact: true }).count()) > 0;
+    if (!always && !(await more().isVisible())) await this.button('More tools').click();
+    const bar = always ? toolbar() : more();
+    await bar.getByRole('button', { name, exact: true }).click();
+    await bar.getByRole('button', { name, exact: true, pressed: true }).waitFor();
   }
 
   /** A point of the viewport, as fractions of its width and height. */
@@ -41,7 +43,12 @@ class LevelPageObject {
   }
 
   /** Drag a shape's footprint, raise it by a number of pixels and click to save it. */
-  async draw(shape: 'Box' | 'Ramp' | 'Stairs', from: Point, to: Point, rise: number) {
+  async draw(
+    shape: 'Box' | 'Ramp' | 'Stairs' | 'Cylinder' | 'Arch',
+    from: Point,
+    to: Point,
+    rise: number,
+  ) {
     await this.tool(shape);
     await this.drag(from, to);
     await page.mouse.move(to.x, to.y - rise, { steps: 10 });
@@ -55,6 +62,15 @@ class LevelPageObject {
     await page.mouse.down();
     await page.mouse.move(to.x, to.y, { steps: 15 });
     await page.mouse.up();
+  }
+
+  /** Click a point of the viewport, with Shift to add to what is picked. */
+  async pick(at: Point, shift = false) {
+    if (shift) await page.keyboard.down('Shift');
+    await page.mouse.move(at.x, at.y, { steps: 3 });
+    await page.mouse.down();
+    await page.mouse.up();
+    if (shift) await page.keyboard.up('Shift');
   }
 
   button(name: string | RegExp) {

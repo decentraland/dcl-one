@@ -20,24 +20,42 @@ import {
   outlineMesh,
   readBlock,
 } from './block';
-import { PROBLEMS, changeFaces, mergeBlocks, paint } from './edits';
+import type { CombineKind } from './combine';
+import { createCombiner } from './combine-client';
+import {
+  COMBINE_PROBLEMS,
+  PROBLEMS,
+  allMaterials,
+  changeFaces,
+  mergeBlocks,
+  paint,
+  shade,
+  shapesIn,
+} from './edits';
+import { closestOnSegment, movedAlong, partAt, samePart } from './handles';
 import type { Budget, SceneLayout } from './limits';
 import { outsideScene, sceneBudget } from './limits';
 import type { Placement } from './place';
 import { closestOnAxis, toLocal, toScene } from './place';
+import type { Part } from './reshape';
+import { cutAround, hasPart, insetFace, moveCorners, sectionLines } from './reshape';
 import type { Rise, ShapeKind } from './shapes';
 import { makeSolid, steepness } from './shapes';
-import type { FaceUv, Solid, Vec3 } from './solid';
+import type { FaceUv, PushPull, Solid, Vec3 } from './solid';
 import {
+  along,
   bounds,
   dot,
+  faceEdges,
   faceNormal,
   findFace,
   length,
   normalize,
   pushPull,
   raycastSolid,
+  round,
   solidEdges,
+  sub,
 } from './solid';
 import type { BlockMaterial } from './surface';
 import { DEFAULT_COLOR, DEFAULT_UV, fitUv, materialName, plainMaterial } from './surface';
@@ -63,7 +81,8 @@ const WHITE: [number, number, number] = [1, 1, 1];
 const AMBER: [number, number, number] = [1, 0.75, 0.1];
 const CYAN: [number, number, number] = [0.2, 0.8, 1];
 
-export type LevelMode = ShapeKind | 'push' | 'extrude';
+/** `push`, `extrude` and `inset` drag a face, `edge` and `corner` those; `cut` slices all round. */
+export type LevelMode = ShapeKind | 'push' | 'extrude' | 'inset' | 'edge' | 'corner' | 'cut';
 
 export type LevelState = {
   mode: LevelMode;
@@ -85,6 +104,8 @@ export type LevelState = {
     faces: number;
     edges: number;
     others: number;
+    /** Degrees the face's shading bends round corners up to; null when it is flat. */
+    smooth: number | null;
   } | null;
   usage: Budget;
   budget: Budget;
@@ -106,6 +127,9 @@ export type LevelAction =
   | { type: 'duplicate' }
   | { type: 'delete' }
   | { type: 'merge' }
+  /** Of the selected block and the others picked with it. */
+  | { type: 'combine'; kind: CombineKind }
+  | { type: 'smooth'; degrees: number | null; whole: boolean }
   | { type: 'select'; entity: Entity }
   | { type: 'listImages' };
 
@@ -131,8 +155,20 @@ const vec = (v: { x: number; y: number; z: number }): Vec3 => [v.x, v.y, v.z];
 const point = ([x, y, z]: Vec3) => ({ x, y, z });
 const metres = (n: number) => `${Number(n.toFixed(2))}`;
 const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/'));
-const isShape = (mode: LevelMode): mode is ShapeKind => mode !== 'push' && mode !== 'extrude';
-const NAMES: Record<ShapeKind, string> = { box: 'Block', ramp: 'Ramp', stairs: 'Stairs' };
+const NAMES: Record<ShapeKind, string> = {
+  box: 'Block',
+  ramp: 'Ramp',
+  stairs: 'Stairs',
+  cylinder: 'Cylinder',
+  arch: 'Arch',
+};
+const isShape = (mode: LevelMode): mode is ShapeKind => mode in NAMES;
+const partKind = (mode: LevelMode) => (mode === 'edge' || mode === 'corner' ? mode : null);
+/** A corner's handle, as an edge too short to see the direction of. */
+const dotAt = ([x, y, z]: Vec3): [Vec3, Vec3] => [
+  [x, y - 1e-3, z],
+  [x, y + 1e-3, z],
+];
 const NOTHING = sceneBudget(0);
 
 const at = (x: number, y: number, z: number): TransformType => ({
@@ -144,6 +180,7 @@ const at = (x: number, y: number, z: number): TransformType => ({
 
 export async function startLevelSession(
   ctx: ToolContext,
+  combiner = createCombiner(),
 ): Promise<ToolSession<LevelState, LevelAction>> {
   const { surface } = ctx;
   const listeners = new Set<(state: LevelState) => void>();
@@ -179,22 +216,24 @@ export async function startLevelSession(
 
   let selection: { key: string; shape: number; faceId: number } | null = null;
   const others = new Set<string>();
+  /** Picked edges or corners of the selected shape. */
+  let parts: Part[] = [];
   let drawn: { from: Vec3; to: Vec3; height: number; phase: 'footprint' | 'height' } | null = null;
-  let pull: {
+  /** A drag that reshapes the selected shape, from what it was when the drag began. */
+  let drag: {
     key: string;
     shape: number;
-    faceId: number;
     from: Block;
-    grabbed: Vec3;
-    axis: Vec3;
-    /** Scene metres per metre along `axis`. */
-    stretch: number;
-    /** Where the face stands along a scene axis, to land it on the grid; null when at an angle. */
-    plane: number | null;
     /** The block was inside the scene, so it has to stay there. */
     bounded: boolean;
+    /** How far it has gone, in scene metres. */
     distance: number;
-    newSides: boolean;
+    /** How far the pointer asks to go, landed on the grid; null when it can't tell. */
+    measure(ray: Ray): number | null;
+    apply(solid: Solid, distance: number): PushPull;
+    readout(distance: number): string;
+    /** The parts picked, once they have moved. */
+    parts?(distance: number): Part[];
   } | null = null;
   let eye: Vec3 = [0, 10, 0];
 
@@ -203,8 +242,16 @@ export async function startLevelSession(
   const picked = () => (selection && blocks.get(selection.key)) || null;
   const pickedFace = () => {
     const solid = picked()?.block.shapes[selection!.shape]?.solid;
-    const face = solid && findFace(solid, selection!.faceId);
+    // An edge or corner can close the face it was picked with.
+    const spare = partKind(state.mode) ? solid?.faces[0] : undefined;
+    const face = solid && (findFace(solid, selection!.faceId) ?? spare);
     return solid && face ? { solid, face } : null;
+  };
+
+  const deselect = () => {
+    selection = null;
+    others.clear();
+    parts = [];
   };
 
   const setState = (patch: Partial<LevelState>) => {
@@ -223,6 +270,7 @@ export async function startLevelSession(
               faces: b.block.shapes.reduce((n, s) => n + s.solid.faces.length, 0),
               edges: b.block.shapes.reduce((n, s) => n + solidEdges(s.solid).length, 0),
               others: others.size,
+              smooth: at.face.smooth ?? null,
             }
           : null,
       ...patch,
@@ -273,27 +321,40 @@ export async function startLevelSession(
     const b = picked();
     const at = pickedFace();
     if (!b || !at) {
-      for (const id of ['edges', 'face', 'others']) surface.setPreviewMesh(`level:${id}`, null);
+      for (const id of ['edges', 'dots', 'face', 'others'])
+        surface.setPreviewMesh(`level:${id}`, null);
       return;
     }
     const place = placer(b);
     const corners = at.face.loop.map(v => place(at.solid.vertices[v]));
     const distance = length(corners[0].map((n, i) => n - eye[i]) as Vec3);
     const width = Math.min(0.1, Math.max(0.005, distance * 0.0018));
-    const chosen = new Set(at.face.loop.map((v, i, loop) => `${v},${loop[(i + 1) % loop.length]}`));
+    const kind = partKind(state.mode);
+    // The bars of what is picked stand in for the thin ones under them.
+    const chosen = new Set(kind ? [] : faceEdges(at.face).map(String));
     const edges = b.block.shapes.flatMap(({ solid }, i) => {
       const keep = solidEdges(solid).map(
         ([p, q]) => i !== selection!.shape || !(chosen.has(`${p},${q}`) || chosen.has(`${q},${p}`)),
       );
       return edgesOf(b, solid).filter((_, k) => keep[k]);
     });
-    const around = corners.map((c, i): [Vec3, Vec3] => [c, corners[(i + 1) % corners.length]]);
+    const around = kind
+      ? parts.map(([p, q]): [Vec3, Vec3] => (q ? [place(p), place(q)] : dotAt(place(p))))
+      : faceEdges(at.face).map(([p, q]): [Vec3, Vec3] => [
+          place(at.solid.vertices[p]),
+          place(at.solid.vertices[q]),
+        ]);
+    const dots = kind === 'corner' ? at.solid.vertices.map(v => dotAt(place(v))) : [];
     const more = [...others].flatMap(key => {
       const other = blocks.get(key);
       return other ? other.block.shapes.flatMap(s => edgesOf(other, s.solid)) : [];
     });
     surface.setPreviewMesh('level:edges', edges.length ? outlineMesh(edges, WHITE, width) : null);
-    surface.setPreviewMesh('level:face', outlineMesh(around, AMBER, width * 2));
+    surface.setPreviewMesh('level:dots', dots.length ? outlineMesh(dots, WHITE, width * 4) : null);
+    surface.setPreviewMesh(
+      'level:face',
+      around.length ? outlineMesh(around, AMBER, width * (kind === 'corner' ? 6 : 2)) : null,
+    );
     surface.setPreviewMesh('level:others', more.length ? outlineMesh(more, CYAN, width) : null);
   };
 
@@ -377,7 +438,7 @@ export async function startLevelSession(
         Object.assign(known, { placement, collides });
         if (known.src !== value.src) {
           // Undone or replaced from outside: what is drawn or pulled is out of date.
-          if (pull?.key === known.key) pull = null;
+          if (drag?.key === known.key) drag = null;
           dropPreview(known.key);
           Object.assign(known, { src: value.src, block });
         }
@@ -396,12 +457,11 @@ export async function startLevelSession(
       blocks.delete(key);
       others.delete(key);
     }
-    if (!pickedFace()) {
-      selection = null;
-      others.clear();
-    }
-    if (pull && !blocks.has(pull.key)) pull = null;
-    if (!pull) drawOutline();
+    const solid = pickedFace()?.solid;
+    if (!solid) deselect();
+    else if (!drag) parts = parts.filter(part => hasPart(solid, part));
+    if (drag && !blocks.has(drag.key)) drag = null;
+    if (!drag) drawOutline();
     measure();
   };
 
@@ -463,7 +523,7 @@ export async function startLevelSession(
     if (selection?.key === b.key) {
       const { shape, faceId } = selection;
       const place = edited.shapes[shape].solid.faces.findIndex(f => f.id === faceId);
-      selection = { ...selection, faceId: place + 1 };
+      selection = { ...selection, faceId: Math.max(0, place) + 1 };
     }
     b.block = block;
     return enqueue(async () => {
@@ -548,7 +608,7 @@ export async function startLevelSession(
     const [dx, dz] = [to[0] - from[0], to[2] - from[2]];
     const size = { x: Math.abs(dx), y: height, z: Math.abs(dz) };
     if (size.x < FINE / 2 || size.z < FINE / 2) return null;
-    // Ramps and stairs rise the way the longer side was drawn.
+    // Ramps and stairs rise the way the longer side was drawn; an arch spans it.
     const rise: Rise = size.x >= size.z ? (dx > 0 ? 'x+' : 'x-') : dz > 0 ? 'z+' : 'z-';
     const material = plainMaterial(DEFAULT_COLOR);
     const name = materialName(material);
@@ -585,7 +645,8 @@ export async function startLevelSession(
     const { b, size, rise } = now;
     surface?.setPreviewMesh('level:new', blockPreview(b.block, placer(b)));
     const tall = drawn.phase === 'height' ? ` × ${metres(size.y)}` : '';
-    const slope = state.mode === 'box' ? 0 : steepness(size, rise);
+    const climbs = state.mode === 'ramp' || state.mode === 'stairs';
+    const slope = climbs ? steepness(size, rise) : 0;
     const steep = slope > WALKABLE_DEGREES + 0.5;
     setState({
       readout: `${metres(size.x)} × ${metres(size.z)}${tall} m${slope ? `, ${Math.round(slope)}°` : ''}`,
@@ -609,8 +670,8 @@ export async function startLevelSession(
       const b = { ...now.b, key: `block-${nextKey++}` };
       blocks.set(b.key, b);
       showPreview(b, b.block);
+      deselect();
       selection = { key: b.key, shape: 0, faceId: 1 };
-      others.clear();
       void save(b, b.block, NAMES[state.mode]);
     }
     const { notice } = state;
@@ -633,8 +694,7 @@ export async function startLevelSession(
     if (!drawn) {
       const from = press ? floorAt(ray) : null;
       if (from) {
-        selection = null;
-        others.clear();
+        deselect();
         drawOutline();
         drawn = { from, to: from, height: Math.max(step(), 0.1), phase: 'footprint' };
         drawShape();
@@ -659,11 +719,11 @@ export async function startLevelSession(
     if (Math.abs(height - drawn.height) > 1e-6) tryDrawn({ height });
   };
 
-  // --- Pulling a face ----------------------------------------------------------------------
+  // --- Reshaping by a drag -----------------------------------------------------------------
 
-  const pulled = (b: SceneBlock, distance: number): { block: Block } | { problem: string } => {
-    const { from, shape, faceId, newSides, bounded } = pull!;
-    const result = pushPull(from.shapes[shape].solid, faceId, distance, newSides);
+  const dragged = (b: SceneBlock, distance: number): { block: Block } | { problem: string } => {
+    const { from, shape, bounded, apply } = drag!;
+    const result = apply(from.shapes[shape].solid, distance);
     if ('problem' in result) return { problem: PROBLEMS[result.problem] };
     const block = {
       ...from,
@@ -673,100 +733,261 @@ export async function startLevelSession(
     return problem ? { problem } : { block };
   };
 
-  const endPull = (keep: boolean) => {
-    if (!pull) return;
-    const { key, from, distance } = pull;
+  /** Show the drag's shape at a distance that works. */
+  const showDrag = (b: SceneBlock, block: Block, distance: number) => {
+    drag!.distance = distance;
+    b.block = block;
+    if (drag!.parts) parts = drag!.parts(distance);
+    if (distance === 0) dropPreview(b.key);
+    else showPreview(b, block);
+    drawOutline();
+  };
+
+  const endDrag = (keep: boolean) => {
+    if (!drag) return;
+    const { key, from, distance } = drag;
     const b = blocks.get(key);
-    pull = null;
-    if (b) {
-      if (keep && distance !== 0) void save(b, b.block);
-      else {
-        b.block = from;
-        if (distance !== 0) dropPreview(key);
-      }
+    if (b && distance !== 0 && !keep) showDrag(b, from, 0);
+    drag = null;
+    if (b && distance !== 0 && keep) {
+      const { solid } = b.block.shapes[selection!.shape];
+      parts = parts.filter(part => hasPart(solid, part));
+      void save(b, b.block);
     }
     drawOutline();
     setState({ readout: null });
   };
 
-  const startPull = (hit: NonNullable<ReturnType<typeof pick>>) => {
-    const { b, shape, faceId } = hit;
+  const startDrag = (
+    b: SceneBlock,
+    how: Pick<NonNullable<typeof drag>, 'measure' | 'apply' | 'readout' | 'parts'>,
+  ) => {
+    const { shape } = selection!;
+    const bounded = !outside(b, b.block);
+    drag = { key: b.key, shape, from: b.block, bounded, distance: 0, ...how };
+  };
+
+  const onDrag = (ray: Ray) => {
+    const b = blocks.get(drag!.key);
+    let distance = b && drag!.measure(ray);
+    if (!b || distance === null || distance === undefined) return;
+    let result = dragged(b, distance);
+    let notice: string | null = null;
+    // A move past what the block allows stops at the last grid line that works.
+    const back = Math.max(step(), Math.abs(distance - drag!.distance) / 40);
+    while ('problem' in result) {
+      notice = result.problem;
+      if (Math.abs(distance - drag!.distance) <= back + 1e-9) {
+        if (state.notice !== notice) setState({ notice });
+        return;
+      }
+      distance -= Math.sign(distance - drag!.distance) * back;
+      result = dragged(b, distance);
+    }
+    if (Math.abs(distance - drag!.distance) < 1e-9) {
+      if (state.notice !== notice) setState({ notice });
+      return;
+    }
+    showDrag(b, result.block, distance);
+    setState({ notice, readout: drag!.readout(distance) });
+  };
+
+  /** A distance the pointer asks for, landed on the grid. `plane` is where the drag began on it. */
+  const land = (reach: number, plane: number | null) => {
+    const wanted = Math.min(REACH, Math.max(-REACH, reach));
+    if (Math.abs(wanted) < step() / 2) return 0;
+    return plane === null ? snap(wanted) : snap(plane + wanted) - plane;
+  };
+  const signed = (distance: number) => `${distance > 0 ? '+' : ''}${metres(distance)} m`;
+
+  type Hit = NonNullable<ReturnType<typeof pick>>;
+
+  /** Move the face along its normal. */
+  const startPull = ({ b, shape, faceId, point: grabbed }: Hit) => {
     const { solid } = b.block.shapes[shape];
+    const axis = faceNormal(solid, findFace(solid, faceId)!);
     const normal = sceneNormal(b, solid, faceId);
+    /** Scene metres per metre along `axis`. */
     const stretch = length(normal);
     const unit = normalize(normal);
-    const level = unit.some(n => Math.abs(n) > 0.9999);
     const corner = toScene(b.placement, solid.vertices[findFace(solid, faceId)!.loop[0]]);
-    pull = {
-      key: b.key,
-      shape,
-      faceId,
-      from: b.block,
-      grabbed: hit.point,
-      axis: faceNormal(solid, findFace(solid, faceId)!),
-      stretch,
-      plane: level ? dot(corner, unit) : null,
-      bounded: !outside(b, b.block),
-      distance: 0,
-      newSides: state.mode === 'extrude',
-    };
+    // Where the face stands along a scene axis; a face at an angle has no grid line to land on.
+    const plane = unit.some(n => Math.abs(n) > 0.9999) ? dot(corner, unit) : null;
+    const newSides = state.mode === 'extrude';
+    startDrag(b, {
+      measure: ray => {
+        const local = {
+          origin: toLocal(b.placement, ray.origin),
+          dir: toLocal(b.placement, ray.dir, true),
+        };
+        const reach = closestOnAxis(local, grabbed, axis);
+        return reach === null ? null : land(reach * stretch, plane);
+      },
+      apply: (from, distance) => pushPull(from, faceId, distance / stretch, newSides),
+      readout: signed,
+    });
+  };
+
+  /** Draw a frame inside the face, as wide as the pointer goes from where it pressed. */
+  const startInset = ({ b, shape, faceId, point: grabbed }: Hit) => {
+    const { solid } = b.block.shapes[shape];
+    const unit = normalize(sceneNormal(b, solid, faceId));
+    const start = toScene(b.placement, grabbed);
+    startDrag(b, {
+      measure: ray => {
+        const t = dot(sub(start, ray.origin), unit) / dot(ray.dir, unit);
+        if (!Number.isFinite(t) || t <= 0) return null;
+        return land(length(sub(along(ray.origin, ray.dir, t), start)), null);
+      },
+      apply: (from, distance) =>
+        insetFace(from, faceId, distance, placer(b), v => toLocal(b.placement, v)),
+      readout: distance => `${metres(distance)} m`,
+    });
+  };
+
+  /** Move the picked edges or corners along the scene axis the pointer follows. */
+  const startMove = (b: SceneBlock, grabbed: Vec3, first: Vec3) => {
+    const before = parts;
+    let axis: Vec3 = [0, 1, 0];
+    const by = (distance: number) =>
+      toLocal(b.placement, axis.map(n => n * distance) as Vec3, true);
+    startDrag(b, {
+      measure: ray => {
+        const moved = movedAlong(ray, grabbed);
+        if (!moved) return null;
+        const distance = land(moved.distance, dot(first, moved.axis));
+        if (moved.axis !== axis && distance !== 0) {
+          // The way along the new axis starts from where the drag began.
+          if (drag!.distance !== 0) showDrag(b, drag!.from, 0);
+          axis = moved.axis;
+        }
+        return moved.axis === axis ? distance : 0;
+      },
+      apply: (from, distance) => moveCorners(from, before.flat(), by(distance)),
+      readout: distance => `${'XYZ'[axis.indexOf(1)]} ${signed(distance)}`,
+      parts: distance =>
+        before.map(part => part.map(v => (distance ? round(along(v, by(distance), 1)) : v))),
+    });
   };
 
   const onFacePointer = (event: ToolPointerEvent, ray: Ray) => {
     if (event.phase === 'down' && event.button === 0) {
-      endPull(false);
+      endDrag(false);
       const hit = pick(ray);
       const b = picked();
       if (event.modifiers.shift && hit && b) {
-        // Shift adds blocks to merge, or takes them out again.
+        // Shift adds blocks to merge or combine, or takes them out again.
         if (hit.b !== b && !others.delete(hit.b.key)) others.add(hit.b.key);
       } else {
+        deselect();
         selection = hit && { key: hit.b.key, shape: hit.shape, faceId: hit.faceId };
-        others.clear();
-        if (hit) startPull(hit);
+        if (hit) (state.mode === 'inset' ? startInset : startPull)(hit);
       }
       drawOutline();
       setState({ notice: null });
-      return;
-    }
-    if (!pull) return;
-    if (event.phase === 'up' && event.button === 0) return endPull(true);
-    const b = blocks.get(pull.key);
-    if (event.phase !== 'move' || !b) return;
-    const local = {
-      origin: toLocal(b.placement, ray.origin),
-      dir: toLocal(b.placement, ray.dir, true),
+    } else if (event.phase === 'up' && event.button === 0) endDrag(true);
+    else if (event.phase === 'move' && drag) onDrag(ray);
+  };
+
+  /** The edge or corner a ray points at, of the selected shape first, then of what it hits. */
+  const pickPart = (ray: Ray, kind: 'edge' | 'corner') => {
+    const hit = pick(ray);
+    const blocked = hit ? hit.distance * length(ray.dir) : Infinity;
+    const from = (b: SceneBlock, shape: number) => {
+      const { solid } = b.block.shapes[shape];
+      const found = partAt(solid, kind, placer(b), ray, blocked);
+      return found && { b, shape, ...found };
     };
-    const reach = closestOnAxis(local, pull.grabbed, pull.axis);
-    if (reach === null) return;
-    const { stretch, plane } = pull;
-    const wanted = Math.min(REACH, Math.max(-REACH, reach * stretch));
-    const scene = plane === null ? snap(wanted) : snap(plane + wanted) - plane;
-    let distance = Math.abs(wanted) < step() / 2 ? 0 : scene / stretch;
-    let result = pulled(b, distance);
-    let notice: string | null = null;
-    // A move past what the block allows stops at the last grid line that works.
-    const back = Math.max(step() / stretch, Math.abs(distance - pull.distance) / 40);
-    while ('problem' in result) {
-      notice = result.problem;
-      if (Math.abs(distance - pull.distance) <= back + 1e-9) {
-        if (state.notice !== notice) setState({ notice });
-        return;
+    const own = picked() && from(picked()!, selection!.shape);
+    return { hit, found: own ?? (hit && from(hit.b, hit.shape)) };
+  };
+
+  const onPartPointer = (event: ToolPointerEvent, ray: Ray, kind: 'edge' | 'corner') => {
+    if (event.phase === 'down' && event.button === 0) {
+      endDrag(false);
+      const { hit, found } = pickPart(ray, kind);
+      const same = !!found && selection?.key === found.b.key && selection.shape === found.shape;
+      const known = same ? parts.find(p => samePart(p, found.part)) : undefined;
+      if (event.modifiers.shift) {
+        // Shift adds to what is picked, or takes it out again.
+        if (known) parts = parts.filter(p => p !== known);
+        else if (same) parts = [...parts, found.part];
+      } else if (!found) {
+        deselect();
+        selection = hit && { key: hit.b.key, shape: hit.shape, faceId: hit.faceId };
+      } else {
+        if (!same) {
+          deselect();
+          const { solid } = found.b.block.shapes[found.shape];
+          selection = { key: found.b.key, shape: found.shape, faceId: solid.faces[0].id };
+        }
+        if (!known) parts = [found.part];
+        startMove(found.b, found.at, toScene(found.b.placement, (known ?? found.part)[0]));
       }
-      distance -= Math.sign(distance - pull.distance) * back;
-      result = pulled(b, distance);
+      drawOutline();
+      setState({ notice: null });
+    } else if (event.phase === 'up' && event.button === 0) endDrag(true);
+    else if (event.phase === 'move' && drag) onDrag(ray);
+  };
+
+  /** The cut across the edge nearest the pointer, or null where it would miss the shape. */
+  const cutAt = (ray: Ray) => {
+    const hit = pick(ray);
+    if (!hit) return null;
+    const { b, shape, faceId } = hit;
+    const { solid } = b.block.shapes[shape];
+    const place = placer(b);
+    const [from, to] = faceEdges(findFace(solid, faceId)!)
+      .map(edge => edge.map(v => solid.vertices[v]))
+      .map(edge => ({ edge, off: closestOnSegment(ray, place(edge[0]), place(edge[1])).off }))
+      .reduce((best, e) => (e.off < best.off ? e : best)).edge;
+    const [start, end] = [place(from), place(to)];
+    const size = length(sub(end, start));
+    const unit = normalize(sub(end, start));
+    const wanted = dot(sub(closestOnSegment(ray, start, end).point, start), unit);
+    const line = unit.some(n => Math.abs(n) > 0.9999) ? dot(start, unit) : 0;
+    const at = snap(line + wanted) - line;
+    if (at < FINE / 2 || at > size - FINE / 2) return null;
+    const dir = sub(to, from);
+    return { hit, solid, point: along(from, dir, at / size), normal: normalize(dir), at, size };
+  };
+
+  const showCut = (cut: ReturnType<typeof cutAt>) => {
+    const lines = cut ? sectionLines(cut.solid, cut.point, cut.normal) : [];
+    const place = cut && placer(cut.hit.b);
+    const width = Math.max(0.01, cut ? length(sub(place!(cut.point), eye)) * 0.0036 : 0);
+    surface?.setPreviewMesh(
+      'level:cut',
+      lines.length
+        ? outlineMesh(
+            lines.map(([p, q]) => [place!(p), place!(q)]),
+            AMBER,
+            width,
+          )
+        : null,
+    );
+    const readout = cut ? `${metres(cut.at)} + ${metres(cut.size - cut.at)} m` : null;
+    if (readout !== state.readout) setState({ readout });
+  };
+
+  const onCutPointer = (event: ToolPointerEvent, ray: Ray) => {
+    if (event.phase === 'move') return showCut(cutAt(ray));
+    if (event.phase !== 'down' || event.button !== 0) return;
+    const cut = cutAt(ray);
+    const hit = cut?.hit ?? pick(ray);
+    deselect();
+    selection = hit && { key: hit.b.key, shape: hit.shape, faceId: hit.faceId };
+    const result = cut && cutAround(cut.solid, cut.point, cut.normal);
+    if (result && 'solid' in result) {
+      const { b, shape } = cut.hit;
+      const shapes = b.block.shapes.map((s, i) => (i === shape ? { ...s, ...result } : s));
+      const block = { ...b.block, shapes };
+      showPreview(b, block);
+      void save(b, block);
     }
-    if (Math.abs(distance - pull.distance) < 1e-9) {
-      if (state.notice !== notice) setState({ notice });
-      return;
-    }
-    pull.distance = distance;
-    b.block = result.block;
-    if (distance === 0) dropPreview(b.key);
-    else showPreview(b, result.block);
+    showCut(null);
     drawOutline();
-    const moved = distance * stretch;
-    setState({ notice, readout: `${moved > 0 ? '+' : ''}${metres(moved)} m` });
+    setState({ notice: result && 'problem' in result ? PROBLEMS[result.problem] : null });
   };
 
   // --- What the panel asks for -------------------------------------------------------------
@@ -777,7 +998,7 @@ export async function startLevelSession(
     change: (block: Block, target: { shape: number; faceId: number } | null) => Block,
   ) => {
     const b = picked();
-    if (!b || !pickedFace() || pull) return;
+    if (!b || !pickedFace() || drag) return;
     const block = change(b.block, whole ? null : selection);
     if (JSON.stringify(canonicalBlock(block)) === JSON.stringify(b.block)) return;
     showPreview(b, block);
@@ -850,8 +1071,9 @@ export async function startLevelSession(
       copy.key = `block-${nextKey++}`;
       await create(copy, NAMES.box, value);
       blocks.set(copy.key, copy);
-      selection = { ...selection!, key: copy.key };
       others.clear();
+      parts = [];
+      selection = { ...selection!, key: copy.key };
       drawOutline();
       entities++;
       measure();
@@ -867,19 +1089,24 @@ export async function startLevelSession(
       await sync();
     });
 
-  const merge = async () => {
+  /** The selected block and the others picked with it, or null when they can't become one. */
+  const together = async () => {
     // Saves under way first: a block still being added has no entity to remove.
     await queue;
     const b = picked();
     const more = [...others].flatMap(key => blocks.get(key) ?? []);
-    if (!b || more.length === 0) return;
+    if (!b || more.length === 0) return null;
     if (more.some(o => o.entity === null || parents.has(o.entity))) {
-      return setState({
-        notice: 'One of these blocks has items attached to it, so it can’t merge.',
-      });
+      setState({ notice: 'One of these blocks has items attached to it, so it has to stay.' });
+      return null;
     }
-    const block = mergeBlocks([b, ...more]);
+    return { b, more };
+  };
+
+  /** Save what the selected block became with the others in it, which go. */
+  const absorb = async (b: SceneBlock, block: Block, more: SceneBlock[]) => {
     others.clear();
+    parts = [];
     showPreview(b, block);
     const saved = save(
       b,
@@ -893,29 +1120,60 @@ export async function startLevelSession(
     await enqueue(sync);
   };
 
+  const merge = async () => {
+    const all = await together();
+    if (all) await absorb(all.b, mergeBlocks([all.b, ...all.more]), all.more);
+  };
+
+  const combine = async (kind: CombineKind) => {
+    const all = await together();
+    if (!all || state.busy) return;
+    const { b, more } = all;
+    const from = b.block;
+    setState({ busy: true, notice: null, error: null });
+    try {
+      const tools = more.flatMap(o => shapesIn(b.placement, o));
+      const result = await combiner.combine({ kind, shapes: from.shapes, tools });
+      // An undo, or another edit, came first.
+      if (blocks.get(b.key)?.block !== from || more.some(o => !blocks.has(o.key))) return;
+      if ('problem' in result) return setState({ notice: COMBINE_PROBLEMS[result.problem] });
+      const { shapes } = result;
+      const materials = allMaterials([from, ...more.map(o => o.block)]);
+      selection = { key: b.key, shape: 0, faceId: shapes[0].solid.faces[0].id };
+      await absorb(b, { shapes, materials }, more);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setState({ busy: false });
+    }
+  };
+
   // --- Input -------------------------------------------------------------------------------
 
   const onPointer = (event: ToolPointerEvent) => {
     if (!canPreview()) return;
     if (!state.supported) setState({});
-    if (event.phase === 'leave') return;
+    if (event.phase === 'leave') return showCut(null);
     const ray = { origin: vec(event.ray.origin), dir: vec(event.ray.direction) };
     if (length(ray.origin.map((n, i) => n - eye[i]) as Vec3) > 0.5) {
       eye = ray.origin;
-      if (!pull) drawOutline();
+      if (!drag) drawOutline();
     }
+    const kind = partKind(state.mode);
     if (isShape(state.mode)) onShapePointer(event, ray);
+    else if (kind) onPartPointer(event, ray, kind);
+    else if (state.mode === 'cut') onCutPointer(event, ray);
     else onFacePointer(event, ray);
   };
 
   const onKey = (event: ToolKeyEvent) => {
     if (event.phase === 'up') return false;
-    if (event.key === 'Escape' && (drawn || pull)) {
+    if (event.key === 'Escape' && (drawn || drag)) {
       cancelShape();
-      endPull(false);
+      endDrag(false);
       return true;
     }
-    if ((event.key === 'Delete' || event.key === 'Backspace') && selection && !pull) {
+    if ((event.key === 'Delete' || event.key === 'Backspace') && selection && !drag) {
       void remove();
       return true;
     }
@@ -957,8 +1215,11 @@ export async function startLevelSession(
       switch (action.type) {
         case 'mode':
           cancelShape();
-          endPull(false);
-          return setState({ mode: action.mode, notice: null });
+          endDrag(false);
+          showCut(null);
+          parts = [];
+          setState({ mode: action.mode, notice: null });
+          return drawOutline();
         case 'grid':
           return setState({ grid: action.grid, snapping: true });
         case 'snapping':
@@ -988,13 +1249,17 @@ export async function startLevelSession(
           return remove();
         case 'merge':
           return merge();
+        case 'combine':
+          return combine(action.kind);
+        case 'smooth':
+          return restyle(action.whole, (block, target) => shade(block, target, action.degrees));
         case 'select': {
           const b = [...blocks.values()].find(o => o.entity === action.entity);
           if (!b) return setState({ notice: 'This block can’t be edited here.' });
+          deselect();
           selection = { key: b.key, shape: 0, faceId: b.block.shapes[0].solid.faces[0].id };
-          others.clear();
-          drawOutline();
-          return setState({ mode: 'push' });
+          setState({ mode: 'push' });
+          return drawOutline();
         }
         case 'listImages': {
           const paths = await ctx.files.list('assets');
@@ -1012,12 +1277,14 @@ export async function startLevelSession(
     },
     dispose() {
       cancelShape();
-      endPull(false);
+      endDrag(false);
       disposed = true;
       for (const stop of stops) stop?.();
       surface?.capturePointer(false);
-      selection = null;
+      combiner.dispose();
+      deselect();
       drawOutline();
+      showCut(null);
       // Previews of saves under way stay until their model shows.
       return queue.finally(() => textures.dispose());
     },

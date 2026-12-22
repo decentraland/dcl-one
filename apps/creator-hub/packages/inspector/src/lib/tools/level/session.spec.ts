@@ -1,5 +1,6 @@
 import type { Entity, IEngine } from '@dcl/ecs';
 import { Engine } from '@dcl/ecs';
+import Module from 'manifold-3d';
 import { vi } from 'vitest';
 
 import type { RendererToolSurface, ToolKeyEvent, ToolPointerEvent } from '../../renderer/types';
@@ -11,8 +12,19 @@ import type { ToolDataLayer } from '../context';
 import { createToolContext } from '../context';
 import { levelTool } from './index';
 import { readBlock } from './block';
+import { combineShapes } from './combine';
+import type { Combiner } from './combine-client';
 import { GLTF, TRANSFORM, startLevelSession } from './session';
 import { volume } from './solid';
+
+const combiner: Combiner = {
+  async combine(request) {
+    const manifold = await Module();
+    manifold.setup();
+    return combineShapes(manifold, request);
+  },
+  dispose() {},
+};
 
 const until = async (check: () => boolean) => {
   const started = Date.now();
@@ -55,16 +67,16 @@ describe('the level editor session', () => {
   };
   const EYE = [5, 10, -10];
 
-  const drawBox = async (dx = 0) => {
-    const at = (x: number, y: number, z: number) => [x + dx, y, z];
-    send('down', EYE, at(4, 0, 4));
-    send('move', EYE, at(6.1, 0, 5));
-    send('up', EYE, at(6.1, 0, 5));
-    send('move', EYE, at(6, 2, 5));
-    send('down', EYE, at(6, 2, 5));
-    send('up', EYE, at(6, 2, 5));
+  const draw = async ([x0, z0]: number[], [x1, z1]: number[], height: number) => {
+    send('down', EYE, [x0, 0, z0]);
+    send('move', EYE, [x1 + 0.1, 0, z1]);
+    send('up', EYE, [x1 + 0.1, 0, z1]);
+    send('move', EYE, [x1, height, z1]);
+    send('down', EYE, [x1, height, z1]);
+    send('up', EYE, [x1, height, z1]);
     await session.settled!();
   };
+  const drawBox = (dx = 0) => draw([4 + dx, 4], [6 + dx, 5], 2);
   /** Drag the face at `at` until the pointer aims at `to`. */
   const drag = async (at: number[], to: number[]) => {
     send('down', EYE, at);
@@ -132,6 +144,7 @@ describe('the level editor session', () => {
           } as unknown as ToolDataLayer,
           surface: surface as any,
         }),
+        combiner,
       );
     session = await open();
   });
@@ -334,5 +347,125 @@ describe('the level editor session', () => {
     await drawBox();
     await session.perform({ type: 'select', entity: models()[0].entity });
     expect(state()).toMatchObject({ mode: 'push', selected: { faces: 6 } });
+  });
+
+  const solidOf = (index = 0) => readBlock(files.get(models()[index].src)!)!.shapes[0].solid;
+  const click = (at: number[], shift = false) => {
+    send('down', EYE, at, shift);
+    send('up', EYE, at, shift);
+  };
+
+  it('should move an edge along the axis the pointer follows, landing on the grid', async () => {
+    await drawBox();
+    await session.perform({ type: 'mode', mode: 'edge' });
+    // The front top edge, up.
+    await drag([5, 2, 4], [5, 3.05, 4]);
+    expect(volumeOf(models()[0].src)).toBeCloseTo(5);
+    // Then south, at its new height, seen from the side.
+    const east = [15, 9, 0];
+    send('down', east, [5, 3, 4]);
+    send('move', east, [5, 3, 3]);
+    send('up', east, [5, 3, 3]);
+    await session.settled!();
+    expect(volumeOf(models()[0].src)).toBeCloseTo(7);
+    expect(state().selected).toMatchObject({ faces: 6 });
+  });
+
+  it('should move several corners picked with shift together', async () => {
+    await drawBox();
+    await session.perform({ type: 'mode', mode: 'corner' });
+    click([4, 2, 4]);
+    send('down', EYE, [6, 2, 4], true);
+    send('up', EYE, [6, 2, 4], true);
+    await drag([4, 2, 4], [4, 3, 4]);
+    expect(volumeOf(models()[0].src)).toBeCloseTo(5);
+    expect(solidOf().faces).toHaveLength(6);
+  });
+
+  it('should refuse to pull a corner through the block, and say why', async () => {
+    await drawBox();
+    const before = models()[0].src;
+    await session.perform({ type: 'mode', mode: 'edge' });
+    send('down', EYE, [5, 2, 4]);
+    send('move', EYE, [5, -1, 4]);
+    expect(state().notice).toBeTruthy();
+    send('up', EYE, [5, -1, 4]);
+    await session.settled!();
+    const after = models()[0].src;
+    if (after !== before) expect(volumeOf(after)).toBeGreaterThan(1.9);
+  });
+
+  it('should drop a drag on Esc', async () => {
+    await drawBox();
+    const before = models()[0].src;
+    await session.perform({ type: 'mode', mode: 'corner' });
+    send('down', EYE, [6, 2, 4]);
+    send('move', EYE, [6, 3, 4]);
+    key!({ key: 'Escape', modifiers: { shift: false, ctrl: false, alt: false } });
+    send('up', EYE, [6, 3, 4]);
+    await session.settled!();
+    expect(models()[0].src).toBe(before);
+  });
+
+  it('should frame a smaller face inside one, then push it in', async () => {
+    await drawBox();
+    await session.perform({ type: 'mode', mode: 'inset' });
+    await drag([5, 2, 4.5], [5.25, 2, 4.5]);
+    expect(state().selected).toMatchObject({ faces: 10 });
+    await pushMode();
+    await drag([5, 2, 4.5], [5, 1, 4.5]);
+    expect(volumeOf(models()[0].src)).toBeCloseTo(4 - 1.5 * 0.5);
+  });
+
+  it('should show a cut all the way around, and make it on a click', async () => {
+    await drawBox();
+    await session.perform({ type: 'mode', mode: 'cut' });
+    // Beside the front left upright edge, half way up.
+    send('move', EYE, [4.1, 1.05, 4]);
+    expect(state().readout).toBe('1 + 1 m');
+    expect(surface.setPreviewMesh.mock.calls.at(-1)).toEqual(['level:cut', expect.anything()]);
+    click([4.1, 1.05, 4]);
+    await session.settled!();
+    expect(solidOf().faces).toHaveLength(10);
+    expect(volumeOf(models()[0].src)).toBeCloseTo(4);
+  });
+
+  it('should cut a door out of a block with another, as one entity and one undo step', async () => {
+    await drawBox();
+    await draw([4.5, 3], [5.5, 6], 1);
+    await pushMode();
+    click([4.25, 2, 4.5]);
+    click([5, 0.5, 3], true);
+    expect(state().selected?.others).toBe(1);
+    const saves = importAsset.mock.calls.length;
+    await session.perform({ type: 'combine', kind: 'subtract' });
+    expect(state()).toMatchObject({ error: null, notice: null, busy: false });
+    expect(models()).toHaveLength(1);
+    expect(importAsset).toHaveBeenCalledTimes(saves + 1);
+    expect(volumeOf(models()[0].src)).toBeCloseTo(3);
+  });
+
+  it('should leave blocks that do not overlap alone, and say why', async () => {
+    await drawBox();
+    await drawBox(4);
+    await pushMode();
+    click([5, 2, 4.5]);
+    click([9, 2, 4.5], true);
+    await session.perform({ type: 'combine', kind: 'subtract' });
+    expect(state().notice).toMatch(/don’t overlap/);
+    expect(models()).toHaveLength(2);
+  });
+
+  it('should shade a cylinder smooth, and one of its faces flat', async () => {
+    await session.perform({ type: 'mode', mode: 'cylinder' });
+    await drawBox();
+    const smooth = () => solidOf().faces.filter(f => f.smooth).length;
+    expect(smooth()).toBe(24);
+    await session.perform({ type: 'mode', mode: 'push' });
+    click([5, 1, 4.01]);
+    await session.settled!();
+    expect(state().selected?.smooth).toBe(40);
+    await session.perform({ type: 'smooth', degrees: null, whole: false });
+    expect(smooth()).toBe(23);
   });
 });

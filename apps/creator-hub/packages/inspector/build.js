@@ -90,8 +90,27 @@ async function main() {
     define: getEnvVars(),
   });
 
+  // The level editor's cut-outs (`lib/tools/level/combine-worker.ts`): their WebAssembly library
+  // loads with this worker, the first time a creator combines two blocks.
+  const levelWorker = await esbuild.context({
+    entryPoints: ['src/lib/tools/level/combine-worker.ts'],
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    outfile: 'public/level-worker.js',
+    assetNames: 'editor-tools/[name]-[hash]',
+    // manifold-3d imports this under Node only, and finds its .wasm by the URL the worker gives.
+    external: ['node:module'],
+    logOverride: { 'empty-import-meta': 'silent' },
+    sourcemap: 'linked',
+    minify: PRODUCTION,
+    loader: { '.wasm': 'file' },
+    define: getEnvVars(),
+  });
+
   if (WATCH_MODE) {
     await terrainWorker.watch();
+    await levelWorker.watch();
     await context.watch();
     // esbuild serves the bundle + public/ on an internal port, fronted by the
     // isolation proxy below (esbuild's serve() can't set response headers).
@@ -104,8 +123,8 @@ async function main() {
     console.log(`> Serving on http://localhost:${publicPort}`);
   } else {
     console.time('> Building browser bundle');
-    await Promise.all([context.rebuild(), terrainWorker.rebuild()]);
-    await Promise.all([context.dispose(), terrainWorker.dispose()]);
+    await Promise.all([context.rebuild(), terrainWorker.rebuild(), levelWorker.rebuild()]);
+    await Promise.all([context.dispose(), terrainWorker.dispose(), levelWorker.dispose()]);
     console.timeEnd('> Building browser bundle');
   }
 

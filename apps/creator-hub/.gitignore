@@ -26,6 +26,7 @@ yarn-error.log*
 
 **/public/bundle*
 **/public/terrain-worker*
+**/public/level-worker*
 **/public/editor-tools
 **/public/bin
 **/public/bevy-engine

@@ -1,7 +1,8 @@
 import type { Rise } from './shapes';
 import { makeSolid, stairsRamp, stepCount } from './shapes';
-import type { Vec3 } from './solid';
-import { bounds, isSound, pushPull, raycastSolid, volume } from './solid';
+import type { Solid, Vec3 } from './solid';
+import { bounds, isSound, pushPull, raycastSolid, solidProblem, volume } from './solid';
+import { faceUvs } from './surface';
 
 const RISES: Rise[] = ['x+', 'x-', 'z+', 'z-'];
 const size = { x: 3, y: 2, z: 3 };
@@ -50,5 +51,49 @@ describe('when stairs are reshaped', () => {
   it('should make steps deep enough to stand on, and at least two', () => {
     expect(stepCount({ x: 1, y: 4, z: 1 }, 'x+')).toBe(5);
     expect(stepCount({ x: 4, y: 0.25, z: 1 }, 'x+')).toBe(2);
+  });
+});
+
+describe('when making a cylinder or an arch', () => {
+  const uvsMeet = (solid: Solid) => {
+    const curved = solid.faces.filter(f => f.smooth);
+    const at = new Map<number, number[][]>();
+    for (const face of curved) {
+      faceUvs(solid, face).forEach((uv, i) => {
+        at.set(face.loop[i], [...(at.get(face.loop[i]) ?? []), uv]);
+      });
+    }
+    // Whole repeats apart is the same place on the texture.
+    const apart = [...at.values()].flatMap(all => all.map(uv => Math.abs(uv[0] - all[0][0]) % 1));
+    return Math.max(...apart.map(n => Math.min(n, 1 - n)));
+  };
+
+  it('should make a sound cylinder whose texture runs around it without a seam', () => {
+    for (const x of [0.5, 2, 9]) {
+      const solid = makeSolid('cylinder', { x, y: 3, z: 2 }, 'x+', 'm');
+      expect(solidProblem(solid)).toBeNull();
+      expect(uvsMeet(solid)).toBeLessThan(1e-3);
+    }
+  });
+
+  it('should make a sound arch, high or low, each way', () => {
+    for (const size of [
+      { x: 4, y: 4, z: 0.5 },
+      { x: 4, y: 1, z: 0.5 },
+      { x: 0.5, y: 0.25, z: 0.25 },
+    ]) {
+      for (const rise of ['x+', 'x-', 'z+', 'z-'] as const) {
+        const solid = makeSolid('arch', size, rise, 'm');
+        expect(solidProblem(solid)).toBeNull();
+        expect(bounds(solid.vertices).max[1]).toBeCloseTo(size.y);
+      }
+    }
+  });
+
+  it('should leave an opening wide and high enough to walk through', () => {
+    const solid = makeSolid('arch', { x: 3, y: 3, z: 0.5 }, 'x+', 'm');
+    expect(raycastSolid(solid, [-0.5, 1.9, -5], [0, 0, 1])).toBeNull();
+    expect(raycastSolid(solid, [0.5, 0.1, -5], [0, 0, 1])).toBeNull();
+    expect(raycastSolid(solid, [1.4, 1, -5], [0, 0, 1])).not.toBeNull();
   });
 });

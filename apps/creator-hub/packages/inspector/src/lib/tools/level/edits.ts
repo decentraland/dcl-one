@@ -3,7 +3,7 @@ import type { Placement } from './place';
 import { toLocal, toScene } from './place';
 import type { Rise } from './shapes';
 import type { SolidFace, SolidProblem, Vec3 } from './solid';
-import { faceNormal, round, volume } from './solid';
+import { faceNormal, mapLoops, round, volume } from './solid';
 import type { BlockMaterial } from './surface';
 import { DEFAULT_UV, materialName, movedUv } from './surface';
 
@@ -13,6 +13,15 @@ export const PROBLEMS: Record<SolidProblem, string> = {
   collides: 'That would run into another part of the block.',
   touches: 'That would end flat against another part of the block. Stop a step short of it.',
   unsupported: 'This face can’t move there. Try a shorter move.',
+};
+
+/** What a cut-out, a join or an overlap that can't be made tells the creator. */
+export const COMBINE_PROBLEMS: Record<SolidProblem | 'apart', string> = {
+  apart: 'These blocks don’t overlap, so nothing would change.',
+  empty: 'Nothing would be left of the first block.',
+  collides: 'The result would run into itself. Move one of the blocks a little and try again.',
+  touches: 'Parts of the result would only touch. Move one of the blocks a little and try again.',
+  unsupported: 'These blocks meet at a line or a point. Move one of them a little and try again.',
 };
 
 /** The block with a change to one face, or to every face of every shape (`target` null). */
@@ -65,33 +74,47 @@ function movedRise(rise: Rise, move: (v: Vec3) => Vec3): Rise | null {
   return null;
 }
 
-type Placed = { block: Block; placement: Placement };
+/** Faces shaded as one curve up to `degrees` between them, or flat for null. */
+export const shade = (
+  block: Block,
+  target: { shape: number; faceId: number } | null,
+  degrees: number | null,
+): Block =>
+  changeFaces(block, target, ({ smooth: _, ...face }) =>
+    degrees ? { ...face, smooth: degrees } : face,
+  );
+
+export type Placed = { block: Block; placement: Placement };
+
+/** A block's shapes in another block's space, looking and standing as they do now. */
+export function shapesIn(target: Placement, { block, placement }: Placed): Shape[] {
+  const there = (v: Vec3) => toLocal(target, toScene(placement, v));
+  const back = (v: Vec3) => toLocal(placement, toScene(target, v));
+  return block.shapes.map(({ solid, stairs }) => {
+    const vertices = solid.vertices.map(v => round(there(v)));
+    const faces = solid.faces.map(face => ({
+      ...face,
+      uv: movedUv(face.uv ?? DEFAULT_UV, faceNormal(solid, face), back),
+    }));
+    const moved = { ...solid, vertices, faces };
+    const rise = stairs && movedRise(stairs, there);
+    // A mirrored copy would be inside out.
+    return {
+      ...(rise ? { stairs: rise } : {}),
+      solid:
+        volume(moved) < 0
+          ? { ...moved, faces: faces.map(f => mapLoops(f, loop => loop.slice().reverse())) }
+          : moved,
+    };
+  });
+}
+
+/** The materials of several blocks; the same name is the same look. */
+export const allMaterials = (blocks: Block[]): Block['materials'] =>
+  Object.assign({}, ...blocks.map(b => b.materials));
 
 /** Every block's shapes in the first one's space, looking and standing as they do now. */
-export function mergeBlocks([target, ...others]: Placed[]): Block {
-  const shapes = [...target.block.shapes];
-  const materials = { ...target.block.materials };
-  for (const { block, placement } of others) {
-    Object.assign(materials, block.materials);
-    const there = (v: Vec3) => toLocal(target.placement, toScene(placement, v));
-    const back = (v: Vec3) => toLocal(placement, toScene(target.placement, v));
-    for (const { solid, stairs } of block.shapes) {
-      const vertices = solid.vertices.map(v => round(there(v)));
-      const faces = solid.faces.map(face => ({
-        ...face,
-        uv: movedUv(face.uv ?? DEFAULT_UV, faceNormal(solid, face), back),
-      }));
-      const moved = { ...solid, vertices, faces };
-      const rise = stairs && movedRise(stairs, there);
-      // A mirrored copy would be inside out.
-      shapes.push({
-        ...(rise ? { stairs: rise } : {}),
-        solid:
-          volume(moved) < 0
-            ? { ...moved, faces: faces.map(f => ({ ...f, loop: f.loop.slice().reverse() })) }
-            : moved,
-      });
-    }
-  }
-  return { shapes, materials };
-}
+export const mergeBlocks = ([target, ...others]: Placed[]): Block => ({
+  shapes: [...target.block.shapes, ...others.flatMap(o => shapesIn(target.placement, o))],
+  materials: allMaterials([target.block, ...others.map(o => o.block)]),
+});

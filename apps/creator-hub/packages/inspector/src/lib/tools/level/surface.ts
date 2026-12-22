@@ -1,5 +1,5 @@
 import type { FaceUv, Solid, SolidFace, Vec3 } from './solid';
-import { cross, dot, faceNormal, normalize } from './solid';
+import { cornersOf, cross, dot, faceNormal, normalize } from './solid';
 
 /** What a face looks like: a colour, and a texture that the colour then tints. */
 export type BlockMaterial = {
@@ -54,7 +54,7 @@ function onTexture(uv: FaceUv, [right, up]: [Vec3, Vec3], v: Vec3): [number, num
 export function faceUvs(solid: Solid, face: SolidFace): Array<[number, number]> {
   const uv = face.uv ?? DEFAULT_UV;
   const axes = uv.axes ?? faceAxes(faceNormal(solid, face));
-  return face.loop.map(v => {
+  return cornersOf(face).map(v => {
     const [a, b] = onTexture(uv, axes, solid.vertices[v]);
     return [(a + uv.offset[0]) / uv.scale[0], -(b + uv.offset[1]) / uv.scale[1]];
   });

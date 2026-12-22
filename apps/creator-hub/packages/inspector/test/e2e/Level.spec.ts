@@ -59,4 +59,35 @@ test.describe('Level editor', () => {
     await expect(Level.button('Duplicate')).toBeVisible();
     await Level.close();
   });
+
+  test('cut a block out of another, as one undo step', async () => {
+    await Level.open();
+    const entities = await Level.count('Entities');
+    // From the ground before the first block into it, lower than that block.
+    await Level.draw('Box', await Level.at(0.53, 0.72), await Level.at(0.555, 0.58), 20);
+    await expect.poll(() => Level.count('Entities')).toBe(entities + 1);
+
+    await Level.tool('Push / pull');
+    await expect(Level.button('Cut out')).toBeHidden();
+    await Level.pick(await Level.at(0.5, 0.55), true);
+    await Level.button('Cut out').click();
+    await expect.poll(() => Level.count('Entities')).toBe(entities);
+
+    await page.getByRole('button', { name: /^Undo/ }).first().click();
+    await expect.poll(() => Level.count('Entities')).toBe(entities + 1);
+  });
+
+  test('draw a cylinder and shade a face smooth', async () => {
+    // Free ground near the camera: inside the parcels whatever the viewport's shape.
+    await Level.draw('Cylinder', await Level.at(0.44, 0.78), await Level.at(0.48, 0.84), 40);
+    await expect(Hierarchy.getId('Cylinder')).resolves.toBeGreaterThan(0);
+
+    // The top, picked by drawing, starts flat.
+    await page.getByText('Shading', { exact: true }).click();
+    const smooth = page.getByRole('checkbox', { name: 'Smooth' });
+    await expect(smooth).not.toBeChecked();
+    await smooth.click();
+    await expect(smooth).toBeChecked();
+    await Level.close();
+  });
 });

@@ -57,7 +57,7 @@ export function outsideScene(
       return `That is above the scene’s height limit of ${limit.toFixed(1)} m.`;
     }
     for (const face of faces) {
-      const triangles = triangulate(vertices, face.loop);
+      const triangles = triangulate(vertices, face);
       for (let t = 0; t < triangles.length; t += 3) {
         const points = triangles.slice(t, t + 3).map((v): P2 => [placed[v][0], placed[v][2]]);
         // A wall seen from above is a line; the floor or roof it meets covers the same ground.

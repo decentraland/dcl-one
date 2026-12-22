@@ -4,7 +4,19 @@ import { readGlbJson, writeGlb } from '../terrain/glb';
 import type { Rise } from './shapes';
 import { stairsRamp } from './shapes';
 import type { FaceUv, Solid, Vec3 } from './solid';
-import { canonical, cross, isSound, normalize, sub, triangulate } from './solid';
+import {
+  along,
+  canonical,
+  cornersOf,
+  cross,
+  dot,
+  isSound,
+  length,
+  loopsOf,
+  normalize,
+  sub,
+  triangulate,
+} from './solid';
 import type { BlockMaterial } from './surface';
 import { faceUvs, isColor, linear } from './surface';
 
@@ -25,7 +37,9 @@ export const LEVEL_DIR = 'assets/level';
 
 export const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const EXTRAS_KEY = 'dclLevel';
-const SOURCE_VERSION = 2;
+const SOURCE_VERSION = 3;
+/** 2 had no openings in faces and no smooth faces; it reads the same otherwise. */
+const READABLE_VERSIONS = [2, SOURCE_VERSION];
 const RISES: Rise[] = ['x+', 'x-', 'z+', 'z-'];
 
 type BlockMesh = {
@@ -36,7 +50,43 @@ type BlockMesh = {
   parts: Array<{ material: string; indices: Uint32Array }>;
 };
 
-/** Flat-shaded triangles: each face has its own corners. `place` moves them to scene space. */
+/**
+ * The normal of each corner of each face: the face's own, or on a smooth face the blend with the
+ * smooth faces it meets there within its angle, by how much of the corner each takes up.
+ */
+function cornerNormals(solid: Solid, placed: Vec3[], flat: Vec3[]): Vec3[][] {
+  if (!solid.faces.some(f => f.smooth)) {
+    return solid.faces.map((face, i) => cornersOf(face).map(() => flat[i]));
+  }
+  const around = new Map<number, Array<{ face: number; angle: number }>>();
+  solid.faces.forEach((face, i) => {
+    if (!face.smooth) return;
+    for (const loop of loopsOf(face)) {
+      loop.forEach((v, k) => {
+        const [a, b] = [loop[(k + loop.length - 1) % loop.length], loop[(k + 1) % loop.length]];
+        const [to, from] = [sub(placed[a], placed[v]), sub(placed[b], placed[v])];
+        const angle = Math.atan2(length(cross(to, from)), dot(to, from));
+        around.set(v, [...(around.get(v) ?? []), { face: i, angle }]);
+      });
+    }
+  });
+  return solid.faces.map((face, i) =>
+    cornersOf(face).map(v => {
+      if (!face.smooth) return flat[i];
+      const sum = (around.get(v) ?? []).reduce<Vec3>(
+        (total, { face: other, angle }) => {
+          const most = Math.min(face.smooth!, solid.faces[other].smooth!);
+          const meets = dot(flat[i], flat[other]) >= Math.cos((most * Math.PI) / 180) - 1e-6;
+          return meets ? along(total, flat[other], angle) : total;
+        },
+        [0, 0, 0],
+      );
+      return length(sum) > 1e-6 ? normalize(sum) : flat[i];
+    }),
+  );
+}
+
+/** Triangles where each face has its own corners. `place` moves them to scene space. */
 function solidsMesh(solids: Solid[], place: (v: Vec3) => Vec3 = v => v): BlockMesh {
   const positions: number[] = [];
   const normals: number[] = [];
@@ -44,21 +94,22 @@ function solidsMesh(solids: Solid[], place: (v: Vec3) => Vec3 = v => v): BlockMe
   const parts = new Map<string, number[]>();
   for (const solid of solids) {
     const placed = solid.vertices.map(place);
-    for (const face of solid.faces) {
+    const triangles = solid.faces.map(face => triangulate(solid.vertices, face));
+    const flat = triangles.map(([a, b, c]) =>
+      normalize(cross(sub(placed[b], placed[a]), sub(placed[c], placed[a]))),
+    );
+    const shaded = cornerNormals(solid, placed, flat);
+    solid.faces.forEach((face, i) => {
       const base = positions.length / 3;
-      const slot = new Map(face.loop.map((v, i) => [v, base + i]));
-      const triangles = triangulate(solid.vertices, face.loop);
-      const [a, b, c] = triangles.slice(0, 3).map(v => placed[v]);
-      const normal = normalize(cross(sub(b, a), sub(c, a)));
-      for (const v of face.loop) {
-        positions.push(...placed[v]);
-        normals.push(...normal);
-      }
+      const corners = cornersOf(face);
+      const slot = new Map(corners.map((v, k) => [v, base + k]));
+      for (const v of corners) positions.push(...placed[v]);
+      for (const normal of shaded[i]) normals.push(...normal);
       for (const uv of faceUvs(solid, face)) uvs.push(...uv);
       const part = parts.get(face.material) ?? [];
       parts.set(face.material, part);
-      part.push(...triangles.map(v => slot.get(v)!));
-    }
+      for (const v of triangles[i]) part.push(slot.get(v)!);
+    });
   }
   return {
     positions: Float32Array.from(positions),
@@ -185,8 +236,12 @@ function readShape(shape: any, materials: Record<string, unknown>): Shape | null
   for (const face of faces) {
     if (!isMaterial(materials[face?.material])) return null;
     if (face.uv !== undefined && !isUv(face.uv)) return null;
-    if (!Number.isInteger(face.id) || face.id >= nextFaceId || !isNumbers(face.loop)) return null;
-    if (!face.loop.every((v: number) => Number.isInteger(v) && vertices[v])) return null;
+    if (!Number.isInteger(face.id) || face.id >= nextFaceId) return null;
+    if (face.smooth !== undefined && !(face.smooth > 0 && face.smooth <= 180)) return null;
+    if (face.holes !== undefined && !Array.isArray(face.holes)) return null;
+    const isLoop = (loop: unknown) =>
+      isNumbers(loop) && loop.length > 2 && loop.every(v => Number.isInteger(v) && vertices[v]);
+    if (![face.loop, ...(face.holes ?? [])].every(isLoop)) return null;
   }
   const solid: Solid = { vertices: vertices as Vec3[], faces, nextFaceId };
   if (!isSound(solid)) return null;
@@ -197,7 +252,7 @@ function readShape(shape: any, materials: Record<string, unknown>): Shape | null
 export function readBlock(bytes: Uint8Array): Block | null {
   const extras = readGlbJson(bytes)?.extras as Record<string, any> | undefined;
   const source = extras?.[EXTRAS_KEY];
-  if (!source || source.version !== SOURCE_VERSION) return null;
+  if (!source || !READABLE_VERSIONS.includes(source.version)) return null;
   const { shapes, materials } = source;
   if (!Array.isArray(shapes) || !shapes.length || !materials || typeof materials !== 'object') {
     return null;

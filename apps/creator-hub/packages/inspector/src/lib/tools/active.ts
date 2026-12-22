@@ -28,6 +28,14 @@ let generation = 0;
 let closing: Promise<void> = Promise.resolve();
 /** The open tool saved files the editor's list of the scene's assets doesn't have yet. */
 let savedFiles = false;
+/** Files tools saved that the list of the scene's assets has not been seen to have. */
+const unlisted = new Set<string>();
+
+/** Whether the scene has the file, by `listed` or because a tool saved it since that was read. */
+export function hasSceneFile(path: string, listed: boolean): boolean {
+  if (listed) unlisted.delete(path);
+  return listed || unlisted.has(path);
+}
 
 // An undo or redo waits for the saves of the open tool and of one just closed.
 registerPendingWork(() => Promise.all([closing, session?.settled?.()]));
@@ -79,6 +87,9 @@ export function dataLayerFor(): ToolDataLayer {
     getFilesSizes: req => dataLayer.getFilesSizes(req),
     importAsset: req => {
       savedFiles = true;
+      for (const file of req.content.keys()) {
+        unlisted.add([req.basePath, req.assetPackageName, file].filter(Boolean).join('/'));
+      }
       return dataLayer.importAsset(req);
     },
     saveFile: req => dataLayer.saveFile(req),
@@ -87,6 +98,7 @@ export function dataLayerFor(): ToolDataLayer {
     // and the host deletes it for good: only while there is no undo history is one safe to delete.
     removeFiles: async req => {
       if (!(await undoHistoryIsEmpty(dataLayer))) return undefined;
+      for (const path of req.filePaths) unlisted.delete(path);
       return dataLayer.removeFiles(req);
     },
     discardFiles: req => dataLayer.removeFiles(req),
