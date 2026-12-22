@@ -1832,10 +1832,9 @@ mod tests {
         let cancel = alloy_sol_types::SolCall::abi_encode(&abi::offchain::cancelSignatureCall {
             _trades: vec![bid],
         });
-        assert!(!is_paid_call(
-            &settings,
-            &bid_accept_tx(hex_of(wrap_combined(cancel)))
-        ));
+        let cancel = bid_accept_tx(hex_of(wrap_combined(cancel)));
+        assert!(check_sale_price(&settings, &cancel).is_ok());
+        assert!(!is_paid_call(&settings, &cancel));
     }
 
     #[test]

@@ -856,7 +856,7 @@ async fn relay_policy_prices_a_bid_acceptance_at_its_mana_on_every_route() {
     }
     assert_eq!(forwards.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert!(raws.lock().unwrap().is_empty());
-    // At the floor, a forward that leaves the signature to the upstream relays it, on either marketplace.
+    // At the floor, a forward that leaves the signature to the upstream relays it, on each marketplace.
     for (sent, marketplace) in OFF_CHAIN_MARKETPLACES.into_iter().enumerate() {
         let app = replica("2000000000000000000", false, false);
         let (status, body) =
