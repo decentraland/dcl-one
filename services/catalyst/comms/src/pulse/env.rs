@@ -353,7 +353,7 @@ pub async fn run_from_env_with_generation_until(
     let ban_poller = super::bans::BanPoller::from_lookup(&|key| std::env::var(key).ok())?;
     let metrics_bind = super::metrics::metrics_bind_from_env()?;
     crate::metrics::install_prometheus_exporter(metrics_bind)?;
-    super::metrics::register_resync_seq_gap_series();
+    super::metrics::register_all_series();
     super::metrics::nats_connected(false);
     tracing::info!(%metrics_bind, "pulse /metrics listening");
     let bind = std::env::var("PULSE_BIND")
