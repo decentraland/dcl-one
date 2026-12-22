@@ -112,10 +112,18 @@ async fn node_with(url: Option<String>) -> Option<Node> {
 }
 
 async fn node_tuned(url: Option<String>, tune: impl FnOnce(&mut crate::State)) -> Option<Node> {
+    let pool = crate::db::scratch::isolated_pool(2).await?;
+    Some(node_on(pool, url, tune).await)
+}
+
+async fn node_on(
+    pool: sqlx::PgPool,
+    url: Option<String>,
+    tune: impl FnOnce(&mut crate::State),
+) -> Node {
     set_clock(
         chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis()).unwrap(),
     );
-    let pool = crate::db::scratch::isolated_pool(2).await?;
     let super::support::Node { pool, app, .. } = super::support::node_over(
         pool,
         super::support::temp_storage().await,
@@ -135,7 +143,7 @@ async fn node_tuned(url: Option<String>, tune: impl FnOnce(&mut crate::State)) -
         },
     )
     .await;
-    Some(Node { app, pool })
+    Node { app, pool }
 }
 
 async fn subscribe(
@@ -450,11 +458,67 @@ async fn one_email_is_subscribed_at_most_three_times_a_day_whatever_its_source()
 }
 
 #[tokio::test]
+async fn two_processes_share_the_budgets_of_an_email_and_of_the_node() {
+    use crate::limits::{NEWSLETTER_PER_EMAIL, newsletter_emails, newsletter_node};
+    use std::time::Duration;
+    // A slow store must not fall back to one process's own budget here.
+    let patient = |state: &mut crate::State| {
+        let wait = Duration::from_secs(30);
+        state.limits.newsletter_emails =
+            newsletter_emails(NEWSLETTER_PER_EMAIL, Duration::from_secs(86_400))
+                .with_store_deadline(wait);
+        state.limits.newsletter_node =
+            newsletter_node(4, Duration::from_secs(3_600)).with_store_deadline(wait);
+    };
+    let (fake, url) = FakeNewsletter::start().await;
+    let Some(first) = node_tuned(Some(url.clone()), patient).await else {
+        return;
+    };
+    let second = node_on(first.pool.clone(), Some(url), patient).await;
+
+    let repeated = email(1);
+    let mut answers = Vec::new();
+    for (n, (node, email)) in [
+        (&first, &repeated),
+        (&second, &repeated),
+        (&first, &repeated),
+        (&second, &repeated),
+        (&second, &email(2)),
+        (&first, &email(3)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!("203.0.113.{}", 80 + n);
+        let answer = subscribe(node, "/v1/newsletter", Some(&source), &body_for(email)).await;
+        answers.push(answer.0);
+    }
+    assert_eq!(
+        answers,
+        [200, 200, 200, 429, 200, 429],
+        "the fourth of one email, then the fifth of the node"
+    );
+    assert_eq!(fake.received().len(), 4);
+
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM ops.rate_limit_buckets WHERE scope = 'builder.newsletter_email'",
+    )
+    .fetch_all(&first.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.len(), 3, "{stored:?}");
+    assert!(
+        stored.iter().all(|key| !key.contains("example.com")),
+        "the store keeps no email: {stored:?}"
+    );
+}
+
+#[tokio::test]
 async fn the_node_forwards_at_most_its_own_bound_whatever_the_sources() {
     let (fake, url) = FakeNewsletter::start().await;
     let Some(node) = node_tuned(Some(url), |state| {
         state.limits.newsletter_node =
-            crate::limits::budget(2, std::time::Duration::from_secs(3_600));
+            crate::limits::newsletter_node(2, std::time::Duration::from_secs(3_600));
     })
     .await
     else {

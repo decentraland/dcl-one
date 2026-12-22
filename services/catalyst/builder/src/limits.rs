@@ -1,6 +1,7 @@
 //! The builder's request budgets, one token bucket per key
 //! (`shared::limits::RateLimiter`), kept in process memory and spent by the
-//! node's clock (`State.now`).
+//! node's clock (`State.now`). The newsletter's per-email and node-wide ones
+//! are shared by every process (`shared::fleet_limit`).
 //!
 //! - Every request from a source address ([`source`]) spends from that
 //!   source's read (`GET`, `HEAD`) or write budget before anything else
@@ -50,7 +51,8 @@ use futures::TryStreamExt;
 use crate::SharedState;
 use crate::http::ApiError;
 use crate::shared::client_ip::{client_ip, is_internal, source_key};
-use crate::shared::limits::RateLimiter;
+use crate::shared::fleet_limit::FleetLimiter;
+use crate::shared::limits::{RateLimitDenial, RateLimiter};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3_600);
@@ -72,7 +74,7 @@ pub const REVIEW_READS: u32 = 120;
 pub const NEWSLETTER_PER_SOURCE: u32 = 10;
 /// Newsletter subscriptions of one email a day.
 pub const NEWSLETTER_PER_EMAIL: u32 = 3;
-/// Newsletter subscriptions through the node an hour.
+/// Newsletter subscriptions through the node an hour, over all its processes.
 pub const NEWSLETTER_PER_NODE: u32 = 1_000;
 /// Read tokens `GET /v1/addresses` and the public collection search spend
 /// beyond their first: their query takes some 50 times the database time of
@@ -147,8 +149,8 @@ pub struct Limits {
     pub review_writes: RateLimiter,
     pub review_reads: RateLimiter,
     pub newsletter_sources: RateLimiter,
-    pub newsletter_emails: RateLimiter,
-    pub newsletter_node: RateLimiter,
+    pub newsletter_emails: FleetLimiter,
+    pub newsletter_node: FleetLimiter,
     /// [`WALLET_BYTES`], or a test's own.
     pub wallet_bytes: u64,
     /// [`WALLET_FILES`], or a test's own.
@@ -236,6 +238,16 @@ pub fn budget(per: u32, window: Duration) -> RateLimiter {
     RateLimiter::new(per, window).with_max_buckets(KEYS)
 }
 
+/// The budget of each email, under its hash.
+pub fn newsletter_emails(per: u32, window: Duration) -> FleetLimiter {
+    FleetLimiter::new("builder.newsletter_email", per, window).with_max_buckets(KEYS)
+}
+
+/// The budget of every subscription the node forwards, under one key.
+pub fn newsletter_node(per: u32, window: Duration) -> FleetLimiter {
+    FleetLimiter::new("builder.newsletter_node", per, window)
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -247,8 +259,8 @@ impl Default for Limits {
             review_writes: budget(REVIEW_WRITES, MINUTE),
             review_reads: budget(REVIEW_READS, MINUTE),
             newsletter_sources: budget(NEWSLETTER_PER_SOURCE, HOUR),
-            newsletter_emails: budget(NEWSLETTER_PER_EMAIL, DAY),
-            newsletter_node: budget(NEWSLETTER_PER_NODE, HOUR),
+            newsletter_emails: newsletter_emails(NEWSLETTER_PER_EMAIL, DAY),
+            newsletter_node: newsletter_node(NEWSLETTER_PER_NODE, HOUR),
             wallet_bytes: WALLET_BYTES,
             wallet_files: WALLET_FILES,
             node_bytes: NODE_BYTES,
@@ -278,8 +290,8 @@ impl Limits {
             review_writes: all(),
             review_reads: all(),
             newsletter_sources: all(),
-            newsletter_emails: all(),
-            newsletter_node: all(),
+            newsletter_emails: newsletter_emails(1_000_000, MINUTE),
+            newsletter_node: newsletter_node(1_000_000, MINUTE),
             wallet_bytes: u64::MAX,
             wallet_files: u64::MAX,
             node_bytes: u64::MAX,
@@ -420,12 +432,23 @@ pub fn spend_newsletter_source(state: &SharedState, source: &str) -> Result<(), 
     limits.take(&limits.newsletter_sources, source, state.now())
 }
 
-/// A valid subscription's budgets of its email and of the node.
-pub fn spend_newsletter_email(state: &SharedState, email: &str) -> Result<(), ApiError> {
+/// A valid subscription's budgets of its email and of the node. The shared
+/// table holds the email's hash, never the email.
+pub async fn spend_newsletter_email(state: &SharedState, email: &str) -> Result<(), ApiError> {
     let limits = &state.limits;
-    let now = state.now();
-    limits.take(&limits.newsletter_emails, email, now)?;
-    limits.take(&limits.newsletter_node, "node", now)
+    let email = hex::encode(alloy_primitives::keccak256(email));
+    for (budget, key) in [
+        (&limits.newsletter_emails, email.as_str()),
+        (&limits.newsletter_node, "node"),
+    ] {
+        match budget.reserve(state.items.pool(), key, 1).await {
+            // Dropping the receipt keeps the charge.
+            Ok(spent) => drop(spent),
+            Err(RateLimitDenial::RetryAfter(wait)) => return Err(ApiError::Limited(wait)),
+            Err(RateLimitDenial::CostExceedsCapacity) => return Err(ApiError::Limited(HOUR)),
+        }
+    }
+    Ok(())
 }
 
 /// The source an upload came from: [`source`], with an IPv6 address

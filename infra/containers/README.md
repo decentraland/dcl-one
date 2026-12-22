@@ -513,7 +513,7 @@ holds at once:
 | `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 5; it never holds the `sync` lease, so it opens no sync pool |
 | `catalyst serve`, fleet-jobs standby (`FLEET_JOBS_STANDBY=true`, same `FLEET_JOBS_REQUIRE` as primary) | As the primary: it can hold the `sync` lease |
 | `catalyst index` | `PG_POOL_SIZE` + 4 |
-| `catalyst pulse` with a deployment audience | 2 |
+| `catalyst pulse` with a deployment audience | 3: a pool of 2 and the session that holds its lease |
 | `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
 
 The budget beside the pools covers the job lease session, the credits balance listener

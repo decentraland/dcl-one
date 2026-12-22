@@ -33,6 +33,8 @@ pub enum RecoveryFailure {
     /// LiveKit lists the room but no node answers for it (`503 unavailable`).
     #[error("no LiveKit node answered for a listed room")]
     Unanswered,
+    #[error("occupancy pass panicked: {0}")]
+    Panicked(String),
 }
 
 impl RecoveryFailure {
@@ -45,6 +47,7 @@ impl RecoveryFailure {
             Self::Unresolved => "unresolved",
             Self::RoomDisappeared => "room_disappeared",
             Self::Unanswered => "unanswered",
+            Self::Panicked(_) => "panic",
         }
     }
 }
@@ -673,7 +676,10 @@ impl Presence {
             loop {
                 let result = tokio::select! {
                     _ = ctx.cancel.cancelled() => return Ok(()),
-                    result = presence.recover_complete(&state) => result,
+                    // Nothing restarts this job, so a panic counts as a failed pass.
+                    result = crate::jobs::catch_panic(presence.recover_complete(&state)) => {
+                        result.unwrap_or_else(|panic| Err(RecoveryFailure::Panicked(panic)))
+                    }
                 };
                 declarations::PRESENCE_RECOVERY_PASSES.handle([result.as_ref().map_or_else(RecoveryFailure::reason, |()| "ok")])
                 .increment(1);
@@ -684,7 +690,11 @@ impl Presence {
                 let unanswered = std::mem::take(&mut *presence.unanswered.lock());
                 tokio::select! {
                     _ = ctx.cancel.cancelled() => return Ok(()),
-                    () = state.rehome_rooms(unanswered, SCAN) => {},
+                    result = crate::jobs::catch_panic(state.rehome_rooms(unanswered, SCAN)) => {
+                        if let Err(panic) = result {
+                            ctx.error(format!("re-homing LiveKit rooms panicked: {panic}"));
+                        }
+                    }
                 }
                 ctx.pass_done();
                 // Coalesced hints never cause a tight loop. A pending hint can
