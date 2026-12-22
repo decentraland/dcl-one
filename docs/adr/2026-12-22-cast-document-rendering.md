@@ -27,6 +27,11 @@ and does no fetching. The parent waits for successful exit before using
 a result. Cancellation or timeout kills the child. Its slot stays occupied
 until the supervisor has waited for it.
 
+If a slide change times out or the started worker exits without a valid
+reply, the presenter stops that session. This prevents queued navigation
+from immediately repeating a resource-limit kill. A busy pool or an
+explicit slide rejection leaves the session on its previous slide.
+
 This keeps the existing [client composition](2026-11-20-cast-client-composition.md)
 contract and needs no separate service, shared filesystem or office suite.
 An external converter would add another recipient for document contents.

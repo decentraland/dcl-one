@@ -45,6 +45,8 @@
 //! pool rejects creation with 503 or leaves the current slide unchanged.
 //! Dropping the request or reaching [`RENDER_TIMEOUT`] terminates the child.
 //! Its permit is returned only after the supervisor reaps it.
+//! A navigation worker lost before a valid reply ends the presentation,
+//! so queued retries cannot keep hitting the same resource limit.
 //!
 //! Client composition, with a public URL only: each render also gives the
 //! slide's PNG, the session keeps the last [`SLIDE_PICTURES`], and the state
@@ -390,6 +392,8 @@ fn release_seat(seats: &Mutex<HashSet<String>>, identity: &str) {
 /// Why a render did not give a slide.
 pub(super) enum RenderError {
     Failed(String),
+    /// A started worker was lost, for example to the OS CPU limit.
+    WorkerLost,
     /// The render held a slot for [`RENDER_TIMEOUT`] without a result.
     TimedOut,
     /// No slot came free within [`RENDER_WAIT`]; nothing ran.
@@ -400,6 +404,7 @@ impl RenderError {
     fn message(self, index: usize) -> String {
         match self {
             RenderError::Failed(message) => message,
+            RenderError::WorkerLost => format!("Renderer lost while loading slide {index}"),
             RenderError::TimedOut => format!(
                 "Failed to render slide {index}: no result in {}s",
                 RENDER_TIMEOUT.as_secs()
@@ -1268,8 +1273,8 @@ impl Session {
         false
     }
 
-    /// Handles a command; `false` when the session must stop (its own render
-    /// timed out). A slide change with no render slot free is dropped: the
+    /// Handles a command; `false` when a slide timed out or lost its worker.
+    /// A slide change with no render slot free is dropped: the
     /// session stays on its slide and broadcasts that state.
     async fn handle<'a>(
         &'a self,
@@ -1282,6 +1287,10 @@ impl Session {
                 Ok(()) => {}
                 Err(RenderError::TimedOut) => {
                     tracing::error!(presentation = %self.id, "a slide did not render in time, stopping");
+                    return false;
+                }
+                Err(RenderError::WorkerLost) => {
+                    tracing::error!(presentation = %self.id, "slide renderer lost, stopping");
                     return false;
                 }
                 Err(RenderError::Failed(e)) => {
@@ -1528,7 +1537,7 @@ impl Session {
                 self.broadcast_state().await;
                 Ok(())
             }
-            Err(RenderError::TimedOut) => Err(RenderError::TimedOut),
+            Err(e @ (RenderError::TimedOut | RenderError::WorkerLost)) => Err(e),
             Err(e) => {
                 let last_frame = self.state.lock().await.last_frame.clone();
                 let _ = self.bot.push_frame(&last_frame).await;

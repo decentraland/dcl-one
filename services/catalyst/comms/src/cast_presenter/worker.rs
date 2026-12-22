@@ -285,7 +285,13 @@ async fn supervise(
             () = tx.closed() => Err(RenderError::TimedOut),
             result = tokio::time::timeout(timeout, exchange(&mut child, request, file)) => {
                 match result {
-                    Ok(result) => result.map_err(failed),
+                    // An OS resource kill can look like EOF or a broken pipe
+                    // before the wall timeout. A normal document rejection
+                    // always arrives as a complete, successful reply.
+                    Ok(result) => result.map_err(|error| {
+                        tracing::warn!(%error, "Lost Cast renderer response");
+                        RenderError::WorkerLost
+                    }),
                     Err(_) => Err(RenderError::TimedOut),
                 }
             }

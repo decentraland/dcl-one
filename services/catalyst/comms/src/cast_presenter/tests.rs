@@ -2235,6 +2235,36 @@ async fn stop_drops_the_navigation_waiter_before_it_updates_the_scene() {
 }
 
 #[tokio::test]
+async fn losing_a_navigation_worker_stops_the_session_before_a_queued_retry() {
+    let (presenter, launcher, rooms, _) = presenting_pptx().await;
+    let (bot, room) = launcher.last();
+    let before = rooms.authority_calls.load(Ordering::SeqCst);
+    presenter.next_child(super::worker::TestChild::Exit);
+    let next = command_packet(
+        json!({"type":"presentation:navigate","action":"next"}),
+        "scene",
+    );
+    room.data(PRESENTER, next.clone()).await;
+    room.data(PRESENTER, next).await;
+    settle_until(|| {
+        bot.sent.lock().contains(&Sent::Shutdown)
+            || rooms.authority_calls.load(Ordering::SeqCst) > before + 1
+    })
+    .await;
+    assert_eq!(rooms.authority_calls.load(Ordering::SeqCst), before + 1);
+    assert_eq!(
+        data_messages(&bot).last().unwrap().0["type"],
+        "presentation:stopped"
+    );
+    assert_eq!(presenter.active_sessions(), 0);
+    drop(presenter.hold_render_slots().await);
+    presenter
+        .create(super::render::pptx_tests::deck(), &GOOD, "retry.pptx", None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn authorized_stop_reaps_an_already_started_navigation_child() {
     let (presenter, launcher, _, _) = presenting_pptx().await;
     let (bot, room) = launcher.last();
