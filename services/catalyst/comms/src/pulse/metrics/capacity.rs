@@ -160,8 +160,9 @@ pub const FAMILIES: &[Descriptor] = &[
     ),
     Descriptor::gauge(
         BUDGET_USED,
-        "Bytes of a transport's global send budget held by application packets queued and not \
-         yet sent, each charged its size plus 64 bytes (and 4 more on WebTransport), by transport \
+        "Bytes of a transport's global send budget held by application packets the transport has \
+         not released (on ENet a reliable packet stays charged until it is acknowledged), each \
+         charged its size plus 64 bytes (and 4 more on WebTransport), by transport \
          and kind: `data` for ordinary packets, `control` for the reserve that lets control \
          messages through when data is full.",
         Some(Unit::Bytes),

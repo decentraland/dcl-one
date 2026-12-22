@@ -202,10 +202,9 @@ seconds.
 An ENet sample is ENet's smoothed round-trip time for the peer. A WebTransport sample is the
 smoothed round-trip time of its QUIC connection as the WebTransport thread last read it, at most 5
 seconds old; the thread also reads it when the peer connects, so a first sample can be that
-connection-time estimate. ENet starts every peer at 500 milliseconds until its first reliable
-packet is acknowledged, so an ENet peer's first sample can carry that starting value. Peers still
-pending authentication count, so during a storm of reconnects those 500 millisecond readings can
-lift the upper buckets. A connection that has ended is no longer sampled.
+connection-time estimate. ENet replaces its 500 millisecond default with a measured time before a
+peer counts as connected, so that default is never sampled. A connection that has ended is no
+longer sampled.
 
 ### Peer region data
 
@@ -266,7 +265,10 @@ These are not the C# message pipe: the C# `incoming_queue_depth` and `outgoing_q
 that pipe between the transports and the simulation.
 
 `pulse_application_budget_used_bytes{transport,kind}` is the bytes of a transport's global send
-budget held by application-relay packets that are queued and not yet sent. `kind` is `data` for
+budget held by application-relay packets until the transport releases them: WebTransport once the
+stream write is done, ENet once it frees the packet, which for a reliable packet is when the peer
+acknowledges it, so a slow or lossy ENet peer keeps the value up after everything was
+transmitted. `kind` is `data` for
 ordinary packets and `control` for the reserve that lets control messages through when the data
 budget is full. The value includes a per-packet overhead, so it is more than the queued payload:
 each queued packet is charged its size plus 64 bytes, and WebTransport adds 4 for the stream frame
