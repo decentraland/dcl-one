@@ -2872,11 +2872,11 @@ rows. The shared Explore API state retains local rows for five seconds and
 coalesces concurrent refreshes. Database failures are retained for the same
 interval and return 500; a failed refresh never serves an expired successful
 list. Operator edits become visible on the next read after expiry, and process
-restart rebuilds on demand. Overlapping identical anonymous polls on one
-replica can share a pending fetch, validation, merge and serialization. A
-joining caller gets the first poll's source data. The backend stage allows
-2 seconds for a slot and 30 seconds for the fetch. Reading local rows and
-preparing the response can extend the overlap beyond those 32 seconds.
+restart rebuilds on demand. An identical anonymous poll on the same replica
+can join a pending fetch, validation, merge and serialization during that
+read's first second. A joining caller gets the first poll's source data, at
+most a second older than its own request. A later poll starts its own read, so
+a stalled source cannot hold it and reads of one key can overlap.
 No completed gateway answer is reused by a new request. Each caller still
 receives its own HTTP response. No additional database reads are needed.
 No table, index or pool is added. The public feed intentionally publishes every

@@ -576,8 +576,15 @@ const LOCAL_DENYLIST_TTL: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub struct LocalDenylist {
     cached: tokio::sync::Mutex<Option<(std::time::Instant, LocalRows)>>,
+    /// Each pending read with its start.
     pending: parking_lot::Mutex<
-        std::collections::HashMap<Poll, futures::future::WeakShared<PendingPoll>>,
+        std::collections::HashMap<
+            Poll,
+            (
+                tokio::time::Instant,
+                futures::future::WeakShared<PendingPoll>,
+            ),
+        >,
     >,
     #[cfg(test)]
     loads: std::sync::atomic::AtomicUsize,
@@ -660,6 +667,10 @@ impl Poll {
 
 type PendingPoll = futures::future::BoxFuture<'static, axum::http::Response<Bytes>>;
 
+/// How old a pending read may be for a poll to join it. A stalled upstream
+/// would otherwise hold every later poll until its timeout and fail them all.
+const JOIN_WINDOW: Duration = Duration::from_secs(1);
+
 impl LocalDenylist {
     /// Weak handles keep no completed body alive. Waiting callers poll the
     /// same future, so cancellation of the first caller cannot strand them.
@@ -671,9 +682,9 @@ impl LocalDenylist {
     ) -> futures::future::Shared<PendingPoll> {
         use futures::FutureExt;
         let mut pending = self.pending.lock();
-        if let Some(read) = pending
-            .get(&key)
-            .and_then(futures::future::WeakShared::upgrade)
+        if let Some((started, read)) = pending.get(&key)
+            && started.elapsed() < JOIN_WINDOW
+            && let Some(read) = read.upgrade()
             && read.peek().is_none()
         {
             drop(pending);
@@ -681,7 +692,8 @@ impl LocalDenylist {
             return read;
         }
         let read = make().shared();
-        pending.insert(key, read.downgrade().expect("unpolled read"));
+        let weak = read.downgrade().expect("unpolled read");
+        pending.insert(key, (tokio::time::Instant::now(), weak));
         read
     }
 }
@@ -1183,7 +1195,7 @@ mod tests {
                 .pending
                 .lock()
                 .values()
-                .all(|v| v.upgrade().is_none())
+                .all(|(_, v)| v.upgrade().is_none())
         );
     }
 
@@ -1213,6 +1225,39 @@ mod tests {
         assert_eq!(run("c").await.body(), "c");
         assert_eq!(waiting.await.body(), "a");
         assert_joins(&recorder, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_poll_is_not_joined_past_the_window() {
+        use super::{Duration, JOIN_WINDOW, Poll};
+        use axum::body::Bytes;
+        let recorder = poll_recorder();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let polls = super::LocalDenylist::default();
+        let key = Poll {
+            path: "/denylist",
+            accept: None,
+            head: false,
+        };
+        let answer =
+            |value: &'static str| axum::http::Response::new(Bytes::from_static(value.as_bytes()));
+        let stalled = polls.join(key, || Box::pin(std::future::pending()));
+        tokio::time::advance(JOIN_WINDOW - Duration::from_millis(1)).await;
+        let joined = polls.join(key, || panic!("a young read is shared"));
+        assert_joins(&recorder, 1);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let fresh = polls.join(key, || {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                answer("fresh")
+            })
+        });
+        // The new read replaces the stalled one for later polls.
+        let follower = polls.join(key, || panic!("the new read is shared"));
+        assert_joins(&recorder, 2);
+        assert_eq!(fresh.await.body(), "fresh");
+        assert_eq!(follower.await.body(), "fresh");
+        assert!(stalled.peek().is_none() && joined.peek().is_none());
     }
 
     #[test]

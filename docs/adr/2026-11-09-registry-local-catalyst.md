@@ -119,12 +119,14 @@ read, and restart rebuilds the cache. No table, index or pool is added. The cach
 bounds table reads.
 
 With a source configured, each poll starts a fresh GET unless it joins an
-identical anonymous poll still pending on this replica. The joining caller
-receives the first poll's source data, even if the gateway is already
-validating the response, reading local rows or merging the lists. The first
-poll can wait up to 2 seconds for a slot and 30 seconds for the source.
-That 32-second budget covers the backend stage. Local work adds time before
-the gateway finishes its answer.
+identical anonymous poll that started within the last second on this replica
+and is still pending. The joining caller receives the first poll's source
+data, even if the gateway is already validating the response, reading local
+rows or merging the lists. A later poll starts its own GET, which replaces
+the pending one for the polls after it. A stalled source therefore holds
+only the polls of its first second, for up to 2 seconds of slot wait and
+30 seconds of fetch plus local work. Overlapping reads can finish out of
+order, as independent polls can.
 
 The router distinguishes the two paths, GET and HEAD, and three Accept choices
 (absent, application/json and */*). These twelve keys bound the number of
