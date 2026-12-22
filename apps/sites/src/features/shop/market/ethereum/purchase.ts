@@ -87,11 +87,12 @@ export type Review = {
 
 /**
  * Who a transfer is for, as it will be sent: what its screen shows, never what was typed. `contract`: a contract lives at
- * that address. `onPolygon`: one does on Polygon and nothing does here, so what is sent may have nobody to move it.
+ * that address. `onPolygon`: one does on Polygon and nothing does here, so what is sent may have nobody to move it; null
+ * when nothing is here and Polygon didn't answer.
  * `earlier`: who the transfers of this token that the network lost were for, the newest first. This one takes
  * their place, and any of them can still be the one that arrives.
  */
-export type TransferReview = { to: string; contract: boolean; onPolygon: boolean; earlier: readonly string[] };
+export type TransferReview = { to: string; contract: boolean; onPolygon: boolean | null; earlier: readonly string[] };
 
 /**
  * Nothing is left to send. `approved`: the allowance covers the offers as they were given, and no purchase is on its way.
@@ -620,7 +621,7 @@ export class EthereumPurchaseStore {
     const steps: ShopEthereumStep[] = [...(approveGas !== null ? [screenStep(purchase, "approve")] : []), ...(hasCall(venue) ? [screenStep(purchase, "buy")] : [])];
     const shared = venue.kind === "trade" && venue.marketplace === latestOffChainMarketplace(chainId).address.toLowerCase();
     const allowanceLeft = !shared ? null : approve || isUsdPegged(venue) ? 0n : allowance - needed;
-    const transfer = venue.kind === "transfer" ? { transfer: { to: venue.to, contract: isContractCode(code), onPolygon: code === "0x" && onPolygon, earlier: [...new Set(this.othersLost().filter(({ record }) => record.step === "buy").reverse().map((lost) => lost.to))] } } : {};
+    const transfer = venue.kind === "transfer" ? { transfer: { to: venue.to, contract: isContractCode(code), onPolygon: code === "0x" ? onPolygon : false, earlier: [...new Set(this.othersLost().filter(({ record }) => record.step === "buy").reverse().map((lost) => lost.to))] } } : {};
     const review: Review = { spender: spenderLabel(purchase), price, approve: approve ? approve.amount : null, fee: { likely, max }, steps, allowanceLeft, ...transfer };
     return {
       kind: "plan",

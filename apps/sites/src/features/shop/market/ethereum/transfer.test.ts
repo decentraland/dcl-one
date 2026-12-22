@@ -215,6 +215,9 @@ describe("a transfer on Ethereum", () => {
     onPolygon.set(BETO, `0xef0100${"11".repeat(20)}`);
     expect(await told(BETO)).toBe(false);
     onPolygon.set(BETO, "down");
+    expect(await told(BETO)).toBeNull();
+    // Unless something is here: then Polygon's answer doesn't matter.
+    code.set(BETO, "0x6001");
     expect(await told(BETO)).toBe(false);
     expect(CHAIN.POLYGON).not.toBe(TEST_CHAIN);
   });
