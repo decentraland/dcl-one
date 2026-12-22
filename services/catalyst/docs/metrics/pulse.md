@@ -80,8 +80,8 @@ server dropped without a reply or a disconnect. `reason` is `unauthenticated`, `
 (the peer is already being ended), `relay_not_enabled`, `not_pending_auth`, `already_authenticated`,
 `wrong_channel`, `scene_content_rate`, `avatar_not_admitted`, `empty_message` or `input_rate`.
 `not_pending_auth` is defensive and is expected to stay at 0: a handshake from a peer that is
-missing or being ended counts as `unauthenticated` or `pending_disconnect`, and no other state
-refuses one.
+missing or being ended counts as `unauthenticated` or `pending_disconnect`, and a new one from an
+authenticated player counts as `already_authenticated`.
 An input burst over budget counts as `input_rate` for each dropped packet. Sustained overflow
 ends the connection and counts once under `pulse_disconnects_total{reason="input_rate_exceeded"}`.
 

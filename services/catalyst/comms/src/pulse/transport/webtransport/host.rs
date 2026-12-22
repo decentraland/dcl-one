@@ -372,7 +372,7 @@ struct WtSession {
 /// does not keep reporting commands that will never run. A send after the close fails and
 /// `enqueue` rolls its count back. This narrows the race rather than removing it: a send that lands
 /// between the count and the close is discarded without being subtracted, so the gauge can stay
-/// one high after the thread stops.
+/// high by the number of such sends after the thread stops.
 fn discard_queued(outbound_rx: StdReceiver<Outbound>, metrics: &WtMetrics) {
     let left = outbound_rx.try_iter().count();
     drop(outbound_rx);
