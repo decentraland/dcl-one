@@ -170,7 +170,7 @@ describe("communityLoader", () => {
       it("should ask the node itself, past any cache and without following a redirect", () => {
         const [url] = thumbnailCalls();
         expect(url).toMatch(new RegExp(`/social-api/social/communities/${ID}/raw-thumbnail\\.png$`));
-        expect(inits.get(url)).toMatchObject({ cache: "no-store", redirect: "error" });
+        expect(inits.get(url)).toMatchObject({ cache: "no-store", redirect: "manual" });
       });
     });
 
@@ -181,6 +181,7 @@ describe("communityLoader", () => {
       ["sends an image without saying it is one", image(PNG, "application/octet-stream")],
       ["sends an empty body", image(new Uint8Array(), "image/png")],
       ["fails", image(PNG, "image/png", 500)],
+      ["redirects elsewhere", image(PNG, "image/png", 302)],
     ])("and the node %s", (_name, answer) => {
       beforeEach(async () => {
         reply(THUMBNAIL, answer);

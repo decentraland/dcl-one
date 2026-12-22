@@ -50,7 +50,8 @@ export async function communityHasThumbnail(id: string, signal: AbortSignal): Pr
   try {
     const response = await fetch(url, {
       cache: "no-store",
-      redirect: "error",
+      // A redirect is not `ok`, so it counts as no image. Cloudflare Workers, which run the previews, reject "error".
+      redirect: "manual",
       headers: { accept: "image/*" },
       signal: AbortSignal.any([signal, deadline.signal]),
     });
