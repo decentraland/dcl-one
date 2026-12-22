@@ -2367,6 +2367,7 @@ async fn run_uses_the_configured_simulation_base_tick() {
 }
 
 mod listener_grant;
+mod metrics_capacity;
 mod metrics_lifecycle;
 mod metrics_traffic;
 mod population;
