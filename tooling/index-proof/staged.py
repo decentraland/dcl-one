@@ -80,6 +80,7 @@ def lean():
     scheduling()
     adaptive()
     progress()
+    land_reader()
     return translated + generation(fold) + idle()
 
 
@@ -222,3 +223,19 @@ def idle():
              'current.checked_through == next_through': 'same'}
     terms = [atoms[' '.join(x.split())] for x in guard.split('&&')]
     return 'def skipWalk (present clean same : Bool) := ' + ' && '.join(terms) + '\n'
+
+
+def land_reader():
+    source = rust(SERVICE / 'land-authz/src/indexer.rs')
+    logs = source.split('async fn checked_logs(', 1)[1]
+    sequence(logs, '.archive_window(from, to, groups, chunk, budget)', 'log.block_timestamp = None;',
+             'check_coverage(from, to, window.reached, &window.logs)')
+    window = source.split('impl LogSource for LandSource', 1)[1]
+    sequence(window, 'checked_logs(&self.rpc, from, to, groups, chunk, self.allowance)',
+             '.filter(|number| *number != to)', 'missing.get(HEADER_BATCH)', 'window.reached = next - 1;',
+             'allowance == 0', 'timestamp_headers(', 'headers.insert(to, self.opening.clone());',
+             '.filter(|header| witnesses(header, logs, estate))', 'if number == from',
+             'window.reached = number - 1;', 'window.logs.retain(|log| height(log) <= reached);')
+    walk = source.split('pub async fn sync_range(', 1)[1]
+    sequence(walk, 'read_window(', 'if read.diverged', 'decode_logs(&logs)?', 'set_cursor(',
+             'ctx.check_fence(&mut tx).await?;', 'tx.commit().await?;')

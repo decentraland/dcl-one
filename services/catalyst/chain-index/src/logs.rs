@@ -332,7 +332,7 @@ pub(crate) async fn fetch_window(
                     let in_window = upper >= from && upper <= out.reached;
                     let upper_i = i64::try_from(upper).ok().filter(|_| in_window);
                     let Some(upper_i) = upper_i else {
-                        return Err(RpcError::Rpc(
+                        return Err(RpcError::Malformed(
                             "invalid log window bounds or position".into(),
                         ));
                     };
@@ -383,14 +383,14 @@ fn append_chunk(
     for log in &logs {
         let Some(block) = hex_to_i64(&log.block_number).filter(|b| (from..=upper).contains(b))
         else {
-            return Err(RpcError::Rpc(
+            return Err(RpcError::Malformed(
                 "invalid log window bounds or position".into(),
             ));
         };
         let Some(index) =
             hex_to_i64(&log.log_index).filter(|i| (0..=i64::from(i32::MAX)).contains(i))
         else {
-            return Err(RpcError::Rpc(
+            return Err(RpcError::Malformed(
                 "invalid log window bounds or position".into(),
             ));
         };

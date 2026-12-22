@@ -4473,7 +4473,7 @@ async fn a_supplied_time_must_match_the_header_of_a_shortened_range() {
     );
     let (_jobs, ctx) = job_ctx().await;
     let error = indexer::run_pass(&state, &ctx).await.unwrap_err();
-    assert!(format!("{error:#}").contains("changed while its logs were read"));
+    assert!(format!("{error:#}").contains("end log timestamp mismatch"));
     assert_eq!(chain.answered_logs(), [(START, START)]);
     assert_eq!(event_count(&db.pool).await, 0);
     let row = cursor(&db.pool, NETWORK_MAINNET).await.unwrap().unwrap();
@@ -5415,6 +5415,50 @@ async fn unordered_headers_and_logs_commit_only_before_the_earliest_missing_or_m
     assert_eq!(event_count(&db.pool).await, 3);
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn a_filled_time_needs_every_kept_hash_and_agreement_with_supplied_times() {
+    let token = land_token(1, 1);
+    for (field, fault) in [
+        ("blockHash", Value::Null),
+        ("blockTimestamp", json!("0x2a")),
+    ] {
+        for omitted in [Value::Null, json!("0x0"), json!("invalid")] {
+            let Some(db) = ScratchDb::create().await else {
+                return;
+            };
+            let chain = FakeChain::new(
+                START + 2,
+                vec![
+                    data_update(START, 0, LAND, &token, "0,\"a\",\"b\",\"\""),
+                    transfer(START + 1, 0, LAND, ZERO_ADDR, ALICE, &token),
+                    transfer(START + 1, 1, LAND, ALICE, BOB, &token),
+                ],
+                1000,
+                u64::MAX,
+            );
+            let sound = {
+                let mut logs = chain.logs.lock();
+                // LAND drops this parcel document, so its time is never read.
+                logs[0]["blockTimestamp"] = Value::Null;
+                logs[1]["blockTimestamp"] = omitted;
+                std::mem::replace(&mut logs[2][field], fault.clone())
+            };
+            let mut settings = Settings::for_tests();
+            settings.rpc_url = Some(serve(chain.clone()).await);
+            settings.requests_per_pass = 1_000;
+            let state = state_over(db.pool.clone(), settings);
+            let (_jobs, ctx) = job_ctx().await;
+            let held = indexer::run_pass(&state, &ctx).await.unwrap();
+            assert!(held.paused && held.events_written == 0, "{held:?}");
+            assert_eq!(held.indexed_to, START as i64);
+            chain.logs.lock()[2][field] = sound;
+            let out = indexer::run_pass(&state, &ctx).await.unwrap();
+            assert!(out.published && out.events_written == 2, "{out:?}");
+            db.drop().await;
+        }
+    }
 }
 
 #[tokio::test]

@@ -135,8 +135,9 @@ flowchart TB
   changes and commit each projection's rows under its ownership fence.
 - [LAND](../../services/catalyst/land-authz/src/indexer.rs) uses its own
   leased job, registry identities, checkpoint recovery, timestamp repair and
-  rights fold. It shares the range, budget and block evidence checks with
-  Shop. LAND keeps evidence per height because replies can be unordered.
+  rights fold. It reads through the same `read_window` as Shop, with a source
+  that keeps each window inside the pass's remaining allowance and ends it
+  before the first retained log without a verified time.
   Supplied times must agree with hydrated times. The opening header can
   fill missing times at its height when retained logs name its hash.
   A fresh closing header still verifies the read. Under the fold lock,
@@ -264,7 +265,7 @@ backoff. Each member gets a fresh budget on its next attempt.
 | Network supervisor | `supervisor::run` | Observe shutdown, drain completions and release leases. Release builds also assert that expiry clears the acquisition and dispatch starts work, acquires a lease or defers the slot. A violation panics the network supervisor to prevent a busy loop. The jobs harness marks the job failed and does not restart it. Check lease handoff to another eligible replica and restart the affected process to restore its supervisor. A single replica stops indexing that network until restart. |
 | Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. Losing a lease clears the in-memory checkpoint and fallback state. |
 | Gate deadlines | [`runtime::admission`](../../services/catalyst/chain-index/src/runtime/admission.rs) | A solo gate scopes timers and split retry allowances to one future. Shop defines what counts as progress, what to persist and when to retry. Shared gates retain a fixed deadline. |
-| Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. A returned prefix must end inside the requested inclusive range. |
+| Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. |
 | Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The source supplies headers, logs and block times. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
 | Window verification | [`runtime::walker`](../../services/catalyst/chain-index/src/runtime/walker.rs) | `read_window` checks the covered range and header witnesses, fills block times and reports predecessor divergence. The caller must recover from divergence before committing. |
 | Shared log routing | [`runtime::routing`](../../services/catalyst/chain-index/src/runtime/routing.rs) | `filter_of` identifies filters that need a solo walk. `union` combines compatible filters and `route` delivers each log once to each matching member. |
@@ -408,7 +409,7 @@ flowchart BT
 | Sales, including Ethereum sales | `ChainIndex` | Venue-specific processing and derived sales |
 | Rentals | `ChainIndex` | Time can change the result between events |
 | [Trade events](../../services/catalyst/shop/src/market/trade_events.rs) | `ChainIndex` | Captures trade logs and folds derived state |
-| LAND authorization | Independent runner with shared scan policies | Registry and rights evidence have their own lifecycle |
+| LAND authorization | Independent runner over the shared window reader | Registry and rights evidence have their own lifecycle |
 
 Follow the [implementation checklist](2026-12-12-catalyst-chain-indexers.md#adding-a-projection)
 to register and test a writer.
@@ -533,6 +534,6 @@ also uses its own `rpc_read` to check the opening and closing headers
 and the previous window’s end hash. It shares `window_times` with the walker.
 Before another domain adopts the shared reader, replay its history through
 its current reader and the shared reader. Compare checkpoints, persisted
-rows and consumer answers. LAND keeps its periodic job and authorization
-evidence. It uses `Budget` and `ScanRange` independently of the network
+rows and consumer answers. LAND uses the shared reader and keeps its periodic
+job, authorization evidence and `Budget` independent of the network
 supervisor.

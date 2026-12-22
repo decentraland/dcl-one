@@ -2153,6 +2153,7 @@ version = "0.1.0"
 dependencies = [
  "alloy-primitives",
  "anyhow",
+ "async-trait",
  "axum",
  "catalyst-chain-index",
  "catalyst-db",
