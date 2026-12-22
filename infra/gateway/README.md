@@ -443,3 +443,34 @@ to the private `gateway dispatch` line to identify the API replica that handled 
 The gateway generates the ID, replaces any client-supplied `X-Gateway-Dispatch-Id`
 on the private hop and removes the header before sending the request to an API.
 The private dispatch log omits the request path and query.
+
+## Profile pictures and community support
+
+Route the Social and Synapse hosts to this gateway and set Sites'
+`PUBLIC_CATALYST_URL` to the public node origin. Both hosts preserve
+`/profile-pictures/<wallet>`. The response redirects to the current
+portrait or the built-in placeholder. Never cache these redirects.
+The gateway does not provision DNS or certificates.
+
+The Help page checks the public gateway's health, content, Lambdas,
+Builder, Places and Events routes. The details link opens `/health`.
+Set `HELP_STATUS_SERVICES` to a JSON list of objects with a unique
+`name` and HTTPS `url` to override the probes. Set `HELP_STATUS_PAGE_URL`
+to an HTTPS dashboard to override the details link.
+
+For local `/discord` invites, register the site origin with hCaptcha.
+Give a dedicated bot permission to create invites in the intended
+Discord channel. Set these values on the Sites server only.
+
+- `HCAPTCHA_SITEKEY` is public. Supply its matching `HCAPTCHA_SECRET`
+  through the secret store.
+- `DISCORD_INVITE_CHANNEL_ID` is the numeric channel ID. Mount
+  `DISCORD_BOT_TOKEN` as a secret.
+
+Allow outbound HTTPS to `api.hcaptcha.com` and `discord.com`. The page
+loads the hCaptcha widget in the browser. An accepted challenge creates
+a single-use invite valid for ten minutes. Provider failures require a
+new challenge. Test with a private channel before enabling public traffic.
+Without the full configuration other hosts retain the public short link.
+On its destination, decentraland.org, the page reports unavailability to
+avoid a redirect loop.

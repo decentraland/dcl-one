@@ -268,16 +268,19 @@ export function resetUnconfirmedAllowancesForTests(): void {
 
 export { ApprovalBusyError } from "../../../../web-core/approvalQueue";
 
-/** Whether a transaction is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
-export async function hasEnded(provider: Eip1193Provider, hash: string, readTimeoutMs = READ_TIMEOUT_MS): Promise<boolean> {
-  return (await endedAt(provider, hash, readTimeoutMs)).ended;
+/** The chain a transaction was sent on, and the reader of its newest block. */
+type SentOn = { chainId: number; reader: ChainReader };
+
+/** Whether a transaction sent on `on` is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
+export async function hasEnded(provider: Eip1193Provider, hash: string, on: SentOn, readTimeoutMs = READ_TIMEOUT_MS): Promise<boolean> {
+  return (await endedAt(provider, hash, readTimeoutMs, on)).ended;
 }
 
 /**
  * `hasEnded`, with a block by which what it did shows: the one a successful receipt says it mined in, or, when only its
  * nonce says it ended, the block by which its sender had used that nonce (`overBy`), whether it ran or another took its
- * place. Null when it reverted, or when the receipt names no block that can be read. With `on`, the nonce is read on the
- * wallet's node only while the wallet is on that chain, before and after, with no network change told in between, and the
+ * place. Null when it reverted, or when the receipt names no block that can be read. The nonce is read on the wallet's
+ * node only while the wallet is on the chain it was sent on, before and after, with no network change told in between, and the
  * block it names must be within `FLOOR_LEAD_BLOCKS` of that chain's newest, read through its own reader: otherwise it says
  * nothing ended, so another chain's nonce or block isn't taken for this one's when the wallet went there and back. From a
  * wallet that tells no network changes, only the two checks and the block say so.
@@ -286,7 +289,7 @@ async function endedAt(
   provider: Eip1193Provider,
   hash: string,
   readTimeoutMs: number,
-  on?: { chainId: number; reader: ChainReader }
+  on: SentOn
 ): Promise<{ ended: boolean; by: bigint | null }> {
   // A wallet that doesn't answer, such as a sleeping WalletConnect session, doesn't hold the purchase here.
   const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, readTimeoutMs).catch(() => otherwise);
@@ -296,19 +299,16 @@ async function endedAt(
     return { ended: true, by: status === 1 ? minedIn(receipt) : null };
   }
   const none = { ended: false, by: null };
-  const onChain = () => (on === undefined ? Promise.resolve(true) : answered(requireChain(provider, on.chainId).then(() => true), false));
+  const onChain = () => answered(requireChain(provider, on.chainId).then(() => true), false);
   let moved = false;
-  const unsubscribe = on ? subscribeWallet(provider, { onChainChanged: () => (moved = true) }) : () => {};
+  const unsubscribe = subscribeWallet(provider, { onChainChanged: () => (moved = true) });
   try {
     if (!(await onChain())) return none;
     const by = await answered(overBy(asking(provider), hash), null);
-    if (by === null) return none;
-    if (on) {
-      if (!(await onChain())) return none;
-      const reader = on.reader.blockNumber ? on.reader : walletReader(provider, on.chainId);
-      const newest = await answered(reader.blockNumber!(), null);
-      if (moved || newest === null || by > newest + FLOOR_LEAD_BLOCKS) return none;
-    }
+    if (by === null || !(await onChain())) return none;
+    const reader = on.reader.blockNumber ? on.reader : walletReader(provider, on.chainId);
+    const newest = await answered(reader.blockNumber!(), null);
+    if (moved || newest === null || by > newest + FLOOR_LEAD_BLOCKS) return none;
     return { ended: true, by };
   } finally {
     unsubscribe();

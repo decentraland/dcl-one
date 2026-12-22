@@ -333,10 +333,11 @@ impl Guards {
         !(awaiting && !retried && cap > 1 && total + 1 >= cap)
     }
 
-    /// Gives back a start of that kind whose pod was not created.
-    pub fn return_start(&self, retry: bool) {
+    /// A create can finish out of order or after its start expired. Only starts
+    /// with the same expiry and retry status are interchangeable.
+    pub fn return_start(&self, started_at: Instant, retry: bool) {
         let mut starts = self.starts.lock();
-        if let Some(i) = starts.iter().rposition(|(_, r)| *r == retry) {
+        if let Some(i) = starts.iter().position(|s| *s == (started_at, retry)) {
             starts.remove(i);
         }
     }
@@ -386,7 +387,7 @@ mod tests {
             g.take_start(t0, false).unwrap();
         }
         assert_eq!(g.take_start(t0, false), Err(Refusal::StartCap));
-        g.return_start(false);
+        g.return_start(t0, false);
         assert!(g.can_start(t0, false));
         assert_eq!(g.take_start(t0, false), Ok(()));
         assert_eq!(
@@ -437,9 +438,38 @@ mod tests {
         let t0 = Instant::now();
         g.take_start(t0, true).unwrap();
         g.take_start(t0, false).unwrap();
-        g.return_start(true);
+        g.return_start(t0, true);
         let kinds: Vec<bool> = g.starts.lock().iter().map(|(_, r)| *r).collect();
         assert_eq!(kinds, [false], "the fresh start stays");
+    }
+
+    #[test]
+    fn a_late_create_conflict_cannot_refund_a_newer_start() {
+        let window = Duration::from_secs(60);
+        let g = Guards::new("*", "", 1, window, Duration::ZERO);
+        let first = Instant::now();
+        g.take_start(first, false).unwrap();
+        // The first request is still waiting for the API when its slot expires.
+        let next = first + window;
+        g.take_start(next, false).unwrap();
+        // The other replica won the first create. Only the second start counts.
+        g.return_start(first, false);
+        assert!(!g.can_start(next, false));
+        assert!(g.can_start(next + window, false));
+    }
+
+    #[test]
+    fn overlapping_creates_keep_the_successful_starts_expiry() {
+        let window = Duration::from_secs(60);
+        let g = Guards::new("*", "", 2, window, Duration::ZERO);
+        let first = Instant::now();
+        let second = first + Duration::from_secs(1);
+        g.take_start(first, false).unwrap();
+        g.take_start(second, false).unwrap();
+        g.return_start(first, false);
+        g.take_start(second, false).unwrap();
+        assert!(!g.can_start(first + window, false));
+        assert!(g.can_start(second + window, false));
     }
 
     #[test]

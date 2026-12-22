@@ -20,6 +20,8 @@ import type { BidSubject } from "./OfferDialog";
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const MANA = 10n ** 18n;
 const NOW = Date.UTC(2026, 11, 16, 12);
+/** The dialog's clock: `NOW` unless a test moves it. */
+const clock = { now: NOW };
 const FINGERPRINT = `0x${"ab".repeat(32)}` as const;
 const s = vi.hoisted(() => ({ view: {} as Record<string, unknown>, seen: [] as unknown[], open: 0n, mine: [] as unknown[], intents: [] as unknown[] }));
 vi.mock("../ethereum/useEthereumPurchase", () => ({ useEthereumPurchase: (purchase: unknown) => (s.seen.push(purchase), s.view) }));
@@ -48,6 +50,7 @@ const show = (over: Partial<Record<keyof EthereumPurchaseView, unknown>> = {}) =
 const bid = (over = {}) => ({ id: "bid-1", tradeId: "trade-1", bidder: ACCOUNT, price: (120n * MANA).toString(), expiresAt: NOW + 7 * 86_400_000, chainId: 1, contractAddress: net.land, tokenId: "42", ...over });
 
 beforeEach(() => {
+  clock.now = NOW;
   did = { refresh: vi.fn(async () => true), confirmWith: vi.fn(async () => true), confirmFeeWith: vi.fn(async () => true) };
   show();
   s.seen = [];
@@ -67,13 +70,13 @@ async function mount(over: Partial<BidSubject> = {}, { strict = false, ...props 
   const tree = (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => NOW} />
+        <EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => clock.now} />
       </MemoryRouter>
     </QueryClientProvider>
   );
   const view = render(strict ? <StrictMode>{tree}</StrictMode> : tree);
   await act(async () => {});
-  return { onClose, unmount: view.unmount, update: () => view.rerender(<QueryClientProvider client={client}><MemoryRouter><EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => NOW} /></MemoryRouter></QueryClientProvider>) };
+  return { onClose, unmount: view.unmount, update: () => view.rerender(<QueryClientProvider client={client}><MemoryRouter><EthereumOffer subject={subject} isOwner={false} restMs={0} {...props} onClose={onClose} now={() => clock.now} /></MemoryRouter></QueryClientProvider>) };
 }
 const type = async (price = "80") => {
   fireEvent.change(await screen.findByLabelText("Price"), { target: { value: price } });
@@ -252,18 +255,38 @@ describe("EthereumOffer", () => {
     expect(await screen.findByTestId("cancel-offer")).toHaveTextContent("120");
   });
 
-  it.each([
-    ["another offer went out", () => api.open.mockResolvedValue(5n * MANA), "Your open offers changed"],
+  // What changed in the account's offers, and what the dialog says then: the same before the approval and after it. An
+  // offer of the account on this token, read by the check, takes the form's place with its own panel.
+  const CHANGES: [string, () => void, string][] = [
+    ["another offer went out", () => api.open.mockResolvedValue(5n * MANA), "Your open offers changed, so the offer wasn't sent. Check the amounts and send it again."],
     ["there is one on this token now", () => api.mine.mockResolvedValue({ results: [bid()], total: 1 }), "You already have an offer on this"],
-    ["they can't be read", () => api.open.mockRejectedValue(new Error("down")), "We couldn't check your other offers"],
-  ])("should pay for nothing and sign nothing when %s since it was shown", async (_what, change, says) => {
+    ["they can't be read", () => api.open.mockRejectedValue(new Error("down")), "We couldn't check your other offers, so the offer wasn't sent. Try again in a moment."],
+    ["its date went by", () => (clock.now = NOW + 365 * 86_400_000), "The expiration date has already passed, so the offer wasn't sent."],
+  ];
+
+  it.each(CHANGES)("should pay for nothing and sign nothing when %s since it was shown", async (_what, change, says) => {
     await mount();
     await type();
     await waitFor(() => expect(sendButton()).toBeEnabled());
     change();
     await act(async () => fireEvent.click(sendButton()));
-    expect(await screen.findByText(new RegExp(says))).toBeInTheDocument();
+    expect(await screen.findByText(says)).toBeInTheDocument();
     expect(did.confirmWith).not.toHaveBeenCalled();
+    expect(api.sign).not.toHaveBeenCalled();
+  });
+
+  it.each(CHANGES)("should sign nothing when %s while the approval went through, and say only that the offer wasn't sent", async (_what, change, says) => {
+    // The approval is sent and mined: it was sent, so the form never says that nothing was.
+    did.confirmWith.mockImplementation(async () => {
+      change();
+      return true;
+    });
+    await mount();
+    await type();
+    await send();
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(screen.queryByText(/nothing was sent/i)).not.toBeInTheDocument();
+    expect(did.confirmWith).toHaveBeenCalledOnce();
     expect(api.sign).not.toHaveBeenCalled();
   });
 
@@ -290,7 +313,7 @@ describe("EthereumOffer", () => {
     api.open.mockResolvedValue(5n * MANA);
     did.refresh.mockClear();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" })));
-    expect(await screen.findByText(/Your open offers changed/)).toBeInTheDocument();
+    expect(await screen.findByText("Your open offers changed, so the offer wasn't sent. Check the amounts and send it again.")).toBeInTheDocument();
     expect(screen.getByLabelText("Price")).toHaveValue("80");
     expect(did.confirmFeeWith).not.toHaveBeenCalled();
     expect(did.refresh).toHaveBeenCalled();
