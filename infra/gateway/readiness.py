@@ -205,8 +205,10 @@ class Membership:
 
     def confirm_handoff(self, samples, connectors, results, deadline):
         # A slow successor may always exceed the short confirmation budget.
-        # After a miss let it qualify on regular probes until admitted or gone.
-        self.failed_confirmations.intersection_update(connectors - self.admitted)
+        # Keep regular probes after a miss. A refusal ends that attempt
+        # and allows prompt confirmation on a later handoff.
+        self.failed_confirmations.intersection_update(
+            key for key in connectors - self.admitted if results.get(key) is not False)
         # Avoid publishing an empty pool and starting the reload cooldown
         # when a single successor already answers. Keep regular sampling
         # after DNS loss and during the admitted owner's timeout grace.

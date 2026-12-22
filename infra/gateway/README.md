@@ -155,13 +155,16 @@ Sites and scene insights continue to use nginx DNS and passive failover.
 - Sampling rounds start at most once per second. Each round waits up to
   one second for DNS and 2.5 seconds for HTTP checks. The first connector
   must pass in two regular rounds. During handoff, if the old owner is
-  gone and exactly one candidate passes for the first time,
-  the gateway checks that candidate's `/health/connector` again. It waits
-  up to 250 ms within the same HTTP budget. Two fresh passes can switch
-  owners in one reload, even when the API pool is still changing. If that
-  extra check fails or times out, the candidate must qualify with two
-  regular probes. Late replies cannot qualify a candidate. API, Cast and
-  diagnostic checks keep their usual cadence.
+  gone and exactly one candidate passes for the first time, the gateway
+  checks that candidate's `/health/connector` again. It waits up to 250 ms
+  within the same HTTP budget. Two successful HTTP requests can switch
+  owners in one reload. Catalyst rechecks the listener, restart and broker
+  state on each request. It can reuse a positive lease generation check for
+  200 ms. Registration verifies the generation again under lock.
+- If the extra check fails or times out, the candidate needs two regular
+  passes. A refusal in a regular round lets the gateway try the extra
+  check again on a later handoff. Late replies cannot qualify a candidate.
+  API, Cast and diagnostic checks keep their usual cadence.
 - The supervisor applies the latest membership through graceful nginx reloads
   at least two seconds apart. When the only change adds peers to pools that
   can still serve traffic, it waits at least ten seconds after the last

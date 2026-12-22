@@ -365,7 +365,44 @@ class ReadinessTest(unittest.TestCase):
                 self.assertEqual(membership.sample(samples)["apis"], [A, B])
                 self.assertCountEqual(calls, regular)
 
-    def test_handoff_confirmation_respects_deadline_ambiguity_and_owner_timeout(self):
+    def test_regular_refusal_allows_a_new_handoff_after_missed_confirmation(self):
+        old, new = (A, health.CONNECTOR), (B, health.CONNECTOR)
+        addresses = {"a:1": A, "b:1": B}
+        membership = health.Membership(config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1"))
+        for _ in range(2):
+            membership.select(addresses, {old: True, new: False})
+        samples = Mock()
+        samples.collect.side_effect = [{}, {new: True}]
+
+        def sample(result):
+            results = {old: False, new: result}
+            membership.confirm_handoff(samples, {old, new}, results, health.time.monotonic() + 1)
+            return membership.select(addresses, results)["connector"]
+
+        self.assertEqual(sample(True), [])  # Confirmation times out.
+        self.assertEqual(sample(None), [])
+        self.assertEqual(sample(True), [])  # Still on regular probes.
+        samples.collect.assert_called_once()
+        self.assertEqual(sample(False), [])
+        self.assertEqual(sample(True), [B])
+        self.assertEqual(samples.collect.call_count, 2)
+
+    def test_handoff_skips_confirmation_when_owner_refuses_and_two_successors_pass(self):
+        membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                                             GATEWAY_CONNECTOR_UPSTREAMS="pods:5210"))
+        pods = (A, B, "192.0.2.3:5210")
+        addresses = {"pods:5210": pods}
+        old, first, second = ((peer, health.CONNECTOR) for peer in pods)
+        for _ in range(2):
+            members = membership.select(addresses, {old: True, first: False, second: False})
+        self.assertEqual(members["connector"], [A])
+        samples = Mock()
+        results = {old: False, first: True, second: True}
+        membership.confirm_handoff(samples, set(results), results, health.time.monotonic() + 1)
+        samples.collect.assert_not_called()
+        self.assertEqual(membership.select(addresses, results)["connector"], [])
+
+    def test_handoff_confirmation_respects_deadline_and_owner_timeout(self):
         old, new = (A, health.CONNECTOR), (B, health.CONNECTOR)
         membership = health.Membership(config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1"))
         membership.previous = {old: True, new: False}
