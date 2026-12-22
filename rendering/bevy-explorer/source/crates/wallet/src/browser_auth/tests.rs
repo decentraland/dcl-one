@@ -89,7 +89,7 @@ const LEGACY_POLL: &str = "GET /requests/id-1";
 fn created(id: &str) -> Reply {
     Reply::Json(
         201,
-        json!({ "requestId": id, "code": 7, "expiration": "not a date", "resumeToken": TOKEN }),
+        json!({ "requestId": id, "code": 7, "resumeToken": TOKEN }),
     )
 }
 
@@ -111,7 +111,7 @@ fn timing(lifetime: Duration) -> RequestTiming {
         longest_wait: Duration::from_millis(40),
         call_timeout: Duration::from_secs(5),
         acknowledge_timeout: Duration::from_secs(5),
-        lifetime: lifetime..=lifetime,
+        lifetime,
     }
 }
 
@@ -289,14 +289,23 @@ fn a_scene_gone_before_its_page_opens_opens_none() {
 }
 
 #[test]
-fn a_null_result_is_an_answer() {
-    assert_eq!(
-        parse_outcome(r#"{"sender":"0x1","result":null}"#).unwrap(),
-        Ok(Value::Null)
-    );
+fn a_null_result_is_unknown_not_a_payment() {
+    let server = AuthServer::start(|route, _| match route {
+        CREATE => created("id-1"),
+        RESUME => Reply::Json(200, json!({ "sender": "0x1", "result": null })),
+        ACKNOWLEDGE => Reply::Empty(204),
+        _ => Reply::Empty(400),
+    });
+    let (result, _) = pay(&server, &timing(LONG), false);
+    assert!(result
+        .unwrap_err()
+        .contains("outcome of this request is unknown"));
+    assert_eq!(server.count(RESUME), 1);
+    assert_eq!(server.count(ACKNOWLEDGE), 1);
+
     assert_eq!(
         parse_outcome(r#"{"result":null,"error":{"message":"rejected"}}"#).unwrap(),
-        Err("rejected".to_owned())
+        Some(Err("rejected".to_owned()))
     );
     assert!(parse_outcome(r#"{"sender":"0x1"}"#).is_err());
 }

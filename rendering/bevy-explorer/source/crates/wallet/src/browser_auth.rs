@@ -2,9 +2,13 @@ use alloy_core::primitives::Address;
 use alloy_signer_local::PrivateKeySigner;
 use anyhow::anyhow;
 use bevy::prelude::*;
-use common::{rpc::RPCSendableMessage, structs::ChainLink, util::AsH160};
+use common::{
+    rpc::RPCSendableMessage,
+    structs::ChainLink,
+    util::{reqwest_client, AsH160},
+};
 use http::StatusCode;
-use std::{ops::RangeInclusive, str::FromStr, time::Duration};
+use std::{str::FromStr, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +30,6 @@ struct CreateRequest {
 pub struct InitializedRequest {
     request_id: String,
     code: Option<i32>,
-    expiration: Option<String>,
     /// Reads the outcome again until it is acknowledged; a server without receipts sends none.
     /// Only for the bodies sent back to that server: never logged, never in a url.
     resume_token: Option<String>,
@@ -43,9 +46,8 @@ struct RequestTiming {
     longest_wait: Duration,
     call_timeout: Duration,
     acknowledge_timeout: Duration,
-    /// The least and the most a request is waited for, whatever the local clock makes of its
-    /// expiry.
-    lifetime: RangeInclusive<Duration>,
+    /// How long the servers keep a request.
+    lifetime: Duration,
 }
 
 const REQUEST_TIMING: RequestTiming = RequestTiming {
@@ -53,35 +55,28 @@ const REQUEST_TIMING: RequestTiming = RequestTiming {
     longest_wait: Duration::from_secs(5),
     call_timeout: Duration::from_secs(15),
     acknowledge_timeout: Duration::from_secs(2),
-    // the servers keep a request for five minutes
-    lifetime: Duration::from_secs(300)..=Duration::from_secs(600),
+    lifetime: Duration::from_secs(300),
 };
-
-fn http_client() -> reqwest::Client {
-    platform::http_client_builder()
-        .use_native_tls()
-        .build()
-        .unwrap()
-}
 
 /// What the wallet answered: its result, or the message of its refusal.
 type Outcome = Result<serde_json::Value, String>;
 
 enum Poll {
     Pending,
-    Answered(Outcome),
+    /// `None` when the wallet gave neither a result nor a refusal.
+    Answered(Option<Outcome>),
     /// The server gave the outcome out already, or the request expired.
     Gone,
 }
 
-fn parse_outcome(text: &str) -> Result<Outcome, anyhow::Error> {
+fn parse_outcome(text: &str) -> Result<Option<Outcome>, anyhow::Error> {
     let mut outcome: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text)?;
     match (outcome.remove("result"), outcome.remove("error")) {
-        (Some(result), _) if !result.is_null() => Ok(Ok(result)),
-        (_, Some(error)) if !error.is_null() => Ok(Err(error["message"]
+        (Some(result), _) if !result.is_null() => Ok(Some(Ok(result))),
+        (_, Some(error)) if !error.is_null() => Ok(Some(Err(error["message"]
             .as_str()
-            .map_or_else(|| error.to_string(), str::to_owned))),
-        (Some(null), _) => Ok(Ok(null)),
+            .map_or_else(|| error.to_string(), str::to_owned)))),
+        (Some(_), _) => Ok(None),
         (None, _) => anyhow::bail!("an outcome with no result or error"),
     }
 }
@@ -93,10 +88,10 @@ async fn poll_outcome(
 ) -> Result<Poll, anyhow::Error> {
     let id = &request.request_id;
     let call = match &request.resume_token {
-        Some(token) => http_client()
+        Some(token) => reqwest_client()
             .post(format!("{auth_api}/v2/requests/{id}/resume"))
             .json(&serde_json::json!({ "resumeToken": token })),
-        None => http_client().get(format!("{auth_api}/requests/{id}")),
+        None => reqwest_client().get(format!("{auth_api}/requests/{id}")),
     };
     let response = call
         .timeout(timing.call_timeout)
@@ -124,7 +119,7 @@ async fn acknowledge_outcome(auth_api: &str, request: &InitializedRequest, timin
         return;
     };
     let id = &request.request_id;
-    let sent = http_client()
+    let sent = reqwest_client()
         .post(format!("{auth_api}/v2/requests/{id}/acknowledge"))
         .json(&serde_json::json!({ "resumeToken": token }))
         .timeout(timing.acknowledge_timeout)
@@ -137,8 +132,8 @@ async fn acknowledge_outcome(auth_api: &str, request: &InitializedRequest, timin
 
 fn outcome_unknown(reason: &str) -> anyhow::Error {
     anyhow!(
-        "the outcome of this request is unknown: {reason}. It may have been approved: check the \
-         account's activity before trying again"
+        "the outcome of this request is unknown: {reason}. It may have been approved. Before trying \
+         again, reject it in the wallet if it is still open there and check the account's activity"
     )
 }
 
@@ -150,19 +145,17 @@ async fn await_outcome(
     timing: &RequestTiming,
 ) -> Result<serde_json::Value, anyhow::Error> {
     let start = web_time::Instant::now();
-    let lifetime = request
-        .expiration
-        .as_deref()
-        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .and_then(|at| (at.to_utc() - chrono::Utc::now()).to_std().ok())
-        .unwrap_or_default()
-        .clamp(*timing.lifetime.start(), *timing.lifetime.end());
     let mut failures = 0u32;
     loop {
         match poll_outcome(auth_api, request, timing).await {
             Ok(Poll::Answered(outcome)) => {
                 acknowledge_outcome(auth_api, request, timing).await;
-                return outcome.map_err(|e| anyhow!("remote server returned error: {e}"));
+                return match outcome {
+                    Some(outcome) => {
+                        outcome.map_err(|e| anyhow!("remote server returned error: {e}"))
+                    }
+                    None => Err(outcome_unknown("the wallet gave no result")),
+                };
             }
             Ok(Poll::Gone) => return Err(outcome_unknown("the server no longer holds it")),
             Ok(Poll::Pending) => failures = 0,
@@ -171,7 +164,7 @@ async fn await_outcome(
                 warn!("polling a signing request failed ({failures} in a row): {e}");
             }
         }
-        let left = lifetime.saturating_sub(start.elapsed());
+        let left = timing.lifetime.saturating_sub(start.elapsed());
         if left.is_zero() {
             return Err(outcome_unknown("no answer came before it expired"));
         }
@@ -185,7 +178,7 @@ async fn init_request(
     request: CreateRequest,
     timing: &RequestTiming,
 ) -> Result<InitializedRequest, anyhow::Error> {
-    let response = http_client()
+    let response = reqwest_client()
         .post(format!("{auth_api}/requests?outcomeAck=1"))
         .json(&request)
         .timeout(timing.call_timeout)

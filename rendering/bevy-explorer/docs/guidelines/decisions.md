@@ -2894,7 +2894,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **A scene's signing request can end as "unknown", not failed.** Once its approval page is open,
   a request can be approved until it expires, so a failed poll of the auth server is retried and
   only the wallet's refusal is reported as one. `sendAsync` has no way to say "unknown": it rejects,
-  with a message that says to check the account's activity before trying again. It never resolves
-  without a result, which a scene would take for a payment, and never stays pending for good.
+  with a message that says to reject an approval still open in the wallet and to check the account's
+  activity before trying again. It never resolves without a result, which a scene would take for a
+  payment, not even when the wallet answers `null`, and never stays pending for good.
   A request whose creation answer was lost is not created again: only that answer names the
   request, so no page can open for it (`wallet/src/browser_auth.rs`).
