@@ -53,12 +53,15 @@ impl PulseServer {
         retire: Vec<u32>,
     ) -> anyhow::Result<()> {
         let mut queue = VecDeque::from(out);
-        let mut retire = VecDeque::from(retire);
+        // Each peer to retire says whether the server ends it by choice: a peer whose delivery
+        // failed because it is no longer connected has left on its own.
+        let mut retire: VecDeque<(u32, bool)> =
+            retire.into_iter().map(|peer| (peer, true)).collect();
         let mut retired = HashSet::new();
         let mut noticed = HashSet::new();
         let mut departures = Ok(());
         loop {
-            while let Some(peer) = retire.pop_front() {
+            while let Some((peer, server_ended)) = retire.pop_front() {
                 if !retired.insert(peer) {
                     continue;
                 }
@@ -66,7 +69,9 @@ impl PulseServer {
                     queue.extend(relay.disconnect(peer));
                 }
                 let observers = self.remove_peer_state(peer);
-                self.count_disconnect(peer, DisconnectReason::AuthFailed);
+                if server_ended {
+                    self.count_disconnect(peer, DisconnectReason::AuthFailed);
+                }
                 let disconnected = transports
                     .disconnect_now(peer, DisconnectReason::AuthFailed)
                     .await;
@@ -127,7 +132,10 @@ impl PulseServer {
                     queue.extend(relay.leave(delivery.target, room));
                     queue.extend(failed);
                 }
-                _ => retire.push_back(delivery.target),
+                _ => retire.push_back((
+                    delivery.target,
+                    error.kind() != std::io::ErrorKind::NotConnected,
+                )),
             }
         }
         if let Some(relay) = self.application_relay.as_ref() {

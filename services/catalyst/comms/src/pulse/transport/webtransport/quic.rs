@@ -423,7 +423,7 @@ async fn write_commands<C, W: FrameWriter>(
         let Some(PeerCommand::Stream(bytes)) = command else {
             break;
         };
-        let payload = crate::casts::usize_u64(bytes.len().saturating_sub(STREAM_HEADER_SIZE));
+        let payload = crate::casts::len_u64(bytes.len().saturating_sub(STREAM_HEADER_SIZE));
         if writer.write(bytes).await {
             counters.sent_bytes.fetch_add(payload, Ordering::Relaxed);
             counters.sent_packets.fetch_add(1, Ordering::Relaxed);

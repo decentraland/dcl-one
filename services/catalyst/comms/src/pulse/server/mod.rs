@@ -625,7 +625,8 @@ impl PulseServer {
         if self.peers.get(&peer).map(|state| state.connection_state)
             != Some(PeerConnectionState::PendingAuth)
         {
-            return Admission::Deny(Box::new(self.ignore(peer, IgnoredReason::NotPendingAuth)));
+            let reason = self.not_pending_auth_reason(peer);
+            return Admission::Deny(Box::new(self.ignore(peer, reason)));
         }
 
         if let Some(state) = self.peers.get_mut(&peer) {
@@ -801,7 +802,7 @@ impl PulseServer {
             let reason = if self.is_authenticated(peer) {
                 IgnoredReason::AlreadyAuthenticated
             } else {
-                IgnoredReason::NotPendingAuth
+                self.not_pending_auth_reason(peer)
             };
             return self.ignore(peer, reason);
         }
@@ -1474,6 +1475,7 @@ impl PulseServer {
                     "legacy",
                     lifecycle::HandshakeOutcome::ListenerAccepted,
                 );
+                self.ip_limiter.listener_admitted(peer);
                 if let Some(dup) = duplicate_of {
                     self.pre_auth.release_on_disconnect(dup);
                     self.end_connection(transports, dup, DisconnectReason::DuplicateSession)
@@ -2471,9 +2473,10 @@ impl PulseServer {
     }
 
     fn peer_transport(&self, peer: u32) -> Transport {
-        self.connections
-            .get(&peer)
-            .map_or(Transport::Enet, |connection| connection.transport)
+        self.connections.get(&peer).map_or_else(
+            || Transport::from_peer_id(peer),
+            |connection| connection.transport,
+        )
     }
 
     fn count_corrupted(&mut self, peer: u32) {
@@ -2486,6 +2489,15 @@ impl PulseServer {
         let transport = self.peer_transport(peer);
         self.hardening.ignored(transport, reason);
         Action::Ignore
+    }
+
+    /// Why a handshake from a peer that is not waiting to authenticate gets no answer: the peer is
+    /// already being ended, or it is in no state that takes a handshake.
+    fn not_pending_auth_reason(&self, peer: u32) -> IgnoredReason {
+        match self.peers.get(&peer).map(|state| state.connection_state) {
+            Some(PeerConnectionState::PendingDisconnect) => self.unready_reason(peer),
+            _ => IgnoredReason::NotPendingAuth,
+        }
     }
 
     /// Why a peer that is not authenticated gets no answer: it is already being ended, or it has
