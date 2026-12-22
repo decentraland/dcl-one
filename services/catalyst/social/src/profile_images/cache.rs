@@ -239,10 +239,10 @@ impl ImageCache {
 /// current profile here has (replaced, or an origin's copy of one this node
 /// never held), oldest first, then the current profiles' oldest, which come
 /// back only from the origin while `serve` queues no readers' jobs. Profiles
-/// with the same avatar share a blob: it counts once and its rows go together,
-/// with the next `storage::gc` run unless another domain names it. One pass
-/// every [`SWEEP_AFTER_BYTES`] written, which reads `content.deployments` only
-/// over the budget.
+/// with the same avatar share a blob: it counts once and its rows go together.
+/// The next `storage::gc` run removes the blob unless another row or domain
+/// names it. One pass every [`SWEEP_AFTER_BYTES`] written, which reads
+/// `content.deployments` only over the budget.
 pub async fn sweep_to_budget(pool: &PgPool, max: u64) -> Result<u64, sqlx::Error> {
     let target = crate::casts::f64_to_i64(crate::casts::approx_u64_f64(max) * LOW_WATER);
     let done = sqlx::query(

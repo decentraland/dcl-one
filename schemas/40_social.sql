@@ -1949,7 +1949,8 @@ CREATE TABLE social.translation_cache (
 -- drops it, pictures no current profile here has first, then the oldest; a
 -- copy of the origin's picture also ages out after
 -- PROFILE_IMAGES_CACHE_TTL_SECONDS. A request brings a dropped picture back
--- from the origin, or by a render with PROFILE_IMAGES_RENDER_ENABLED.
+-- from the origin, or, for a current profile and with
+-- PROFILE_IMAGES_RENDER_ENABLED, by a render.
 -- entity_id names the profile, not a blob.
 CREATE TABLE social.profile_images (
     entity_id text NOT NULL,

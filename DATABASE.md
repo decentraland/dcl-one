@@ -6675,10 +6675,12 @@ Invariants:
   it to 5 GiB; without one it is 0, unbounded, and every profile ever drawn keeps its two rows
   and blobs (the blob collector counts `blob_cid` as a reference). Each process sweeps only after
   its own writes, once per 64 MiB: the worker after the pictures it draws, `serve` after the
-  origin's pictures it copies. A sweep under the budget reads `social.profile_images` once and no
-  deployment; one over it also reads every live row of `content.deployments`, which
-  `deployments_active_entity_timestamp_idx` covers: up to 1.2 s for 60,000 pictures and 1,200,000
-  live deployments;
+  origin's pictures it copies. The budget bounds bytes, not rows: a profile deployed again with
+  the same avatar adds two rows, which stay until their picture goes. A sweep under the budget
+  reads `social.profile_images` once and no deployment; one over it also reads every live row of
+  `content.deployments`. On generated data with 60,000 pictures that took 0.3 to 1.0 s with
+  200,000 live deployments, read from `deployments_active_entity_timestamp_idx`, and 0.7 to 1.1 s
+  with 1,200,000 of 2,000,000 live, read sequentially;
 - the pictures of a job commit with its `done` or `reused` status, never after it;
 - the workload reads `content.deployments`, `content.content_files` and
   `content.active_pointers` and writes none of them. The trigger is the one object it adds to
