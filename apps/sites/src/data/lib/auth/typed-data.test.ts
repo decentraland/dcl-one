@@ -239,15 +239,15 @@ describe("a confirmed operation's signature, held to the sign-in it began under"
     const first = managedSignIn(from);
     const proxy = answering("0xenc");
     vi.stubGlobal("fetch", proxy);
-    await expect(signTypedData(META_TX, from, () => true, first)).resolves.toBe("0xenc");
+    await expect(signTypedData(META_TX, from, { live: () => true, signIn: first })).resolves.toBe("0xenc");
     // A new sign-in of the same account before the signer is asked: nothing is asked.
     setThirdwebSession({ token: "example-session-2", address: from });
-    await expect(signTypedData(META_TX, from, () => true, first)).rejects.toMatchObject({ code: 4100 });
+    await expect(signTypedData(META_TX, from, { live: () => true, signIn: first })).rejects.toMatchObject({ code: 4100 });
     expect(proxy).toHaveBeenCalledTimes(1);
     // One while the proxy signs: what it answers is dropped.
     const second = managedSignIn(from);
     vi.stubGlobal("fetch", answering("0xlate", () => setThirdwebSession({ token: "example-session-3", address: from })));
-    await expect(signTypedData(META_TX, from, () => true, second)).rejects.toMatchObject({ code: 4100 });
+    await expect(signTypedData(META_TX, from, { live: () => true, signIn: second })).rejects.toMatchObject({ code: 4100 });
   });
 
   it("is made by that Magic sign-in alone: a thirdweb session or the next Magic sign-in during its proof stops it", async () => {
@@ -261,18 +261,24 @@ describe("a confirmed operation's signature, held to the sign-in it began under"
         during();
         return [from];
       });
-      await expect(signTypedData(META_TX, from, () => true, pinned)).rejects.toMatchObject({ code: 4100 });
+      await expect(signTypedData(META_TX, from, { live: () => true, signIn: pinned })).rejects.toMatchObject({ code: 4100 });
       expect(magic.request).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it("takes a confirmation only whole: its end without the sign-in it was confirmed under doesn't compile", () => {
+    // @ts-expect-error a confirmed signature names the sign-in it was confirmed under
+    const half = () => signTypedData(META_TX, from, { live: () => true });
+    expect(half).toBeTypeOf("function");
   });
 
   it("asks nothing with no sign-in to hold to, never the developer identity, nor once its confirmation ended", async () => {
     const proxy = answering("0xenc");
     vi.stubGlobal("fetch", proxy);
-    await expect(signTypedData(META_TX, from, () => true, null)).rejects.toMatchObject({ code: 4100 });
+    await expect(signTypedData(META_TX, from, { live: () => true, signIn: null })).rejects.toMatchObject({ code: 4100 });
     recordSignIn(from, "managed");
     setThirdwebSession({ token: "example-session-1", address: from });
-    await expect(signTypedData(META_TX, from, () => false, managedSignIn(from))).rejects.toMatchObject({ name: "ReviewEndedError" });
+    await expect(signTypedData(META_TX, from, { live: () => false, signIn: managedSignIn(from) })).rejects.toMatchObject({ name: "ReviewEndedError" });
     expect(proxy).not.toHaveBeenCalled();
   });
 });

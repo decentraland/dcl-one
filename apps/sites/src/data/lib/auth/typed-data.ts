@@ -92,22 +92,25 @@ export function signedInAs(from: string): () => boolean {
   return () => (held &&= sameSignIn(managedSignIn(from), now));
 }
 
-const SIGN_IN_ENDED = "Your wallet sign-in has ended. Sign in again.";
+export const SIGN_IN_ENDED = "Your wallet sign-in has ended. Sign in again.";
+
+/** A confirmed operation's signature: `live`, the confirmation it is for, and `signIn`, the sign-in it was confirmed under. */
+export type Confirmed = { live: () => boolean; signIn: ManagedSignIn | null };
+
+/** Refuses once the confirmation ended, or `from`'s sign-in is no longer the one it was confirmed under (another, or a new one of the same account). */
+export function holdConfirmed(from: string, { live, signIn }: Confirmed): void {
+  if (!live()) throw new ReviewEndedError();
+  if (!sameSignIn(managedSignIn(from), signIn)) throw new WalletError(SIGN_IN_ENDED, 4100);
+}
 
 /**
- * Signs with `from`'s managed sign-in: its thirdweb session, else its Magic one. With `signIn` (a confirmed operation's
- * signature), only that sign-in signs: none, another or a new one of the same account refuses, and so does the end of
- * `live`, the confirmation the signature is for. Both are read before the signer is asked, after each wait (Magic's client
- * and its login proof), and once more before the signature is handed back.
+ * Signs with `from`'s managed sign-in: its thirdweb session, else its Magic one. A `confirmed` operation's signature is
+ * made only by the sign-in it was confirmed under, and only while its confirmation lasts (`holdConfirmed`): both are read
+ * before the signer is asked, after each wait (Magic's client and its login proof), and once more before the signature is
+ * handed back. The developer identity never signs one.
  */
-export async function signTypedData(
-  typedData: TypedDataInput,
-  from: string,
-  live?: () => boolean,
-  signIn?: ManagedSignIn | null,
-): Promise<string> {
-  if (signIn !== undefined) return signAs(typedData, from, signIn, live);
-  if (live && !live()) throw new ReviewEndedError();
+export async function signTypedData(typedData: TypedDataInput, from: string, confirmed?: Confirmed): Promise<string> {
+  if (confirmed) return signAs(typedData, from, confirmed);
   const inApp = signWithInAppSession(typedData, from);
   if (inApp) return inApp;
   const key = magicSigningKeyFor(from);
@@ -121,14 +124,15 @@ export async function signTypedData(
       .catch(() => null);
     if (dev) return dev;
   }
-  throw new WalletError("Your wallet sign-in has ended. Sign in again.", 4100);
+  throw new WalletError(SIGN_IN_ENDED, 4100);
 }
 
-async function signAs(typedData: TypedDataInput, from: string, signIn: ManagedSignIn | null, live: (() => boolean) | undefined): Promise<string> {
+async function signAs(typedData: TypedDataInput, from: string, confirmed: Confirmed): Promise<string> {
+  // Only a managed sign-in signs a confirmed operation: with none (a browser wallet's account, the developer identity) it is refused.
   const held = (): ManagedSignIn => {
-    if (live && !live()) throw new ReviewEndedError();
-    if (signIn === null || !sameSignIn(managedSignIn(from), signIn)) throw new WalletError(SIGN_IN_ENDED, 4100);
-    return signIn;
+    holdConfirmed(from, confirmed);
+    if (confirmed.signIn === null) throw new WalletError(SIGN_IN_ENDED, 4100);
+    return confirmed.signIn;
   };
   let signature: string;
   if (held().kind === "thirdweb") {
@@ -137,7 +141,7 @@ async function signAs(typedData: TypedDataInput, from: string, signIn: ManagedSi
     if (!inApp) throw new WalletError(SIGN_IN_ENDED, 4100);
     signature = await inApp;
   } else {
-    const { key } = signIn as Extract<ManagedSignIn, { kind: "magic" }>;
+    const { key } = confirmed.signIn as Extract<ManagedSignIn, { kind: "magic" }>;
     const magic = await magicClient(key);
     await requireMagicAccount(magic, from);
     held();

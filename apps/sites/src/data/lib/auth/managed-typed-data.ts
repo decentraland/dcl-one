@@ -228,7 +228,10 @@ function checkOperation(typedData: Record<string, unknown>, chainId: number, con
       const [operator, approved] = decoded.args;
       if (mana) refuse("The in-app wallet approves only Decentraland's contracts.");
       if (!approved) return false;
-      // The one such grant the Shop asks of an email account: a new listing's, to the marketplace it is signed on.
+      // Defence in depth: selling and accepting an offer are web3-only today, so no screen asks an email account for
+      // this grant. Should one, it is a listing's or an acceptance's, to the chain's current marketplace only. An offer
+      // on an older marketplace stays refused here, and the acceptance itself needs a relayed path before an email
+      // account can be granted this, or the grant would stand with nothing sent.
       if (operator.toLowerCase() !== latestOffChainMarketplace(chainId).address) refuse("The in-app wallet approves only Decentraland's contracts.");
       return true;
     }
@@ -256,6 +259,9 @@ export function managedTypedDataCheck(rpc: () => RpcCall = lazyTrustedRpc()): Ma
     if (domain.name !== COLLECTION_DOMAIN.name || domain.version !== COLLECTION_DOMAIN.version) {
       refuse("The in-app wallet signs only for Decentraland's contracts.");
     }
+    // A collection takes only meta-transactions. Typed data of another kind on its domain names a call none of the
+    // checks above read, so it is refused rather than left to the signer to honour its primary type.
+    if ((typedData as Record<string, unknown>).primaryType !== "MetaTransaction") refuse("The in-app wallet signs only calls it can read.");
     const key = `${chainId}:${contract}`;
     if (collections.has(key)) return;
     let found: boolean;

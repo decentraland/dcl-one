@@ -9,14 +9,13 @@ import type { WalletKind } from "@dcl/one-ui/apps/shop/session";
 import { registerBoundSender, registerBoundSigner, typedDataSnapshot, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import { isEthereumChain, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
 import { boundKind, checkSigningIntent, type BidIntent } from "@shop/market/lib/signingIntent";
-import { ReviewEndedError } from "@shop/model/review";
 
 import { landChainId } from "../shop/land-chain";
 import { magicSigningKeyFor } from "./magic-session";
 import { signInKindFor, type SignInKind } from "./signin-kind";
 import { getThirdwebSession, type ThirdwebSession } from "./thirdweb/session";
 import type { ManagedTypedDataCheck } from "./managed-typed-data";
-import { managedSignIn, sameSignIn, signTypedData, type ManagedSignIn } from "./typed-data";
+import { holdConfirmed, managedSignIn, signTypedData, type Confirmed } from "./typed-data";
 import { hasWallet, walletProvider, WalletError, type Eip1193Provider } from "./wallet";
 
 /**
@@ -115,7 +114,7 @@ const managedCheck: ManagedTypedDataCheck = async (typedData) => {
  */
 export function managedShopProvider(
   account: string,
-  sign: (typedData: TypedData, from: string, live?: () => boolean, signIn?: ManagedSignIn | null) => Promise<string> = signTypedData,
+  sign: (typedData: TypedData, from: string, confirmed?: Confirmed) => Promise<string> = signTypedData,
   check: ManagedTypedDataCheck = managedCheck,
   send: EthereumSend = noSend,
   signOffer: EthereumOfferSign = noOffer,
@@ -127,14 +126,13 @@ export function managedShopProvider(
   // gets nothing.
   const signChecked = async (from: unknown, typed: unknown, live?: () => boolean): Promise<string> => {
     if (typeof from !== "string" || from.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
-    const signIn = live ? managedSignIn(self) : undefined;
+    const confirmed: Confirmed | undefined = live ? { live, signIn: managedSignIn(self) } : undefined;
     const held = () => {
-      if (live && !live()) throw new ReviewEndedError();
-      if (signIn !== undefined && !sameSignIn(managedSignIn(self), signIn)) throw new WalletError("Your wallet sign-in has ended. Sign in again.", 4100);
+      if (confirmed) holdConfirmed(self, confirmed);
     };
     await check(typed);
     held();
-    const signature = await (live ? sign(typed as TypedData, self, live, signIn) : sign(typed as TypedData, self));
+    const signature = await (confirmed ? sign(typed as TypedData, self, confirmed) : sign(typed as TypedData, self));
     held();
     return signature;
   };
