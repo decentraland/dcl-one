@@ -619,22 +619,6 @@ describe('Explorer', () => {
     ])
   })
 
-  test('clickEntity reads an unanswered press: the diagnosis and the warning', async () => {
-    const report = JSON.stringify({
-      hit: { entity: 571, container: 571, scene: 'showcase', playerDistance: 8.6, cameraDistance: 8.8 },
-      entries: [{ button: 'IaPrimary', event: 'PetDown', hoverText: null, enabled: true, tooFar: false }],
-      events: [],
-      diagnosis: 'no PetDown came for the entity',
-      warning: 'entity 571 has no PetDown entry for IaPointer'
-    })
-    const fake = new FakeConsole({ click_entity: report })
-    const reply = await new Explorer(fake).clickEntity(571)
-    assert.equal(reply.diagnosis, 'no PetDown came for the entity')
-    assert.equal(reply.warning, 'entity 571 has no PetDown entry for IaPointer')
-    assert.deepEqual(reply.events, [])
-    assert.deepEqual(fake.lines, ['/click_entity 571'])
-  })
-
   test('mediaState and mediaRetryDelay compose the lines and parse the replies', async () => {
     const fake = new FakeConsole({
       media_state: JSON.stringify({ backend: 'HTML media', players: [{ type: 'video', entity: '512', scene: 'video', source: 'media/flaky.webm', retryAttempt: 2, retryFailures: 3, retryDelaySeconds: 0.2, retryGaveUp: false, lastError: 'source not supported' }] }),

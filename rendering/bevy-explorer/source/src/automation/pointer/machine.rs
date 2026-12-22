@@ -3,12 +3,12 @@
 
 use common::inputs::InputIdentifier;
 use dcl_component::proto_components::sdk::components::common::InputAction;
-use scene_runner::update_scene::synthetic_pointer::HoverEntryReport;
 
 pub(super) const ENTITY_NOT_LIVE: &str = "entity not live";
 pub(super) const HUD_HOLDS_INPUT: &str = "input held by the HUD";
-/// The press was played and the scene ran a tick holding it, but no `PetDown` came for the
-/// entity: it has no enabled, in-range entry for the button.
+/// The press was played and the scene has ticked since, and no `PetDown` was logged for the
+/// entity. This says only what was seen: the reply's `warning` gives a cause when the entity's own
+/// entries show one, and is `null` when they don't.
 pub(super) const NO_PET_DOWN: &str = "no PetDown came for the entity";
 
 /// What a job does once the aim is on the entity.
@@ -111,10 +111,10 @@ impl Stage {
 /// target is resolved the job waits (a collider may still be loading), unless the aimed point is
 /// past the cursor ray's reach; a resolved target that is not the entity fails at once. A release
 /// is done once the scene logged the `PetUp` or the release has been played (a target with no
-/// `PetUp` entry logs none). A press that was played and logged no `PetDown` (the entity is out of
-/// reach, or has no entry for the button) fails with [`NO_PET_DOWN`] on the first scene tick after
-/// the one it was played on, rather than holding the press until the timeout. A failure does not
-/// release a press itself: [`ClickMachine::holds_press`] tells the caller to.
+/// `PetUp` entry logs none). A press that was played and logged no `PetDown` fails with
+/// [`NO_PET_DOWN`] once the scene's tick number has moved past the one it was played on, rather
+/// than holding the press until the timeout. A failure does not release a press itself:
+/// [`ClickMachine::holds_press`] tells the caller to.
 pub struct ClickMachine {
     kind: ClickKind,
     entity: u32,
@@ -213,9 +213,10 @@ impl ClickMachine {
     }
 
     /// A press with no `PetDown` logged yet. The pipeline writes a `PetDown` in the frame the press
-    /// is played, so once it has been played none is coming; the press is still kept down until a
-    /// later scene tick, so the scene sees it held on a tick of its own (a scene-wide press is
-    /// still delivered) and a `PetDown` written a frame late still counts.
+    /// is played, so once it has been played none is coming. The press is still kept down until
+    /// the scene's tick number moves on, so a scene-wide press is normally delivered before the
+    /// release. The tick number moves whenever the scene answers a tick, including one it was
+    /// sent before the press, so a slow scene can still get the press and the release together.
     fn unanswered(&mut self, observed: Observed) -> Vec<Effect> {
         let Some(tick) = observed.scene_tick.filter(|_| observed.press_played) else {
             return Vec::new();
@@ -256,36 +257,35 @@ pub fn check_hover_frames(frames: u32) -> Result<(), String> {
     }
 }
 
-/// The warning for a press of `button` on the hit entity `entity`, whose cursor entries are
-/// `entries`: `None` when one of its `PetDown` entries for the button (or for any button) is
-/// enabled, otherwise what stops the press reaching it.
-pub fn press_warning(
-    entity: u32,
-    button: InputAction,
-    entries: &[HoverEntryReport],
-) -> Option<String> {
-    let pressed = format!("{button:?}");
-    let any = format!("{:?}", InputAction::IaAny);
-    let downs: Vec<_> = entries
-        .iter()
-        .filter(|entry| {
-            entry.event == "PetDown" && (entry.button == pressed || entry.button == any)
-        })
-        .collect();
-    if downs.iter().any(|entry| entry.enabled) {
-        None
-    } else if downs.iter().any(|entry| entry.too_far) {
-        Some(format!(
-            "entity {entity}'s PetDown entry for {pressed} is out of reach (tooFar)"
-        ))
-    } else if !downs.is_empty() {
-        Some(format!(
-            "entity {entity}'s PetDown entry for {pressed} is not enabled (the hit is outside its scene)"
-        ))
-    } else {
-        Some(format!(
-            "entity {entity} has no PetDown entry for {pressed}"
-        ))
+/// How the cursor stood to the hit entity's cursor `PetDown` entries for the pressed button, in
+/// the frame the press was played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PressReach {
+    /// one of them is in reach
+    Reached,
+    /// it has some, none in reach
+    TooFar,
+    /// it has some, and the player is outside the entity's scene
+    OutsideScene,
+    /// it has none
+    NoEntry,
+}
+
+/// The warning for a press of `button` that logged no `PetDown`, on the hit entity `entity`:
+/// what stops the press reaching its cursor entries, or `None` when one of them is in reach and
+/// the cause lies elsewhere.
+pub fn press_warning(entity: u32, button: InputAction, reach: PressReach) -> Option<String> {
+    match reach {
+        PressReach::Reached => None,
+        PressReach::TooFar => Some(format!(
+            "entity {entity}'s PetDown entry for {button:?} is out of reach (tooFar)"
+        )),
+        PressReach::OutsideScene => Some(format!(
+            "entity {entity}'s PetDown entry for {button:?} is not enabled (the player is outside the entity's scene)"
+        )),
+        PressReach::NoEntry => Some(format!(
+            "entity {entity} has no PetDown entry for {button:?}"
+        )),
     }
 }
 
@@ -606,7 +606,7 @@ mod tests {
             let fx = m.step(frame, pressed(tick, false, false));
             assert!(fx.is_empty(), "frame {frame}: {fx:?}");
         }
-        // played on tick 14: it still gets a tick of its own
+        // played on tick 14: it is held until the tick number moves on
         assert!(m.step(8, pressed(14, true, false)).is_empty());
         assert_eq!(
             m.step(9, pressed(15, true, false)),
@@ -615,11 +615,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pet_down_logged_a_frame_after_the_press_still_counts() {
+    fn a_pet_down_seen_before_the_tick_moves_on_makes_it_a_click() {
         let mut m = ClickMachine::new(ClickKind::Click, 7, 600, 0);
         assert_eq!(m.step(2, pressed(10, false, false)), vec![Effect::Press]);
         assert!(m.step(3, pressed(10, true, false)).is_empty());
-        // the PetDown lands before the scene ticks again: the click goes on as usual
+        // a logged PetDown is checked first, so the click goes on as usual
         assert!(m.step(4, pressed(10, true, true)).is_empty());
         assert_eq!(m.step(5, pressed(11, true, true)), vec![Effect::Release]);
         assert!(!m.holds_press());
@@ -635,62 +635,24 @@ mod tests {
         );
     }
 
-    fn entry(button: &str, enabled: bool, too_far: bool) -> HoverEntryReport {
-        HoverEntryReport {
-            button: button.to_owned(),
-            event: "PetDown".to_owned(),
-            hover_text: None,
-            enabled,
-            too_far,
-        }
-    }
-
     #[test]
-    fn a_press_warns_when_the_hit_has_no_enabled_pet_down_for_its_button() {
+    fn a_press_that_logged_no_pet_down_warns_by_how_the_cursor_reached_its_entries() {
         let pointer = InputAction::IaPointer;
+        assert_eq!(press_warning(7, pointer, PressReach::Reached), None);
         assert_eq!(
-            press_warning(7, pointer, &[entry("IaPointer", true, false)]),
-            None
-        );
-        assert_eq!(
-            press_warning(7, pointer, &[entry("IaAny", true, false)]),
-            None
-        );
-        assert_eq!(
-            press_warning(7, pointer, &[entry("IaPrimary", true, false)]),
+            press_warning(7, pointer, PressReach::NoEntry),
             Some("entity 7 has no PetDown entry for IaPointer".to_owned())
         );
         assert_eq!(
-            press_warning(7, pointer, &[]),
-            Some("entity 7 has no PetDown entry for IaPointer".to_owned())
-        );
-        assert_eq!(
-            press_warning(7, pointer, &[entry("IaPointer", false, true)]),
+            press_warning(7, pointer, PressReach::TooFar),
             Some("entity 7's PetDown entry for IaPointer is out of reach (tooFar)".to_owned())
         );
         assert_eq!(
-            press_warning(7, pointer, &[entry("IaPointer", false, false)]),
+            press_warning(7, InputAction::IaPrimary, PressReach::OutsideScene),
             Some(
-                "entity 7's PetDown entry for IaPointer is not enabled (the hit is outside its scene)"
+                "entity 7's PetDown entry for IaPrimary is not enabled (the player is outside the entity's scene)"
                     .to_owned()
             )
-        );
-        // a hover entry is no press entry
-        let hover = HoverEntryReport {
-            event: "PetHoverEnter".to_owned(),
-            ..entry("IaPointer", true, false)
-        };
-        assert_eq!(
-            press_warning(7, pointer, &[hover]),
-            Some("entity 7 has no PetDown entry for IaPointer".to_owned())
-        );
-        assert_eq!(
-            press_warning(
-                7,
-                InputAction::IaPrimary,
-                &[entry("IaPrimary", true, false)]
-            ),
-            None
         );
     }
 

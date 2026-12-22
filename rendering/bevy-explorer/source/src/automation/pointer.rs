@@ -11,8 +11,10 @@
 //!
 //! A diagnosis (the entity is blocked, out of reach of the ray, gone, the HUD holds the input, the
 //! press got no `PetDown`, a stage timed out) still answers with that JSON; a refusal (a press is
-//! already held, a gamepad binding, nothing to release) fails the command. A press's `warning`
-//! says why the hit entity takes no `PetDown` for the button, from its entries.
+//! already held, a gamepad binding, nothing to release) fails the command. `warning` is set only
+//! for a press that was played and logged no `PetDown`: it says what kept the press from the
+//! cursor entries the hit entity had in the frame the press was played, and stays `null` when
+//! one of them was in reach.
 
 use std::collections::HashSet;
 
@@ -42,10 +44,10 @@ use scene_inspector::{parse_entity_id, SceneResolver};
 use scene_runner::{
     renderer_context::RendererSceneContext,
     update_scene::{
-        pointer_results::{IaToCommon, PointerTarget, PointerTargetInfo},
+        pointer_results::{entry_takes_button, IaToCommon, PointerTarget, PointerTargetInfo},
         synthetic_pointer::{
-            anchor_point, hover_entries, Anchor, Hold, HoverEntryReport, PointerEventLog,
-            SyntheticAim, SyntheticPointer,
+            anchor_point, cursor_entries, hover_entries, Anchor, Hold, HoverEntryReport,
+            PointerEventLog, SyntheticAim, SyntheticPointer,
         },
     },
     update_world::pointer_events::PointerEvents,
@@ -88,7 +90,7 @@ fn button_name(action: InputAction) -> String {
 mod machine;
 pub use machine::{
     binding_error, check_hover_frames, press_warning, refuse_while_held, ClickKind, ClickMachine,
-    Effect, Observed, TargetSeen,
+    Effect, Observed, PressReach, TargetSeen,
 };
 use machine::{ENTITY_NOT_LIVE, HUD_HOLDS_INPUT};
 
@@ -245,6 +247,10 @@ pub struct Job {
     hit_entity: Option<u32>,
     /// the input script step number of the press the machine asked for
     press_step: Option<u64>,
+    /// what the press met, kept from the first frame it was seen played, so a warning describes
+    /// that frame and not what the scene did next: the hit container and how the cursor stood to
+    /// its `PetDown` entries for the button, or `Some(None)` with no hit in the job's scene
+    press_met: Option<Option<(u32, PressReach)>>,
     /// the input script step number of the release the machine asked for
     release_step: Option<u64>,
 }
@@ -397,9 +403,9 @@ pub struct HoverEntityCommand {
 /// Click a scene entity of the active scene through the pointer pipeline, pressing the key or
 /// mouse button bound to the action, and answer, as JSON, with the hit, the hover entries, the
 /// pointer events the scene got and a diagnosis when the click did not land. A press that brings
-/// no PetDown for the entity is released on the scene tick after it was played, with a warning
-/// when the entity has no enabled entry for the button. `--event down` keeps the press held until
-/// `--event up` or /hover_entity --clear
+/// no PetDown for the entity is released once the scene has ticked after it was played, with a
+/// warning when the entity had no cursor PetDown entry in reach for the button. `--event down`
+/// keeps the press held until `--event up` or /hover_entity --clear
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/click_entity")]
 pub struct ClickEntityCommand {
@@ -571,6 +577,7 @@ impl PointerControl<'_, '_> {
             seen_events: HashSet::new(),
             hit_entity: None,
             press_step: None,
+            press_met: None,
             release_step: None,
         });
         Answer::Pending(rx)
@@ -722,6 +729,34 @@ fn target_seen(
     }
 }
 
+/// How the cursor stands to the cursor `PetDown` entries the hit has for `button`.
+fn press_reach(
+    info: &PointerTargetInfo,
+    pointer_events: Option<&PointerEvents>,
+    button: InputAction,
+) -> PressReach {
+    let reached: Vec<bool> = pointer_events
+        .map(|pe| {
+            cursor_entries(info, pe)
+                .filter(|(entry, _)| {
+                    entry.event_type() == PointerEventType::PetDown
+                        && entry_takes_button(entry, button)
+                })
+                .map(|(_, reaches)| reaches)
+                .collect()
+        })
+        .unwrap_or_default();
+    if reached.is_empty() {
+        PressReach::NoEntry
+    } else if reached.contains(&true) {
+        PressReach::Reached
+    } else if info.in_scene {
+        PressReach::TooFar
+    } else {
+        PressReach::OutsideScene
+    }
+}
+
 /// Follows the running job each frame after the pointer pipeline: snapshots what the pipeline
 /// saw, steps the machine, plays its presses and releases, and answers when it finishes.
 fn drive_pointer_job(
@@ -793,18 +828,32 @@ fn drive_pointer_job(
             });
         }
     }
+    let press_played = job.press_step.is_some_and(|step| script.played() >= step);
+    if press_played && job.press_met.is_none() {
+        // this frame's pipeline ran on the press: what it met is what a warning describes
+        job.press_met = Some(
+            job.button
+                .zip(seen.as_ref())
+                .filter(|(_, (_, seen))| seen.container != FOREIGN_HIT)
+                .map(|(button, (info, seen))| {
+                    let entries = pointer_events.get(info.container).ok();
+                    (seen.container, press_reach(info, entries, button))
+                }),
+        );
+    }
     let logged = |event: PointerEventType| {
         let name = format!("{event:?}");
         job.events.iter().any(|e| e.event == name)
     };
+    let down_logged = logged(PointerEventType::PetDown);
     let ctx = scenes.get(job.scene).ok();
     let target = seen.map(|(_, seen)| seen);
     let observed = Observed {
         target,
         scene_tick: ctx.map(|ctx| ctx.tick_number),
-        down_logged: logged(PointerEventType::PetDown),
+        down_logged,
         up_logged: logged(PointerEventType::PetUp),
-        press_played: job.press_step.is_some_and(|step| script.played() >= step),
+        press_played,
         release_played: job.release_step.is_some_and(|step| script.played() >= step),
         entity_live: ctx.and_then(|ctx| ctx.bevy_entity(job.entity)) == Some(job.target),
     };
@@ -841,12 +890,12 @@ fn drive_pointer_job(
         return;
     };
     let diagnosis = result.err();
-    // a press that was made warns when the hit takes no PetDown for its button
+    // a press that was played and logged no PetDown warns with what it met
     let warning = job
         .button
-        .filter(|_| job.press_step.is_some())
-        .zip(job.hit.as_ref())
-        .and_then(|(button, hit)| press_warning(hit.container, button, &job.entries));
+        .filter(|_| !down_logged)
+        .zip(job.press_met.flatten())
+        .and_then(|(button, (entity, reach))| press_warning(entity, button, reach));
     let reply = Ok(reply_json(
         job.hit.as_ref(),
         &job.entries,
@@ -892,9 +941,19 @@ mod tests {
     use bevy::{
         ecs::system::SystemState,
         input::{keyboard::KeyboardInput, mouse::MouseButtonInput},
+        math::FloatOrd,
     };
+    use common::structs::PointerTargetType;
+    use dcl_component::proto_components::sdk::components::{
+        common::InteractionType,
+        pb_pointer_events::{Entry, Info},
+        PbPointerEvents,
+    };
+    use dcl_types::SceneId;
+    use scene_runner::update_scene::synthetic_pointer::LoggedPointerEvent;
 
     use super::super::input::play_input_script;
+    use super::machine::NO_PET_DOWN;
     use super::*;
 
     type Control<'w> = (
@@ -918,6 +977,274 @@ mod tests {
             .add_systems(PreUpdate, play_input_script)
             .add_systems(Update, (settle_release, drive_pointer_job).chain());
         app
+    }
+
+    const CLICKED: SceneEntityId = SceneEntityId {
+        id: 7,
+        generation: 0,
+    };
+
+    /// A cursor entry for `button`, in reach within `max_distance` (10 m with none).
+    fn entry(event: PointerEventType, button: InputAction, max_distance: Option<f32>) -> Entry {
+        Entry {
+            event_type: event as i32,
+            interaction_type: None,
+            event_info: Some(Info {
+                button: Some(button as i32),
+                max_distance,
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn pointer_events(entries: Vec<Entry>) -> PointerEvents {
+        PointerEvents::from(PbPointerEvents {
+            pointer_events: entries,
+        })
+    }
+
+    /// A hit on `container`, a metre from the player and the camera.
+    fn hit(container: Entity, in_scene: bool) -> PointerTargetInfo {
+        PointerTargetInfo {
+            container,
+            mesh_name: None,
+            distance: FloatOrd(1.0),
+            camera_distance: FloatOrd(1.0),
+            in_scene,
+            position: None,
+            normal: None,
+            face: None,
+            ty: PointerTargetType::World,
+            screen_space: false,
+        }
+    }
+
+    #[test]
+    fn a_press_reaches_a_cursor_pet_down_entry_for_its_button_or_for_any() {
+        let down = PointerEventType::PetDown;
+        let pointer = InputAction::IaPointer;
+        let info = hit(Entity::PLACEHOLDER, true);
+        let reach =
+            |entries: Vec<Entry>| press_reach(&info, Some(&pointer_events(entries)), pointer);
+
+        assert_eq!(reach(vec![entry(down, pointer, None)]), PressReach::Reached);
+        assert_eq!(
+            reach(vec![entry(down, InputAction::IaAny, None)]),
+            PressReach::Reached
+        );
+        // an entry that names no button takes any
+        let unnamed = Entry {
+            event_type: down as i32,
+            interaction_type: None,
+            event_info: None,
+        };
+        assert_eq!(reach(vec![unnamed]), PressReach::Reached);
+        // one in reach is enough
+        assert_eq!(
+            reach(vec![
+                entry(down, pointer, Some(0.5)),
+                entry(down, pointer, None)
+            ]),
+            PressReach::Reached
+        );
+        assert_eq!(
+            reach(vec![entry(down, pointer, Some(0.5))]),
+            PressReach::TooFar
+        );
+        // another button's entry, a hover entry and a proximity entry are no entry for the press
+        assert_eq!(
+            reach(vec![entry(down, InputAction::IaPrimary, None)]),
+            PressReach::NoEntry
+        );
+        assert_eq!(
+            reach(vec![entry(PointerEventType::PetHoverEnter, pointer, None)]),
+            PressReach::NoEntry
+        );
+        let proximity = Entry {
+            interaction_type: Some(InteractionType::Proximity as i32),
+            ..entry(down, pointer, None)
+        };
+        assert_eq!(reach(vec![proximity]), PressReach::NoEntry);
+        assert_eq!(reach(Vec::new()), PressReach::NoEntry);
+        assert_eq!(press_reach(&info, None, pointer), PressReach::NoEntry);
+
+        // the player stands outside the entity's scene: no entry is reached, whatever its distance
+        let outside = hit(Entity::PLACEHOLDER, false);
+        assert_eq!(
+            press_reach(
+                &outside,
+                Some(&pointer_events(vec![entry(down, pointer, None)])),
+                pointer
+            ),
+            PressReach::OutsideScene
+        );
+    }
+
+    /// A scene whose entity 7 is under the aim with `entries`, and a click of the pointer button
+    /// on it started at frame 0. Returns the scene, the entity and the click's reply.
+    fn clicking(
+        app: &mut App,
+        entries: Vec<Entry>,
+    ) -> (Entity, Entity, RpcResultReceiver<Result<String, String>>) {
+        let scene = app.world_mut().spawn_empty().id();
+        let target = app
+            .world_mut()
+            .spawn((
+                SceneEntity {
+                    root: scene,
+                    scene_id: SceneId::DUMMY,
+                    id: CLICKED,
+                },
+                pointer_events(entries),
+            ))
+            .id();
+        let mut context = RendererSceneContext::new(
+            SceneId::DUMMY,
+            "scene".to_owned(),
+            String::new(),
+            false,
+            0,
+            "title".to_owned(),
+            IVec2::ZERO,
+            default(),
+            Vec::new(),
+            default(),
+            Vec::new(),
+            scene,
+            0.0,
+            false,
+            "sdk7",
+            false,
+            false,
+        );
+        context.associate_bevy_entity(CLICKED, target);
+        app.world_mut().entity_mut(scene).insert(context);
+        app.insert_resource(PointerTarget(Some(hit(target, true))));
+        app.world_mut().resource_mut::<SyntheticPointer>().0 = Some(SyntheticAim {
+            scene,
+            entity: CLICKED,
+            target,
+            anchor: Anchor::Origin,
+            hold: Hold::Open,
+            started_frame: 0,
+        });
+        let (reply, rx) = RpcResultSender::channel();
+        app.world_mut().resource_mut::<PointerJob>().job = Some(Job {
+            machine: ClickMachine::new(ClickKind::Click, 7, 600, 0),
+            reply,
+            binding: Some(InputIdentifier::Mouse(MouseButton::Left)),
+            button: Some(InputAction::IaPointer),
+            scene,
+            entity: CLICKED,
+            target,
+            started: 0,
+            hit: None,
+            entries: Vec::new(),
+            events: Vec::new(),
+            seen_events: HashSet::new(),
+            hit_entity: None,
+            press_step: None,
+            press_met: None,
+            release_step: None,
+        });
+        (scene, target, rx)
+    }
+
+    /// Runs frame `frame`: the input script, then the driver.
+    fn run_frame(app: &mut App, frame: u32) {
+        app.world_mut().resource_mut::<FrameCount>().0 = frame;
+        app.update();
+    }
+
+    /// The scene answers a tick.
+    fn tick(app: &mut App, scene: Entity) {
+        let mut context = app
+            .world_mut()
+            .get_mut::<RendererSceneContext>(scene)
+            .expect("the scene has a context");
+        context.tick_number += 1;
+    }
+
+    /// The click's reply, once it has answered.
+    fn reply(rx: &mut RpcResultReceiver<Result<String, String>>) -> serde_json::Value {
+        let json = rx
+            .try_recv()
+            .ok()
+            .and_then(Result::ok)
+            .expect("the click answered with its JSON");
+        serde_json::from_str(&json).expect("the reply is JSON")
+    }
+
+    #[test]
+    fn a_click_that_landed_does_not_warn_when_the_scene_then_drops_its_entries() {
+        let mut app = app();
+        let pointer = InputAction::IaPointer;
+        let (scene, target, mut rx) = clicking(
+            &mut app,
+            vec![entry(PointerEventType::PetDown, pointer, None)],
+        );
+        // the aim is on the entity: the press is queued
+        run_frame(&mut app, 2);
+        // the press plays, and the pipeline logs its PetDown in the same frame
+        app.world_mut()
+            .resource_mut::<PointerEventLog>()
+            .0
+            .push(LoggedPointerEvent {
+                container: target,
+                entity: CLICKED,
+                event: PointerEventType::PetDown,
+                button: pointer,
+                tick: 0,
+                frame: 3,
+            });
+        run_frame(&mut app, 3);
+        // the scene reacts: a one-shot button drops its pointer events
+        app.world_mut().entity_mut(target).remove::<PointerEvents>();
+        tick(&mut app, scene);
+        // the release is queued, then played
+        run_frame(&mut app, 4);
+        assert!(rx.try_recv().is_err());
+        run_frame(&mut app, 5);
+
+        let reply = reply(&mut rx);
+        assert_eq!(reply["events"][0]["event"], "PetDown");
+        assert_eq!(reply["entries"], serde_json::json!([]));
+        assert_eq!(reply["diagnosis"], serde_json::Value::Null);
+        assert_eq!(reply["warning"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn an_unanswered_press_warns_with_the_entries_it_met_not_the_ones_there_at_the_reply() {
+        let mut app = app();
+        let down = PointerEventType::PetDown;
+        let (scene, target, mut rx) =
+            clicking(&mut app, vec![entry(down, InputAction::IaPrimary, None)]);
+        run_frame(&mut app, 2);
+        // the press plays and no PetDown is logged for it
+        run_frame(&mut app, 3);
+        // the scene then gives the entity an entry for the button
+        app.world_mut()
+            .entity_mut(target)
+            .insert(pointer_events(vec![entry(
+                down,
+                InputAction::IaPointer,
+                None,
+            )]));
+        tick(&mut app, scene);
+        // the scene has ticked since the press: the job fails and queues the release
+        run_frame(&mut app, 4);
+        assert!(rx.try_recv().is_err());
+        // the release plays, and the reply that waited for it goes out
+        run_frame(&mut app, 5);
+
+        let reply = reply(&mut rx);
+        assert_eq!(reply["events"], serde_json::json!([]));
+        assert_eq!(reply["diagnosis"], NO_PET_DOWN);
+        assert_eq!(
+            reply["warning"],
+            "entity 7 has no PetDown entry for IaPointer"
+        );
+        assert_eq!(reply["hit"]["entity"], 7);
     }
 
     #[test]

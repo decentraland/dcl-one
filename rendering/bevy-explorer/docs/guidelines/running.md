@@ -851,10 +851,11 @@ The HUD and input:
   JSON: `hit` (`entity`, `container`, `scene`, `playerDistance`, `cameraDistance`, or `null`), the
   hover `entries`, the pointer `events` the scene got (`event`, `button`, `tick`), a `diagnosis`
   (`null`, `blocked by entity <id>`, `entity not live`, `input held by the HUD`,
-  `no PetDown came for the entity`, `timed out waiting for target|hover|tick|release`) and, for a
-  press, a `warning` when the hit has no enabled `PetDown` entry for the button (out of reach, or
-  none for it). A press that brings no `PetDown` is released on the next scene tick, not held
-  until `--timeout-frames`. `--event down` keeps the press
+  `no PetDown came for the entity`, `timed out waiting for target|hover|tick|release`) and a
+  `warning`, `null` unless a press was played and logged no `PetDown`: it then says what kept the
+  press from the hit's entries for the button (none for it, out of reach, or the player outside
+  the entity's scene), and stays `null` when one was in reach. A press that brings no `PetDown`
+  is released once the scene has ticked, not held until `--timeout-frames`. `--event down` keeps the press
   held until `--event up` or `/hover_entity --clear`; other pointer commands are refused meanwhile
   (`src/automation/pointer.rs`). `--frames` is at most 1800, and a hover's deadline is never
   shorter than its frames plus 3, whatever `--timeout-frames` says.

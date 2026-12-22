@@ -387,8 +387,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   entity by id through the pointer pipeline, on native and web alike (`--button` presses any scene
   input action by its lowercase SDK name: `pointer`, `primary`, `jump`, `action_3`, ...), and
   answer with the hit, the hover entries, the scene's pointer events, a diagnosis and, for a
-  press, a warning when the hit has no enabled entry for the button; a press that brings no
-  `PetDown` is released on the next scene tick (`docs/guidelines/running.md`). A hover lasts at most 1800 frames (`--frames`) and is never cut
+  press that brought no `PetDown`, a warning when the hit's entries for the button show why; such
+  a press is released once the scene has ticked (`docs/guidelines/running.md`). A hover lasts at most 1800 frames (`--frames`) and is never cut
   short by `--timeout-frames`. `/debug_pointer [true|false]` (preview only) shows or hides the
   pointer target in the debug overlay and replies JSON with what the pointer targets now: its
   `kind`, `container`, `inPlayerScene`, distances, entries and the `ray`.

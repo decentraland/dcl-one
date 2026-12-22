@@ -116,11 +116,15 @@ input (`window.__dclTrustedInput`), so they need no DevTools client.
 - `events`: the pointer events the scene received for the entity or the hit entity, each with
   `event`, `button` and the scene `tick` it was written for.
 - `diagnosis`: `null` when the entity was hovered or clicked, otherwise one of the strings below.
-- `warning`: for a click or a down that pressed, why the hit container takes no `PetDown` for the
-  pressed button, read from its `entries`: `entity <id> has no PetDown entry for <button>`,
+- `warning`: `null` unless a click's or a down's press was played and no `PetDown` was logged for
+  the entity. It then says what kept the press from the cursor `PetDown` entries the hit container
+  had for the pressed button (or for `IaAny`) in the frame the press was played:
+  `entity <id> has no PetDown entry for <button>`,
   `entity <id>'s PetDown entry for <button> is out of reach (tooFar)` or `... is not enabled (the
-  hit is outside its scene)`; `null` when one of its `PetDown` entries for the button (or for
-  `IaAny`) is enabled, and for a hover or an up.
+  player is outside the entity's scene)`. It is `null` when one of those entries was in reach, so
+  a press that logged no `PetDown` can still come with no warning: the cause is then not in the
+  entity's entries. It describes the frame of the press, while `entries` is what the last frame
+  saw, so the two can differ when the scene changed the entity in between.
 
 ### Diagnoses
 
@@ -131,7 +135,7 @@ A diagnosis is a resolved reply with `diagnosis` set, not a failure: read it fro
 | `blocked by entity <id>` | The ray hit another entity's collider first; `<id>` is that container |
 | `entity not live` | The scene has no live entity for the id, or it was replaced while the job ran |
 | `input held by the HUD` | The HUD holds the bound input, so the press would not reach the scene |
-| `no PetDown came for the entity` | The press was played and the pointer pipeline wrote no `PetDown` for the entity (see `warning`). The press is released on the first scene tick after the one it was played on, so the scene sees it held for a tick (a scene-wide press still reaches the scene's root) and the reply comes once the release has been played |
+| `no PetDown came for the entity` | The press was played, the scene has ticked since, and no `PetDown` was logged for the entity. This says only what was seen: `warning` gives a cause when the entity's entries show one, and can be `null`. The press is released once the scene's tick number has moved past the one it was played on, so a scene-wide press normally reaches the scene's root before the release; a scene slow to answer an earlier tick can get the press and the release together. The reply comes once the release has been played |
 | `timed out waiting for <stage>` | The job passed its deadline; `<stage>` is `target` (the ray hit nothing before the deadline: no collider, or one still loading), `hover` (a hover did not finish), `tick` (the press was not played, or the scene did not tick, before the deadline) or `release` (the release was never played) |
 
 ### Refusals
