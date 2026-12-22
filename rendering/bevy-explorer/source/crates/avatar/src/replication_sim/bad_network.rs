@@ -7,8 +7,8 @@
 //! - no frame jump: no frame moves the avatar further than it may move in that frame by more than
 //!   [`FRAME_JUMP_M`];
 //! - a bounded catch-up: the avatar never crosses the ground faster than [`catch_up_bound`]: the
-//!   source's top speed and a correction closing on top of it as fast as the playback lets one
-//!   close, 1.3 times the speed together, or 5 m/s for a source that stands;
+//!   source's top speed and a correction closing on top of it, 1.3 times the speed together, as
+//!   the playback caps a steady run, or 5 m/s for a source that stands;
 //! - no hang in the air: the avatar stays off the ground at a stretch no longer than the source
 //!   ever does, but for [`HANG_S`].
 //!
@@ -36,7 +36,7 @@ const HANG_S: f64 = 0.5;
 /// pelvis drop.
 const OFF_THE_GROUND_M: f32 = 0.15;
 /// How far past [`catch_up_bound`] a frame may read, as a share of it. The playback closes a
-/// correction at that bound exactly, and a frame's step is read from `f32` positions some 650 m
+/// correction on a steady run at that bound exactly, and a frame's step is read from `f32` positions some 650 m
 /// from the origin, a unit in the last place 6e-5 m, up to 0.2 % of a step at 144 frames a
 /// second, and against a speed read from the source's own `f32` positions.
 const CATCH_UP_ROUNDING: f64 = 0.005;

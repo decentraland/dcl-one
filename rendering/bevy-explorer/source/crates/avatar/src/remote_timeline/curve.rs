@@ -1063,7 +1063,7 @@ impl PoseSampler {
                 let along = self.offset.velocity.dot(course);
                 self.offset.velocity += course * (-path.max(0.0) - along).max(0.0);
             }
-            let cap = shaping.share_of(speed.max(self.pace), shaping.catch_up);
+            let cap = self.cap(speed, shaping.catch_up);
             self.offset.offset -= whole - kept.clamp_length_max(cap * dt_real);
         }
         let offset = self.offset.offset.as_vec3();
@@ -1077,6 +1077,14 @@ impl PoseSampler {
             yaw_offset,
             extrapolating: now.extrapolating,
         })
+    }
+
+    /// `share` of the path's `speed` ([`Shaping::share_of`]), m/s, and no less than that share of
+    /// the pace the offset arose at.
+    fn cap(&self, speed: f32, share: f64) -> f64 {
+        self.shaping
+            .share_of(speed, share)
+            .max(share * f64::from(self.pace))
     }
 
     /// Adds a correction: the old path drawn `jump` away from the new one, moving `change` faster,
@@ -1106,8 +1114,7 @@ impl PoseSampler {
         if self.offset.offset.length() < OFFSET_NEGLIGIBLE {
             self.offset = Settling::default();
         } else {
-            let speed = speed.max(self.pace);
-            let cap = self.shaping.share_of(speed, self.shaping.closing_share);
+            let cap = self.cap(speed, self.shaping.closing_share);
             let rate = if path_velocity.length() < REST_SPEED {
                 2.0 * OFFSET_RATE
             } else {
@@ -3590,6 +3597,31 @@ mod tests {
             .count() as f32
             / 60.0;
         assert!(off < 2.5, "over 0.5 m off its path for {off} s");
+    }
+
+    #[test]
+    fn a_walk_that_stopped_after_a_pause_is_reached_at_the_floor_speed() {
+        // A walk at 1.5 m/s whose uplink pauses from 1.0 to 3.0 s and lets everything through at
+        // once; the sender stops at 3.3 s and still sends its states. The path stands three metres
+        // on, and the avatar runs there at the floor speed, not at a share of the walk's.
+        let walk = |s: f64| {
+            let v = if s < 3.29 { 1.5 } else { 0.0 };
+            moving(Vec3::X * 1.5 * s.min(3.3) as f32, Vec3::X * v, true)
+        };
+        let arrivals: Vec<Arrival> = (0..=11)
+            .chain(31..=80)
+            .map(|k| 0.1 * f64::from(k))
+            .map(|s| {
+                let stamp = if (1.05..1.15).contains(&s) { 3.0 } else { s };
+                Arrival {
+                    r: stamp + 0.02,
+                    sample: sample(stamp, SampleKind::Delta, walk(s)),
+                }
+            })
+            .collect();
+        let frames = play_behind(Shaping::default(), &arrivals, 7.5, 0.2);
+        let (_, pose) = frames.iter().find(|(now, _)| *now >= 5.0).unwrap();
+        assert!(pose.offset.length() < 0.05, "still {} off", pose.offset);
     }
 
     #[test]
