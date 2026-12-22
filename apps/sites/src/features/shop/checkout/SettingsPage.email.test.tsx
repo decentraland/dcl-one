@@ -193,7 +193,7 @@ describe("the settings page of an email account", () => {
     // The collection store's MANA, the Marketplace's, and the permission over a collection on Ethereum stay as they were.
     await waitFor(() => expect(screen.getAllByRole("switch")).toHaveLength(4));
     expect(screen.getAllByRole("switch").filter((s) => !(s as HTMLButtonElement).disabled)).toEqual([toggle]);
-    expect(screen.getByText(/stay listed but can't be bought/)).toBeInTheDocument();
+    expect(screen.getByText(/can't be bought, but their listings aren't removed/)).toBeInTheDocument();
   });
 
   it("lists the permission of a collection it sold from and no longer holds, and turns it off", async () => {

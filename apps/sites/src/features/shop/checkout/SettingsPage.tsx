@@ -259,7 +259,7 @@ function Authorization({ grant, account, control }: { grant: Grant; account: str
         {grant.revokeOnly ? (
           <span> Purchases with Credits and MANA approve it only what each one needs, so this allowance can be revoked.</span>
         ) : null}
-        {control === "revoke" ? <span>. If you turn this off, your items on sale in this collection stay listed but can&apos;t be bought.</span> : null}
+        {control === "revoke" ? <span>. If you turn this off, your items on sale in this collection can&apos;t be bought, but their listings aren&apos;t removed. If you sell from this collection again, they can be bought again at those prices.</span> : null}
       </div>
       {error ? (
         <div className="shop-settings-auth__error" role="alert">
@@ -420,7 +420,7 @@ function SettingsScreen() {
           {marketplace && selling.length > 0 ? <Group label="For selling" grants={selling} account={account} controlOf={controlOf} /> : null}
           {partial ? (
             <p className="shop-settings__partial" role="status">
-              We couldn&apos;t check every collection you have or sold items from, so a permission to sell may be missing here.
+              We couldn&apos;t check every collection you have items in or sold items from, so a permission to sell may be missing here.
             </p>
           ) : null}
         </div>
