@@ -77,6 +77,10 @@ fn manage_audio_sources(
             continue;
         }
 
+        // Only a write that asks for a play starts one. A write that continues the play it found
+        // (a fade, a pitch change) changes that play and never plays the clip again once it ended.
+        let keeps_play = !emitter.is_changed() || emitter.continues;
+
         let existing = match prev_instances.remove(&ent) {
             Some((id, h_instance)) => {
                 if id == emitter.handle.id() {
@@ -115,8 +119,9 @@ fn manage_audio_sources(
                         }
                         // the queued play started and ended between two frames: it played once,
                         // so it is sounding for this frame and ends on the next, not queued again.
-                        // A scene write in this frame is still played, as it is for any ended play
-                        Some(_) if maybe_retry.is_some() && !emitter.is_changed() => {
+                        // A scene write in this frame that asks for a play is still played, as it
+                        // is for any ended play
+                        Some(_) if maybe_retry.is_some() && keeps_play => {
                             instance_assets.remove(h_instance.id());
                             commands.entity(ent).try_insert(Playing);
                             continue;
@@ -130,13 +135,17 @@ fn manage_audio_sources(
                     if let Some(mut instance) = instance_assets.remove(h_instance.id()) {
                         instance.stop(AudioTween::default());
                     }
+                    // the play of another clip stops here, and the new clip's is queued below:
+                    // it may still be loading, so it is not sounding until kira has its instance
+                    commands.entity(ent).try_remove::<Playing>();
                     None
                 }
             }
             None => None,
         };
 
-        if existing.is_none() && !emitter.is_changed() && maybe_retry.is_none() {
+        // no play is left, and this write asks for none: the play has ended
+        if existing.is_none() && keeps_play && maybe_retry.is_none() {
             commands.entity(ent).try_remove::<Playing>();
             continue;
         }
@@ -150,8 +159,8 @@ fn manage_audio_sources(
         match existing {
             None => {
                 // kira makes the instance when it runs the play, later this frame or once the
-                // clip loads; until then the play is queued. A play this replaces keeps
-                // `Playing`, as kira starts the new one this frame.
+                // clip loads; until then the play is queued. A play of the same clip that this
+                // replaces keeps `Playing`, as kira starts the new one this frame.
                 commands.entity(ent).try_insert(RetryEmitter);
                 let mut new_instance = audio.play(emitter.handle.clone());
 
@@ -240,10 +249,8 @@ mod tests {
     use common::structs::PrimaryCameraRes;
     use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
 
-    /// A play kira has not run (its clip loading, or no output device) is queued, never
-    /// `Playing`, however many frames it waits.
-    #[test]
-    fn a_play_kira_has_not_run_is_queued_not_playing() {
+    /// The backend's system alone, with no audio device: kira runs no play.
+    fn backend() -> App {
         let mut app = App::new();
         app.init_resource::<Assets<AudioInstance>>()
             .init_resource::<bevy_kira_audio::Audio>()
@@ -253,6 +260,40 @@ mod tests {
             .init_resource::<PortableScenes>()
             .insert_resource(PrimaryCameraRes(Entity::PLACEHOLDER))
             .add_systems(Update, manage_audio_sources);
+        app
+    }
+
+    /// A write that continues a play (a fade) finds no play left: the clip ended. It asks for no
+    /// play, so none is queued; a write that asks for one queues it.
+    #[test]
+    fn a_write_that_continues_an_ended_play_does_not_play_the_clip_again() {
+        let mut app = backend();
+        let fade = AudioEmitter {
+            playing: true,
+            global: true,
+            continues: true,
+            ..Default::default()
+        };
+        let emitter = app.world_mut().spawn((fade, Playing)).id();
+        app.update();
+        let state = app.world().entity(emitter);
+        assert!(!state.contains::<RetryEmitter>(), "the fade queued a play");
+        assert!(!state.contains::<Playing>(), "the ended play still sounds");
+
+        app.world_mut().entity_mut(emitter).insert(AudioEmitter {
+            playing: true,
+            global: true,
+            ..Default::default()
+        });
+        app.update();
+        assert!(app.world().entity(emitter).contains::<RetryEmitter>());
+    }
+
+    /// A play kira has not run (its clip loading, or no output device) is queued, never
+    /// `Playing`, however many frames it waits.
+    #[test]
+    fn a_play_kira_has_not_run_is_queued_not_playing() {
+        let mut app = backend();
         let emitter = app
             .world_mut()
             .spawn(AudioEmitter {

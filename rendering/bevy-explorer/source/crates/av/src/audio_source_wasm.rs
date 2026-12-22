@@ -203,7 +203,11 @@ fn manage_audio_sources(
             None => None,
         };
 
-        if existing.is_none() && !emitter.is_changed() && maybe_retry.is_none() {
+        // Only a write that asks for a play starts one. A write that continues the play it found
+        // (a fade, a pitch change) changes that play and never plays the clip again once it
+        // ended. No play is left here, and such a write asks for none: the play has ended.
+        let keeps_play = !emitter.is_changed() || emitter.continues;
+        if existing.is_none() && keeps_play && maybe_retry.is_none() {
             commands.entity(ent).try_remove::<Playing>();
             continue;
         }

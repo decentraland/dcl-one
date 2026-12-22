@@ -546,24 +546,41 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   has no buffer for it. `MS_PLAYING` is sent once the backend has the play. On the web the engine
   counts a play from the start it sent to the page, so a page whose audio is suspended still
   reads `MS_PLAYING`. The other states are as in unity-explorer.
-- **A clip that ends tells its scene, and a write made before the scene read that is settled.**
+- **A clip that ends tells its scene, and only a write that asks to play it plays it again.**
   When a clip that does not loop plays to its end, the engine writes the scene's `AudioSource`
   back with `playing` false, once, as unity-explorer does and as the Animator does for a clip
-  played once. The clip can end while its scene's tick is running, and that tick's write was made
-  before the scene could read the end. The engine tells such a write by the timestamp of its own
-  write-back and settles it before applying it, with the function the Animator's report uses
-  (`settle_stale_lww_write`):
-  - a write of the clip that ended keeps its other changes and has `playing` cleared, so the clip
-    does not play again;
-  - a write that names another clip is the scene's new request, and is applied whole;
-  - a removal stays a removal.
+  played once. To play the clip again, the scene asks for it:
+  - it sets `playing` after it has read the end;
+  - or it asks to seek: it sends the component again unchanged with a `currentTime`, as the
+    SDK's `playSound` does, or sends another `currentTime`;
+  - or it names another clip.
 
-  In each case the engine sends the scene the result, so both hold the same `AudioSource`. The
-  two writes carry one timestamp, and without the result the scene would keep whichever has the
-  larger bytes: the ended clip's url under a new clip that plays, or an `AudioSource` it had
-  removed. To play the clip again, the scene writes `playing` after it has read the end. A
-  write the engine applies in the frame it sees the end is not settled: the backend plays that
-  write, and nothing is written back.
+  Any other write of the clip continues the play it found: a fade, a pitch change, a `loop`
+  change. Such a write changes that play and never starts one, so once the clip has ended it
+  keeps its other changes and the clip stays ended. This holds wherever the write lands around
+  the end:
+  - in the frame the engine sees the end, or the frame after: the clip is not played again, and
+    the end is written back over the write. A scene that writes its `AudioSource` every frame
+    is told the end like any other;
+  - after the write-back, from a tick that was running when the clip ended and so could not
+    read it: the engine tells such a write by the timestamp of its own write-back and settles
+    it before applying it, with the function the Animator's report uses
+    (`settle_stale_lww_write`). `playing` is cleared, unless the write asks to seek, which is
+    kept whole and plays. A write that names another clip is kept whole, and a removal stays a
+    removal.
+
+  The engine sends the scene the result of a settled write, so both hold the same
+  `AudioSource`. The two writes carry one timestamp, and without the result the scene would
+  keep whichever has the larger bytes: the ended clip's `playing` under a play that started, the
+  ended clip's url under a new clip that plays, or an `AudioSource` it had removed.
+
+  A write that sets `playing` again with nothing else changed and no `currentTime`, made in the
+  tick during which the clip ends, reads as the scene's own unchanged component: it does not
+  play the clip, and the scene reads `playing` false in its next tick. A scene that needs every
+  such request to sound sends a `currentTime`, as `playSound` does.
+
+  `/set_component` writes at the timestamp the scene's store gives it, so it reads as a write
+  made after the end and plays the clip.
 - **Profiles from the centralized catalyst.** unity-explorer switches between the
   asset-bundle registry and a catalyst with `USE_CENTRALIZED_PROFILES` and reads a remote
   player's catalyst from their LiveKit metadata. We read the base-domain catalyst's lambdas:

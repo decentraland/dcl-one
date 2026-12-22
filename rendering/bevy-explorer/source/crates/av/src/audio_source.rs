@@ -108,6 +108,7 @@ impl Plugin for AudioSourcePlugin {
                     .in_set(SceneLoopSets::UpdateWorld)
                     .before(process_crdt_lww_updates::<PbAudioSource, AudioSource>),
             );
+        app.add_observer(crate::audio_events::forget_removed_audio_source);
         app.add_systems(
             Update,
             (
@@ -138,6 +139,43 @@ fn asks_to_seek(previous: Option<&AudioEmitter>, next: &AudioEmitter) -> bool {
         })
 }
 
+/// Whether a write keeps the play the previous write of its clip asked for, rather than asking
+/// for one: both ask to play, and this one does not seek. A scene that fades a clip or changes
+/// its pitch sends such writes. They never start a play, so the clip's end stays its end: only a
+/// write that asks to play again (`playing` set after it was cleared, a seek, another clip)
+/// plays a clip that has ended.
+fn continues_play(previous: Option<&AudioEmitter>, next: &AudioEmitter) -> bool {
+    next.playing && !next.seek && previous.is_some_and(|previous| previous.playing)
+}
+
+/// The playback a scene's AudioSource asks for: every value of its emitter but the clip, the bus
+/// and the distance curve.
+fn playback(source: &PbAudioSource) -> AudioEmitter {
+    AudioEmitter {
+        playing: source.playing(),
+        playback_speed: source.pitch.unwrap_or(1.0),
+        r#loop: source.r#loop(),
+        volume: crate::scene_volume(source.volume),
+        global: source.global(),
+        seek_time: source.current_time.filter(|time| *time < 1e6),
+        ..Default::default()
+    }
+}
+
+/// Whether a scene's write asks to play again the clip that `ended`: it names that clip, asks to
+/// play, and asks to seek against the play that ended ([`asks_to_seek`]). The SDK's `playSound`
+/// is such a write: it sends the component again with its `currentTime`. A write that only
+/// changes the volume, with or without the same `currentTime`, is not.
+pub(crate) fn replays(ended: &PbAudioSource, written: &PbAudioSource) -> bool {
+    let ended_play = AudioEmitter {
+        playing: true,
+        ..playback(ended)
+    };
+    written.audio_clip_url == ended.audio_clip_url
+        && written.playing()
+        && asks_to_seek(Some(&ended_play), &playback(written))
+}
+
 /// Whether this write of `emitter` replaces the play of its clip with a new one from `seek_time`,
 /// rather than keeping it.
 pub(crate) fn replaces_play(emitter: &Ref<AudioEmitter>) -> bool {
@@ -165,7 +203,7 @@ fn map_scene_audio_sources(
         (
             Entity,
             &SceneEntity,
-            &AudioSource,
+            Ref<AudioSource>,
             Option<&mut AudioEmitter>,
         ),
         Changed<AudioSource>,
@@ -194,35 +232,31 @@ fn map_scene_audio_sources(
             None => ipfas.asset_server().load(ipfs_path),
         };
 
-        let seek_time = audio_source.0.current_time.and_then(|time| {
-            if time < 1e6 {
-                Some(time)
-            } else {
-                warn!(
-                    "ignoring ridiculous time offset {} for audio clip `{}`",
-                    time, audio_source.0.audio_clip_url
-                );
-                None
-            }
-        });
-
         let mut emitter = AudioEmitter {
             handle,
-            playing: audio_source.0.playing(),
-            playback_speed: audio_source.0.pitch.unwrap_or(1.0),
-            r#loop: audio_source.0.r#loop(),
-            volume: crate::scene_volume(audio_source.0.volume),
-            global: audio_source.0.global(),
-            seek_time,
-            seek: false,
             ty: if system_scene {
                 AudioType::System
             } else {
                 AudioType::Scene
             },
             rolloff: Rolloff::Quadratic,
+            ..playback(&audio_source.0)
         };
+        let ignored_time = audio_source
+            .0
+            .current_time
+            .filter(|_| emitter.seek_time.is_none());
+        if let Some(time) = ignored_time {
+            warn!(
+                "ignoring ridiculous time offset {} for audio clip `{}`",
+                time, audio_source.0.audio_clip_url
+            );
+        }
         emitter.seek = asks_to_seek(same_clip.as_deref(), &emitter);
+        // an AudioSource added again after its removal asks for its play, whatever the emitter
+        // its entity kept says
+        emitter.continues =
+            !audio_source.is_added() && continues_play(same_clip.as_deref(), &emitter);
 
         debug!("emitter: {emitter:?}");
 
@@ -270,7 +304,9 @@ fn track_clip_load(
 mod tests {
     use common::structs::AudioEmitter;
 
-    use super::{asks_to_seek, clip_rests, reads_clip_load, ClipLoad};
+    use super::{
+        asks_to_seek, clip_rests, continues_play, reads_clip_load, replays, ClipLoad, PbAudioSource,
+    };
 
     #[test]
     fn a_failed_clip_is_asked_about_again_and_a_loaded_one_is_not() {
@@ -369,5 +405,78 @@ mod tests {
     #[test]
     fn a_first_write_or_a_new_clip_is_not_a_seek() {
         assert!(!asks_to_seek(None, &sent(Some(0.0))));
+    }
+
+    #[test]
+    fn a_write_continues_a_play_when_both_ask_to_play_and_it_does_not_seek() {
+        let asked = sent(Some(0.0));
+        let fade = AudioEmitter {
+            volume: 0.5,
+            ..sent(Some(0.0))
+        };
+        assert!(continues_play(Some(&asked), &fade));
+        assert!(continues_play(Some(&sent(None)), &sent(None)));
+        // a first write, or the first of another clip
+        assert!(!continues_play(None, &fade));
+        // the play was stopped, or its end was written back
+        let stopped = AudioEmitter {
+            playing: false,
+            ..sent(Some(0.0))
+        };
+        assert!(!continues_play(Some(&stopped), &fade));
+        assert!(!continues_play(Some(&asked), &stopped));
+        // a seek asks for the play again
+        let seek = AudioEmitter {
+            seek: true,
+            ..sent(Some(0.0))
+        };
+        assert!(!continues_play(Some(&asked), &seek));
+    }
+
+    #[test]
+    fn only_a_write_that_seeks_replays_the_clip_that_ended() {
+        // the ended clip, as the engine holds it after writing its end back
+        let ended = PbAudioSource {
+            audio_clip_url: "sounds/a.ogg".to_owned(),
+            playing: Some(false),
+            volume: Some(0.5),
+            current_time: Some(0.0),
+            ..Default::default()
+        };
+        // the component the scene sent for the play, sent again: `playSound`
+        let again = PbAudioSource {
+            playing: Some(true),
+            ..ended.clone()
+        };
+        assert!(replays(&ended, &again));
+        let from_one = PbAudioSource {
+            current_time: Some(1.0),
+            volume: Some(0.2),
+            ..again.clone()
+        };
+        assert!(replays(&ended, &from_one));
+        // a fade carries the same `currentTime` with another volume
+        let fade = PbAudioSource {
+            volume: Some(0.2),
+            ..again.clone()
+        };
+        assert!(!replays(&ended, &fade));
+        // without a `currentTime` nothing asks to seek
+        let no_time = PbAudioSource {
+            current_time: None,
+            ..ended.clone()
+        };
+        let no_time_again = PbAudioSource {
+            playing: Some(true),
+            ..no_time.clone()
+        };
+        assert!(!replays(&no_time, &no_time_again));
+        // a write that does not ask to play, and one of another clip
+        assert!(!replays(&ended, &ended));
+        let other = PbAudioSource {
+            audio_clip_url: "sounds/b.ogg".to_owned(),
+            ..again.clone()
+        };
+        assert!(!replays(&ended, &other));
     }
 }

@@ -4,7 +4,7 @@
 //! for from one that is sounding, and play it again by sending `playing = true`.
 
 use bevy::prelude::*;
-use common::structs::MonotonicTimestamp;
+use common::structs::{AudioEmitter, MonotonicTimestamp};
 use dcl_component::{
     proto_components::sdk::components::{common::MediaState, PbAudioEvent, PbAudioSource},
     CrdtType, SceneComponentId, SceneEntityId,
@@ -18,7 +18,7 @@ use scene_runner::{
 
 use crate::{
     audio_source::{
-        clip_rests, ActiveClip, AudioSource, ClipLoad, LastPropagatedAudioState, Playing,
+        clip_rests, replays, ActiveClip, AudioSource, ClipLoad, LastPropagatedAudioState, Playing,
         ReportedFinish, RetryEmitter,
     },
     plugin::push_audio_event,
@@ -65,8 +65,12 @@ pub(crate) fn is_natural_finish(
 }
 
 /// Appends an `AudioEvent` for every AudioSource whose state changed since the last one, and
-/// writes the finish of a non-looping clip back as `playing = false`. A scene that wrote the
-/// AudioSource this frame keeps its write: the backend plays it again, so it is no finish.
+/// writes the finish of a non-looping clip back as `playing = false`.
+///
+/// A scene write in the frame of the end hides the end only when it asks for a play (`playing`
+/// set after it was cleared, a seek, another clip): the backend plays it, so it is no finish. A
+/// write that continues the ended play, such as one step of a fade, starts nothing: its changes
+/// are kept and the end is written back over it.
 ///
 /// Only the sources written this frame and the clips that are not at rest ([`ActiveClip`]) are
 /// looked at.
@@ -78,6 +82,7 @@ pub(crate) fn report_audio_source_events(
             Entity,
             &ContainerEntity,
             &mut AudioSource,
+            Option<&mut AudioEmitter>,
             Option<&ClipLoad>,
             Has<Playing>,
             Has<RetryEmitter>,
@@ -89,15 +94,23 @@ pub(crate) fn report_audio_source_events(
     mut scenes: Query<&mut RendererSceneContext>,
     timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
 ) {
-    for (ent, container, mut source, maybe_load, playing, queued, mut last, active) in
+    for (ent, container, mut source, mut emitter, maybe_load, playing, queued, mut last, active) in
         sources.iter_mut()
     {
         let url_empty = source.0.audio_clip_url.is_empty();
         let load = maybe_load.copied();
-        let state = audio_source_state(url_empty, load, playing, queued, last.0);
+        // this frame's write keeps the play the emitter already asked for
+        let continues = emitter.as_ref().is_some_and(|emitter| emitter.continues);
+        // the backend queues or starts a play written this frame only in `PostUpdate`
+        let asked_now = source.is_changed()
+            && source.0.playing()
+            && !continues
+            && last.0 != MediaState::MsPlaying;
+        let state = audio_source_state(url_empty, load, playing, queued || asked_now, last.0);
         if state != last.0 {
             if let Ok(mut context) = scenes.get_mut(container.root) {
-                let finished = !source.is_changed() && is_natural_finish(last.0, state, &source.0);
+                let finished = (!source.is_changed() || continues)
+                    && is_natural_finish(last.0, state, &source.0);
                 last.0 = state;
                 push_audio_event(&mut context, container, &timestamp, state as i32);
                 if finished {
@@ -117,6 +130,11 @@ pub(crate) fn report_audio_source_events(
                     );
                     // the engine's copy follows what was written, without a change event
                     source.bypass_change_detection().0 = written;
+                    // and so does the emitter: the play it asked for is over, so the scene's
+                    // next `playing` asks for a new one. The backend is not woken for it.
+                    if let Some(emitter) = emitter.as_mut() {
+                        emitter.bypass_change_detection().playing = false;
+                    }
                     commands.entity(ent).try_insert(ReportedFinish(told));
                 }
             }
@@ -132,12 +150,17 @@ pub(crate) fn report_audio_source_events(
 }
 
 /// A clip can end while its scene's tick is running. That tick's write was made before the scene
-/// could read `playing = false`, still says the clip is playing, and would play it again. Such a
-/// write of the clip that ended keeps its other changes with `playing` cleared; one that names
-/// another clip is the scene's new request and is kept whole. Either way the scene is sent the
-/// result, which its next tick starts from, so the scene and the engine hold the same
-/// AudioSource. A removal is sent again, as the end the scene has yet to read would give it the
-/// AudioSource back.
+/// could read `playing = false` and still says the clip is playing. What it asks decides:
+/// - a write that asks to play the ended clip again ([`replays`]: the component sent again with
+///   its `currentTime`, as the SDK's `playSound` sends it, or a new `currentTime`) is the scene's
+///   request, kept whole;
+/// - any other write of that clip, such as a fade, keeps its changes with `playing` cleared, so
+///   the clip does not play again;
+/// - one that names another clip is the scene's new request, kept whole.
+///
+/// Either way the scene is sent the result, which its next tick starts from, so the scene and
+/// the engine hold the same AudioSource. A removal is sent again, as the end the scene has yet
+/// to read would give it the AudioSource back.
 pub(crate) fn settle_stale_audio_source_writes(
     mut commands: Commands,
     mut scenes: Query<(
@@ -167,8 +190,10 @@ pub(crate) fn settle_stale_audio_source_writes(
                 commands.entity(ent).try_remove::<ReportedFinish>();
                 continue;
             }
-            let ended_clip = source.0.audio_clip_url.as_str();
-            let mut same_clip = false;
+            // the ended clip as the engine holds it: its end written back, and the changes of
+            // the writes settled since
+            let ended = &source.0;
+            let mut keeps_the_end = false;
             let settled = settle_stale_lww_write(
                 &mut context,
                 write,
@@ -176,16 +201,17 @@ pub(crate) fn settle_stale_audio_source_writes(
                 CrdtType::LWW_ENT,
                 id,
                 |written: &mut PbAudioSource| {
-                    same_clip = written.audio_clip_url == ended_clip;
-                    if same_clip {
+                    keeps_the_end =
+                        written.audio_clip_url == ended.audio_clip_url && !replays(ended, written);
+                    if keeps_the_end {
                         written.playing = Some(false);
                     }
                 },
             );
             match settled {
                 // the scene has yet to read this one too
-                Some(timestamp) if same_clip => finish.0 = timestamp,
-                // another clip, whose end is not the one that was told
+                Some(timestamp) if keeps_the_end => finish.0 = timestamp,
+                // a play of this clip again, or another clip: the end that was told is behind
                 Some(_) => {
                     commands.entity(ent).try_remove::<ReportedFinish>();
                 }
@@ -196,6 +222,39 @@ pub(crate) fn settle_stale_audio_source_writes(
                 None => {}
             }
         }
+    }
+}
+
+/// A scene that removes its AudioSource is told the clip is gone (`MS_NONE`), and what the
+/// engine kept to report that clip goes with it, so an AudioSource added to the entity later is
+/// reported from the start.
+pub(crate) fn forget_removed_audio_source(
+    trigger: Trigger<OnRemove, AudioSource>,
+    mut commands: Commands,
+    sources: Query<(&ContainerEntity, &LastPropagatedAudioState)>,
+    mut scenes: Query<&mut RendererSceneContext>,
+    timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
+) {
+    let ent = trigger.target();
+    commands.entity(ent).try_remove::<(
+        LastPropagatedAudioState,
+        ClipLoad,
+        ActiveClip,
+        ReportedFinish,
+    )>();
+    let Ok((container, last)) = sources.get(ent) else {
+        return;
+    };
+    if last.0 == MediaState::MsNone {
+        return;
+    }
+    if let Ok(mut context) = scenes.get_mut(container.root) {
+        push_audio_event(
+            &mut context,
+            container,
+            &timestamp,
+            MediaState::MsNone as i32,
+        );
     }
 }
 
@@ -583,10 +642,11 @@ mod tests {
     }
 
     #[test]
-    fn a_scene_write_in_the_frame_of_the_end_is_kept() {
+    fn a_scene_write_that_asks_for_a_play_in_the_frame_of_the_end_is_kept() {
         let mut h = harness(source(true, false), MediaState::MsPlaying, true);
         h.set_playing(false);
-        // the scene sends the clip again, playing, as it ends: the backend plays it again
+        // the scene asks for the clip again as it ends (no emitter here says the write
+        // continues the ended play): the backend plays it again
         let mut again = source(true, false);
         again.volume = Some(0.75);
         h.scene_sets(again);
@@ -596,6 +656,96 @@ mod tests {
         assert_eq!(events[0].state, MediaState::MsReady as i32);
         assert!(written.is_none(), "the scene's own write wins");
         assert_eq!(h.engine_source().playing, Some(true));
+    }
+
+    #[test]
+    fn a_write_that_continues_the_ended_play_does_not_hide_its_end() {
+        let mut h = harness(source(true, false), MediaState::MsPlaying, true);
+        // the emitter of a scene that fades the clip in every frame: each write keeps the play
+        // the one before it asked for
+        h.app.world_mut().entity_mut(h.clip).insert(AudioEmitter {
+            continues: true,
+            ..Default::default()
+        });
+        h.set_playing(false);
+        let mut fading = source(true, false);
+        fading.volume = Some(0.25);
+        h.scene_sets(fading.clone());
+        h.update();
+        let (events, written) = h.take();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].state, MediaState::MsReady as i32);
+        assert_eq!(
+            written,
+            Some(PbAudioSource {
+                playing: Some(false),
+                ..fading.clone()
+            }),
+            "the end is written back over the fade, whose volume is kept"
+        );
+        assert!(h.has_reported_finish());
+        assert!(
+            !h.app.world().get::<AudioEmitter>(h.clip).unwrap().playing,
+            "the backend would play the clip again"
+        );
+
+        // the next step of the fade was made before the scene read the end: it is settled
+        fading.volume = Some(0.125);
+        h.scene_writes_stale(Some(&fading));
+        h.update();
+        assert_eq!(h.engine_source().playing, Some(false));
+        assert_eq!(h.engine_source().volume, Some(0.125));
+        let (events, _) = h.take();
+        assert!(events.is_empty(), "no second end: {events:?}");
+    }
+
+    #[test]
+    fn a_loaded_clip_asked_to_play_is_loading_until_its_play_starts() {
+        // another entity already holds the clip, so it is loaded in the frame of the first write
+        let mut h = harness(source(true, false), MediaState::MsNone, false);
+        h.scene_sets(source(true, false));
+        h.update();
+        let (events, _) = h.take();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].state, MediaState::MsLoading as i32);
+
+        // the backend has the play: queued, then started
+        h.app.world_mut().entity_mut(h.clip).insert(RetryEmitter);
+        h.update();
+        let (events, _) = h.take();
+        assert!(events.is_empty(), "{events:?}");
+        h.app
+            .world_mut()
+            .entity_mut(h.clip)
+            .remove::<RetryEmitter>();
+        h.set_playing(true);
+        h.update();
+        let (events, _) = h.take();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].state, MediaState::MsPlaying as i32);
+    }
+
+    #[test]
+    fn a_removed_audio_source_is_told_none_and_reported_from_the_start_when_added_again() {
+        let mut h = harness(source(true, false), MediaState::MsPlaying, true);
+        h.app.add_observer(forget_removed_audio_source);
+        h.app.world_mut().entity_mut(h.clip).remove::<AudioSource>();
+        h.update();
+        let (events, written) = h.take();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].state, MediaState::MsNone as i32);
+        assert!(written.is_none());
+        let clip = h.app.world().entity(h.clip);
+        assert!(!clip.contains::<LastPropagatedAudioState>());
+        assert!(!clip.contains::<ClipLoad>());
+        assert!(!clip.contains::<ActiveClip>());
+
+        // added again: its clip is asked about anew, with no state left to compare with
+        h.scene_sets(source(true, false));
+        h.update();
+        let (events, _) = h.take();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].state, MediaState::MsLoading as i32);
     }
 
     #[test]
@@ -787,6 +937,54 @@ mod tests {
         assert_eq!(h.engine_source().playing, Some(true));
         assert!(h.pending_write().is_none(), "a fresh write is not answered");
         assert!(!h.has_reported_finish());
+    }
+
+    /// What the SDK's `playSound` sends: `playing` with `currentTime: 0`.
+    fn played_from_the_start() -> PbAudioSource {
+        PbAudioSource {
+            current_time: Some(0.0),
+            ..source(true, false)
+        }
+    }
+
+    #[test]
+    fn a_stale_write_that_sends_the_component_again_plays_the_clip_again() {
+        let mut h = harness(played_from_the_start(), MediaState::MsPlaying, true);
+        let told = h.play_to_the_end();
+
+        // the scene called `playSound` again in the tick during which the clip ended
+        h.scene_writes_stale(Some(&played_from_the_start()));
+        h.update();
+        assert_eq!(
+            h.engine_source(),
+            played_from_the_start(),
+            "the replay was dropped"
+        );
+
+        // both writes carry one timestamp: the scene is sent its own, so it holds what plays
+        let (timestamp, sent) = h.pending_write().expect("the scene is sent its write");
+        assert!(timestamp > told);
+        assert_eq!(sent, Some(played_from_the_start()));
+        assert!(!h.has_reported_finish());
+    }
+
+    #[test]
+    fn a_stale_fade_that_carries_the_same_current_time_does_not_play_the_clip_again() {
+        let mut h = harness(played_from_the_start(), MediaState::MsPlaying, true);
+        h.play_to_the_end();
+
+        let mut fading = played_from_the_start();
+        fading.volume = Some(0.25);
+        h.scene_writes_stale(Some(&fading));
+        h.update();
+        assert_eq!(
+            h.engine_source(),
+            PbAudioSource {
+                playing: Some(false),
+                ..fading
+            }
+        );
+        assert!(h.has_reported_finish());
     }
 
     #[test]
