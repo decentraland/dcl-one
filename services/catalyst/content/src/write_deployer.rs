@@ -923,16 +923,16 @@ impl WriteDeployer {
     /// The stored timestamp once another process deployed the entity, for at
     /// most [`OTHER_COPY_WAIT`].
     async fn await_deployed_elsewhere(&self, entity_id: &str) -> Option<i64> {
-        let deadline = tokio::time::Instant::now() + OTHER_COPY_WAIT;
-        loop {
-            match self.deployed_timestamp(entity_id).await {
-                Ok(None) if tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+        let stored = async {
+            loop {
+                // A read that fails is made again, as for an entity not stored yet.
+                if let Ok(Some(stored)) = self.deployed_timestamp(entity_id).await {
+                    return stored;
                 }
-                Ok(stored) => return stored,
-                Err(_) => return None,
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
-        }
+        };
+        tokio::time::timeout(OTHER_COPY_WAIT, stored).await.ok()
     }
 
     /// What a partial replay is checked against: a deployed entity's stored
@@ -1683,8 +1683,10 @@ impl WriteDeployer {
             Err(reason) => {
                 drop((claim, vfiles, uploads));
                 // A client's retry can meet the pointers its first copy holds
-                // in another process, about to be stored.
+                // in another process, about to be stored. Not a partial upload's:
+                // it holds the entity's lock, so no other copy is being stored.
                 if reason == "ttl"
+                    && ttl_anchor_ms.is_none()
                     && let Some(stored) = self.await_deployed_elsewhere(entity_id).await
                 {
                     return Ok(stored);

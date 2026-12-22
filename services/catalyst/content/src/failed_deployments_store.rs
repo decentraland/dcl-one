@@ -149,8 +149,9 @@ impl LiveFailedDeploymentsStore {
     /// never rewind a backoff deadline or attempt count the retry worker already advanced. An
     /// undecided record re-reported undecided keeps its first failure time, which its backoff
     /// and give-up are measured from. An entity already deployed gains no record: a pass that
-    /// lost its lease can report its failure after the next owner deployed it. A record it
-    /// already has still backs off.
+    /// lost its lease can report its failure after the next owner deployed it. One that reports
+    /// before that deployment commits still leaves a record, which the next retry clears. A
+    /// record it already has still backs off.
     pub async fn report_failure(&self, failure: FailedDeployment) -> Result<(), SyncError> {
         let reason = reason_label(&failure.reason);
         sqlx::query(
