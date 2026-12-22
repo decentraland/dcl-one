@@ -215,7 +215,7 @@ including pings, when deciding that a peer is unreachable.
 | message router → gatekeeper | `POST /internal/message-router/token/v1` with the dedicated HMAC key `MESSAGE_ROUTER_KEY`, at start and on every reconnect |
 | message router → social tables | shared SQL reads of `social.communities` and `social.community_members` on its own pool (`DATABASE.md` "Message router workload") |
 | Explorer ↔ message router | data packets on the private messages room, topic `community:<id>` |
-| gatekeeper → every `serve`, multiplayer controller | `RoomEvent` on `comms.room_events.v1`: each replica applies World joins and leaves to its social online view; the controller starts and stops scene pods |
+| gatekeeper → every `serve`, multiplayer controller | Each `RoomEvent` on `comms.room_events.v1` invalidates cached LiveKit occupancy on serving replicas. The controller uses wallet joins and leaves to manage eligible scene pods. |
 | multiplayer controller → gatekeeper | signed `POST /get-server-scene-adapter`, `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}` (public routes) |
 | multiplayer controller → cluster API | get, list, create, patch and delete scene pods in the scenes namespace |
 | multiplayer controller → telemetry collector | OTLP lifecycle logs over `POST /v1/logs` on a separate controller-only listener, authenticated by a projected `scene-telemetry` token |
@@ -559,7 +559,7 @@ Types, subjects and caps: `comms::protocol::bus`. Record reviewed channel contra
 | Discovery beacon | Pulse → retained connector discovery subscription | `engine.discovery` | 10 s | next beacon; no statistics cache | Pulse pub, `serve` sub |
 | Statistics changes and recovery | Pulse → every `serve` | `archipelago.statistics.snapshots.v1` | each frame ≤min(64 KiB, broker limit); transfer ≤64 MiB; a change per member pass, topology or beacon; recovery requested every 5 s at transfer boundaries | finite queued prefix, then complete checkpoint; retain last complete view on gaps | Pulse pub, `serve` sub |
 | Control position | connector → Pulse | `archipelago.control.position.v1` | 640 B | next heartbeat | `serve` pub, Pulse sub |
-| Room event | webhook → every `serve`, multiplayer controller | `comms.room_events.v1` | 4 KiB; never fails the webhook | duplicates and disorder are harmless (per-sid, leave is final); each replica's 30 s complete LiveKit read; the controller's strict `GET /v1/scene-rooms` reads | `serve` pub and sub, multiplayer controller sub |
+| Room event | webhook → every `serve`, multiplayer controller | `comms.room_events.v1` | 4 KiB. A publish failure alone never fails the webhook. | Serving replicas refresh occupancy from complete LiveKit reads. The controller reconciles the signed occupied list and strict rosters under `/v1/scene-rooms`. | `serve` pub and sub, multiplayer controller sub |
 
 A publish returns after bounded local SDK acceptance: `Submitted` proves neither broker authorization nor delivery. Require per-process NATS credentials and subject permissions matching the producer/consumer table. Verify deployment enforcement through the private release review.
 

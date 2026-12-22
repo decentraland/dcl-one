@@ -231,16 +231,22 @@ A difference not listed here is a gap, not a decision.
   key>:<world key><scene id>`, with the scene id's case preserved. The
   prefix is fixed; there is no `SCENE_ROOM_PREFIX` or `COMMS_ROOM_PREFIX`
   setting. The world lobby room keeps `world-<name>`.
-- **Room events.** Participant joins and leaves are published on the NATS
-  subject `comms.room_events.v1`; every `serve` applies World joins and leaves to
-  social online status, which treats being inside a World as online. No
-  `peer.<id>.world.join|leave` subjects are published.
+- **Room events.** The verified webhook publishes canonical scene, World scene
+  and World lobby joins and leaves on `comms.room_events.v1` at most once
+  per retained webhook receipt.
+  Serving replicas invalidate cached LiveKit occupancy. Pulse supplies social
+  online status. The multiplayer controller recovers current occupancy through
+  [signed scene room reads](comms/gatekeeper-scene-rooms.md). Enabled presence
+  badge and Credits receivers store durable facts in process. The Worlds access
+  log is best effort. No `peer.<id>.world.join|leave` subjects are published.
 - **LiveKit webhook.** `POST /livekit-webhook` (also under
   `/worlds-content-server` and `/comms-gatekeeper`) is the gatekeeper's one
   webhook: a missing or bad signature answers 401, an event it cannot read
   (not JSON, no `id` or `createdAt`, missing participant fields) 400, and
-  every accepted event 200 with an empty body. Upstream answers 400 without
-  `Authorization`, 500 on a bad signature and echoes the body.
+  a completed event 200 with an empty body. A required badge or Credits
+  receiver that cannot store its fact keeps the webhook retryable (503).
+  Upstream answers 400 without `Authorization`, 500 on a bad signature and
+  echoes the body.
 - **Offline comms when the SFU is down.** `/about` advertises
   `fixed-adapter:offline:offline` while LiveKit has no credentials or the
   realm's SFU liveness probe fails, instead of always advertising the

@@ -583,9 +583,11 @@ async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result
         {
             sink.observe_room_event(&event);
         }
-    }
-    if canonical {
-        share_room_event(state, &event).await;
+        // Only the attempt that completed the handoff publishes. Recovery
+        // can retry unrelated effects after this checkpoint.
+        if canonical {
+            share_room_event(state, &event).await;
+        }
     }
     Ok(())
 }
@@ -685,9 +687,8 @@ async fn room_event(
     )))
 }
 
-/// Applies the event to this replica's World presence, then publishes it for every
-/// other replica (and `multiplayer-hosting`). Never fails the webhook: each replica's
-/// periodic LiveKit read corrects a lost one.
+/// Invalidates cached occupancy locally and signals other replicas and the
+/// multiplayer controller. A missed hint is recovered by occupancy reads.
 async fn share_room_event(
     state: &CommsState,
     event: &crate::protocol::bus::room_events::RoomEvent,
