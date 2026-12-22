@@ -12472,7 +12472,10 @@ and the item's first listing for `newest`, and the item's sale time for
 and fetches complete legacy listing values for the page keys.
 
 When reading trades directly, these pages read open item orders and NFT
-orders separately. A wearable or emote subcategory restricts item orders
+orders separately. The item arm already selects only public item orders,
+so the creator and collection minter checks are unconditional there.
+This lets PostgreSQL plan both checks as semi-joins.
+A wearable or emote subcategory restricts item orders
 to the contract and canonical item ID pairs of approved items in that
 subcategory. The pair can match several networks. The page checks the
 network and remaining filters when ranking. Without a subcategory the
