@@ -343,7 +343,26 @@ fn flatten<T: Address>(mut ranges: Vec<Range<T>>) -> Vec<Range<T>> {
     while let Some(top) = open.pop() {
         write(&mut flat, &mut cursor, top.end, top.continent);
     }
-    flat
+    coalesce(flat)
+}
+
+/// Joins neighbouring ranges that touch and name the same continent, so the table holds one
+/// entry for what a lookup cannot tell apart.
+fn coalesce<T: Address>(flat: Vec<Range<T>>) -> Vec<Range<T>> {
+    let mut joined: Vec<Range<T>> = Vec::with_capacity(flat.len());
+    for range in flat {
+        match joined.last_mut() {
+            Some(last)
+                if last.continent == range.continent
+                    && last.end.successor() == Some(range.start) =>
+            {
+                last.end = range.end;
+            }
+            _ => joined.push(range),
+        }
+    }
+    joined.shrink_to_fit();
+    joined
 }
 
 #[cfg(test)]
@@ -521,6 +540,63 @@ mod tests {
             vec![
                 (u32::MAX - 300, u32::MAX - 101, Continent::Eu),
                 (u32::MAX - 100, u32::MAX, Continent::Na),
+            ]
+        );
+    }
+
+    #[test]
+    fn neighbours_of_one_continent_are_joined_and_others_are_not() {
+        let range = |start: u32, end: u32, continent| Range {
+            start,
+            end,
+            continent,
+        };
+        let spans = |ranges: Vec<Range<u32>>| -> Vec<(u32, u32, Continent)> {
+            ranges
+                .iter()
+                .map(|r| (r.start, r.end, r.continent))
+                .collect()
+        };
+
+        // Touching and the same continent: one entry, and a chain of three joins too.
+        assert_eq!(
+            spans(flatten(vec![
+                range(10, 19, Continent::Eu),
+                range(20, 29, Continent::Eu),
+                range(30, 39, Continent::Eu),
+            ])),
+            vec![(10, 39, Continent::Eu)]
+        );
+        // Touching but another continent, or the same continent with a gap: kept apart.
+        assert_eq!(
+            spans(flatten(vec![
+                range(10, 19, Continent::Eu),
+                range(20, 29, Continent::Na),
+                range(31, 39, Continent::Na),
+            ])),
+            vec![
+                (10, 19, Continent::Eu),
+                (20, 29, Continent::Na),
+                (31, 39, Continent::Na),
+            ]
+        );
+        // A nested listing of the same continent leaves one range; of another, three.
+        assert_eq!(
+            spans(flatten(vec![
+                range(0, 100, Continent::Eu),
+                range(40, 60, Continent::Eu),
+            ])),
+            vec![(0, 100, Continent::Eu)]
+        );
+        assert_eq!(
+            spans(flatten(vec![
+                range(0, 100, Continent::Eu),
+                range(40, 60, Continent::Na),
+            ])),
+            vec![
+                (0, 39, Continent::Eu),
+                (40, 60, Continent::Na),
+                (61, 100, Continent::Eu),
             ]
         );
     }

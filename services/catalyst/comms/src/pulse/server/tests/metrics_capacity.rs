@@ -372,6 +372,49 @@ async fn a_whitelisted_connection_refused_as_server_full_is_not_a_bypass() {
 }
 
 #[tokio::test]
+async fn a_held_listener_handshake_refused_after_the_bypass_decision_counts_no_bypass() {
+    let (handle, _guard) = recorder();
+    let (mut transports, _client, _slot) = connected_enet(2).await;
+    let mut server = PulseServer::new();
+    server.ip_limiter_options = crate::pulse::ip_limiter::IpLimiterOptions {
+        enabled: true,
+        scene_listener_max_concurrency: 1,
+        whitelist: crate::pulse::hardening::IpWhitelist::parse("192.0.2.1").unwrap(),
+        ..Default::default()
+    };
+    let (base, _, now_ms) = signed_handshake_request().await;
+    let bytes = super::scene_listener::one_realm_msg(
+        &base,
+        "realm",
+        vec![super::scene_listener::rect(0, 0, 0, 0)],
+        0,
+    );
+    let options = server.ip_limiter_options.clone();
+    // Peer 1 already holds the only listener slot, so peer 2's move goes past the cap.
+    for peer in [1, 2] {
+        assert!(server.ip_limiter.acquire(peer, "192.0.2.1", &options));
+        let mut state = PeerState::new(PeerConnectionState::PendingAuth, 0);
+        state.ip = Some("192.0.2.1".into());
+        server.peers.insert(peer, state);
+    }
+    assert!(server.ip_limiter.reclassify_listener(1, &options));
+
+    let action = server.dispatch(2, channel::RELIABLE, &bytes, now_ms, 0);
+    assert!(matches!(action, Action::AuthenticatedListener { .. }));
+    // A held handshake can still be refused (journal failure, ban): the connection is released.
+    server.ip_limiter.release(2);
+    server.flush_metrics(&mut transports);
+    assert_eq!(
+        gauge(
+            &handle.render(),
+            "pulse_ip_limiter_whitelist_bypass_total{class=\"scene_listener\"}"
+        ),
+        0,
+        "a refused listener counts no bypass"
+    );
+}
+
+#[tokio::test]
 async fn queued_application_bytes_show_in_the_enet_budget() {
     let (handle, _guard) = recorder();
     let (mut transports, _client, slot) = connected_enet(2).await;
@@ -467,7 +510,7 @@ fn webtransport_queue_depth_reports_undrained_commands() {
         let rendered = handle.render();
         // The server reads no event here, so the depth only grows: the session may have produced
         // more than one event by the flush, and no more than are waiting after it.
-        let waiting = crate::casts::usize_u64(transports.wt_queue_depths().unwrap().0);
+        let waiting = crate::casts::len_u64(transports.wt_queue_depths().unwrap().0);
         let inbound = queue(&rendered, "in");
         assert!(
             (1..=waiting).contains(&inbound),

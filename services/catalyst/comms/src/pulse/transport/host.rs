@@ -592,7 +592,7 @@ impl Host {
         self.sends.sent_bytes = self
             .sends
             .sent_bytes
-            .saturating_add(crate::casts::usize_u64(bytes));
+            .saturating_add(crate::casts::len_u64(bytes));
         self.sends.sent_packets += 1;
     }
 
