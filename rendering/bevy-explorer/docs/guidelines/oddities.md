@@ -66,12 +66,13 @@ than once. Check here before correcting something surprising.
   content map before parsing as an emote URN, because `EmoteUrn::new("models/foo.glb")`
   succeeds (zero colons gets the base-collection prefix), so URN-first swallows every
   scene-file emote.
-- **The entity under the cursor gets every button.** While the cursor reaches one of an
-  entity's entries, a press or release that no entity takes with a matching entry is written to
-  that entity, whatever button its entries name, and not to its scene's root. Scenes written
-  against unity-explorer rely on it: one that declares only `PET_DOWN` reads `PET_UP` on the
-  entity, and `inputSystem.isTriggered(button, type, entity)` answers for a button the entity
-  does not declare. See [interaction](interaction.md#where-a-press-goes).
+- **The entity under the cursor gets the buttons its entries leave open.** While the cursor
+  reaches one of an entity's entries, a press or release its scene's entries on it do not settle
+  is written to that entity, and not to its scene's root. Scenes written against unity-explorer
+  rely on it: one that declares only `PET_DOWN` reads `PET_UP` on the entity, and
+  `inputSystem.isTriggered(button, type, entity)` answers for a button the entity does not
+  declare. A button an entry names keeps that entry's distance: out of its reach, the press and
+  the release go to the root. See [interaction](interaction.md#where-a-press-goes).
 - **`restricted_actions.proto` is a dead mirror.** The RestrictedActions interface is
   hand-wired JS plus ops, not protobuf-decoded; editing that proto here changes nothing.
 - **A scene built with SDK 7.22.3 has no particles where they burst.** That release writes

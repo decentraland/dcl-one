@@ -977,6 +977,32 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   D-pad up and down and cycles it with the right stick pressed down. Here the D-pad is the scene's
   actions 1 and 3 and the right stick turns the camera, so the bumpers step the level, as they
   zoomed before, and the cycle is the V key only.
+- **The entity under the cursor takes only the button edges its scene's entries leave open.**
+  unity-explorer writes every button that goes down or up to the hovered entity when the last of
+  its entries is within its distance, and then sends that scene no root events for the frame. Here
+  ([interaction](interaction.md#where-a-press-goes)):
+  - *Reach.* The entity qualifies when the cursor reaches any of its entries, the gate of its
+    hover feedback, so the result does not depend on the order of the entries. An entry that names
+    the button keeps its own distance: out of its reach the button's press and release go to the
+    root, and an edge whose entry lost to another entity's `priority` does too. The SDK runs
+    `onPointerDown` on any matching result for the entity, with no distance check of its own, so
+    without this a callback limited to 3 m beside a hover entry at 10 m would run from 8 m.
+  - *Roots.* A scene's root is silent for an edge one of its entities got, not for the whole
+    frame, and the other scenes around the player still hear the edge at their roots, where
+    unity-explorer writes root events only to the current scene. A scene next door that listens
+    at its root for a key must not lose it to an entity it cannot see.
+  - *Proximity.* With nothing under the cursor, unity-explorer gives every button to the
+    proximity entity in range. Here a proximity entity gets only the buttons its entries name,
+    so a click near a "press E" prompt still reaches a root listener. A proximity entry that
+    names the button can beat the entity under the cursor by `priority`, where unity-explorer
+    always picks the cursor entity; the entity under the cursor then takes the edge only for a
+    scene that did not hear it.
+  - *Player action.* Only an entry that names the button makes the edge a player action for the
+    scene (the window for signing requests, clipboard copies, Explorer UI and purchases). An
+    edge taken as the entity under the cursor does not, so pointing at a sign and tapping a
+    movement key opens nothing.
+  - *Scene UI* takes no edge this way: a key pressed while the mouse rests on scene UI stays the
+    root's.
 - **A tap of the walk key toggles walking.** unity-explorer walks only while the key is held. Here,
   on every platform, a tap of the walk key (left Ctrl, `IaWalk`; let go within 0.25 s, as a
   right-button tap toggles the camera lock) turns walking on until the next tap, and a hold walks

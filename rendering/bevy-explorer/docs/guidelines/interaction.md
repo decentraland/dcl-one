@@ -25,20 +25,36 @@ Each button that goes down or up in a frame is written to one place in each scen
    button (`IA_ANY`), and is in reach, under the cursor or among the proximity candidates. Of
    several, the highest `priority` wins, then the cursor over proximity, then the nearest. It gets
    one result per matching `PetDown` or `PetUp` entry; an entity that listens only for drags gets
-   none, and the edge goes on to the next rule.
-2. **Otherwise, the entity under the cursor**, a scene entity or a player, when the cursor reaches
-   one of its entries: a cursor entry within its distances, on a target in a scene the player
-   stands in, the gate of its hover feedback. It gets the edge whatever button its entries name,
-   an entity with only hover entries included. A scene UI target does not take it, so a key pressed
-   while the mouse rests on scene UI stays the root's.
+   none, and the edge goes on to the next rule. A player's avatar carries the entries of every
+   scene that sets them on it, and each scene with a matching entry gets the result.
+2. **Otherwise, the entity under the cursor**, a scene entity or a player, for each scene that has
+   entries on it and has not heard the edge by rule 1, when both hold:
+   - the cursor reaches one of that scene's entries on it: a cursor entry within its distances,
+     the gate of its hover feedback. A scene entity is reached only in a scene the player stands
+     in; a player's avatar wherever it stands;
+   - none of that scene's entries on it settles the edge. A press, release or drag entry that
+     names the button, or no button, settles the edge when it is for this edge (its own reach and
+     `priority` have decided it), and settles every edge of the button when it is out of its own
+     reach (the scene offers the button on this entity only from nearer).
+
+   So a button none of its entries names goes to the entity, an entity with only hover entries
+   included, and an entity with only a `PetDown` entry in reach gets the release too. An entity
+   with a `PetDown` entry for the button within 3 m and a hover entry gets neither the press nor
+   the release from 8 m: the entry's own distance holds. An edge taken this way is not a player
+   action for the scene: it does not open the window in which the scene may do what needs a recent
+   one. A scene UI target does not take it, so a key pressed while the mouse rests on scene UI
+   stays the root's.
 3. **Otherwise, the scene root.**
 
-The scene roots that hear an edge are those of the scenes within 16 m of the player, less the
-scene whose entity took it: an entity's edge is not repeated at its own scene's root. A release
-is placed by the same rules when it happens, so the release of a press an entity took reaches the
-root when the pointer has left the entity, and the reverse. A drag's `PetDrag`, `PetDragLocked`
-and `PetDragEnd` go to the entity that captured the press. The walk key is the exception at the
-root: entities hear the key, roots hear walking start and stop (see [Decisions](decisions.md)).
+The rules apply scene by scene: when a proximity entity of one scene takes a press by rule 1, the
+entity under the cursor can take it by rule 2 for another scene, and not for the same one. The
+scene roots that hear an edge are those of the scenes within 16 m of the player, less every scene
+that heard it on an entity: an entity's edge is not repeated at the root of a scene that got it
+there. A release is placed by the same rules when it happens, so the release of a press an entity
+took reaches the root when the pointer has left the entity, and the reverse. A drag's `PetDrag`,
+`PetDragLocked` and `PetDragEnd` go to the entity that captured the press. The walk key is the
+exception at the root: entities hear the key, roots hear walking start and stop (see
+[Decisions](decisions.md)).
 
 ## Scene raycasts
 
