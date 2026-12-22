@@ -37,7 +37,7 @@ import {
   type ImportItem,
   type ImportPhase,
 } from "../lib/import";
-import { cancellationMayBeSent, cancellationNotSent, forgetSettled, oldListingDown, settleMoving, useMovingListings, type MovingListing } from "../lib/movingListings";
+import { cancellationMayBeSent, cancellationNotSent, cancellationPending, forgetSettled, oldListingDown, settleMoving, useMovingListings, type MovingListing } from "../lib/movingListings";
 import { reportShopFailure } from "../../market/lib/failureReport";
 import styles from "./SellerForms.module.css";
 
@@ -62,6 +62,8 @@ type Outcome = { state: "done" } | { state: "failed"; message: string } | { stat
 type PreparedRow = { kind: "reading" } | { kind: "ready"; trade: Trade } | { kind: "unread" } | { kind: "changed" };
 
 const UNREAD_ROW = "We couldn't check this listing.";
+/** An email account's row whose old listing's cancellation may have gone out, in this dialog or an earlier one. */
+const UNSURE_ROW = "We couldn't confirm whether its old listing was removed, so it can't be listed here yet.";
 
 /**
  * An email account's old listings, each read and matched to its row as the dialog opens, before anything is confirmed:
@@ -131,14 +133,18 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const accountKind = useShopAccountKind();
   const [confirmations, setConfirmations] = useState<{ total: number } | null>(null);
   // An email account's rows whose old listing's cancellation may have gone out with no word of how it ended: nothing
-  // more is sent for them from this dialog.
+  // more is sent for them. This dialog's own, and every attempt's this browser keeps for the account (`cancellationPending`),
+  // from an earlier dialog or another tab, whatever its message says: dismissing it holds them still.
   const [unsure, setUnsure] = useState<Record<string, boolean>>({});
+  const moving = useMovingListings(inApp ? account : null);
+  const pending = useMemo(() => new Set(moving.filter((m) => m.state === "sent").map((m) => m.id)), [moving]);
+  const held = (c: ImportItem) => !!unsure[c.oldTradeId] || pending.has(c.oldTradeId);
   const [again, setAgain] = useState(0);
   const prepared = usePreparedRows(inApp, creations, account, again);
 
   const chosen = useMemo(
-    () => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done" && !unsure[c.oldTradeId]),
-    [creations, selected, outcomes, unsure],
+    () => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done" && !unsure[c.oldTradeId] && !pending.has(c.oldTradeId)),
+    [creations, selected, outcomes, unsure, pending],
   );
   // An email account lists only rows whose old listing was read and matched (or is known to be down already).
   const preparedRow = (c: ImportItem) => (removed[c.oldTradeId] ? null : (prepared?.rows[c.oldTradeId] ?? null));
@@ -177,6 +183,12 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
     const signer = account.toLowerCase();
     setRunning(true);
     for (const item of chosen) {
+      // Read again as each row's turn comes: an earlier row, or another tab, may have left its cancellation unsure.
+      if (inApp && cancellationPending(account, item.oldTradeId)) {
+        setUnsure((u) => ({ ...u, [item.oldTradeId]: true }));
+        setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message: UNSURE_ROW } }));
+        continue;
+      }
       const price = priceOf(item)!;
       const moving = { id: item.oldTradeId, name: item.name, contractAddress: item.contractAddress, itemId: item.itemId ?? "" };
       const attempt = randomSalt();
@@ -295,8 +307,9 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                   <li key={c.oldTradeId} className={styles.importRow} data-testid="shop-import-row">
                     <label className={styles.importItem}>
                       <Checkbox
-                        checked={!!selected[c.oldTradeId]}
-                        disabled={running || outcome?.state === "done" || !!unsure[c.oldTradeId]}
+                        // A held row is left out, whatever was chosen for it.
+                        checked={!!selected[c.oldTradeId] && !held(c)}
+                        disabled={running || outcome?.state === "done" || held(c)}
                         onCheckedChange={(checked) => setSelected((s) => ({ ...s, [c.oldTradeId]: checked }))}
                         aria-label={`Include ${c.name}`}
                       />
@@ -311,12 +324,12 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                       inputMode="numeric"
                       value={prices[c.oldTradeId] ?? ""}
                       onChange={(e) => setPrices((p) => ({ ...p, [c.oldTradeId]: e.target.value }))}
-                      disabled={running || outcome?.state === "done"}
+                      disabled={running || outcome?.state === "done" || held(c)}
                       placeholder="Credits"
                     />
                     {(() => {
                       // An email account's row says first what its old listing's read found, unless the row is listed or moving.
-                      const row = outcome?.state === "done" || outcome?.state === "working" || unsure[c.oldTradeId] ? null : preparedRow(c);
+                      const row = outcome?.state === "done" || outcome?.state === "working" || held(c) ? null : preparedRow(c);
                       if (row?.kind === "unread")
                         return (
                           <div className={styles.importRetry}>
@@ -335,7 +348,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                           </p>
                         );
                       return (
-                        <p className={styles.importStatus} role={outcome?.state === "failed" ? "alert" : "status"}>
+                        <p className={styles.importStatus} role={outcome?.state === "failed" || (held(c) && outcome?.state !== "working") ? "alert" : "status"}>
                           {outcome?.state === "done"
                             ? "Listed in the Shop"
                             : outcome?.state === "working"
@@ -344,7 +357,9 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                                 ? "Checking your listing…"
                                 : outcome?.state === "failed"
                                   ? outcome.message
-                                  : c.suggestedCredits === null
+                                  : held(c)
+                                    ? UNSURE_ROW
+                                    : c.suggestedCredits === null
                                     ? "Set a price"
                                     : ""}
                         </p>

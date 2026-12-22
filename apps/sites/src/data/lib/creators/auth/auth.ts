@@ -8,6 +8,7 @@ import { signedInAs } from '../../auth/typed-data'
 import type { AuthIdentity, AuthLink } from '../../auth/types'
 import { WalletError, type Eip1193Provider } from '../../auth/wallet'
 import { signAuthChain } from '@web-core/auth/signerCore'
+import { assertReviewLive, type ReviewToken } from '@shop/model/review'
 import { resyncServerClock, serverClockOffset, serverNow } from './serverClock'
 
 export type { Eip1193Provider }
@@ -96,19 +97,24 @@ export async function createAuthHeaders(
  * The single signing chokepoint for server requests. `path` is relative to `baseUrl` and may carry
  * a query string; what gets signed is the resulting URL's pathname, which is what the servers verify.
  * `metadata` is signed along and sent as-is for servers that check the caller's `signer`/`intent`.
+ * With `review`, each send (the clock retry's too) is signed and sent only while it lasts, read before the signature and
+ * again right before the request: a review that ended throws `ReviewEndedError` and sends nothing more.
  */
 export async function signedFetch(
   address: string | undefined,
   baseUrl: string,
   path: string,
   init: RequestInit = {},
-  metadata: Record<string, string> = {}
+  metadata: Record<string, string> = {},
+  review?: ReviewToken
 ): Promise<Response> {
   const method = (init.method ?? 'GET').toUpperCase()
   const url = `${baseUrl}${path}`
   const pathname = new URL(url).pathname
   const send = async () => {
+    if (review) assertReviewLive(review)
     const authHeaders = address ? await createAuthHeaders(address, method, pathname, metadata) : {}
+    if (review) assertReviewLive(review)
     return fetch(url, {
       ...init,
       method,

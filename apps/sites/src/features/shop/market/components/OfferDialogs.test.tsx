@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
@@ -856,6 +857,25 @@ describe("an email account's cancellation of its own offer", () => {
     release();
     await waitFor(() => expect(cancelButton()).toBeEnabled());
     expect(screen.queryByText("Checking your offer…")).toBeNull();
+    fireEvent.click(cancelButton());
+    expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
+    expect(cancelled(bidder)).toEqual([{ name: "cancelSignature", trades: 1, signature: stored.signature }]);
+    expect(posts).toBe(1);
+  });
+
+  it("should read it again when pressed after a new sign-in of the same account, and cancel only on a press after that", async () => {
+    const bidder = A();
+    const { stored, row } = await offer(bidder);
+    const reads = serve(bidder, stored);
+    onTestFinished(() => setThirdwebSession(null));
+    open(bidder, row);
+    await waitFor(() => expect(cancelButton()).toBeEnabled());
+    setThirdwebSession({ token: "token-for-the-test-3333", address: bidder.address });
+    fireEvent.click(cancelButton());
+    await waitFor(() => expect(reads()).toBe(2));
+    await waitFor(() => expect(cancelButton()).toBeEnabled());
+    expect([posts, bidder.signed.length]).toEqual([0, 0]);
+    expect(screen.queryByTestId("shop-cancel-offer-done")).toBeNull();
     fireEvent.click(cancelButton());
     expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
     expect(cancelled(bidder)).toEqual([{ name: "cancelSignature", trades: 1, signature: stored.signature }]);

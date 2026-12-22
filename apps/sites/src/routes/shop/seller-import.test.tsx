@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useState } from "react";
 import { MemoryRouter } from "react-router";
 import type { Hex } from "viem";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
 import { setShopClient } from "@shop/api/document-client";
@@ -552,6 +552,98 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       expect(within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeDisabled();
       expect(within(dialog).getByRole("button", { name: "List 0 items" })).toBeDisabled();
       expect(importListing).toHaveBeenCalledTimes(1);
+    });
+
+    describe("and a row whose cancellation may have gone out", () => {
+      const UNSURE_ROW = "We couldn't confirm whether its old listing was removed, so it can't be listed here yet.";
+      const jacket = { id: "o1", name: "Neon Jacket", contractAddress: BOOK.collection, itemId: "1" };
+      const reopen = async () => {
+        fireEvent.click(await screen.findByRole("button", { name: "Review and list" }));
+        return screen.getByRole("dialog", { name: "Bring your listings into the Shop" });
+      };
+      const closeDialog = (dialog: HTMLElement) => fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+      beforeEach(() => {
+        vi.mocked(prepareImportRow).mockImplementation(async (item) => read(item.oldTradeId));
+      });
+
+      it("holds it after the dialog closes and opens again, and after its message is dismissed", async () => {
+        // The list still holds the old listing: it lags behind the chain, so it says nothing of how the cancellation ended.
+        importable([listing("o1", "Neon Jacket")]);
+        vi.mocked(importListing).mockImplementationOnce(async (_item, _price, opts) => {
+          opts.onCancellation?.("may-be-sent");
+          throw new TypeError("Failed to fetch");
+        });
+        let dialog = await mount("web2");
+        await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+        fireEvent.click(listButton(dialog, 1));
+        await waitFor(() => expect(within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeDisabled());
+        closeDialog(dialog);
+        expect(await screen.findByTestId("shop-import-unsure")).toBeInTheDocument();
+        dialog = await reopen();
+        const held = async () => {
+          expect(await within(dialog).findByText(UNSURE_ROW)).toBeInTheDocument();
+          const box = within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" });
+          expect(box).toBeDisabled();
+          expect(box).not.toBeChecked();
+          expect(within(dialog).getByLabelText("Price in Credits for Neon Jacket")).toBeDisabled();
+          expect(within(dialog).getByRole("button", { name: "List 0 items" })).toBeDisabled();
+        };
+        await held();
+        closeDialog(dialog);
+        fireEvent.click(within(await screen.findByTestId("shop-import-unsure")).getByRole("button", { name: "Dismiss" }));
+        expect(screen.queryByTestId("shop-import-unsure")).toBeNull();
+        dialog = await reopen();
+        await held();
+        expect(importListing).toHaveBeenCalledTimes(1);
+      });
+
+      it("holds a row another tab left unsure while the dialog is open, before the run and at its turn in it", async () => {
+        importable([listing("o1", "Neon Jacket"), listing("o2", "Neon Boots"), listing("o3", "Neon Visor")]);
+        const account = fakeWallet().address;
+        // The first row's import is where another tab leaves the third one unsure: its turn comes after.
+        vi.mocked(importListing).mockImplementation(async (item) => {
+          if (item.oldTradeId === "o2") cancellationMayBeSent(account, "another tab's", { ...jacket, id: "o3", name: "Neon Visor" });
+          return undefined as never;
+        });
+        const dialog = await mount("web2");
+        await waitFor(() => expect(listButton(dialog, 3)).toBeEnabled());
+        act(() => cancellationMayBeSent(account, "another tab's", jacket));
+        expect(await within(dialog).findByText(UNSURE_ROW)).toBeInTheDocument();
+        expect(within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeDisabled();
+        fireEvent.click(listButton(dialog, 2));
+        await waitFor(() => expect(within(dialog).getAllByText(UNSURE_ROW)).toHaveLength(2));
+        expect(vi.mocked(importListing).mock.calls.map(([item]) => item.oldTradeId)).toEqual(["o2"]);
+      });
+
+      it("lists a new listing of the same item, which is another old listing", async () => {
+        cancellationMayBeSent(fakeWallet().address, "an earlier one", jacket);
+        importable([listing("o9", "Neon Jacket")]);
+        vi.mocked(importListing).mockResolvedValue(undefined as never);
+        const dialog = await mount("web2");
+        await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+        fireEvent.click(listButton(dialog, 1));
+        expect(await within(dialog).findByText("Listed in the Shop")).toBeInTheDocument();
+        expect(vi.mocked(importListing).mock.calls.map(([item]) => item.oldTradeId)).toEqual(["o9"]);
+      });
+
+      it("lists it with no cancellation once it is seen to come down", async () => {
+        importable([listing("o1", "Neon Jacket")]);
+        vi.mocked(importListing)
+          .mockImplementationOnce(async (_item, _price, opts) => {
+            opts.onCancellation?.("may-be-sent");
+            opts.onCancellation?.("confirmed");
+            throw new RelistFailedError(new Error("relay down"));
+          })
+          .mockResolvedValueOnce(undefined as never);
+        const dialog = await mount("web2");
+        await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+        fireEvent.click(listButton(dialog, 1));
+        expect(await within(dialog).findByRole("alert")).toHaveTextContent(UNLISTED);
+        fireEvent.click(listButton(dialog, 1));
+        expect(await within(dialog).findByText("Listed in the Shop")).toBeInTheDocument();
+        expect(vi.mocked(importListing).mock.calls.map(([, , opts]) => opts.cancelOld)).toEqual([true, false]);
+      });
     });
 
     it("lists again with no cancellation once the old listing is down, whatever its read says now", async () => {

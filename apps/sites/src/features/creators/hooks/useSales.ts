@@ -14,7 +14,7 @@ import {
 } from '@/data/lib/creators/auth'
 import { intentProvider, type ConfirmedIntent } from '@shop/market/lib/intentProvider'
 import type { ListingIntent, TradeCancelIntent } from '@shop/market/lib/signingIntent'
-import { assertReviewLive, type ReviewToken } from '@shop/model/review'
+import type { ReviewToken } from '@shop/model/review'
 import { errorCode, track } from '@/data/lib/creators/analytics'
 import type { Collection } from '@/data/lib/creators/collections'
 import { allCollectionItemsKey } from './useCollection'
@@ -125,10 +125,8 @@ function orderDeps(session: Session, chainId: number, review?: ReviewToken) {
         chainId
       )(trade)
     },
-    createTrade: (trade: TradeCreation) => {
-      if (review) assertReviewLive({ live })
-      return createTrade(session.address, trade)
-    }
+    // A prepared order's replacement is stored only while its review lasts, checked again around every signed request.
+    createTrade: (trade: TradeCreation) => createTrade(session.address, trade, review ? { live } : undefined)
   }
 }
 
@@ -147,9 +145,10 @@ export type PreparedOrder =
 /**
  * An email or social account's listing order, read and matched to the listing shown as its dialog opens
  * (`prepareOrderCancel`), before the creator confirms anything. Its in-app wallet then cancels only that order, and only
- * while the sign-in it was read under lasts (`review`); an answer read under another sign-in is read again. Anything that
- * changes what the listing shows reads it again (`again` too), and a late answer for what it showed before is dropped. A
- * browser wallet's dialog reads nothing here: it shows its user what it signs.
+ * while this review lasts (`review`): the dialog still open on the same listing, not read again, and the sign-in it was
+ * read under; an answer read under another sign-in is read again. Anything that changes what the listing shows reads it
+ * again (`again` too), which ends the review before, and a late answer for what it showed before is dropped. A browser
+ * wallet's dialog reads nothing here: it shows its user what it signs.
  */
 export function usePreparedOrder(
   session: Session | null,
@@ -177,8 +176,10 @@ export function usePreparedOrder(
       if (identityOf(session.address)) setReread(n => n + 1)
       else setState({ kind: 'unread' })
     }
+    // Ends with this read: on close, on a new read, or once anything it was read for changes.
+    const review: ReviewToken = { live: () => current && held() }
     prepareOrderCancel(ref, listing, session.address, chainId, { fetchTrade }).then(
-      order => settle({ kind: 'ready', order, review: { live: held } }),
+      order => settle({ kind: 'ready', order, review }),
       error =>
         settle(
           error instanceof ListingChangedError

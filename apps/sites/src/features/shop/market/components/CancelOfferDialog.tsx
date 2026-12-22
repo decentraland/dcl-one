@@ -144,8 +144,14 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
   // nothing was sent, a relay's refusal included: paying for it is confirmed again.
   async function cancel(mode: "gasless-only" | "direct") {
     if (!provider || block || busy) return;
+    // Signed in anew since it was read, even as the same account: it is read again under this sign-in, and only a later
+    // press, once that read is done, cancels anything.
+    if (prepared.kind === "ready" && !prepared.signedIn()) {
+      setAgain((n) => n + 1);
+      return;
+    }
     // An email account cancels the trade it confirmed, and only once it is prepared, under the sign-in it was read with.
-    const reviewed = prepared.kind === "ready" && prepared.signedIn() ? prepared : null;
+    const reviewed = prepared.kind === "ready" ? prepared : null;
     if (prepared.kind !== "off" && (!reviewed || !openedAs)) return;
     setViaRelay(relayed && mode === "gasless-only");
     // Another cancellation of this offer is on its way from this page, or may have gone out: this one is never sent.
