@@ -962,7 +962,8 @@ async fn a_pass_is_claimed_once_per_interval_across_owners() {
         "{left:?}"
     );
 
-    age(&marker, hour);
+    // More than the hour: a file system's clock can be a tick behind.
+    age(&marker, hour + Duration::from_secs(1));
     assert_eq!(b.claim_pass(MARKER, hour).await.unwrap(), None);
     assert!(a.claim_pass(MARKER, hour).await.unwrap().is_some());
 
