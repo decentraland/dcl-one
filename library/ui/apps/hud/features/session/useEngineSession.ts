@@ -5125,14 +5125,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const turnLobbyAvatar = useCallback((degrees: number) => {
     driverRef.current?.send({ kind: 'previewRotate', degrees, stage: 'lobby' })
   }, [])
-  const zoomPreview = useCallback<ZoomPreview>((zoom, anchor, fit) => {
-    if (fit != null) {
+  const zoomPreview = useCallback<ZoomPreview>((zoom, anchor, request) => {
+    if (request != null && request !== 'outfit') {
+      const fit = request
       const requestId = nextRequestId()
       fitReply.current = { requestId, applied: fit.applied }
       driverRef.current?.send({ kind: 'previewZoom', zoom, anchor, fit: { requestId, panel: fit.panel, inset: fit.inset } })
     } else {
       fitReply.current = null
-      driverRef.current?.send({ kind: 'previewZoom', zoom, anchor })
+      driverRef.current?.send({ kind: 'previewZoom', zoom, anchor, ...(request === 'outfit' && { outfitChanged: true }) })
     }
   }, [])
   const scrollPreview = useCallback((delta: number) => {

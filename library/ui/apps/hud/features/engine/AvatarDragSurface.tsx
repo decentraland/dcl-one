@@ -24,7 +24,7 @@ const cancelFrame = (id: number): void => {
   else clearTimeout(id)
 }
 
-export type ZoomPreview = (zoom: number, anchor: number, fit?: {
+export type ZoomPreview = (zoom: number, anchor: number, request?: 'outfit' | {
   panel: ScreenRect
   inset: number
   applied: (zoom: number, cancelled?: boolean) => void
@@ -132,10 +132,14 @@ export function AvatarDragSurface({
     clearCameraInput()
     fitted.current = false
     zoom.current = 1
-    if (sent.current !== 1 || fitting.current != null) handlers.current.onZoom?.(1, 0.5)
+    const outfitChanged = lookKey !== previousLook.current
+    if (sent.current !== 1 || fitting.current != null) {
+      if (outfitChanged) handlers.current.onZoom?.(1, 0.5, 'outfit')
+      else handlers.current.onZoom?.(1, 0.5)
+    }
     finishFit()
     sent.current = 1
-    if (lookKey !== previousLook.current) framePreview?.(false, true)
+    if (outfitChanged) framePreview?.(false, true)
     else framePreview?.(false)
     previousLook.current = lookKey
   }, [lookKey, framePreview])
@@ -208,19 +212,18 @@ export function AvatarDragSurface({
         if (handlers.current.onPan != null) e.preventDefault()
       }}
       onWheel={(e) => {
+        // The first inward scroll returns to the category even on tabs without wheel zoom.
+        if (fitted.current) {
+          if (e.deltaY < 0) {
+            pending.current.zoom = 1
+            pending.current.anchor = 0.5
+            schedule()
+          }
+          return
+        }
         if (handlers.current.onScroll != null) {
           const notches = e.deltaMode === 1 ? e.deltaY / WHEEL_LINES_PER_NOTCH : e.deltaY / WHEEL_PX_PER_NOTCH
           if (notches === 0) return
-          // Inward scroll returns to the category before the scene takes over.
-          if (fitted.current) {
-            if (notches < 0) {
-              // Coalesce the trackpad events in this frame into one return to the category.
-              pending.current.zoom = 1
-              pending.current.anchor = 0.5
-              schedule()
-            }
-            return
-          }
           // Wheel up (a negative deltaY) zooms in.
           pending.current.wheel -= notches * PREVIEW_SCROLL_PER_NOTCH
           schedule()

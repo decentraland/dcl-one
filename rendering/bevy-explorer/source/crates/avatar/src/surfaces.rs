@@ -137,6 +137,9 @@ impl Surfaces<'_, '_> {
                 }
                 continue;
             }
+            // Fit needs the swept radius of the actual vertices. Empty box corners can
+            // shrink the preview, especially for diagonal wings. The viewer uses boxes
+            // for its multi-pose measurements to avoid scanning rigid meshes every pose.
             if rigid_vertices {
                 if let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(vertices)) = self
                     .mesh_assets

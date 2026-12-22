@@ -32,6 +32,8 @@ describe('wearables domain', () => {
     h.driver.emit({ kind: 'previewFitted', requestId: current, zoom: 0.8 })
     expect(callback).toHaveBeenCalledTimes(1)
     expect(callback.mock.calls[0][0]).toBe(0.7)
+    act(() => h.session().backpack.zoom(1, 0.5, 'outfit'))
+    expect(h.driver.last('previewZoom')).toMatchObject({ zoom: 1, outfitChanged: true })
   })
 
   it('opening the backpack fetches wearables + emotes once', async () => {

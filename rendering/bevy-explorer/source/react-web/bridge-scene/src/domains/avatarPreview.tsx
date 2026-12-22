@@ -1002,7 +1002,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     if (stage === 'backpack') {
       const focus = msg.region === 'avatarPreview' ? msg.focus : undefined
       const next = focus != null && focus.height > 0 && msg.rect.height > 0 ? { scale: msg.rect.height / focus.height, centre: (focus.y + focus.height / 2 - msg.rect.y) / msg.rect.height } : WHOLE_RECT
-      if (next.scale !== fit.scale || next.centre !== fit.centre || !same) {
+      if (next.scale !== fit.scale || next.centre !== fit.centre || !same || reopened) {
         fit = next
         cancelReplacement()
         applyFraming(framing)
@@ -1132,7 +1132,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
       void fitAvatar(ctx, msg.fit, next)
       return
     }
-    if (next === 1 && (zoom !== 1 || pendingFit || showLoad?.holdReset)) {
+    if (next === 1 && msg.outfitChanged) {
       syncShape()
       if (shownLoaded && showLoad != null && !showLoad.done) showLoad.holdReset = true
       cancelFit()
@@ -1287,13 +1287,18 @@ export async function captureAvatarThumbnail(): Promise<string | null> {
 }
 
 async function takeThumbnail(): Promise<string | null> {
-  if (stage !== 'backpack' || avatarEntity == null || BevyApi.consoleCommand == null) return null
-  const avatar = avatarEntity
-  // The avatar only ever turns about its vertical axis.
-  const turned = Transform.get(avatar).rotation
+  if (stage !== 'backpack' || avatarEntity == null || cameraEntity == null || BevyApi.consoleCommand == null) return null
+  const camera = cameraEntity
+  // An outfit can replace the avatar during capture. The camera belongs to the open preview.
+  const current = (): boolean => stage === 'backpack' && cameraEntity === camera
+  if (standbyEntity != null) {
+    const requested = lastShapeKey
+    await lookShown()
+    if (!current() || shownKey !== requested) return null
+  }
+  const turned = Transform.get(avatarEntity).rotation
   const yaw = (2 * Math.atan2(turned.y, turned.w) * 180) / Math.PI - 180
-  // the Backpack closed meanwhile
-  return await pictureOf(CAPTURE_LAYER, yaw, () => stage === 'backpack' && avatarEntity === avatar)
+  return await pictureOf(CAPTURE_LAYER, yaw, current)
 }
 
 /** `look`'s picture, framed as the Backpack's, taken off screen as a PNG data URL. Null when the

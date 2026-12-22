@@ -143,6 +143,7 @@ describe('camera timing when a wearable changes', () => {
     const preview = await openShop(stage)
     draft.look = { bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseMale', wearables: ['urn:shirt'], forceRender: [] }
     const wear = (urn: string | null): void => preview.emit({ kind: 'previewAvatar', urns: urn ? [urn] : null } as PageToScene)
+    const equipReset = (): void => preview.emit({ kind: 'previewZoom', zoom: 1, anchor: 0.5, outfitChanged: true } as PageToScene)
     const zoom = (value: number): void => preview.emit({ kind: 'previewZoom', zoom: value, anchor: 0.5 } as PageToScene)
     wear(null)
     const target = (): number => [...ecs.stores.get('AvatarShape')!.keys()].at(-1)!
@@ -151,7 +152,7 @@ describe('camera timing when a wearable changes', () => {
       preview.frame(1 / 60)
     }
     report(1, 4)
-    return { ...preview, wear, zoom, report, target }
+    return { ...preview, wear, zoom, equipReset, report, target }
   }
 
   const requestFit = (page: Awaited<ReturnType<typeof dressed>>): void =>
@@ -177,7 +178,7 @@ describe('camera timing when a wearable changes', () => {
       expect(measure).toHaveBeenCalledTimes(1)
 
       page.wear('urn:coat')
-      page.zoom(1)
+      page.equipReset()
       page.report(2, 1)
       requestFit(page)
       await tick()
@@ -266,7 +267,7 @@ describe('camera timing when a wearable changes', () => {
     const fitted = [page.camera(), page.height()]
     expect(fitted).not.toEqual(initial)
     page.wear('urn:sweater')
-    page.zoom(1)
+    page.equipReset()
     page.frame()
     expect([page.camera(), page.height()]).toEqual(fitted)
     page.report(2, 1)
@@ -280,7 +281,7 @@ describe('camera timing when a wearable changes', () => {
     const page = await dressed(null)
     page.zoom(PREVIEW_MIN_ZOOM)
     draft.look = { ...draft.look, wearables: ['urn:sweater'] }
-    page.zoom(1)
+    page.equipReset()
     expect(page.camera()).toBeCloseTo(BODY / PREVIEW_MIN_ZOOM)
     page.report(2, 4)
     expect(page.camera()).toBeCloseTo(BODY)
@@ -290,7 +291,7 @@ describe('camera timing when a wearable changes', () => {
     const page = await dressed('catalog')
     page.zoom(PREVIEW_MIN_ZOOM)
     page.wear('urn:a')
-    page.zoom(1)
+    page.equipReset()
     page.report(2, 1)
     const old = page.target()
     page.wear('urn:b')
@@ -320,7 +321,7 @@ describe('camera timing when a wearable changes', () => {
     const page = await dressed(null)
     page.zoom(PREVIEW_MIN_ZOOM)
     page.wear(null)
-    page.zoom(1)
+    page.equipReset()
     expect(page.camera()).toBeCloseTo(BODY)
   })
 
@@ -330,7 +331,7 @@ describe('camera timing when a wearable changes', () => {
     page.report(2, 4)
     page.zoom(PREVIEW_MIN_ZOOM)
     page.emit({ kind: 'previewAvatar', urns: ['urn:hat', 'urn:shirt'] } as PageToScene)
-    page.zoom(1)
+    page.equipReset()
     expect(page.camera()).toBeCloseTo(SHOP_FRAMING.range)
   })
 
@@ -338,7 +339,7 @@ describe('camera timing when a wearable changes', () => {
     const page = await dressed(stage)
     page.zoom(PREVIEW_MIN_ZOOM)
     page.wear('urn:hat')
-    page.zoom(1)
+    page.equipReset()
     page.report(2, 1)
     page.emit({ kind: 'previewStage', rect: stage == null ? STAGE : null, framing: 'catalog' } as PageToScene)
     const expected = stage == null ? SHOP_FRAMING.range : BODY
@@ -351,7 +352,7 @@ describe('camera timing when a wearable changes', () => {
     const page = await dressed(null)
     page.zoom(PREVIEW_MIN_ZOOM)
     page.wear('urn:hidden')
-    page.zoom(1)
+    page.equipReset()
     page.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
     page.frame(1 / 60)
     expect(page.camera()).toBeLessThan(BODY)
@@ -363,7 +364,7 @@ describe('camera timing when a wearable changes', () => {
     const page = await dressed(null)
     page.zoom(PREVIEW_MIN_ZOOM)
     page.wear('urn:sweater')
-    page.zoom(1)
+    page.equipReset()
     page.emit({ kind: 'engineViewport', region: 'avatarPreview', rect: WINDOW, focus: { ...WINDOW, height: WINDOW.height / 2 }, dpr: 1 } as PageToScene)
     expect(page.camera()).toBeCloseTo(BODY * 2)
   })
@@ -387,7 +388,7 @@ describe('camera timing when a wearable changes', () => {
     const current = page.target()
     page.zoom(PREVIEW_MIN_ZOOM)
     page.wear('urn:uncached')
-    page.zoom(1)
+    page.equipReset()
     const discarded = page.target()
     page.wear(null)
     expect(page.camera()).toBeCloseTo(SHOP_FRAMING.range)
@@ -410,7 +411,7 @@ describe('camera timing when a wearable changes', () => {
     page.zoom(PREVIEW_MIN_ZOOM)
     const fitted = page.camera()
     page.wear('urn:hat')
-    page.zoom(1)
+    page.equipReset()
     page.emit({ kind: 'previewFocus', focus: 'head', outfitChanged: true } as PageToScene)
     page.frame(1)
     expect(page.camera()).toBe(fitted)
@@ -480,9 +481,9 @@ describe('camera timing when a wearable changes', () => {
       page.frame(1)
       expect(page.camera()).toBeCloseTo(HEAD)
       if (cause === 'equip' || cause === 'reset first') {
-        if (cause === 'reset first') page.zoom(1)
+        if (cause === 'reset first') page.equipReset()
         page.wear('urn:second')
-        if (cause === 'equip') page.zoom(1)
+        if (cause === 'equip') page.equipReset()
         page.emit({ kind: 'previewFocus', focus: 'head', outfitChanged: true } as PageToScene)
         page.frame(1)
         expect(page.camera()).toBeCloseTo(HEAD)
@@ -500,13 +501,65 @@ describe('camera timing when a wearable changes', () => {
     }
   })
 
+  it('releases a pending Fit when the selected category also frames the whole body', async () => {
+    const page = await dressed(null)
+    api.getAvatarTurnBounds = vi.fn().mockResolvedValue(wide)
+    try {
+      page.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
+      page.frame(1)
+      page.wear('urn:slow')
+      page.emit({ kind: 'previewFocus', focus: 'body' } as PageToScene)
+      requestFit(page)
+      page.frame(1)
+      expect(page.camera()).toBeCloseTo(HEAD)
+      page.zoom(1)
+      page.emit({ kind: 'previewFocus', focus: 'body' } as PageToScene)
+      page.frame(1)
+      expect(page.camera()).toBeCloseTo(BODY)
+      await tick()
+      expect(api.getAvatarTurnBounds).not.toHaveBeenCalled()
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('restores the reset camera on an immediate reopen at the same size', async () => {
+    const page = await dressed(null)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.wear('urn:slow')
+    page.equipReset()
+    page.emit({ kind: 'engineViewport', region: 'avatarPreview', rect: null } as PageToScene)
+    page.emit({ kind: 'engineViewport', region: 'avatarPreview', rect: WINDOW, dpr: 1 } as PageToScene)
+    page.report(2, 4)
+    expect(page.camera()).toBeCloseTo(BODY)
+  })
+
+  it('pictures the replacement when an outfit finishes during a save', async () => {
+    const page = await dressed(null)
+    const { captureAvatarThumbnail } = await import('../../bridge-scene/src/domains/avatarPreview')
+    api.consoleCommand = vi.fn().mockResolvedValue('PNG')
+    try {
+      page.wear('urn:coat')
+      const picture = captureAvatarThumbnail()
+      await tick()
+      page.report(2, 4)
+      for (let i = 0; i < 60; i++) {
+        page.frame(1 / 60)
+        await tick()
+      }
+      expect(await picture).toBe('data:image/png;base64,PNG')
+    } finally {
+      delete api.consoleCommand
+    }
+  })
+
   it.each(['before', 'after'])('restores the preview when the passport closes %s the outfit finishes', async (when) => {
     const page = await dressed(null)
     const { holdPreview, releasePreview } = await import('../../bridge-scene/src/domains/avatarPreview')
     page.zoom(PREVIEW_MIN_ZOOM)
     const fitted = page.camera()
     page.wear('urn:coat')
-    page.zoom(1)
+    page.equipReset()
     holdPreview()
     if (when === 'after') page.report(2, 4)
     releasePreview()
@@ -575,7 +628,7 @@ describe('camera timing when a wearable changes', () => {
       page.zoom(PREVIEW_MIN_ZOOM)
       page.wear('urn:slow')
       const late = page.target()
-      page.zoom(1)
+      page.equipReset()
       requestFit(page)
       for (let i = 0; i < 600; i++) page.frame(1 / 60)
       await tick()
@@ -595,7 +648,7 @@ describe('camera timing when a wearable changes', () => {
     const page = await dressed(null)
     page.zoom(PREVIEW_MIN_ZOOM)
     page.wear('urn:missing')
-    page.zoom(1)
+    page.equipReset()
     for (let i = 0; i < 600; i++) page.frame(1 / 60)
     expect(page.camera()).toBeCloseTo(BODY)
   })

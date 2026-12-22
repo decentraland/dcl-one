@@ -2711,6 +2711,8 @@ export interface PreviewZoomRequest {
   kind: 'previewZoom'
   zoom: number
   anchor: number
+  /** An equip holds the old view until the replacement is visible. */
+  outfitChanged?: boolean
   /** Fit the rendered avatar inside this panel, above the controls. The inset clears
    *  the edge fade in CSS pixels. Use zoom as a fallback on an older renderer. */
   fit?: { requestId: number; panel: ScreenRect; inset: number }

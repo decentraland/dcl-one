@@ -108,11 +108,11 @@ describe('AvatarDragSurface', () => {
     expect(zoom).toBeLessThan(0.7)
   })
 
-  it('returns to the Backpack category on inward scroll after Fit at normal size', async () => {
+  it.each(['wearables', 'emotes'])('returns to the category on inward scroll after Fit at normal size (%s)', async (tab) => {
     const framePreview = vi.fn()
     const onZoom = vi.fn()
     const onScroll = vi.fn()
-    const view = render(<AvatarDragSurface onRotate={vi.fn()} onZoom={onZoom} onScroll={onScroll} framePreview={framePreview} fitClassName="fitView" />)
+    const view = render(<AvatarDragSurface onRotate={vi.fn()} onZoom={onZoom} onScroll={tab === 'wearables' ? onScroll : null} framePreview={framePreview} fitClassName="fitView" />)
     const el = view.getByTestId('avatar-drag-surface')
     Object.defineProperty(el, 'offsetHeight', { value: 400 })
     el.getBoundingClientRect = () => new DOMRect(0, 0, 240, 400)
@@ -123,7 +123,9 @@ describe('AvatarDragSurface', () => {
     await waitFor(() => expect(framePreview).toHaveBeenLastCalledWith(false))
     expect(onScroll).not.toHaveBeenCalled()
     fireEvent.wheel(el, { deltaY: -100 })
-    await waitFor(() => expect(onScroll).toHaveBeenCalledTimes(1))
+    await frame()
+    expect(onScroll).toHaveBeenCalledTimes(tab === 'wearables' ? 1 : 0)
+    expect(onZoom).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the displayed zoom while Fit waits and after a cancellation', async () => {
@@ -170,7 +172,7 @@ describe('AvatarDragSurface', () => {
     fireEvent.wheel(el, { deltaY: -150 })
     view.rerender(<AvatarDragSurface {...props} lookKey="wings" />)
     await frame()
-    expect(onZoom.mock.calls).toEqual([[PREVIEW_MIN_ZOOM, 0.5], [1, 0.5]])
+    expect(onZoom.mock.calls).toEqual([[PREVIEW_MIN_ZOOM, 0.5], [1, 0.5, 'outfit']])
     fireEvent.wheel(el, { deltaY: -100 })
     await waitFor(() => expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(1))
   })

@@ -46,7 +46,7 @@ describe('avatar preview focus', () => {
     expect(backpack.zoom).toHaveBeenCalledTimes(2)
     view.rerender(page('urn:new-hat'))
     expect(backpack.focus).toHaveBeenLastCalledWith('head', true)
-    expect(backpack.zoom).toHaveBeenLastCalledWith(1, 0.5)
+    expect(backpack.zoom).toHaveBeenLastCalledWith(1, 0.5, 'outfit')
     fireEvent.click(fit)
     fireEvent.click(screen.getByRole('button', { name: 'Feet' }))
     expect(backpack.focus).toHaveBeenLastCalledWith('shoes')
