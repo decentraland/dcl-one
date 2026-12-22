@@ -20,7 +20,7 @@ vi.mock("@/data/lib/catalyst/marketplace/profile-collectibles", async (original)
 }));
 vi.mock("@/data/lib/auth/index", () => ({ useAuth: () => ({ identity: null, isConnected: false, address: null }) }));
 
-import { ShopCard } from "@dcl/one-ui";
+import { ShopCard, SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
 
 import type { ProfileAsset } from "@/data/lib/catalyst/marketplace/profile-collectibles";
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
@@ -59,7 +59,7 @@ function profile(): ProfileVM {
   return { ...emptyProfile(A), name: "Billyjuice", nameColor: "#ff8362" };
 }
 
-function show({ own = true } = {}) {
+function show({ own = true, locale }: { own?: boolean; locale?: SitesLocale } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
     [{ path: "*", element: <ProfileShell profile={profile()} own={own} tabs={tabs} active="assets" onTab={vi.fn()}>
@@ -67,11 +67,8 @@ function show({ own = true } = {}) {
     </ProfileShell> }],
     { initialEntries: [`/profile/${A}/assets`] },
   );
-  render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  const app = <QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>;
+  render(locale ? <SitesLocaleContext.Provider value={{ locale, onSelect: () => {} }}>{app}</SitesLocaleContext.Provider> : app);
   return { client, router };
 }
 
@@ -565,6 +562,20 @@ describe("ProfileAssetsScreen", () => {
     it("should not show the error state", () => {
       expect(screen.queryByText("Assets are unavailable right now.")).toBeNull();
     });
+  });
+
+  it("announces the next page and its failure in Spanish", async () => {
+    const first = Array.from({ length: PROFILE_COLLECTIBLES_PAGE }, (_, n) => asset(n));
+    let fail!: (error: Error) => void;
+    net.fetchProfileAssets
+      .mockResolvedValueOnce(page(first, first.length + 1))
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    show({ locale: "es" });
+    await user.click(await screen.findByRole("button", { name: "Cargar más" }));
+    expect(await screen.findByText("Cargando más activos")).toBeTruthy();
+    fail(new Error("503"));
+    expect(await screen.findByText("No se pudieron cargar más activos.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reintentar" })).toBeTruthy();
   });
 
   describe("when Load more is clicked", () => {

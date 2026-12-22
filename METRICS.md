@@ -188,6 +188,15 @@ share a response. Each Shop follower increments
 `catalyst_index_shared_heads_total{indexer,network}` once per reused head
 observation. On Polygon this observation includes the finalized height.
 
+With timestamp sharing enabled,
+`catalyst_index_shared_timestamps_total{indexer,network,outcome}` counts
+one decision per batch. A `leader` starts a read, a `shared` follower reuses
+it, and a `bypass` lacks a complete key. A follower sends independently
+after a `timeout` or a `closed` channel. Only the sender records RPC attempts.
+Group walks use `indexer="shared"`. Compare totals by network because the
+leader can vary across projections. Divide timeouts by all follower outcomes
+(`shared`, `timeout`, `closed`) to measure the share that exhaust the wait.
+
 Import or provision the [index runtime dashboard](services/catalyst/docs/index-runtime-dashboard.json)
 in Grafana. Select a source scoped to one deployment using the dashboard's
 Prometheus selector. The commit panel uses `catalyst_index_commit_seconds` from
@@ -3007,7 +3016,14 @@ sample. Cleanup continues independently of scrapes.
 `comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
 These values exclude PostgreSQL table, index and WAL overhead and process memory.
 `comms_webhook_pending_receipts` counts all unfinished receipts, including active
-claims and delayed retries. `comms_webhook_oldest_pending_age_seconds` measures
+claims, delayed retries and parked receipts.
+`comms_webhook_parked_receipts` counts the unfinished subset with at least 300
+claims and no live lease at sample time. A failed final attempt counts even
+during backoff. A crashed final attempt counts once its lease expires.
+Background recovery skips these receipts. See
+[LiveKit webhook recovery](DATABASE.md#livekit-webhook-authority-and-recovery-workload)
+for signed redelivery and operator retry instructions.
+`comms_webhook_oldest_pending_age_seconds` measures
 elapsed time since the oldest unfinished receipt was created. It reads zero
 when none are pending. Retries do not reset the age.
 
