@@ -11,7 +11,7 @@ use bevy::{ecs::entity::EntityHashMap, math::DVec3, platform::collections::HashS
 use common::dynamics::MAX_GROUND_INCLINE;
 use scene_runner::update_world::mesh_collider::{slide_avatar, ColliderId, SceneColliderData};
 
-use super::RemoteTimeline;
+use super::{ParcelScenes, RemoteTimeline};
 use crate::remote_timeline::flight::FLIGHT_HALTED_SECS;
 
 /// How far ahead of the playhead a leg is swept, seconds. An arc leaves its chord by an eighth of
@@ -21,8 +21,10 @@ const LEG_SECS: f64 = 0.15;
 /// The next leg is swept from this long before the end of the one drawn, seconds, so a crowd has
 /// a few frames to take turns in.
 const LEG_LEAD_SECS: f64 = 0.5 * LEG_SECS;
-/// The most sweeps the flights make in a frame, over every avatar.
-const SWEEPS_PER_FRAME: usize = 5;
+/// The sweeps the flights make in a second at most, over every avatar, and the most in one frame,
+/// however long: some twenty flights at once are swept in time from 30 frames a second up.
+const SWEEPS_PER_SEC: f64 = 300.0;
+const SWEEPS_PER_FRAME: usize = 10;
 /// How far the capsule is tried along the flight's pull, m, to see whether what it met holds it.
 const HOLD_PROBE: f32 = 0.01;
 /// Closer than this to its arc, m, a flight is on it.
@@ -87,11 +89,16 @@ impl Leg {
 
 /// Moves each flight through the colliders: where it is drawn, whether it is held there and
 /// whether the avatar stands there. The flights that have flown furthest since their last leg
-/// began go first; one whose turn does not come by the end of its leg waits there, and is not
-/// drawn through what it has not been swept past.
+/// began go first; one whose turn does not come by the end of its leg waits there. Only before
+/// its first leg is swept, for a few frames in a crowd, is a flight drawn with nothing in its way.
+///
+/// A flight ends before it goes on over a scene whose colliders are not here
+/// ([`ParcelScenes::solid_at`]).
 pub(super) fn sweep_remote_flights(
     mut timelines: Query<(Entity, &mut RemoteTimeline)>,
     mut scenes: Query<(Entity, &mut SceneColliderData)>,
+    parcels: ParcelScenes,
+    real: Res<Time<Real>>,
 ) {
     let mut waiting = Vec::new();
     for (avatar, timeline) in timelines.iter_mut() {
@@ -124,7 +131,8 @@ pub(super) fn sweep_remote_flights(
     }
     waiting.sort_by(|a, b| b.0.total_cmp(&a.0));
 
-    let mut sweeps = SWEEPS_PER_FRAME;
+    let sweeps = (SWEEPS_PER_SEC * real.delta_secs_f64()).ceil() as usize;
+    let mut sweeps = sweeps.clamp(1, SWEEPS_PER_FRAME);
     for (_, avatar) in waiting {
         if sweeps == 0 {
             break;
@@ -163,6 +171,18 @@ pub(super) fn sweep_remote_flights(
         };
         let off = sweep.leg.off;
         let by = arc_until + off - start;
+        if !parcels.solid_at(run_on.from + start + by) {
+            sweep.leg = Leg {
+                since: run_on.ahead,
+                until,
+                start,
+                end: if first { start } else { sweep.leg.end },
+                off,
+                clear: false,
+                end_of_flight: Some(Stop::Obstacle),
+            };
+            continue;
+        }
         let swept = fly(
             &mut scenes,
             origin + start.as_dvec3(),

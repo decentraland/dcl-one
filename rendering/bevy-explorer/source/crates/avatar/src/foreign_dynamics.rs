@@ -26,7 +26,7 @@
 use std::collections::VecDeque;
 
 use bevy::{
-    ecs::entity::EntityHashMap,
+    ecs::{entity::EntityHashMap, system::SystemParam},
     math::DVec3,
     platform::collections::HashSet,
     prelude::*,
@@ -169,6 +169,32 @@ impl Plugin for PlayerMovementPlugin {
     }
 }
 
+/// The scenes on the parcels, as this client knows them.
+#[derive(SystemParam)]
+struct ParcelScenes<'w, 's> {
+    pointers: Res<'w, ScenePointers>,
+    live: Res<'w, LiveScenes>,
+    contexts: Query<'w, 's, &'static RendererSceneContext, With<SceneColliderData>>,
+}
+
+impl ParcelScenes<'_, '_> {
+    /// The hash of the scene on the parcel at `position`.
+    fn at(&self, position: Vec3) -> Result<&str, NoParcelScene> {
+        self.pointers.scene_hash(vec3_to_parcel(position))
+    }
+
+    /// Whether what is seen of the scene at `position` has its colliders here: not one drawn from
+    /// afar or still loading. A parcel with no scene, or none known, has none to miss.
+    fn solid_at(&self, position: Vec3) -> bool {
+        self.at(position).map_or(true, |hash| {
+            let context = self.live.scenes.get(hash);
+            context
+                .and_then(|scene| self.contexts.get(*scene).ok())
+                .is_some_and(RendererSceneContext::started)
+        })
+    }
+}
+
 fn add_collider_sweeps(app: &mut App) {
     app.add_systems(
         Update,
@@ -205,6 +231,35 @@ pub(crate) fn add_playback_systems(app: &mut App) {
         );
 }
 
+/// A scene with `colliders` that has run past its start.
+#[cfg(test)]
+fn spawn_started_scene(app: &mut App, colliders: SceneColliderData) -> Entity {
+    let scene = app.world_mut().spawn(colliders).id();
+    let mut context = RendererSceneContext::new(
+        dcl_types::SceneId(scene),
+        "scene".to_owned(),
+        String::new(),
+        false,
+        0,
+        String::new(),
+        IVec2::ZERO,
+        default(),
+        Vec::new(),
+        default(),
+        Vec::new(),
+        scene,
+        0.0,
+        false,
+        "",
+        false,
+        false,
+    );
+    context.tick_number = 100;
+    context.blocked.clear();
+    app.world_mut().entity_mut(scene).insert(context);
+    scene
+}
+
 /// A scene of flat ground, its top at `centre`, that every remote avatar's run-on and flight is
 /// moved through as the Explorer moves them: for tests that have no scenes.
 #[cfg(test)]
@@ -221,7 +276,7 @@ pub(crate) fn add_flat_ground(app: &mut App, centre: Vec3) {
         Vec3::new(REACH, 1.0, REACH),
         Quat::IDENTITY,
     );
-    let ground = app.world_mut().spawn(colliders).id();
+    let ground = spawn_started_scene(app, colliders);
     let hash = "flat ground".to_owned();
     let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
     for parcel in scene_runner::ring_parcels(vec3_to_parcel(centre), 9) {
@@ -527,8 +582,7 @@ impl RemoteTimeline {
         }
     }
 
-    /// Reads how the avatar flies on past its newest state, once the path changed. `solid` tells
-    /// whether this client has the colliders of a live scene, by its hash.
+    /// Reads how the avatar flies on past its newest state, once the path changed.
     ///
     /// What moves a remote player is not on the wire. The scene on the parcel it is at is what
     /// this client knows of it: that scene's movement goes before every other's, and where it has
@@ -538,18 +592,19 @@ impl RemoteTimeline {
     ///
     /// Over a scene whose colliders are not here, one drawn from afar or still loading, nothing
     /// would stop a flight at what is seen: the ordinary run-on is drawn there.
-    fn measure_flight(&mut self, scenes: &ScenePointers, solid: impl Fn(&str) -> bool) {
+    fn measure_flight(&mut self, scenes: &ParcelScenes) {
         let points = self.buffer.points();
         let Some(last) = points.last() else { return };
-        let on_parcel = scenes.scene_hash(vec3_to_parcel(last.position));
-        let scene = match on_parcel {
+        let scene = match scenes.at(last.position) {
             Ok(hash) => Some(hash),
             Err(NoParcelScene::Empty) => Some(""),
             Err(_) => None,
         };
         let acceleration = self.accelerations.observe(points, scene);
-        self.sampler
-            .fly(acceleration.filter(|_| on_parcel.is_ok_and(&solid) || on_parcel.is_err()));
+        self.sampler.fly(
+            acceleration.filter(|_| scenes.solid_at(last.position)),
+            self.accelerations.pull(),
+        );
     }
 
     /// This frame's run-on past the newest state, while the avatar is drawn on one
@@ -937,17 +992,9 @@ fn ingest_remote_samples(
     mut pulse_clock: ResMut<PulseClock>,
     playback: Res<RemotePlayback>,
     over_pulse: Res<PulseCarriesSceneAnimation>,
-    pointers: Res<ScenePointers>,
-    live_scenes: Res<LiveScenes>,
-    scenes: Query<Option<&RendererSceneContext>, With<SceneColliderData>>,
+    scenes: ParcelScenes,
     real: Res<Time<Real>>,
 ) {
-    let solid = |hash: &str| {
-        let scene = live_scenes.scenes.get(hash);
-        scene
-            .and_then(|scene| scenes.get(*scene).ok())
-            .is_some_and(|context| context.is_none_or(RendererSceneContext::started))
-    };
     let frame_dt_real = real.delta_secs_f64();
     // Avatars first seen this frame: their timeline is inserted at the end, so every state of the
     // frame reaches it.
@@ -977,7 +1024,7 @@ fn ingest_remote_samples(
                 pending.queue(ev.timestamp, clip);
             }
             timeline.ingest(received, frame_dt_real, &mut pulse_clock);
-            timeline.measure_flight(&pointers, solid);
+            timeline.measure_flight(&scenes);
             continue;
         };
         let received = Received::from_event(ev, &real, animated);
@@ -992,7 +1039,7 @@ fn ingest_remote_samples(
             }
         }
         let newest = timeline.ingest(received, frame_dt_real, &mut pulse_clock);
-        timeline.measure_flight(&pointers, solid);
+        timeline.measure_flight(&scenes);
         if !newest {
             continue;
         }
@@ -1979,6 +2026,36 @@ mod tests {
         assert!(ends_at(false) > 1.0);
     }
 
+    /// A flight that leaves for a parcel whose scene has no colliders here ends before it goes far
+    /// into it: what is seen there would not stop it.
+    #[test]
+    fn a_flight_ends_where_the_colliders_do() {
+        let ends_at = |solid_beyond: bool| {
+            let (mut app, avatar) = app_among(&[]);
+            put_in_scene(&mut app, Some("a scene"), true);
+            if !solid_beyond {
+                let beyond = scene_runner::initialize_scene::PointerResult::Exists {
+                    hash: "far".to_owned(),
+                    urn: None,
+                };
+                let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
+                for y in -2..=2 {
+                    pointers.insert(IVec2::new(1, y), beyond.clone());
+                }
+            }
+            let mut states = jumper(&app, avatar, (WALKER_FROM, Vec3::X * 10.0, Vec3::ZERO), 4);
+            for (_, ev) in &mut states {
+                let at = ev.translation.to_bevy_translation() + Vec3::new(8.0, 20.0, 0.0);
+                ev.translation = DclTranslation::from_bevy_translation(at);
+            }
+            drawn_through(&mut app, avatar, states, 4.5, 4.6)[0].x
+        };
+        // from x 12 at 10 m/s for 1.6 s, and the next parcel begins at 16
+        assert!((ends_at(true) - 28.0).abs() < 0.1);
+        let ended = ends_at(false);
+        assert!((14.0..=16.0).contains(&ended), "{ended}");
+    }
+
     /// A player that steers into a wall harder than it falls still comes down along it: its
     /// earlier jump showed which way the scene pulls.
     #[test]
@@ -2027,10 +2104,17 @@ mod tests {
     }
 
     /// Twenty-four avatars whose states stop in the air together all land, and none is seen to
-    /// stop and jump on its way for having waited for its sweep.
+    /// stop and jump on its way for having waited for its sweep, at 60 frames a second or at 30.
     #[test]
     fn a_crowd_of_flights_comes_down_evenly() {
-        let (mut app, first) = app_among(&[FLOOR]);
+        for frame in [FRAME, 2 * FRAME] {
+            crowd_comes_down_evenly(frame);
+        }
+    }
+
+    fn crowd_comes_down_evenly(length: Duration) {
+        let (mut app, first) = app_among_at(length, &[FLOOR]);
+        let most = 16.0 * length.as_secs_f32();
         let mut avatars = vec![first];
         for _ in 1..24 {
             let avatar = app.world_mut().spawn((ForeignAvatar, Transform::default()));
@@ -2055,7 +2139,7 @@ mod tests {
             for (at, before) in now.iter().zip(&before) {
                 let step = at.distance(*before);
                 // the fall's end, caught up on at no more than 1.7 times
-                assert!(step < 16.0 / 60.0, "{step} m in a frame, to {at}");
+                assert!(step < most, "{step} m in a frame, to {at}");
                 assert!(at.y > -0.01, "under the floor: {at}");
             }
             before = now;
@@ -2066,7 +2150,12 @@ mod tests {
     /// An app whose run-ons are moved through `boxes`, each a centre and its half extents, and
     /// its avatar.
     fn app_among(boxes: &[(Vec3, Vec3)]) -> (App, Entity) {
-        let (mut app, avatar) = app_with_avatar(FRAME);
+        app_among_at(FRAME, boxes)
+    }
+
+    /// [`app_among`] at frames `frame` long.
+    fn app_among_at(frame: Duration, boxes: &[(Vec3, Vec3)]) -> (App, Entity) {
+        let (mut app, avatar) = app_with_avatar(frame);
         add_collider_sweeps(&mut app);
         let mut colliders = SceneColliderData::default();
         for (index, (centre, half_extents)) in boxes.iter().enumerate() {
@@ -2077,7 +2166,7 @@ mod tests {
                 Quat::IDENTITY,
             );
         }
-        app.world_mut().spawn(colliders);
+        spawn_started_scene(&mut app, colliders);
         (app, avatar)
     }
 

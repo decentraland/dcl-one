@@ -41,6 +41,9 @@ const TOLD_BY_TRAVEL: f32 = 5.0;
 pub(crate) struct Flight {
     /// `None` when the newest point starts no flight: the ordinary run-on is drawn.
     pub(crate) acceleration: Option<Vec3>,
+    /// Which way the scene pulls the avatar, as its states showed on average
+    /// ([`Accelerations::pull`]); `None` while they showed none.
+    pub(crate) pull: Option<Vec3>,
     /// A collider holds the avatar where it is: it moves no more.
     pub(crate) held: bool,
 }
@@ -48,11 +51,36 @@ pub(crate) struct Flight {
 impl Flight {
     /// How far past `last`, the newest point, the avatar has flown `ahead` seconds on, and its
     /// velocity there. `None` when it does not fly.
+    ///
+    /// Along the pull the acceleration turns a rise into a fall. Across it, it is what the player
+    /// steers, which may end any moment: there the avatar goes straight on and only ever slows,
+    /// to a halt and not back. With no pull known the two are not told apart.
     pub(crate) fn run(&self, last: &Point, ahead: f64) -> Option<(Vec3, Vec3)> {
         let (acceleration, velocity) = self.acceleration.zip(last.velocity)?;
         let flown = ahead.min(FLIGHT_SECS) as f32;
-        let travel = velocity * flown + 0.5 * acceleration * flown * flown;
-        let reached = velocity + acceleration * flown;
+        let pull = self.pull.and_then(Vec3::try_normalize);
+        let (along, start, across, slowed) = match pull.filter(|p| p.dot(acceleration) > 0.0) {
+            None => (acceleration, velocity, Vec3::ZERO, Vec3::ZERO),
+            Some(pull) => {
+                let start = pull * velocity.dot(pull);
+                let across = velocity - start;
+                let (way, speed) = (across.normalize_or_zero(), across.length());
+                let braking = (-acceleration.dot(way)).max(0.0);
+                let moving = if braking > 0.0 {
+                    flown.min(speed / braking)
+                } else {
+                    flown
+                };
+                (
+                    pull * acceleration.dot(pull),
+                    start,
+                    way * (speed * moving - 0.5 * braking * moving * moving),
+                    way * (speed - braking * moving).max(0.0),
+                )
+            }
+        };
+        let travel = start * flown + 0.5 * along * flown * flown + across;
+        let reached = start + along * flown + slowed;
         let left = (-(ahead - FLIGHT_SECS).max(0.0) / FLIGHT_FADE_SECS).exp() as f32;
         Some((
             travel + reached * (FLIGHT_FADE_SECS as f32 * (1.0 - left)),
@@ -283,6 +311,30 @@ mod tests {
         );
     }
 
+    /// A player that lets go of the key in the air is not flown back: across the pull it comes to
+    /// a halt, and along it falls.
+    #[test]
+    fn braking_across_the_pull_ends_at_a_halt() {
+        let last = flown(0.0, Vec3::new(1.9, -0.7, 0.0), Vec3::ZERO, 1);
+        let mut buffer = SampleBuffer::new();
+        buffer.insert(sample(0.0, SampleKind::Delta, last[0].1));
+        let flight = Flight {
+            acceleration: Some(Vec3::new(-20.0, -6.0, 0.0)),
+            pull: Some(PULL),
+            held: false,
+        };
+        let mut before = Vec3::ZERO;
+        for k in 1..=100 {
+            let ahead = 0.02 * f64::from(k);
+            let (travel, _) = flight.run(&buffer.points()[0], ahead).unwrap();
+            assert!(travel.x >= before.x - 1e-5, "{ahead}: back to {travel}");
+            assert!(travel.y <= before.y, "{ahead}: {travel}");
+            before = travel;
+        }
+        assert!((before.x - 1.9 * 1.9 / 40.0).abs() < 1e-3, "{before}");
+        assert!(before.y < -6.0, "{before}");
+    }
+
     /// The acceleration is the newest pair's as a vector, whichever way it points, and with none
     /// the avatar flies evenly.
     #[test]
@@ -437,14 +489,14 @@ mod tests {
         let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let from = states.last().unwrap().0;
-        sampler.fly(take_in(&mut seen, &mut buffer, states, None));
+        sampler.fly(take_in(&mut seen, &mut buffer, states, None), None);
         let mut resumed = resumed.into_iter().peekable();
         let dt = 1.0 / 60.0;
         (0..(secs / dt) as u32)
             .map(|k| {
                 let t = from + dt * f64::from(k);
                 while let Some(state) = resumed.next_if(|(s, _)| *s <= t) {
-                    sampler.fly(take_in(&mut seen, &mut buffer, [state], None));
+                    sampler.fly(take_in(&mut seen, &mut buffer, [state], None), None);
                 }
                 let step = PlayheadStep {
                     t_play: t,
