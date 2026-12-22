@@ -1,24 +1,26 @@
 From 0000000000000000000000000000000000000000
 Subject: Hold a glTF file in one buffer while it loads
-Date: 2026-12-22T00:20:43+00:00
+Date: 2026-12-22T01:07:57+00:00
 
 ---
 diff --git a/crates/bevy_asset/src/io/mod.rs b/crates/bevy_asset/src/io/mod.rs
-index 9f2128016c4b79544252866817a72549c6425c8e..2644a421f6b734b1a6c282e5b0f26acffec7ab53 100644
+index 9f2128016c4b79544252866817a72549c6425c8e..29b9c62f46ae9eeccb9841c0c4ce8ef6abfe9b99 100644
 --- a/crates/bevy_asset/src/io/mod.rs
 +++ b/crates/bevy_asset/src/io/mod.rs
-@@ -698,6 +698,10 @@ impl Reader for VecReader {
+@@ -698,6 +698,12 @@ impl Reader for VecReader {
          StackFuture::from(async {
              if self.bytes_read >= self.bytes.len() {
                  Ok(0)
 +            } else if self.bytes_read == 0 && buf.is_empty() {
 +                // Hand the bytes over: a copy would hold the file twice until the load ends.
 +                *buf = core::mem::take(&mut self.bytes);
++                // An asset that keeps them must not keep the spare capacity of the read too.
++                buf.shrink_to_fit();
 +                Ok(buf.len())
              } else {
                  buf.extend_from_slice(&self.bytes[self.bytes_read..]);
                  let n = self.bytes.len() - self.bytes_read;
-@@ -803,3 +807,37 @@ impl Stream for EmptyPathStream {
+@@ -803,3 +809,47 @@ impl Stream for EmptyPathStream {
          Poll::Ready(None)
      }
  }
@@ -40,6 +42,16 @@ index 9f2128016c4b79544252866817a72549c6425c8e..2644a421f6b734b1a6c282e5b0f26acf
 +        assert_eq!(target.as_ptr(), buffer);
 +        assert_eq!(block_on(reader.read_to_end(&mut target)).unwrap(), 0);
 +        assert_eq!(target, [1, 2, 3, 4]);
++    }
++
++    #[test]
++    fn vec_reader_hands_over_no_spare_capacity() {
++        let mut bytes = Vec::with_capacity(64);
++        bytes.extend([1, 2, 3, 4]);
++        let mut target = Vec::new();
++        block_on(VecReader::new(bytes).read_to_end(&mut target)).unwrap();
++        assert_eq!(target, [1, 2, 3, 4]);
++        assert_eq!(target.capacity(), 4);
 +    }
 +
 +    #[test]

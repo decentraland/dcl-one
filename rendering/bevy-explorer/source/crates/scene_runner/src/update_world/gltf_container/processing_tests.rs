@@ -366,6 +366,12 @@ fn collider_triangles_ignore_incomplete_nonindexed_faces() {
 }
 
 #[test]
+fn a_gltf_collider_carries_no_pseudo_normals() {
+    let shape = mesh_to_parry_shape(&triangle()).unwrap();
+    assert!(shape.as_trimesh().unwrap().pseudo_normals().is_none());
+}
+
+#[test]
 fn collider_triangles_use_the_placeholder_when_every_indexed_face_is_invalid() {
     let mut mesh = triangle();
     mesh.insert_indices(Indices::U32(vec![3, 4, 5]));
