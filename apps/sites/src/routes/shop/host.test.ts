@@ -78,8 +78,11 @@ describe("the managed wallet's signing seam for the Shop", () => {
     const provider = managedShopProvider(ACCOUNT, sign, check);
     const collection = "0x00000000000000000000000000000000000000c0";
     const friend = "0x00000000000000000000000000000000000000f1";
-    const transfer = (to: string) =>
-      manaMetaTx(collection, 137, encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [ACCOUNT.toLowerCase() as `0x${string}`, to as `0x${string}`, 42n] }));
+    const transfer = (to: string) => {
+      const typed = manaMetaTx(collection, 137, encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [ACCOUNT.toLowerCase() as `0x${string}`, to as `0x${string}`, 42n] }));
+      // Under the collection's own domain, as the transfer sender signs it.
+      return { ...typed, domain: { ...typed.domain, name: "Decentraland Collection", version: "2" } };
+    };
     const request = (wallet: typeof provider, typed: unknown) => wallet.request({ method: "eth_signTypedData_v4", params: [ACCOUNT, JSON.stringify(typed)] });
     // A plain request: refused whatever it moves, before the page-wide check or the signer see it.
     await expect(request(provider, transfer(friend))).rejects.toMatchObject({ code: 4100 });
@@ -94,7 +97,8 @@ describe("the managed wallet's signing seam for the Shop", () => {
     await expect(request(bound, transfer(friend))).resolves.toBe("0xsigned");
     // The page-wide check still runs on what the intent let through.
     expect(check).toHaveBeenCalledTimes(1);
-    expect(sign).toHaveBeenCalledWith(transfer(friend), ACCOUNT.toLowerCase());
+    // With the confirmation and the sign-in it began under (none here: the signer is a stand-in), read again by the signer.
+    expect(sign).toHaveBeenCalledWith(transfer(friend), ACCOUNT.toLowerCase(), { live: expect.any(Function), signIn: null });
     // Once: the same confirmation never signs a second time.
     await expect(request(bound, transfer(friend))).rejects.toMatchObject({ code: 4100 });
     expect(sign).toHaveBeenCalledTimes(1);

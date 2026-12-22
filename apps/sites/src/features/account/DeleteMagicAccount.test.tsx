@@ -17,11 +17,16 @@ const auth = vi.hoisted(() => ({
   getIdentity: vi.fn(),
   getIdToken: vi.fn(),
   isLoggedIn: vi.fn(),
+  accounts: vi.fn(),
   signRequest: vi.fn(),
 }));
 vi.mock("@/data/lib/auth/magic-config", () => ({ magicApiKey: () => "test-key" }));
-vi.mock("@/data/lib/auth/magic-session", () => ({
-  magicClient: async () => ({ user: { getIdToken: auth.getIdToken, isLoggedIn: auth.isLoggedIn } }),
+vi.mock("@/data/lib/auth/magic-session", async (original) => ({
+  ...(await original<typeof import("@/data/lib/auth/magic-session")>()),
+  magicClient: async () => ({
+    user: { getIdToken: auth.getIdToken, isLoggedIn: auth.isLoggedIn },
+    rpcProvider: { request: async ({ method }: { method: string }) => (method === "eth_accounts" ? auth.accounts() : null) },
+  }),
 }));
 vi.mock("@/data/lib/auth/session", () => ({ getIdentity: auth.getIdentity }));
 vi.mock("@/data/lib/auth/signer", () => ({ signRequest: auth.signRequest }));
@@ -46,6 +51,7 @@ describe("useMagicAccountDeletion", () => {
     wrapper = ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
     auth.getIdentity.mockReturnValue({ signer: ADDRESS });
     auth.isLoggedIn.mockResolvedValue(true);
+    auth.accounts.mockReturnValue([ADDRESS]);
     auth.getIdToken.mockResolvedValue("did-token");
     auth.signRequest.mockResolvedValue({ headers: { "x-signed": "yes" } });
   });
@@ -86,6 +92,21 @@ describe("useMagicAccountDeletion", () => {
       await waitFor(() => expect(result.current.error?.message).toBe(copy.magicSignIn));
       expect(auth.getIdToken).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe.each<[string, () => void]>([
+    ["Magic is logged in as another account", () => auth.accounts.mockReturnValue([OTHER])],
+    ["Magic's login answer isn't exactly true", () => auth.isLoggedIn.mockResolvedValue("yes")],
+  ])("when %s", (_what, magicSays) => {
+    beforeEach(magicSays);
+
+    it("should ask to sign in with Magic without requesting its token or sending the deletion", async () => {
+      const result = run();
+      await waitFor(() => expect(result.current.error?.message).toBe(copy.magicSignIn));
+      expect(auth.getIdToken).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(onDeleted).not.toHaveBeenCalled();
     });
   });
 

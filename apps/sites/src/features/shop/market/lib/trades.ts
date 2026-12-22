@@ -508,7 +508,9 @@ export class ApprovalNotShownError extends Error {
  * relayed with, once the reads show it hasn't run (Polygon); otherwise it throws `OutcomeUnknownError`. One decision runs at
  * a time for each chain, owner, contract and operator: the next starts once the earlier one ended or kept its permission,
  * so two calls never both read it missing and ask for it twice. Resolves null when the wallet was asked nothing; otherwise
- * the hash of the permission it was asked for, or an empty string when the relay gave none.
+ * the hash of the permission it was asked for, or an empty string when the relay gave none: compare it with null, not by
+ * truthiness. That hash may be of a transaction that reverted, when an earlier permission at the same nonce ran first and
+ * gave it.
  */
 export async function ensureApproval(opts: {
   provider: Eip1193Provider;
@@ -556,9 +558,13 @@ async function decidePermission(
     // A meta-transaction runs at most once at the nonce it was signed with: signing it again at that nonce lets at most one
     // of the two through, so the permission is never given twice and nothing holds it until a reload. Asked again only once
     // both reads answer, the permission missing and the owner's nonce still that one: a read that fails, or a node behind
-    // that nonce, tells neither, so it stays unknown.
+    // that nonce, tells neither, so it stays unknown, unless the permission shows.
     const read = await Promise.all([bounded(readNonce(collection, owner), readTimeoutMs), granted()]).catch(() => null);
-    if (read === null) throw new OutcomeUnknownError();
+    if (read === null) {
+      if (!(await granted().catch(() => false))) throw new OutcomeUnknownError();
+      forget();
+      return null;
+    }
     const [current, shows] = read;
     if (shows) {
       forget();
@@ -566,9 +572,10 @@ async function decidePermission(
     }
     if (current < lostAt && Date.now() - (earlier?.at ?? 0) < LOST_NONCE_TRUST_MS) throw new OutcomeUnknownError();
     if (current === lostAt) again = lostAt;
-    // Past it: it can never run, and the permission is asked for as any other. So is one whose nonce the chain stayed
-    // below for longer than a node is taken to be behind.
-    else forget();
+    // Past it: it can never run, and the permission is asked for as any other.
+    else if (current > lostAt) forget();
+    // Below it for longer than a node is taken to be behind: asked for as any other too, but its nonce is kept until a new
+    // record replaces it, since an attempt that ends with nothing sent leaves a later call that may sign at it.
   } else if (earlier) {
     if (!(await permissionEnded(opts.chainId, owner, collection, earlier, readTimeoutMs))) {
       // Over once the permission shows, whatever hash gave it.
@@ -584,19 +591,19 @@ async function decidePermission(
     // Ended: it no longer holds another permission back.
     forget();
   }
-  if (again === undefined && (await granted())) return null;
+  if (again === undefined && (await granted())) {
+    // A lost one kept below its nonce holds nothing back once the permission shows.
+    forget();
+    return null;
+  }
   if (opts.shown === false) throw new ApprovalNotShownError();
   if (opts.beforeAsk) await bounded(opts.beforeAsk(), readTimeoutMs);
   opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   let record: PendingPermission & { hash: string };
-  // Signed at the nonce of a lost one, whether asked again there or read there afresh once the limit passed: at most one of
-  // the two runs, and this one fails once the other gave the permission.
-  let retried = false;
   if (isPolygon(opts.chainId)) {
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the permission can never run.
     const nonce = again ?? (await bounded(readNonce(collection, owner), readTimeoutMs));
-    retried = lostAt !== undefined && nonce === lostAt;
     let posted = false;
     const posting = postingWith(() => {
       posted = true;
@@ -606,9 +613,10 @@ async function decidePermission(
       const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collection, kind: "collection", functionData: data, nonce, fetchImpl: posting, ...bound });
       record = { hash, nonce };
     } catch (e) {
-      // Signed at the first one's nonce and refused, or its answer lost: the first may have run meanwhile. The wallet was
-      // asked, so this isn't null: a caller reads again what the wait may have changed.
-      if (retried && posted && (await granted().catch(() => false))) {
+      // Refused once handed to the relay, or its answer lost: another meta-transaction at that nonce may have run meanwhile,
+      // a lost one included, and given the permission. The wallet was asked, so this isn't null: a caller reads again what
+      // the wait may have changed.
+      if (posted && (await granted().catch(() => false))) {
         forget();
         return "";
       }
@@ -650,8 +658,8 @@ async function decidePermission(
   } catch (e) {
     // Reverted: ended. Still pending (an unanswered read included): kept for the next decision to reconcile.
     if (!isTxPending(e) && pendingPermissions.get(key) === record) pendingPermissions.delete(key);
-    // Signed at the first one's nonce: it reverts once the first ran, which gave the permission.
-    if (retried && isTxReverted(e) && (await granted().catch(() => false))) return record.hash;
+    // A meta-transaction reverts once another ran at its nonce, which may have given the permission.
+    if (isPolygon(opts.chainId) && isTxReverted(e) && (await granted().catch(() => false))) return record.hash;
     throw e;
   }
 }

@@ -10,6 +10,7 @@ import { Tabs, TabsBar, type TabsLinkProps } from '../../../index'
 import { GeneralLogout, GeneralRightArrow } from '../../../foundations/icons'
 import styles from './ProfileFrame.module.css'
 import { revealTab } from './reveal-tab'
+import { useProfileCopy } from './profile-copy'
 
 /** `menuLabel`, when given, names the tab's row in the phone menu in place of `label`. */
 export type ProfileShellTab = { id: string; label: string; href: string; menuLabel?: string }
@@ -71,6 +72,7 @@ export function ProfileFrame({
   children
 }: ProfileFrameProps) {
   const Link = linkComponent
+  const copy = useProfileCopy()
   const ids = useId()
   const tabId = (id: string) => `${ids}-tab-${id}`
   // Between a phone and a desktop the owner's six tabs are wider than the bar, which then scrolls sideways
@@ -144,7 +146,7 @@ export function ProfileFrame({
         <div className={styles.head}>{header}</div>
         {/* `compact` is the underline bar with no fill, over the profile gradient; the tabs keep their 64px underline look. */}
         <TabsBar
-          label="Profile sections"
+          label={copy.sectionsLabel}
           variant="compact"
           indicator="slide"
           scrollable
@@ -163,7 +165,7 @@ export function ProfileFrame({
             />
           ))}
         </TabsBar>
-        <nav aria-label="Profile menu" className={styles.menu}>
+        <nav aria-label={copy.menuLabel} className={styles.menu}>
           <ul className={styles.menuList}>
             {mobile.items.map((item) => (
               <li key={item.id}>
@@ -188,7 +190,7 @@ export function ProfileFrame({
           href={mobile.menuHref}
           data-section-row=""
           className={`${styles.menuRow} ${styles.sectionRow}`}
-          aria-label={`${mobile.title}, back to the profile menu`}
+          aria-label={copy.backToMenu(mobile.title)}
           onClick={(event) => press(event, mobile.onMenu)}
         >
           <span className={styles.menuLabel}>{mobile.title}</span>

@@ -1,13 +1,13 @@
 import { useEffect, useRef } from "react";
 
-import { ProfileCommunities } from "@dcl/one-ui";
+import { ProfileCommunities, useProfileCopy } from "@dcl/one-ui";
 
 import { track } from "@/core/lib/telemetry/track";
 import { useAuth } from "@/data/lib/auth/index";
 import { playUrl } from "@/data/lib/catalyst/bases";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
-import { communityHref, membersLabel, roleLabel, thumbnailUrl } from "../social/community/view";
+import { communityHref, thumbnailUrl } from "../social/community/view";
 import { useProfileCommunities } from "./hooks";
 
 export type ProfileCommunitiesScreenProps = {
@@ -18,6 +18,7 @@ export type ProfileCommunitiesScreenProps = {
 
 export function ProfileCommunitiesScreen({ profile, own, sid }: ProfileCommunitiesScreenProps) {
   const { identity } = useAuth();
+  const text = useProfileCopy();
   // The signed list is the owner's view only; a visitor's identity is never sent.
   const list = useProfileCommunities(profile.address, own ? identity : null);
   const failed = list.isError && !list.data;
@@ -47,9 +48,9 @@ export function ProfileCommunitiesScreen({ profile, own, sid }: ProfileCommuniti
           copyHref: `${origin}${href}`,
           picture: thumbnailUrl(community),
           joined: own && community.role === "member",
-          role: community.role === "member" ? undefined : roleLabel(community.role),
+          role: community.role === "member" ? undefined : text.communityRole[community.role],
           privacy: community.privacy ?? undefined,
-          members: community.membersCount === null ? undefined : membersLabel(community.membersCount),
+          members: community.membersCount === null ? undefined : text.communityMembers(community.membersCount),
         };
       })}
     />

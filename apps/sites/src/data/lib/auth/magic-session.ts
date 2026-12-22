@@ -49,16 +49,17 @@ type MagicLogin = { rpcProvider: Eip1193; user: { isLoggedIn(): Promise<boolean>
 /**
  * What Magic says of `account`'s login: `current`, or `ended` only when it plainly answered that the account isn't the
  * one logged in (logged out, no account, or another address). Any other answer is `unknown`; a read that fails throws.
+ * Every caller signs on the answer, and a signature can move the account's own funds, so only a login answer of exactly
+ * `true` can be `current`: any answer but `true` or `false` is `unknown`. Without a `true`, Magic is asked nothing more.
  */
 export async function magicAccountState(magic: MagicLogin, account: string): Promise<"current" | "ended" | "unknown"> {
   const loggedIn: unknown = await magic.user.isLoggedIn();
   if (loggedIn === false) return "ended";
-  if (!loggedIn) return "unknown";
+  if (loggedIn !== true) return "unknown";
   const accounts = await magic.rpcProvider.request({ method: "eth_accounts" });
   if (!Array.isArray(accounts)) return "unknown";
   const [first] = accounts as unknown[];
   if (typeof first === "string" && first.toLowerCase() === account.toLowerCase()) return "current";
-  if (loggedIn !== true) return "unknown";
   return accounts.length === 0 || (typeof first === "string" && /^0x[0-9a-fA-F]{40}$/.test(first)) ? "ended" : "unknown";
 }
 
@@ -72,12 +73,24 @@ export async function magicClient(apiKey: string, network?: { rpcUrl: string; ch
   return new Magic(apiKey, { extensions: [new OAuthExtension()], ...(network ? { network } : {}) }) as unknown as MagicClient;
 }
 
-/** Notes that this browser's session came through Magic. */
+/**
+ * Notes that this browser's session came through Magic, with a mark of its own: a signature started under one sign-in is
+ * never finished under the next, even the same account's (`typed-data.ts`).
+ */
 export function markMagicSession(): void {
   try {
-    localStorage.setItem(MARKER, "1");
+    localStorage.setItem(MARKER, globalThis.crypto?.randomUUID?.() ?? `${Date.now()}:${Math.random()}`);
   } catch {
     // Without the marker a sign-out still clears this site's session; only Magic's own may outlive it.
+  }
+}
+
+/** The mark of this browser's Magic sign-in, or null when there is none. Compared, never shown. */
+export function magicSessionMark(): string | null {
+  try {
+    return localStorage.getItem(MARKER);
+  } catch {
+    return null;
   }
 }
 

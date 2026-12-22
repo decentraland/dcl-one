@@ -11,6 +11,7 @@ import { BOOK } from "@shop/payment/fixtures";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { createManaListing, ensureApproval, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
+import { registerBoundSigner } from "@shop/market/lib/intentProvider";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
@@ -333,6 +334,21 @@ describe("List a token for sale: a resale, MANA only", () => {
       await sell("3");
       expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
       expect(wallet.sent).toHaveLength(1);
+    });
+
+    it("signs the permission and the listing each through what the seller confirmed", async () => {
+      // A wallet with a bound entry, as the in-app one has: only a confirmed operation reaches it.
+      const wallet = fakeWallet();
+      const bound: unknown[] = [];
+      registerBoundSigner(wallet, async (from, typed, intent) => {
+        bound.push(intent.kind === "operatorGrant" ? { ...intent } : intent.kind);
+        return (await wallet.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as string;
+      });
+      mountShop({ path: page("105313"), who: "web3", wallet, routes: [boots(wallet), publish()] });
+      await sell("3");
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect(bound).toEqual([{ kind: "operatorGrant", account: wallet.address, chainId: CHAIN.POLYGON, registry: BOOK.collection.toLowerCase(), operator: MARKET }, "listing"]);
+      expect(relayedCalls()).toEqual(["setApprovalForAll"]);
     });
 
     it("asks for the permission first, then takes the current listing down, then lists", async () => {

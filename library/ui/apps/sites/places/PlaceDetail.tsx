@@ -5,7 +5,7 @@ import { WebSelect } from '../../../components/InputField/InputFieldWebControls'
 import { JumpInCTA } from '../../../components/JumpInCTA/JumpInCTA'
 import foundationLogo from './foundation.svg'
 import { usePlaceRating } from './PlaceRating'
-import { JumpInModal, placesNumber } from './JumpInModal'
+import { JumpInModal, placesNumber, type JumpInModalLabels } from './JumpInModal'
 import { textClasses } from '../../../text-styles'
 import type { PlaceCardCreator } from './cards/types'
 import styles from './PlaceDetail.module.css'
@@ -31,6 +31,14 @@ type PlaceDetailData = {
 }
 
 type PlaceDetailProps = {
+  overlayLabels?: JumpInModalLabels & {
+    scene: string
+    rate: string
+    like: string
+    dislike: string
+    favorite: string
+    loading: string
+  }
   place?: PlaceDetailData
   creator?: PlaceDetailCreator
   notFound?: boolean
@@ -291,12 +299,17 @@ type ScenePickerProps = {
   onChange: (value: string) => void
 }
 
-function ScenePicker({ options, value, onChange }: ScenePickerProps) {
+function ScenePicker({
+  options,
+  value,
+  onChange,
+  label = 'Scene'
+}: ScenePickerProps & { label?: string }) {
   const id = useId()
   return (
     <div className={styles.pickerRow}>
       <label htmlFor={id} className={styles.pickerLabel}>
-        Scene
+        {label}
       </label>
       <div className={styles.pickerField}>
         <WebSelect id={id} value={value} onChange={(e) => onChange(e.target.value)}>
@@ -320,6 +333,7 @@ function PlaceDetail({
   creator,
   notFound = false,
   overlayShareUrl,
+  overlayLabels,
   mobileBackLabel,
   livePlayers = 0,
   mobile = false,
@@ -337,7 +351,9 @@ function PlaceDetail({
   onLike,
   onFavorite
 }: PlaceDetailProps) {
+  const labels = overlayShareUrl ? overlayLabels : undefined
   const rating = usePlaceRating({
+    overlayLabels: labels,
     place,
     viewer,
     viewerLoading,
@@ -366,7 +382,7 @@ function PlaceDetail({
       <JumpInModal
         pageContent={!overlayShareUrl}
         mobileBackLabel={mobileBackLabel}
-        labels={detailLabels}
+        labels={labels ?? detailLabels}
         place={{
           ...place,
           shareUrl: overlayShareUrl,
@@ -383,7 +399,7 @@ function PlaceDetail({
         rating={rating}
       >
         {detailSlot}
-        {showPicker && <ScenePicker {...scenePicker} />}
+        {showPicker && <ScenePicker {...scenePicker} label={labels?.scene} />}
       </JumpInModal>
     )
     return overlayShareUrl ? dialog : <div className={styles.page}>{dialog}</div>
