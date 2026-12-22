@@ -945,7 +945,10 @@ impl Database {
     /// of listing visibility, memoised with the configured TTL. Durable scene
     /// identities govern eligibility through their live deployment binding;
     /// eligible catalogue aliases retain their original spelling. The world's
-    /// aggregate catalogue row is not a scene.
+    /// aggregate catalogue row is not a scene, but Places gives its id, the
+    /// name, to the clients that ask for a world, and they store it as a
+    /// photo's place. So the name joins the ids while the world has an enabled
+    /// scene and is not disabled itself.
     pub async fn world_place_ids(&self, world_name: &str) -> Result<Vec<String>, sqlx::Error> {
         // Cache identity follows the exact request, independently of the
         // case-insensitive catalogue lookup.
@@ -976,19 +979,25 @@ impl Database {
                       SELECT 1 FROM catalogue c
                       WHERE c.disabled AND (c.id = $1 OR c.identity = p.identity)
                   )
+            ), scenes AS (
+                SELECT c.id FROM catalogue c
+                WHERE NOT c.disabled AND c.id <> $1
+                  AND (
+                      NOT EXISTS (
+                          SELECT 1 FROM explore.world_scene_place p WHERE p.identity = c.identity
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM eligible_scenes e WHERE e.identity = c.identity
+                      )
+                  )
+                UNION
+                SELECT identity::text AS id FROM eligible_scenes
             )
-            SELECT c.id FROM catalogue c
-            WHERE NOT c.disabled AND c.id <> $1
-              AND (
-                  NOT EXISTS (
-                      SELECT 1 FROM explore.world_scene_place p WHERE p.identity = c.identity
-                  )
-                  OR EXISTS (
-                      SELECT 1 FROM eligible_scenes e WHERE e.identity = c.identity
-                  )
-              )
+            SELECT id FROM scenes
             UNION
-            SELECT identity::text AS id FROM eligible_scenes
+            SELECT $1::text AS id
+            WHERE EXISTS (SELECT 1 FROM scenes)
+              AND NOT EXISTS (SELECT 1 FROM catalogue c WHERE c.disabled AND c.id = $1)
             ORDER BY id"#,
         )
         .bind(world_name.to_lowercase())

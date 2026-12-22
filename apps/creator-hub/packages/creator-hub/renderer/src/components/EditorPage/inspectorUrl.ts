@@ -5,6 +5,7 @@ import type { Project } from '/shared/types/projects';
 // Development smart-item CDN. Assets uploaded from a PR via `/upload-assets` land here, so a
 // non-production build can point the inspector at it to test them before merge.
 const DEV_ASSET_CONTENT_URL = 'https://builder-items.decentraland.zone';
+const PROD_ASSET_CONTENT_URL = 'https://builder-items.decentraland.org';
 
 export type InspectorUrlInput = {
   inspectorPort: number;
@@ -55,8 +56,12 @@ export function buildInspectorUrl({
   // The dev-CDN toggle (non-production only) wins over the build-time env override.
   if (useDevAssetCatalog) {
     params.append('contentUrl', DEV_ASSET_CONTENT_URL);
-  } else if (import.meta.env.VITE_ASSET_PACKS_CONTENT_URL) {
-    params.append('contentUrl', import.meta.env.VITE_ASSET_PACKS_CONTENT_URL);
+  } else {
+    // Always named: without it, the inspector of a pull request's build picks the development CDN.
+    params.append(
+      'contentUrl',
+      import.meta.env.VITE_ASSET_PACKS_CONTENT_URL || PROD_ASSET_CONTENT_URL,
+    );
   }
 
   if (import.meta.env.VITE_ASSET_PACKS_JS_PORT && import.meta.env.VITE_ASSET_PACKS_JS_PATH) {

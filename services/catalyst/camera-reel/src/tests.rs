@@ -3036,7 +3036,7 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     let place = Uuid::new_v4().to_string();
     let hidden = Uuid::new_v4().to_string();
     let pool = s.db().pool().clone();
-    // The world's catalogue row (`id = lower(world_name)`) is not one of its places.
+    // Clients store the id of the world's catalogue row (`lower(world_name)`) as a photo's place.
     let catalogue = world.clone();
     for (id, disabled) in [(&place, false), (&hidden, true), (&catalogue, false)] {
         sqlx::query("INSERT INTO explore.place (id, base_position, disabled, raw) VALUES ($1, '0,0', $2, $3)")
@@ -3089,12 +3089,22 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     assert_eq!(status, StatusCode::OK);
     let page = json_of(&resp);
     assert_eq!(
-        page["maxImages"], 1,
-        "neither the disabled place's photo nor one named by the catalogue row is in the world gallery"
+        page["maxImages"], 2,
+        "the world gallery has the photos of its enabled place and of its name, not the disabled place's"
     );
+    let mut urls: Vec<&str> = page["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|photo| photo["url"].as_str().unwrap())
+        .collect();
+    urls.sort();
     assert_eq!(
-        page["images"][0]["url"],
-        format!("{API_URL}/api/images/w1-{t}")
+        urls,
+        [
+            format!("{API_URL}/api/images/w1-{t}"),
+            format!("{API_URL}/api/images/w3-{t}")
+        ]
     );
     let batch = json!({ "placesIds": [world, hidden] })
         .to_string()
@@ -3109,8 +3119,30 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     .await;
     assert_eq!(
         json_of(&resp)["maxImages"],
-        2,
+        3,
         "a place id in the batch is taken as given"
+    );
+
+    sqlx::query("UPDATE explore.place SET disabled = true WHERE id = $1")
+        .bind(&catalogue)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Another spelling of the name, so the answer is not the cached one.
+    let respelled = format!("{}.eth", world.strip_suffix(".eth").unwrap().to_uppercase());
+    let (_, _, resp) = send(
+        s.app(),
+        "GET",
+        &format!("{PREFIX}/api/places/{respelled}/images"),
+        vec![],
+        None,
+    )
+    .await;
+    let page = json_of(&resp);
+    assert_eq!(
+        (&page["maxImages"], &page["images"][0]["url"]),
+        (&json!(1), &json!(format!("{API_URL}/api/images/w1-{t}"))),
+        "a disabled world row takes the photos of the name out"
     );
     let (status, _, resp) = send(
         s.app(),
@@ -3252,10 +3284,10 @@ async fn world_galleries_include_public_photos_from_hidden_mirrored_and_local_sc
             let photo = image(&owner, &tag(), &tag(), true, &second.to_string());
             s.db().insert_image(&photo).await.unwrap();
             public_ids.push(photo.id.to_string());
-            s.db()
-                .insert_image(&image(&owner, &tag(), &tag(), true, &world))
-                .await
-                .unwrap();
+            // The place a client stores for a photo taken in a world: its name.
+            let photo = image(&owner, &tag(), &tag(), true, &world);
+            s.db().insert_image(&photo).await.unwrap();
+            public_ids.push(photo.id.to_string());
             // A disabled sibling must not hide the world's enabled scenes.
             let disabled = Uuid::new_v4();
             sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ($1, 'disabled-scene', '[]', '{}', '0xaa', ARRAY['2,0'], 1)")
