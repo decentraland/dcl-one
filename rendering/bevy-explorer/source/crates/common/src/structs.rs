@@ -3624,6 +3624,11 @@ impl MicState {
         self.scene_blocked
     }
 
+    /// Whether nearby voice is off: by the scene, or by the player's Hear others.
+    pub const fn nearby_off(&self, audio: &AudioSettings) -> bool {
+        self.scene_blocked || !audio.hear_nearby_voice
+    }
+
     pub fn scene_disabled(&self) -> bool {
         self.scene_disabled
     }

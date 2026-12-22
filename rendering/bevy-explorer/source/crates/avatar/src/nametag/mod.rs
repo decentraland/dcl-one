@@ -936,7 +936,7 @@ fn resolve_voice(
             speaking.copied(),
             foreign.is_some_and(|player| mutes.is_muted(player.address)),
             is_local && mic.enabled,
-            mic.scene_blocked() || !audio.hear_nearby_voice,
+            mic.nearby_off(&audio),
         );
         voice.set_if_neq(NametagVoice(badge));
     }

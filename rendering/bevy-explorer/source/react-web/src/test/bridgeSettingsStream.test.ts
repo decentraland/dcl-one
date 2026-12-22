@@ -9,8 +9,26 @@ const api = vi.hoisted(() => ({
   getSettingsStream: vi.fn()
 }))
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))
+const voice = vi.hoisted(() => ({ setNearbyHearingOff: vi.fn() }))
+vi.mock('../../bridge-scene/src/domains/voice', () => voice)
 
 const { registerSettings } = await import('../../bridge-scene/src/domains/settings')
+
+const hearNearbyVoice = (value: number): Setting => ({
+  name: 'Hear Nearby Voice',
+  category: 'Audio',
+  description: '',
+  minValue: 0,
+  maxValue: 2,
+  namedVariants: [
+    { name: 'Off', description: '' },
+    { name: 'On', description: '' }
+  ],
+  value,
+  default: 1,
+  stepSize: 1,
+  disabled: false
+})
 
 const microphone = (...names: string[]): Setting => ({
   name: 'Microphone',
@@ -40,5 +58,18 @@ describe('settings stream (bridge)', () => {
     const mic = sent[1].settings?.find((s) => s.name === 'Microphone')
     expect(mic?.namedVariants.map((v) => v.name)).toEqual(['System Default', 'Headset'])
     expect(sent[1].settings?.[0].name).toBe('Graphics Preset')
+  })
+
+  it('tells the voice rule whether the player hears nearby voice', () => {
+    relay.mockClear()
+    voice.setNearbyHearingOff.mockClear()
+    registerSettings({ send: () => undefined, on: () => undefined, push: () => undefined })
+    const engine = relay.mock.calls[0][2] as (settings: Setting[]) => void
+
+    engine([hearNearbyVoice(0)])
+    engine([hearNearbyVoice(1)])
+    engine([microphone('System Default')])
+
+    expect(voice.setNearbyHearingOff.mock.calls).toEqual([[true], [false], [false]])
   })
 })
