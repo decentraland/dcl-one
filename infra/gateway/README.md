@@ -288,6 +288,25 @@ is `false`, `commitHash` is `null` and `replicas` counts the admitted API
 addresses. Require `complete: true` and compare both the commit and replica
 count before accepting a release. Both endpoints set `Cache-Control: no-store`.
 
+### Sites releases
+
+Each Sites build names its `/assets/` files by their content, so during a
+rolling release a page can ask a process of the other build for its file. The
+gateway then asks up to two more processes before it answers. It retries only
+`/assets/`, only `GET` and `HEAD` (other methods answer 405), and starts no
+retry after five seconds. Three processes are two replicas and one surge pod;
+with more, a file can still be missed while few of them have it.
+
+This needs one address per process: point `GATEWAY_SITES_UPSTREAMS` at a
+headless Service of the ready Sites pods, or list the processes. Behind one
+Service address there is no other process to ask. Nginx follows the name every
+`GATEWAY_DNS_VALID_SECONDS`, so keep a stopping pod serving for at least that
+time plus the DNS server's own cache.
+
+When every process lacks the file, the last 404 passes through with its headers,
+`Cache-Control` included. While a listed process can't be reached, a missing
+file answers 502 instead, since that process may have it.
+
 ### Connector handoff
 
 Before setting `GATEWAY_CONNECTOR_UPSTREAMS`, deploy Catalyst with

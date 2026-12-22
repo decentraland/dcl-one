@@ -711,8 +711,15 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     # The Content Policy page on the apex host; on every other host (peer., worlds., content.)
     # /content stays the content server's.
     locations += location("= /content", proxy("content_root"))
-    for path in ("/assets/", "/fonts/", "/errors/"):
+    for path in ("/fonts/", "/errors/"):
         locations += location("^~ " + path, proxy("sites"))
+    # During a rolling release a page can ask a process of the other build for its file. Ask
+    # the others before answering 404: two replicas and one surge pod are three processes.
+    locations += location("^~ /assets/", proxy("sites", """
+        if ($request_method !~ "^(GET|HEAD)$") { return 405; }
+        proxy_next_upstream error timeout http_404;
+        proxy_next_upstream_tries 3;
+        proxy_next_upstream_timeout 5s;"""))
     # The hosted component gallery: static files the Sites image carries (infra/packages/sites.nix),
     # with no route file to claim the prefix.
     locations += pair("/ui-gallery", "sites", True)
