@@ -454,10 +454,8 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     def proxy(route, extra="", *, stream=False, suffix=""):
         target = route
         if route == "sites":
-            # A redirect can repeat the whole query. A process that vanished takes no part in
-            # max_fails, so leave time to ask another one.
-            extra = ("proxy_connect_timeout 2s;\n"
-                     "proxy_buffer_size 16k; proxy_busy_buffers_size 16k;\n") + extra
+            # A redirect can repeat the whole query.
+            extra = "proxy_buffer_size 16k; proxy_busy_buffers_size 16k;\n" + extra
         if route in buffered and not stream:
             target = buffered[route]
             if active:
