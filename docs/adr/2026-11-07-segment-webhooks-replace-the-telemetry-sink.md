@@ -93,8 +93,9 @@ consumers the notifier fed over SNS read it next.
   stored `social.client_events` row on the `social.client_events` channel
   (the identity columns, never the metadata). The node records wallet
   decisions through its audited admin API. This lets producers retry a
-  lost acknowledgement across replica changes. A flag blocks claiming and
-  studio grants. Spending and reservations use the operator block. The
+  lost acknowledgement across replica changes. A flag blocks claiming,
+  studio grants, scene rewards and goal progress. Spending and reservations
+  use the operator block. The
   operator's `GET`, `POST` and `DELETE /credits/admin/flags` behind
   `CATALYRST_CREDITS_ADMIN_TOKEN` list, raise and release flags. For automated
   decisions an authorized admin service can persist one `Idempotency-Key`

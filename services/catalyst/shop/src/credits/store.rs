@@ -54,8 +54,8 @@ pub struct WalletRow {
     pub earned_cents: i64,
     /// The operator's block (`credits.wallets.is_blocked_for_claiming`) or a
     /// multi-accounting flag (`credits.wallet_flags`, posted through `POST /admin/flags`).
-    /// Flags block claims and studio grants. Spending and reservations read
-    /// the operator's block alone. The admin's unflag and the operator's unblock
+    /// Flags block claims, studio grants, scene rewards and goal progress.
+    /// Spending and reservations read the operator's block alone. The admin's unflag and the operator's unblock
     /// delete the wallet's flag.
     pub is_blocked_for_claiming: bool,
 }

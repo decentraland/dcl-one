@@ -7090,13 +7090,14 @@ address, folded into the captcha claim and the balance reports as
 `is_blocked_for_claiming`; the spend and the reservation read the operator's
 block alone, so a flag never holds credits a wallet has), a studio's grant
 (`studio_grants.rs`, `EXISTS` by address under the studio's lock, after the
-studio's own checks) and the admin list
+studio's own checks), a scene reward (`scene_rewards.rs`, after its other
+checks), goal progress (`goals::wallet_refusal`) and the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
 
-Invariants: a flag is a signal, not a verdict: it holds the credits claim and
-refuses a studio's grant to the wallet, nothing else, and the admin's unflag
-or the operator's unblock deletes it; nothing
+Invariants: a flag is a signal, not a verdict: it holds the credits claim,
+refuses the wallet's studio grants and scene rewards and stops its goal
+progress. The admin's unflag or the operator's unblock deletes it; nothing
 else does, and a flag never expires. A wallet has at most one flag (the
 primary key); flagging it again keeps `flagged_at` and takes the new source,
 IP and links. Addresses are lower-cased and checked by the table; the handler

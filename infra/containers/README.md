@@ -589,6 +589,12 @@ a writer without the bearer warns at startup and cannot accept wallet decisions.
    and the audit rows. A retry of an unkeyed operator request can write
    another audit entry.
 
+Automated and manual decisions sent with the bearer share one audit actor,
+`token:CATALYRST_CREDITS_ADMIN_TOKEN`. An unflag records no source, so tell
+them apart by `idempotencyKeyHash` in the row's detail: it is present only
+on keyed decisions and is the SHA-256 of the producer's key. Keep manual
+decisions unkeyed.
+
 The shared `job-wakes` listener warns once per process and
 increments `credits_wallet_flags_ignored_total` for each message it receives.
 Check for increases on any serving replica. Each subscribed replica sees
