@@ -2183,12 +2183,17 @@ async fn a_multipart_pptx_upload_reports_the_deck_type_and_slide_count() {
     );
 }
 
-#[tokio::test]
-async fn only_an_authorized_stop_interrupts_a_pending_pptx_slide() {
+async fn presenting_pptx() -> (
+    Arc<Presenter>,
+    Arc<FakeLauncher>,
+    Arc<TestRooms>,
+    PresentationInfo,
+) {
     let launcher = FakeLauncher::new(json!({}));
     let presenter = Presenter::new(launcher.clone(), target(), 1, None);
-    presenter.set_room_service(TestRooms::offline());
-    presenter
+    let rooms = TestRooms::offline();
+    presenter.set_room_service(rooms.clone());
+    let info = presenter
         .create(
             super::render::pptx_tests::deck(),
             &GOOD,
@@ -2197,6 +2202,146 @@ async fn only_an_authorized_stop_interrupts_a_pending_pptx_slide() {
         )
         .await
         .unwrap();
+    (presenter, launcher, rooms, info)
+}
+
+#[tokio::test]
+async fn stop_drops_the_navigation_waiter_before_it_updates_the_scene() {
+    let (presenter, launcher, rooms, info) = presenting_pptx().await;
+    let (bot, room) = launcher.last();
+    let before = rooms.authority_calls.load(Ordering::SeqCst);
+    presenter
+        .with_locked_state(&info.id, async {
+            // No scene id, so navigation itself is first in the mutex queue.
+            room.data(
+                PRESENTER,
+                br#"{"type":"presentation:navigate","action":"next"}"#.to_vec(),
+            )
+            .await;
+            room.data(
+                PRESENTER,
+                command_packet(json!({"type":"presentation:stop"}), "stop-scene"),
+            )
+            .await;
+            settle_until(|| rooms.authority_calls.load(Ordering::SeqCst) == before + 2).await;
+        })
+        .await;
+    settle_until(|| bot.sent.lock().contains(&Sent::Shutdown)).await;
+    let messages = data_messages(&bot);
+    let (last, scene) = messages.last().unwrap();
+    assert_eq!(last["type"], "presentation:stopped");
+    assert_eq!(scene, "stop-scene");
+    assert_eq!(presenter.active_sessions(), 0);
+}
+
+#[tokio::test]
+async fn authorized_stop_reaps_an_already_started_navigation_child() {
+    let (presenter, launcher, _, _) = presenting_pptx().await;
+    let (bot, room) = launcher.last();
+    let (started, running) = tokio::sync::oneshot::channel();
+    presenter.next_child(super::worker::TestChild::Hang(started));
+    room.data(
+        PRESENTER,
+        command_packet(
+            json!({"type":"presentation:navigate","action":"next"}),
+            "scene",
+        ),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap();
+    room.data(
+        PRESENTER,
+        command_packet(json!({"type":"presentation:stop"}), "scene"),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        settle_until(|| bot.sent.lock().contains(&Sent::Shutdown)).await;
+        drop(presenter.hold_render_slots().await);
+    })
+    .await
+    .unwrap();
+    assert_eq!(presenter.active_sessions(), 0);
+}
+
+#[tokio::test]
+async fn navigation_waiting_for_a_slot_replays_commands_in_order() {
+    let (presenter, launcher, rooms, _) = presenting_pptx().await;
+    let (bot, room) = launcher.last();
+    let slots = presenter.hold_render_slots().await;
+    let before = rooms.authority_calls.load(Ordering::SeqCst);
+    let next = json!({"type":"presentation:navigate","action":"next"});
+    let first = json!({"type":"presentation:navigate","action":"goto","slideIndex":0});
+    for message in [next.clone(), first, next] {
+        room.data(PRESENTER, command_packet(message, "scene")).await;
+    }
+    // Reaching this unauthorized stop proves both trailing commands were queued.
+    room.data(
+        "0xViewer",
+        command_packet(json!({"type":"presentation:stop"}), "ignored"),
+    )
+    .await;
+    settle_until(|| rooms.authority_calls.load(Ordering::SeqCst) == before + 2).await;
+    drop(slots);
+    let slides = || {
+        data_messages(&bot)
+            .into_iter()
+            .filter(|(message, _)| message["type"] == "presentation:state")
+            .map(|(message, _)| message["currentSlide"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    settle_until(|| slides().len() >= 4).await;
+    assert_eq!(slides(), [0, 1, 0, 1]);
+}
+
+#[tokio::test]
+async fn a_busy_extractor_reports_playback_failure_without_rejecting_the_clip_format() {
+    let (presenter, launcher, _, _) = presenting_pptx().await;
+    let (bot, room) = launcher.last();
+    let _slots = presenter.hold_render_slots().await;
+    tokio::time::pause();
+    room.data(
+        PRESENTER,
+        command_packet(
+            json!({"type":"presentation:video:play","videoIndex":0}),
+            "scene",
+        ),
+    )
+    .await;
+    tokio::time::sleep(super::session::RENDER_WAIT * 2).await;
+    let errors = || {
+        data_messages(&bot)
+            .into_iter()
+            .filter(|(message, _)| message["type"] == "presentation:error")
+            .collect::<Vec<_>>()
+    };
+    settle_until(|| !errors().is_empty()).await;
+    assert_eq!(errors()[0].0["code"], "video-playback-failed");
+    assert_eq!(presenter.active_sessions(), 1);
+}
+
+#[tokio::test]
+async fn an_early_renderer_exit_is_a_server_error_and_releases_the_seat() {
+    let launcher = FakeLauncher::new(json!({}));
+    let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    presenter.next_child(super::worker::TestChild::Exit);
+    let deck = super::render::pptx_tests::deck();
+    let (ct, mp) = multipart(Some(("slides.pptx", &deck)), &creds());
+    let (status, _) = post(super::router(Some(presenter.clone())), &ct, mp).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(launcher.last().0.sent.lock().last(), Some(&Sent::Shutdown));
+    assert_eq!(presenter.active_sessions(), 0);
+    presenter
+        .create(deck, &GOOD, "retry.pptx", None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn only_an_authorized_stop_interrupts_a_pending_pptx_slide() {
+    let (presenter, launcher, _, _) = presenting_pptx().await;
     let (bot, room) = launcher.last();
     let slots = presenter.hold_render_slots().await;
     let stop = command_packet(json!({"type": "presentation:stop"}), "scene");

@@ -31,8 +31,18 @@ pub(super) enum Request {
     Clip(String),
 }
 
-// SlideVideo's public serialization rewrites URLs for viewers. Use the
-// original link here so the presenter can still locate embedded media.
+// Use the same URL that limit_videos measured for each viewer link.
+// Embedded media retain their original lookup keys.
+fn slide_links(videos: Vec<SlideVideo>) -> Vec<(String, Geometry)> {
+    videos
+        .into_iter()
+        .map(|v| {
+            let url = super::wire::client_video(&v.url).map_or(v.url, |client| client.url);
+            (url, v.geometry)
+        })
+        .collect()
+}
+
 #[derive(Serialize, Deserialize)]
 enum Header {
     Invalid,
@@ -58,6 +68,7 @@ pub(super) enum Reply {
     Slide(Slide),
     Clip(Bytes),
     Invalid,
+    Unrenderable,
 }
 
 fn invalid() -> io::Error {
@@ -119,7 +130,7 @@ pub fn render_once() -> io::Result<()> {
                 count,
                 width: frame.width,
                 height: frame.height,
-                videos: videos.into_iter().map(|v| (v.url, v.geometry)).collect(),
+                videos: slide_links(videos),
                 png: png.len(),
             };
             send(out, header, &frame.rgba, &png)
@@ -162,6 +173,7 @@ async fn exchange(child: &mut Child, request: Request, file: Bytes) -> io::Resul
     output.read_exact(&mut header).await?;
     let reply = match (request, serde_json::from_slice::<Header>(&header)?) {
         (_, Header::Invalid) => Reply::Invalid,
+        (_, Header::Failed) => Reply::Unrenderable,
         (Request::Clip(_), Header::Clip(size)) if size <= MAX_FILE_SIZE => {
             let mut clip = vec![0; size];
             output.read_exact(&mut clip).await?;
@@ -280,12 +292,19 @@ async fn supervise(
         };
         if outcome.is_err() {
             let _ = child.start_kill();
-            if let Err(error) = child.wait().await {
-                tracing::error!(%error, "Cast renderer could not be reaped");
-                // Fail closed if the OS cannot confirm termination.
-                permit.forget();
-                let _ = tx.send(outcome);
-                return;
+            match child.wait().await {
+                Ok(status) => {
+                    if !tx.is_closed() {
+                        tracing::warn!(%status, "Cast renderer exited without a usable response");
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "Cast renderer could not be reaped");
+                    // Fail closed if the OS cannot confirm termination.
+                    permit.forget();
+                    let _ = tx.send(outcome);
+                    return;
+                }
             }
         }
         drop(permit);
@@ -367,6 +386,37 @@ fn limits() -> io::Result<()> {
 }
 
 #[cfg(test)]
+pub(super) enum TestChild {
+    Hang(oneshot::Sender<()>),
+    Exit,
+}
+
+#[cfg(test)]
+pub(super) async fn test_run(
+    permit: OwnedSemaphorePermit,
+    timeout: Duration,
+    mode: TestChild,
+) -> Result<Reply, RenderError> {
+    let mut command = command().map_err(failed)?;
+    match &mode {
+        TestChild::Hang(_) => command.env("CAST_TEST_HANG", "1"),
+        TestChild::Exit => command.env("CAST_TEST_EXIT", "1"),
+    };
+    let child = command.spawn().map_err(failed)?;
+    if let TestChild::Hang(started) = mode {
+        let _ = started.send(());
+    }
+    supervise(
+        child,
+        permit,
+        timeout,
+        Request::Clip(String::new()),
+        Bytes::new(),
+    )
+    .await
+}
+
+#[cfg(test)]
 #[allow(
     clippy::unwrap_used,
     reason = "unexpected test setup or child output must fail the test"
@@ -384,24 +434,39 @@ mod tests {
         if std::env::var_os("CAST_TEST_HANG").is_some() {
             std::thread::sleep(Duration::from_secs(60));
         }
+        if std::env::var_os("CAST_TEST_EXIT").is_some() {
+            std::process::exit(1);
+        }
         std::process::exit(i32::from(render_once().is_err()));
     }
 
     async fn stuck(pool: &Arc<Semaphore>, timeout: Duration) -> Result<Reply, RenderError> {
         let permit = pool.clone().acquire_owned().await.unwrap();
-        let child = command()
-            .unwrap()
-            .env("CAST_TEST_HANG", "1")
-            .spawn()
-            .unwrap();
-        supervise(
-            child,
-            permit,
-            timeout,
-            Request::Clip(String::new()),
-            Bytes::new(),
-        )
-        .await
+        test_run(permit, timeout, TestChild::Hang(oneshot::channel().0)).await
+    }
+
+    #[test]
+    fn worker_links_fit_when_the_public_links_fit() {
+        let link = SlideVideo {
+            url: format!("https://youtu.be/12345678901?unused={}", "x".repeat(9000)),
+            geometry: Geometry {
+                x: 1,
+                y: 2,
+                width: 3,
+                height: 4,
+            },
+        };
+        let mut videos = vec![link; 8];
+        super::super::render::limit_videos(&mut videos);
+        assert_eq!(videos.len(), 8);
+        assert!(videos.iter().map(|v| v.url.len()).sum::<usize>() > MAX_HEADER);
+        let links = slide_links(videos);
+        assert!(
+            links
+                .iter()
+                .all(|(url, _)| url == "https://www.youtube.com/watch?v=12345678901")
+        );
+        assert!(serde_json::to_vec(&links).unwrap().len() < MAX_HEADER);
     }
 
     #[tokio::test]

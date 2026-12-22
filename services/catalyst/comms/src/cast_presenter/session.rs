@@ -412,6 +412,8 @@ impl RenderError {
 /// Every started renderer owns one slot through process exit.
 struct RenderPool {
     slots: Arc<Semaphore>,
+    #[cfg(test)]
+    next_child: Mutex<Option<worker::TestChild>>,
 }
 
 impl RenderPool {
@@ -420,6 +422,13 @@ impl RenderPool {
             .await
             .map_err(|_| RenderError::Busy)?
             .expect("never closed");
+        #[cfg(test)]
+        {
+            let child = self.next_child.lock().take();
+            if let Some(child) = child {
+                return worker::test_run(permit, RENDER_TIMEOUT, child).await;
+            }
+        }
         worker::run(permit, RENDER_TIMEOUT, request, file.clone()).await
     }
 }
@@ -449,8 +458,22 @@ impl Presenter {
             uploads: max_concurrent.map(|max| Arc::new(Semaphore::new(max))),
             renders: Arc::new(RenderPool {
                 slots: Arc::new(Semaphore::new(RENDER_PROCESSES)),
+                #[cfg(test)]
+                next_child: Mutex::default(),
             }),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn next_child(&self, child: worker::TestChild) {
+        *self.renders.next_child.lock() = Some(child);
+    }
+
+    #[cfg(test)]
+    pub(super) async fn with_locked_state(&self, id: &str, action: impl Future<Output = ()>) {
+        let session = self.sessions.lock().get(id).cloned().expect("live session");
+        let _guard = session.state.lock().await;
+        action.await;
     }
 
     /// Every render slot, held until the permit drops.
@@ -802,8 +825,13 @@ impl Presenter {
             .await
             .map_err(|error| match error {
                 RenderError::Busy => CreateError::Busy,
-                other => CreateError::SlideRender(other.message(0)),
+                other => CreateError::Internal(other.message(0)),
             })?;
+        if matches!(slide, Reply::Unrenderable) {
+            return Err(CreateError::SlideRender(
+                "Unable to render the presentation".into(),
+            ));
+        }
         let Reply::Slide(worker::Slide {
             count: slide_count,
             frame,
@@ -957,9 +985,10 @@ impl Presenter {
             if !self.is_live(&session.id) {
                 break;
             }
-            let Some(command) = session.authorize(&identity, &payload).await else {
+            let Some((command, scene)) = session.authorize(&identity, &payload).await else {
                 continue;
             };
+            session.remember_scene(scene).await;
             match command {
                 Command::Stop => {
                     self.stop(&session.id).await;
@@ -1174,9 +1203,8 @@ impl Session {
         drop(ended);
     }
 
-    /// The command in a packet, when its sender is a presenter. Only a
-    /// presenter's packet moves the scene id the bot answers with.
-    async fn authorize(&self, identity: &str, payload: &[u8]) -> Option<Command> {
+    /// Check authority without waiting on locks held or awaited by a suspended command.
+    async fn authorize(&self, identity: &str, payload: &[u8]) -> Option<(Command, Option<String>)> {
         let incoming = wire::decode_packet(payload)?;
         let kind = incoming.message.get("type").and_then(|t| t.as_str())?;
         let command = wire::parse_command(&incoming.message)?;
@@ -1190,12 +1218,13 @@ impl Session {
             tracing::debug!(presentation = %self.id, identity, kind, "presenter SQL authority refused command");
             return None;
         }
-        let mut state = self.state.lock().await;
-        if let Some(scene_id) = incoming.scene_id {
-            state.scene_id = scene_id;
+        Some((command, incoming.scene_id))
+    }
+
+    async fn remember_scene(&self, scene: Option<String>) {
+        if let Some(scene_id) = scene {
+            self.state.lock().await.scene_id = scene_id;
         }
-        drop(state);
-        Some(command)
     }
 
     /// A verified stop, replacement or loss of this room cancels even a
@@ -1209,29 +1238,34 @@ impl Session {
     ) -> bool {
         let mut stopped = self.announced.subscribe();
         let mut lifecycle = self.room.clone();
-        tokio::pin!(work);
-        loop {
-            let packet = tokio::select! {
-                biased;
-                _ = stopped.wait_for(|done| *done) => return false,
-                _ = lifecycle.wait_for(|state| state.sid != self.room_sid) => return false,
-                keep = &mut work => return keep,
-                packet = data.recv(), if queued.len() < data.max_capacity() => packet,
-            };
-            let Some(packet) = packet else { return false };
-            let command =
-                wire::decode_packet(&packet.payload).and_then(|p| wire::parse_command(&p.message));
-            if !matches!(command, Some(Command::Stop)) {
-                queued.push_back(packet);
-                continue;
+        let stop_scene = {
+            tokio::pin!(work);
+            loop {
+                let packet = tokio::select! {
+                    biased;
+                    _ = stopped.wait_for(|done| *done) => return false,
+                    _ = lifecycle.wait_for(|state| state.sid != self.room_sid) => return false,
+                    keep = &mut work => return keep,
+                    packet = data.recv(), if queued.len() < data.max_capacity() => packet,
+                };
+                let Some(packet) = packet else { return false };
+                let command = wire::decode_packet(&packet.payload)
+                    .and_then(|p| wire::parse_command(&p.message));
+                if !matches!(command, Some(Command::Stop)) {
+                    queued.push_back(packet);
+                    continue;
+                }
+                if let Some((Command::Stop, scene)) =
+                    self.authorize(&packet.identity, &packet.payload).await
+                {
+                    break scene;
+                }
             }
-            if matches!(
-                self.authorize(&packet.identity, &packet.payload).await,
-                Some(Command::Stop)
-            ) {
-                return false;
-            }
-        }
+        };
+        // The suspended future may be first in the state mutex's FIFO.
+        // Drop it before trying to acquire that mutex for the stop.
+        self.remember_scene(stop_scene).await;
+        false
     }
 
     /// Handles a command; `false` when the session must stop (its own render
@@ -1379,12 +1413,16 @@ impl Session {
                 ..Default::default()
             };
             if video.client.is_none() {
-                let Ok(Reply::Clip(bytes)) = self
+                let bytes = match self
                     .renders
                     .run(&self.doc, Request::Clip(url.clone()))
                     .await
-                else {
-                    return self.playback_error(index, wire::UNSUPPORTED_VIDEO).await;
+                {
+                    Ok(Reply::Clip(bytes)) => bytes,
+                    Ok(Reply::Unrenderable) => {
+                        return self.playback_error(index, wire::UNSUPPORTED_VIDEO).await;
+                    }
+                    _ => return self.playback_error(index, wire::PLAYBACK_FAILED).await,
                 };
                 video.state = VideoState::Loading;
                 *self.playback.lock() = video;
