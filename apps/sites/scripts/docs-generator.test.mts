@@ -22,6 +22,7 @@ afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 it("repairs upstream content, validates links and pinned media, and detects drift", () => {
   write(source, "player/README.md", "# Welcome\n\n[Account](https://docs.decentraland.org/faqs/my-account)\n[Original](https://decentraland.org/whitepaper.pdf) [Update](https://decentraland.org/whitepaper2.pdf#page=3)\n");
   write(source, "player/faqs/my-account.md", "# Account\n");
+  write(source, "creator/storage.md", "# Server data\n\n[Open Storage](https://decentraland.org/storage)\n");
   const revisedPage = "player/decentraland-in-world/overview.md";
   const originalOverview = "# Overview\r\n\r\nExplore Genesis City and it's archipelago of off-map Worlds.\r\n";
   write(source, revisedPage, originalOverview);
@@ -36,6 +37,7 @@ it("repairs upstream content, validates links and pinned media, and detects drif
   const result = run();
   expect(result.status, result.stderr).toBe(0);
   const player = fs.readFileSync(path.join(output, "player/index.md"), "utf8");
+  expect(fs.readFileSync(path.join(output, "creator/storage/index.md"), "utf8")).toContain("[Open Storage](/storage)");
   const creator = fs.readFileSync(path.join(output, "creator/index.md"), "utf8");
   expect(player).toContain("/docs/player/faqs/my-account/");
   expect(player).toContain("[Original](/whitepaper.pdf) [Update](/whitepaper2.pdf#page=3)");
