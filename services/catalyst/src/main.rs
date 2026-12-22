@@ -852,6 +852,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         println!("  {o}");
                     }
                 }
+                if !done.views.is_empty() {
+                    println!("schema migrate: replaced {} view(s):", done.views.len());
+                    for o in &done.views {
+                        println!("  {o}");
+                    }
+                }
                 if !done.built_concurrently.is_empty() {
                     println!(
                         "schema migrate: built {} index(es) concurrently:",

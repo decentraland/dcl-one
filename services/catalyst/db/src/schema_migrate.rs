@@ -2268,6 +2268,10 @@ pub enum MigrateError {
         attempts: u32,
     },
     #[error(
+        "view {view}: the lock to replace it was not granted in {attempts} attempts (a query or a session read it each time; the log names the sessions). Nothing was applied; the next run tries again."
+    )]
+    ViewLock { view: String, attempts: u32 },
+    #[error(
         "the steps' tables {tables}: their locks were not granted in {attempts} attempts (a session held one of them each time; the log names the sessions). Nothing was applied; the next run tries again."
     )]
     ExclusiveLock { tables: String, attempts: u32 },
@@ -2282,7 +2286,7 @@ pub struct Migrated {
     pub steps: Vec<String>,
     /// The objects created, including any explicit step prerequisites, once each.
     pub created: Vec<Object>,
-    /// The views re-created in place (`CREATE OR REPLACE VIEW`).
+    /// The views whose definition changed, replaced in place (`CREATE OR REPLACE VIEW`).
     pub views: Vec<Object>,
     /// The version the run released the database to, when `--release` found it one version behind.
     pub released: Option<i32>,
@@ -2317,6 +2321,7 @@ impl Migrated {
         self.released.is_none()
             && self.steps.is_empty()
             && self.created.is_empty()
+            && self.views.is_empty()
             && self.built_concurrently.is_empty()
     }
 }
@@ -2486,18 +2491,13 @@ async fn create_missing(
         }
         made.insert(object.clone());
         done.created.push(object.clone());
-    } else if let Some(replace) = view_replacement(sql) {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(replace))
-            .execute(conn)
-            .await?;
-        done.views.push(object.clone());
     }
     Ok(())
 }
 
-/// How long one attempt at a trigger on a table that was there before the
-/// run waits for the table's lock, how many attempts a run makes, and how
-/// long the writers go on between two attempts ([`create_trigger_bounded`]).
+/// How long one attempt at a trigger on a table, or at a view, that was there
+/// before the run waits for its lock, how many attempts a run makes, and how
+/// long the other sessions go on between two attempts ([`run_bounded`]).
 const TRIGGER_LOCK_TIMEOUT: &str = if cfg!(test) { "300ms" } else { "5s" };
 const TRIGGER_LOCK_ATTEMPTS: u32 = 6;
 const TRIGGER_LOCK_PAUSE: std::time::Duration = if cfg!(test) {
@@ -2509,26 +2509,107 @@ const TRIGGER_LOCK_PAUSE: std::time::Duration = if cfg!(test) {
 /// Creates trigger `name` on `table`, a table that was there before the run.
 /// CREATE TRIGGER takes SHARE ROW EXCLUSIVE: it waits for every write in
 /// flight on the table, every new write waits behind it, and once taken it is
-/// held until the run commits. Each attempt waits at most
-/// [`TRIGGER_LOCK_TIMEOUT`]; one that times out is rolled back to its
-/// savepoint, the sessions holding a lock on the table are logged, the
-/// writers go on for [`TRIGGER_LOCK_PAUSE`], and the next attempt starts.
+/// held until the run commits. It runs in bounded attempts ([`run_bounded`]).
 /// After [`TRIGGER_LOCK_ATTEMPTS`] the run fails and applies nothing; the
 /// next activation tries again. A write is thus held at most one attempt's
 /// wait, never the whole of a long writer (an anti-wraparound vacuum, a bulk
-/// load). The statements after it wait with the session's own
-/// `lock_timeout` again, as after [`run_exclusive`].
+/// load).
 async fn create_trigger_bounded(
     conn: &mut sqlx::PgConnection,
     name: &str,
     table: &str,
     sql: &str,
 ) -> Result<(), MigrateError> {
+    if run_bounded(conn, name, table, TableLock::ShareRowExclusive, sql).await? {
+        tracing::info!(trigger = %name, %table,
+            "schema migrate: trigger created; its table's writes wait for this run's commit");
+        return Ok(());
+    }
+    Err(MigrateError::TriggerLock {
+        trigger: name.to_owned(),
+        table: table.to_owned(),
+        attempts: TRIGGER_LOCK_ATTEMPTS,
+    })
+}
+
+/// Brings `view`, which was there before the run, to `sql` when its
+/// definition differs. The replacement takes ACCESS EXCLUSIVE, which every
+/// read of the view waits behind until the commit, so an unchanged view is
+/// left alone and a changed one is replaced after everything else, in bounded
+/// attempts ([`run_bounded`]).
+async fn update_view(
+    conn: &mut sqlx::PgConnection,
+    view: &str,
+    sql: &str,
+    done: &mut Migrated,
+) -> Result<(), MigrateError> {
+    let Some(replace) = view_replacement(sql) else {
+        return Ok(());
+    };
+    if view_unchanged(conn, view, sql).await? {
+        return Ok(());
+    }
+    if !run_bounded(conn, view, view, TableLock::AccessExclusive, &replace).await? {
+        return Err(MigrateError::ViewLock {
+            view: view.to_owned(),
+            attempts: TRIGGER_LOCK_ATTEMPTS,
+        });
+    }
+    tracing::info!(%view, "schema migrate: view replaced; its reads wait for this run's commit");
+    done.views.push(Object::Relation(view.to_owned()));
+    Ok(())
+}
+
+/// Whether `sql` would leave `view` as it is: `sql` is created under another
+/// name, rolled back, and PostgreSQL's own text of the two is compared. That
+/// also sees a column a step added under a `SELECT t.*`, and a definition an
+/// older binary put back, which a stored digest of `sql` would not.
+async fn view_unchanged(
+    conn: &mut sqlx::PgConnection,
+    view: &str,
+    sql: &str,
+) -> Result<bool, MigrateError> {
+    let probe = format!("{view}_probe");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "SAVEPOINT view_probe; {}",
+        sql.replacen(view, &probe, 1)
+    )))
+    .execute(&mut *conn)
+    .await?;
+    let same: bool = sqlx::query_scalar(
+        "SELECT pg_get_viewdef(v.oid) = pg_get_viewdef(p.oid) \
+                AND v.reloptions IS NOT DISTINCT FROM p.reloptions \
+         FROM pg_class v, pg_class p WHERE v.oid = to_regclass($1) AND p.oid = to_regclass($2)",
+    )
+    .bind(view)
+    .bind(&probe)
+    .fetch_one(&mut *conn)
+    .await?;
+    sqlx::raw_sql("ROLLBACK TO SAVEPOINT view_probe; RELEASE SAVEPOINT view_probe")
+        .execute(conn)
+        .await?;
+    Ok(same)
+}
+
+/// Runs `sql`, which takes `lock` on `relation` for `object`, in bounded
+/// attempts; whether one succeeded. Each waits at most
+/// [`TRIGGER_LOCK_TIMEOUT`]; one that times out, or that a deadlock check
+/// ends, is rolled back to its savepoint, the sessions holding a conflicting
+/// lock are logged, the others go on for [`TRIGGER_LOCK_PAUSE`], and the next
+/// attempt starts. The statements after it wait with the session's own
+/// `lock_timeout` again, as after [`run_exclusive`].
+async fn run_bounded(
+    conn: &mut sqlx::PgConnection,
+    object: &str,
+    relation: &str,
+    lock: TableLock,
+    sql: &str,
+) -> Result<bool, MigrateError> {
     let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
         .fetch_one(&mut *conn)
         .await?;
     for attempt in 1..=TRIGGER_LOCK_ATTEMPTS {
-        sqlx::raw_sql("SAVEPOINT trigger_lock")
+        sqlx::raw_sql("SAVEPOINT bounded_lock")
             .execute(&mut *conn)
             .await?;
         sqlx::query("SELECT set_config('lock_timeout', $1, true)")
@@ -2544,20 +2625,21 @@ async fn create_trigger_bounded(
                     .bind(&own)
                     .execute(&mut *conn)
                     .await?;
-                sqlx::raw_sql("RELEASE SAVEPOINT trigger_lock")
+                sqlx::raw_sql("RELEASE SAVEPOINT bounded_lock")
                     .execute(&mut *conn)
                     .await?;
-                tracing::info!(trigger = %name, %table, attempt,
-                    "schema migrate: trigger created; its table's writes wait for this run's commit");
-                return Ok(());
+                return Ok(true);
             }
-            Err(e) if is_lock_timeout(&e) => {
+            Err(e) if retryable_code(sqlstate(&e).as_deref()) => {
                 // Also undoes the attempt's set_config: the next statement
                 // waits with the session's own value.
-                sqlx::raw_sql("ROLLBACK TO SAVEPOINT trigger_lock")
+                sqlx::raw_sql("ROLLBACK TO SAVEPOINT bounded_lock")
                     .execute(&mut *conn)
                     .await?;
-                report_table_lockers(conn, name, table, attempt).await;
+                let holders = table_holders(conn, relation, lock).await;
+                tracing::warn!(%object, %relation, attempt, attempts = TRIGGER_LOCK_ATTEMPTS,
+                    timeout = TRIGGER_LOCK_TIMEOUT, holders = %holders_text(&holders),
+                    "schema migrate: a lock wait timed out; retrying after the other sessions go on");
                 if attempt < TRIGGER_LOCK_ATTEMPTS {
                     tokio::time::sleep(TRIGGER_LOCK_PAUSE).await;
                 }
@@ -2565,31 +2647,7 @@ async fn create_trigger_bounded(
             Err(e) => return Err(e.into()),
         }
     }
-    Err(MigrateError::TriggerLock {
-        trigger: name.to_owned(),
-        table: table.to_owned(),
-        attempts: TRIGGER_LOCK_ATTEMPTS,
-    })
-}
-
-/// SQLSTATE 55P03, `lock_not_available`: what `lock_timeout` raises.
-fn is_lock_timeout(e: &sqlx::Error) -> bool {
-    sqlstate(e).as_deref() == Some("55P03")
-}
-
-/// Logs the sessions holding a lock on `table` that a trigger's attempt
-/// timed out behind: every mode that conflicts with SHARE ROW EXCLUSIVE, so
-/// not the readers ([`table_holders`]).
-async fn report_table_lockers(
-    conn: &mut sqlx::PgConnection,
-    name: &str,
-    table: &str,
-    attempt: u32,
-) {
-    let holders = table_holders(conn, table, TableLock::ShareRowExclusive).await;
-    tracing::warn!(trigger = %name, %table, attempt, attempts = TRIGGER_LOCK_ATTEMPTS,
-        timeout = TRIGGER_LOCK_TIMEOUT, holders = %holders_text(&holders),
-        "schema migrate: a trigger's lock wait timed out; retrying after the writers go on");
+    Ok(false)
 }
 
 /// A `CREATE VIEW` as the `CREATE OR REPLACE VIEW` that brings an existing
@@ -2609,7 +2667,8 @@ fn view_replacement(sql: &str) -> Option<String> {
 /// everything back when a column is still missing (including any explicit
 /// canonical receipt prerequisites created for pending 0013), then every object of
 /// `sql` it lacks (and the follow-ups of the ones it creates); a view it has
-/// is re-created in place, so a column a step added reaches the view. Returns
+/// whose definition changed, or gained a column a step added, is replaced in
+/// place at the end ([`update_view`]). Returns
 /// what it did. `sql` and `migrations` are this binary's own texts (`db::SCHEMA_SQL`,
 /// `db::MIGRATIONS_SQL`), never input.
 pub async fn migrate(pool: &PgPool, sql: &str, migrations: &str) -> Result<Migrated, MigrateError> {
@@ -2829,6 +2888,9 @@ async fn migrate_in_one(
     //    and built if missing, invalid or of another definition, after the
     //    commit, concurrently (`build_concurrently`).
     let mut deferred: Vec<(String, String)> = Vec::new();
+    //    A view that was there before waits for the end, or for the first new
+    //    object that reads it.
+    let mut views: Vec<(&str, &str)> = Vec::new();
     for p in &plan {
         match &p.step {
             Step::Create { object, .. } => {
@@ -2837,6 +2899,23 @@ async fn migrate_in_one(
                     && index_table(&p.sql).is_some_and(|t| !made.contains(&Object::Relation(t)))
                 {
                     deferred.push((name.clone(), p.sql.clone()));
+                    continue;
+                }
+                if views.iter().any(|(view, _)| p.sql.contains(view))
+                    && !exists(&mut tx, object).await?
+                {
+                    let (read, rest) = views.into_iter().partition(|(v, _)| p.sql.contains(v));
+                    views = rest;
+                    let read: Vec<(&str, &str)> = read;
+                    for (view, sql) in read {
+                        update_view(&mut tx, view, sql, &mut done).await?;
+                    }
+                }
+                if let Object::Relation(view) = object
+                    && view_replacement(&p.sql).is_some()
+                    && exists(&mut tx, object).await?
+                {
+                    views.push((view, &p.sql));
                     continue;
                 }
                 create_missing(&mut tx, object, &p.sql, &mut made, &mut done).await?;
@@ -2854,6 +2933,10 @@ async fn migrate_in_one(
                     .await?;
             }
         }
+    }
+
+    for (view, sql) in views {
+        update_view(&mut tx, view, sql, &mut done).await?;
     }
 
     tx.commit().await?;
@@ -6206,6 +6289,166 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
         );
         assert!(done.trigger_lock_since.is_some());
         assert_eq!(applied().await, (true, true));
+        db.drop().await;
+    }
+
+    /// Waits until a session waits for a lock with a query like `query`.
+    async fn lock_waiter(pool: &PgPool, query: &str) {
+        tokio::time::timeout(std::time::Duration::from_secs(120), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                     WHERE wait_event_type = 'Lock' AND datname = current_database() AND query LIKE $1)",
+                )
+                .bind(query)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                if waiting {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the run waits for a lock");
+    }
+
+    /// A view that was there before the run is readable while the run waits
+    /// for something else: an unchanged one is left alone, a changed one is
+    /// replaced last and keeps its grants. A column its table gained, and a
+    /// definition another binary put back, are changes; a second run has none.
+    #[tokio::test]
+    async fn a_view_is_replaced_last_and_only_when_it_changed() {
+        let objects = "CREATE VIEW cx.same AS SELECT * FROM cx.t;\n\
+            CREATE VIEW cx.wider AS SELECT id, v FROM cx.t;\n\
+            CREATE FUNCTION cx.queue() RETURNS trigger AS $$ BEGIN RETURN NULL; END; $$ LANGUAGE plpgsql;\n\
+            CREATE TRIGGER t_queue AFTER INSERT ON cx.t FOR EACH STATEMENT EXECUTE FUNCTION cx.queue()";
+        let Some((db, layout)) = concurrent_fixture("cx-view", objects).await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        sqlx::raw_sql(
+            "CREATE VIEW cx.same AS SELECT * FROM cx.t; \
+             CREATE VIEW cx.wider AS SELECT id FROM cx.t; \
+             GRANT SELECT ON cx.wider TO pg_monitor",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "SET LOCAL idle_in_transaction_session_timeout = 0; \
+             INSERT INTO cx.t VALUES (1001, 1001)",
+        )
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        let run = async || {
+            migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[])
+                .await
+                .unwrap()
+        };
+        let read = async || {
+            let mut reader = pool.acquire().await.unwrap();
+            lock_waiter(&pool, "CREATE TRIGGER t_queue%").await;
+            let read = sqlx::raw_sql(
+                "SET lock_timeout = '1s'; SELECT count(id) FROM cx.same; SELECT count(id) FROM cx.wider",
+            )
+            .execute(&mut *reader)
+            .await;
+            writer.commit().await.unwrap();
+            read.expect("the views stay readable while the run waits elsewhere");
+        };
+        let (done, ()) = tokio::join!(run(), read());
+        let view = |name: &str| Object::Relation(name.to_owned());
+        assert_eq!(done.views, [view("cx.wider")]);
+        let kept: bool = sqlx::query_scalar(
+            "SELECT count(v) = 1001 AND has_table_privilege('pg_monitor', 'cx.wider', 'SELECT') FROM cx.wider",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(kept, "the new column is there and the grant stays");
+        assert!(run().await.is_empty(), "nothing is left to change");
+
+        sqlx::raw_sql(
+            "ALTER TABLE cx.t ADD COLUMN w int; \
+             CREATE OR REPLACE VIEW cx.wider AS SELECT id, v FROM cx.t WHERE false",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(run().await.views, [view("cx.same"), view("cx.wider")]);
+        let read: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM cx.same WHERE w IS NULL), (SELECT count(*) FROM cx.wider)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(read, (1001, 1001));
+        db.drop().await;
+    }
+
+    /// A changed view behind a session that keeps reading it: each attempt is
+    /// bounded, so a second reader is held for one at most, and the run fails
+    /// with nothing applied. Once the reader ends, a run replaces the view
+    /// before it creates the new view that reads its new column.
+    #[tokio::test]
+    async fn a_changed_view_in_use_waits_a_bounded_time_per_attempt() {
+        let objects = "CREATE VIEW cx.wider AS SELECT id, v FROM cx.t;\n\
+            CREATE VIEW cx.top AS SELECT max(v) AS v FROM cx.wider";
+        let Some((db, layout)) = concurrent_fixture("cx-view-held", objects).await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        sqlx::raw_sql("CREATE VIEW cx.wider AS SELECT id FROM cx.t")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut reader = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "SET LOCAL idle_in_transaction_session_timeout = 0; SELECT count(*) FROM cx.wider",
+        )
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+        let run = || migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[]);
+        let second = async || {
+            lock_waiter(&pool, "CREATE OR REPLACE VIEW cx.wider%").await;
+            let held = std::time::Instant::now();
+            sqlx::raw_sql("SELECT count(*) FROM cx.wider")
+                .execute(&pool)
+                .await
+                .unwrap();
+            held.elapsed()
+        };
+        let (failed, held) = tokio::join!(run(), second());
+        assert!(
+            matches!(
+                failed.as_ref().unwrap_err(),
+                MigrateError::ViewLock {
+                    attempts: TRIGGER_LOCK_ATTEMPTS,
+                    ..
+                }
+            ),
+            "{failed:?}"
+        );
+        assert!(
+            held < std::time::Duration::from_secs(1),
+            "a reader was held {held:?}, more than one attempt"
+        );
+        let top = async || {
+            sqlx::query_scalar::<_, bool>("SELECT to_regclass('cx.top') IS NOT NULL")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        assert!(!top().await, "nothing was applied");
+        reader.rollback().await.unwrap();
+        let done = run().await.unwrap();
+        assert_eq!(done.views, [Object::Relation("cx.wider".into())]);
+        assert!(top().await);
         db.drop().await;
     }
 
