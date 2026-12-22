@@ -13982,11 +13982,15 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "27ff6b373bac366c7d8ae068e7a056e4927f049cbd791d58cd97c9662fb7ce01"
+      "sha256": "b0044445f78b4b500596153bc82be4437a30319a3b7a8cbedceafe19faa43f14"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
       "sha256": "6ff9e3f7d97e76c71bc67d8ef85cd0e9daf6b2fbab816df6e0b92fb4760b45af"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/deploy/web/engine/render_frames.js",
+      "sha256": "22a37bdd9ae1ac67eccfbd60e40b48e5f8a552833a950449fa570849d990584f"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/sandbox_host.js",
@@ -14578,7 +14582,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
-      "sha256": "8d660724263a3525a1a9fdaae797e4cfaaae5ac38dac811beeccf9dc979569a6"
+      "sha256": "10a1f7c1e5a1acbd9da7d32e42cb16710daa8e4f11cba9a67c24e6a75312fe25"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
@@ -14647,6 +14651,10 @@
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/recoverSigner.ts",
       "sha256": "4526c463b60daf5865c5e6dde83275013ea218a3c3a2d69150ef73eae4905c89"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/renderFrames.test.ts",
+      "sha256": "03f0701b4de304545fb4c45f5d7382a741c3c4ebf3be4509437e42dcbb4b2d70"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/scenePreviews.test.ts",
@@ -14836,6 +14844,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/previewRealm.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/realmTravel.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/recoverSigner.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/renderFrames.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/scenePreviews.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/serviceWorkerCache.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/serviceWorkerContentCache.test.ts",
@@ -15074,7 +15083,7 @@
     },
     {
       "path": "library/explorer-core/features/editorHost/host/host.ts",
-      "sha256": "2b2c7f6d1bd7cd80446c15b62686714a020f44ba2646a00340aad8fb87234ee5"
+      "sha256": "3241c21ad57a3148419fff8063663c9915cc1568fa08fb7421ddb4985809cc32"
     },
     {
       "path": "library/explorer-core/features/editorHost/host/sign.ts",

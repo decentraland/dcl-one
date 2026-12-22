@@ -54,8 +54,8 @@ export interface DclEditorHostV1 {
   engineConsole: (line: string) => Promise<string>
   identity: () => { address: string | null; isGuest: boolean }
   setMode: (mode: 'edit' | 'play' | 'off') => void
-  /** Reduce background rendering while another preview covers the editor viewport. */
-  setViewportActive: (active: boolean) => void
+  /** A tool can request slow updates even when the browser suspends drawing. */
+  setViewportActive: (active: boolean, backgroundFrames?: boolean) => void
   /** Travel the running engine to `<pageDir>preview/<projectId>` at parcel `x,y`. */
   openPreview: (projectId: string, position: string) => Promise<void>
   /** Spawn the package's own scene (`<editorBase>scene`, checked against the pin and served by
@@ -128,7 +128,7 @@ type HostWindow = Window & {
   __dclEditorSigner?: (signer: Signer) => void
   __bevyStartServer?: (options: Record<string, unknown> & { realm: string; position: string; preview: true }) => Promise<unknown>
   __bevyBootConfig?: Record<string, unknown>
-  __bevySetViewportActive?: (active: boolean) => void
+  __bevySetViewportActive?: DclEditorHostV1['setViewportActive']
 }
 
 interface Home {
@@ -419,8 +419,8 @@ function publishHost(source: EditorSource, pageDir: string, deps: EditorHostDeps
       })
     },
     identity: deps.identity,
-    setViewportActive(active) {
-      w.__bevySetViewportActive?.(active)
+    setViewportActive(...args) {
+      w.__bevySetViewportActive?.(...args)
     },
     setMode(mode) {
       if (mode !== 'off') readClock()

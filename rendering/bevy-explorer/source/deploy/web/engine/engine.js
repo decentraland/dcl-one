@@ -475,9 +475,19 @@ export function start(options = {}) {
   });
 
   let viewportActive = true;
-  const updateViewport = () => engine_set_viewport_active(viewportActive && !document.hidden);
-  window.__bevySetViewportActive = (active) => {
+  let backgroundFrames = false;
+  let waking = false;
+  const updateViewport = () => {
+    const wake = backgroundFrames && document.hidden;
+    engine_set_viewport_active(viewportActive && !document.hidden, wake);
+    if (wake !== waking) {
+      renderWorker.postMessage({ backgroundFrames: wake });
+      waking = wake;
+    }
+  };
+  window.__bevySetViewportActive = (active, needsFrames = false) => {
     viewportActive = active;
+    backgroundFrames = needsFrames;
     updateViewport();
   };
   document.addEventListener("visibilitychange", updateViewport);

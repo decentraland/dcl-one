@@ -27,7 +27,7 @@ type HostWindow = Window & {
   engine_console_command?: (line: string) => Promise<string>
   __bevyStartServer?: (options: unknown) => Promise<unknown>
   __bevyBootConfig?: Record<string, unknown>
-  __bevySetViewportActive?: (active: boolean) => void
+  __bevySetViewportActive?: DclEditorHostV1['setViewportActive']
 }
 const w = window as HostWindow
 
@@ -227,6 +227,8 @@ describe('editor host', () => {
     w.__bevySetViewportActive = viewportActive
     host().setViewportActive(false)
     expect(viewportActive).toHaveBeenLastCalledWith(false)
+    host().setViewportActive(true, true)
+    expect(viewportActive).toHaveBeenLastCalledWith(true, true)
 
     // the package fails to load: a toast, and the page closes
     const first = document.querySelector<HTMLScriptElement>('script[src$="editor.js"]')!

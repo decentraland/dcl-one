@@ -54,8 +54,11 @@ The shell sets `CARGO_BUILD_BUILD_DIR` to `~/.cache/dcl-one/explorer-build` unle
 
 The engine is compiled to wasm and boots **in the React page's own document** (no iframe): the canvas sits behind the HUD, and the bridge scene relays between them.
 
-Hidden tabs and an editor viewport covered by another preview run at up to 5 FPS. Returning
-to the viewport restores the configured frame rate without changing saved graphics settings.
+Hidden tabs and editor viewports covered by another preview normally run at up to 5 FPS.
+While an editor tool needs the engine in a hidden tab, the render worker advances pending
+frames at up to 10 FPS even if the browser pauses animation frames. The last tool to
+finish or stop releases that request. Returning to the viewport restores the configured
+frame rate without changing saved graphics settings.
 
 ```bash
 rustup toolchain install nightly-2026-04-15 --target wasm32-unknown-unknown --component rust-src
