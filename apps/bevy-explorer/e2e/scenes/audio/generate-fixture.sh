@@ -2,7 +2,7 @@
 # Regenerates the committed fixtures the `audio` scene plays (assets/audio/*.mp3, Git LFS). The
 # output is committed so no run depends on a local ffmpeg; rerun this only when a fixture must
 # change, then commit the result and re-check the spec's expectations
-# (specs/visual/audio.test.ts). Requires ffmpeg with libmp3lame. MP3, because the stream is
+# (specs/audio-events.test.ts). Requires ffmpeg with libmp3lame. MP3, because the stream is
 # served without range requests and ffmpeg's ogg demuxer seeks while probing.
 #
 # tone_440_3s.mp3: 3 s of a 440 Hz sine at -3 dB peak, stereo 48 kHz: a clip that ends, so the

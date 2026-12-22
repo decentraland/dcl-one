@@ -633,6 +633,20 @@ describe('Explorer', () => {
     assert.deepEqual(fake.lines, ['/media_state', '/media_retry_delay 100', '/media_retry_delay'])
   })
 
+  test('mediaState lists the scene audio clips with their last audio event', async () => {
+    const fake = new FakeConsole({
+      media_state: JSON.stringify({
+        backend: 'HTML media',
+        players: [],
+        clipCount: 1,
+        clips: [{ entity: '512', scene: 'audio', clip: 'assets/audio/tone_440_3s.mp3', requested: false, playing: false, loop: false, loadState: 'Loaded', lastEvent: 'MS_READY' }]
+      })
+    })
+    const [clip] = (await new Explorer(fake).mediaState()).clips
+    assert.equal(clip!.clip, 'assets/audio/tone_440_3s.mp3')
+    assert.deepEqual([clip!.requested, clip!.playing, clip!.loadState, clip!.lastEvent], [false, false, 'Loaded', 'MS_READY'])
+  })
+
   test('mediaState exposes selected live video frames without an audio volume field', async () => {
     const fake = new FakeConsole({
       media_state: JSON.stringify({ backend: 'HTML media', players: [{ type: 'video', entity: '512', scene: 'cast', source: 'livekit-video stream', lastPlaybackState: 'VS_PLAYING', textureSize: [640, 360] }] })

@@ -3,7 +3,7 @@
   "runtimeVersion": "7",
   "display": {
     "title": "audio",
-    "description": "Scene audio: AudioSource clips and AudioStreams and the events they report, after unity-explorer's AudioEventsSystem"
+    "description": "Scene audio: an AudioSource clip that ends, an AudioStream and an unreachable AudioStream, and the AudioEvents they report"
   },
   "owner": "",
   "contact": {
@@ -14,13 +14,14 @@
   "tags": [],
   "scene": {
     "parcels": [
-      "216,0"
+      "0,32"
     ],
-    "base": "216,0"
+    "base": "0,32"
   },
   "skyboxConfig": {
     "fixedTime": 43200
   },
+  "requiredPermissions": [],
   "spawnPoints": [
     {
       "name": "default",
@@ -33,15 +34,14 @@
           0
         ],
         "z": [
-          8
+          4
         ]
       },
       "cameraTarget": {
         "x": 8,
-        "y": 1,
+        "y": 1.5,
         "z": 8
       }
     }
-  ],
-  "authoritativeMultiplayer": true
+  ]
 }

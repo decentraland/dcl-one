@@ -534,6 +534,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a player can quiet one without the other. A saved configuration without a streaming value
   starts at 100 and does not copy the saved Scene Volume: a missing value takes its default, as
   for every other setting. A player who decreased Scene Volume sets the new slider once.
+- **Audio events count up across the engine.** unity-explorer stamps an `AudioEvent` with the
+  scene's tick. Here `timestamp` is the protocol's monotonic counter, shared by every clip and
+  audio stream (`MonotonicTimestamp<PbAudioEvent>`): a scene orders an entity's events by it, and
+  two events of one entity in the same tick, which the engine keeps apart only by their values,
+  stay distinct and in order. A clip's state and its `playing` write-back are as in unity-explorer.
 - **Profiles from the centralized catalyst.** unity-explorer switches between the
   asset-bundle registry and a catalyst with `USE_CENTRALIZED_PROFILES` and reads a remote
   player's catalyst from their LiveKit metadata. We read the base-domain catalyst's lambdas:

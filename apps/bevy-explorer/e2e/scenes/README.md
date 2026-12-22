@@ -70,14 +70,16 @@ reports. The spec's realm fails the files' first GETs.
 
 ## The audio scene
 
-`audio` plays scene audio through the engine, after unity-explorer's `AudioEventsSystem` tests
-(`Explorer/Assets/DCL/SDKComponents/AudioSources/Tests/AudioEventsSystemShould.cs`), at parcel
-`216,0`: an `AudioSource` clip that ends (`assets/audio/tone_440_3s.mp3`, 3 s of a 440 Hz tone,
-written by `audio/generate-fixture.sh`), an `AudioStream` of the scene's own 20 s tone
-(`tone_440_loop.mp3`) and an `AudioStream` of a url nothing serves. Each emitter's label shows the
-last `AudioEvent` the scene received, and the clip's label its `playing` flag, which the engine
-clears when the clip ends. `specs/visual/audio.test.ts` asserts the events' order and the
-write-back; the labels are for whoever reads the report's frame.
+`audio`, parcel `0,32`, spawn at `(8, 0, 4)` facing the emitters: the scene of
+`specs/audio-events.test.ts`, in the workspace but not in `SCENES`, so without a reference, and
+left out of the visual specs' realm, so its sound plays only beside its own spec. Three boxes,
+each an emitter: `clip` (at `(4, 1.5, 8)`), an `AudioSource` that plays
+`assets/audio/tone_440_3s.mp3` once (3 s of a 440 Hz tone); `stream` (at `(8, 1.5, 8)`), an
+`AudioStream` of the scene's own `assets/audio/tone_440_loop.mp3` (the same tone for 20 s); and
+`bad stream` (at `(12, 1.5, 8)`), an `AudioStream` of a url nothing serves. `audio/generate-fixture.sh` writes both files with ffmpeg. It logs `audio ready` once all
+exist, `audio <name> state=<MediaState>` (`MS_LOADING`, `MS_PLAYING`, ...) for every `AudioEvent`
+the engine appends, in order, and `audio clip playing=<bool>` whenever the clip's `playing`
+changes, which the engine sets to false when the clip ends.
 
 `bin/`, `node_modules/` and the other build outputs are ignored. The `.glb`, `.png`, `.jpg`,
 `.webm` and `.mp3` assets are in Git LFS.
