@@ -966,6 +966,18 @@ async fn a_pass_is_claimed_once_per_interval_across_owners() {
     assert_eq!(b.claim_pass(MARKER, hour).await.unwrap(), None);
     assert!(a.claim_pass(MARKER, hour).await.unwrap().is_some());
 
+    // The mount's clock went back: the interval starts again.
+    let ahead = std::time::SystemTime::now() + hour * 5;
+    std::fs::File::options()
+        .write(true)
+        .open(&marker)
+        .unwrap()
+        .set_modified(ahead)
+        .unwrap();
+    assert_eq!(b.claim_pass(MARKER, hour).await.unwrap(), Some(hour));
+    assert!(std::fs::metadata(&marker).unwrap().modified().unwrap() < ahead);
+    assert!(!marker.with_extension("now").exists());
+
     std::fs::write(&marker, b"not a marker").unwrap();
     age(&marker, hour * 2);
     assert!(a.claim_pass(MARKER, hour).await.is_err());

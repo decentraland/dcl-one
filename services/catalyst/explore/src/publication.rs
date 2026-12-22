@@ -1988,39 +1988,35 @@ fn holds(target: &Path, expected: Record) -> bool {
 }
 
 /// [`PublishedStore::claim_pass`] on the empty file `marker`, whose
-/// modification time is when the last pass was claimed.
+/// modification time is when the last pass was claimed. Its age is taken
+/// against a file made now, so both times are the mount's, however far its
+/// clock is from this one's; one from the future starts a new interval.
 fn claim_pass_at(marker: &Path, interval: Duration) -> std::io::Result<Option<Duration>> {
-    use std::io::ErrorKind::{AlreadyExists, NotFound};
-    let record = || match std::fs::File::create_new(marker) {
-        Ok(_) => Ok(true),
-        // Another owner recorded it meanwhile.
-        Err(e) if e.kind() == AlreadyExists => Ok(false),
-        Err(e) => Err(e),
-    };
+    use std::io::ErrorKind::NotFound;
     // By open: a lookup on a network mount can answer from a stale cached entry.
-    let meta = match open_no_follow(marker).and_then(|file| file.metadata()) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == NotFound => return record().map(|_| Some(interval)),
+    let last = match open_no_follow(marker).and_then(|file| file.metadata()) {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => Some(meta.modified()?),
+        Ok(_) => return Err(std::io::Error::other("not an empty regular file")),
+        Err(e) if e.kind() == NotFound => None,
         Err(e) => return Err(e),
     };
-    if !meta.is_file() || meta.len() != 0 {
-        return Err(std::io::Error::other("not an empty regular file"));
+    let made = marker.with_extension("now");
+    match std::fs::remove_file(&made) {
+        Err(e) if e.kind() != NotFound => return Err(e),
+        _ => {}
     }
-    let wait = match std::time::SystemTime::now().duration_since(meta.modified()?) {
-        Ok(age) => interval.checked_sub(age).filter(|left| !left.is_zero()),
-        // The mount's clock runs a little ahead of this one's.
-        Err(ahead) if ahead.duration() < interval => Some(interval),
-        Err(_) => None,
+    let now = std::fs::File::create_new(&made)?.metadata()?.modified()?;
+    let age = last.and_then(|last| now.duration_since(last).ok());
+    let wait = match age {
+        Some(age) => interval.checked_sub(age).filter(|left| !left.is_zero()),
+        None => Some(interval),
     };
-    if wait.is_some() {
-        return Ok(wait);
+    if age.is_some() && wait.is_some() {
+        std::fs::remove_file(&made)?;
+    } else {
+        std::fs::rename(&made, marker)?;
     }
-    match std::fs::remove_file(marker) {
-        Ok(()) => {}
-        Err(e) if e.kind() == NotFound => return Ok(Some(interval)),
-        Err(e) => return Err(e),
-    }
-    Ok((!record()?).then_some(interval))
+    Ok(wait)
 }
 
 fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {

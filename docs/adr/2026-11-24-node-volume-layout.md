@@ -568,7 +568,9 @@ source answers 404 or 403 for is served from its row.
   on one replica.
   - *Schedule.* The empty `.holding-sweep-v1` file at the store's root records
     when the last pass started; a new lease holder waits only what is left of
-    the hour. The file is written before the pass removes anything, so holders
+    the hour, by the mount's clock alone. While the guard below refuses a pass,
+    the file is left as it is and the holder asks again after 5 minutes. The
+    file is written before the pass removes anything, so holders
     that follow one another start at most one pass an hour, and an interrupted
     pass goes on in the next one. The file is no lock: only the lease keeps two
     replicas from starting a pass at the same moment. A store without the
@@ -579,7 +581,8 @@ source answers 404 or 403 for is served from its row.
     `Syncing`, on a node that is no unsynced copy of a peer) and
     `content.deployments` holds a live row. The live-row condition is also
     part of the manifest statement and of each batch's holding read, and the
-    guard is asked again before each batch of files. A wiped or
+    guard is asked again before each batch of files. A file's holding is asked
+    once more under its key's hold, right before the removal. A wiped or
     bootstrapping catalogue therefore removes nothing. A node that serves
     unsynced as its own authority is always `Syncing`, so a catalogue a
     restore has partly filled passes: stop such a node while its database is

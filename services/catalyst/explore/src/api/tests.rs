@@ -6500,18 +6500,35 @@ async fn a_due_holding_sweep_runs_whoever_takes_its_lease() {
     };
 
     publish(&first).await;
+    sync.set_state(crate::content::SyncState::Bootstrapping);
+    owner("syncing").await;
+    let marker = mount.join(".holding-sweep-v1");
+    assert!(!marker.exists(), "no interval starts while the sync runs");
+    sync.set_state(crate::content::SyncState::Syncing);
+
     owner("a").await;
     assert!(store.contains(&key(&first)), "the first interval is waited");
 
     // Two hours of releases later.
-    if let Ok(marker) = std::fs::File::options()
-        .write(true)
-        .open(mount.join(".holding-sweep-v1"))
-    {
-        marker
+    let hours_ago = || {
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
             .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 3600))
             .unwrap();
-    }
+        std::fs::metadata(&marker).unwrap().modified().unwrap()
+    };
+    let due = hours_ago();
+    sync.set_state(crate::content::SyncState::Bootstrapping);
+    owner("syncing-again").await;
+    assert_eq!(
+        std::fs::metadata(&marker).unwrap().modified().unwrap(),
+        due,
+        "a pass the catalogue can't decide doesn't use up the hour"
+    );
+    assert!(store.contains(&key(&first)));
+    sync.set_state(crate::content::SyncState::Syncing);
     owner("b").await;
     assert!(!store.contains(&key(&first)), "a due pass runs");
 

@@ -189,6 +189,8 @@ pub const HOLDING_SWEEP_JOB: &str = "ab-cdn-holding-sweep";
 pub const HOLDING_SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
 /// The file under the store's root that records when its last pass started.
 const HOLDING_SWEEP_MARKER: &str = ".holding-sweep-v1";
+/// How soon a pass the content catalogue can't decide is tried again.
+const HOLDING_SWEEP_RETRY: Duration = Duration::from_secs(300);
 /// Stored keys one pass of [`HOLDING_SWEEP_JOB`] retires at most, manifests
 /// and files together, so a catalogue that reads wrongly cannot empty the
 /// store in one pass.
@@ -1203,7 +1205,7 @@ impl Cache {
                     anyhow::ensure!(!denied(), DENIED_MEANWHILE);
                     let outcome = publish_bundle(&published, &key, bytes).await?;
                     if denied() {
-                        retire_file(&published, &key).await;
+                        retire_file(&published, &key, None).await;
                         anyhow::bail!(DENIED_MEANWHILE);
                     }
                     Ok(outcome)
@@ -1464,7 +1466,7 @@ impl Cache {
                 .retired_files
                 .claim(key, tokio::time::Instant::now(), REWRITTEN_KEY_LIFETIME)
             {
-                retire_file(published, key).await;
+                retire_file(published, key, None).await;
             }
             return;
         }
@@ -1555,6 +1557,14 @@ impl Cache {
         self.sweep(HOLDING_SWEEP_CAP, HOLDING_SWEEP_BATCH).await
     }
 
+    /// Whether a pass would not be refused; true when there is nothing to ask.
+    async fn catalogue_ready(&self) -> anyhow::Result<bool> {
+        match &self.holdings {
+            Some(holdings) => holdings.catalogue_ready().await,
+            None => Ok(true),
+        }
+    }
+
     /// [`Cache::sweep_not_held`] retiring at most `cap` keys, reading the
     /// ledger `batch_size` rows at a time.
     async fn sweep(&self, cap: usize, batch_size: usize) -> anyhow::Result<Swept> {
@@ -1642,7 +1652,7 @@ impl Cache {
                     let key_owned = key.to_string();
                     self.supply.discard(&key_owned, key);
                     self.streamed.discard(&key_owned, key);
-                    if retire_file(published, key).await {
+                    if retire_file(published, key, Some(still_held(holdings, entity))).await {
                         swept.files += 1;
                         left -= 1;
                     }
@@ -1771,14 +1781,38 @@ async fn stored_manifest(manifests: &dyn Manifests, key: &str) -> Result<Option<
     }
 }
 
+/// Whether `entity`, not held when its batch was read, is held again.
+fn still_held(holdings: &Arc<dyn Holdings>, entity: &str) -> crate::publication::KeptCheck {
+    let (holdings, entity) = (holdings.clone(), entity.to_string());
+    Box::pin(async move {
+        Ok(!holdings.denied(&entity)
+            && holdings
+                .not_held(std::slice::from_ref(&entity))
+                .await?
+                .is_empty())
+    })
+}
+
 /// Retires the published file at `key` through the ledger when its file is
 /// here or its row records bytes (a file this pod's view of the mount misses
-/// can still be there for others); answers whether it did.
-async fn retire_file(published: &PublishedStore, key: &str) -> bool {
+/// can still be there for others), unless `kept` answers true under the key's
+/// hold; answers whether it did.
+async fn retire_file(
+    published: &PublishedStore,
+    key: &str,
+    kept: Option<crate::publication::KeptCheck>,
+) -> bool {
     if !published.present(key).await && !recorded_row(published, key).await {
         return false;
     }
-    match published.retire(key).await {
+    let conditional = kept.is_some();
+    let retired = match kept {
+        Some(kept) => published.retire_unless(key, kept).await,
+        None => published.retire(key).await,
+    };
+    match retired {
+        // Kept, or no file was there: only a kept key still has its row.
+        Ok(false) if conditional && recorded_row(published, key).await => false,
         Ok(_) => {
             tracing::info!(key, "asset-bundle publication retired");
             true
@@ -2209,7 +2243,7 @@ where
                             tracing::warn!(key = rel, error = %format!("{e:#}"), "retiring a shared bundle published as its entity was denied failed");
                         }
                     } else {
-                        retire_file(published, rel).await;
+                        retire_file(published, rel, None).await;
                     }
                     return Ok(Err(DENIED_MEANWHILE));
                 }
@@ -2323,6 +2357,14 @@ pub fn spawn_jobs(state: &Shared, jobs: &crate::jobs::Jobs) {
         move |ctx| {
             let (state, published) = (state.clone(), published.clone());
             async move {
+                // A pass the catalogue refuses must not use up the hour.
+                if !state.ab_cdn.catalogue_ready().await? {
+                    tracing::warn!(
+                        "asset-bundle holding sweep waits: the content catalogue is empty or its sync is not complete"
+                    );
+                    ctx.progress("waiting for the content catalogue");
+                    return Ok(HOLDING_SWEEP_RETRY);
+                }
                 if let Some(wait) = published
                     .claim_pass(HOLDING_SWEEP_MARKER, HOLDING_SWEEP_INTERVAL)
                     .await?
@@ -2808,6 +2850,8 @@ mod tests {
         down: AtomicBool,
         slow: AtomicBool,
         ready: AtomicBool,
+        /// Deployed again right after the next holding read of it.
+        returns: parking_lot::Mutex<Option<String>>,
         /// The worlds catalogue cannot decide.
         worlds_down: AtomicBool,
         manifests: Arc<MemoryManifests>,
@@ -2893,11 +2937,13 @@ mod tests {
             if !self.ready.load(Ordering::SeqCst) {
                 return Ok(Vec::new());
             }
-            Ok(entities
+            let gone = entities
                 .iter()
                 .filter(|entity| self.definitely_not_held(entity))
                 .cloned()
-                .collect())
+                .collect();
+            self.held.lock().extend(self.returns.lock().take());
+            Ok(gone)
         }
 
         async fn retire_manifests_not_held(&self, limit: usize) -> anyhow::Result<Vec<String>> {
@@ -4908,6 +4954,35 @@ mod tests {
         other.landed().await;
         other.refreshed().await;
         assert_eq!(stored(&left).await, (false, false, false));
+    }
+
+    /// An entity deployed again after its batch was read keeps its files, and
+    /// the pass counts only what it retired.
+    #[tokio::test]
+    async fn the_holding_sweep_keeps_an_entity_deployed_again_meanwhile() {
+        let dir = crate::filecache::tests::tempdir("ab-cdn-holding-sweep-again");
+        let ledger = crate::publication::MemoryLedger::shared();
+        let (again, left) = (cid_of("again"), cid_of("left"));
+        let holdings = holding(&[]);
+        let cache = pod(&dir, "a", &ledger, &holdings);
+        let published = cache.published.clone().unwrap();
+        let file = |entity: &str| format!("v49/{entity}/scene.json");
+        for entity in [&again, &left] {
+            published
+                .publish(&file(entity), Bytes::from_static(b"scene"))
+                .await
+                .unwrap();
+        }
+        *holdings.returns.lock() = Some(again.clone());
+        assert_eq!(
+            cache.sweep_not_held().await.unwrap(),
+            Swept {
+                files: 1,
+                ..Default::default()
+            }
+        );
+        assert!(published.contains(&file(&again)));
+        assert!(!published.contains(&file(&left)));
     }
 
     /// A pass retires at most its cap, manifests and files together, and the

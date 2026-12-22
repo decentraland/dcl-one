@@ -1396,11 +1396,16 @@ that cannot be published is served without being kept.
     store's root records (its modification time) before the pass removes
     anything. A replica that takes the lease reads it, so a pass is on time
     however often the lease moves, and the one holder of the lease starts at
-    most one an hour; a store without the file waits one interval first.
+    most one an hour; a store without the file waits one interval first. The
+    file's age is taken against a file made at that moment, so both times are
+    the mount's clock; a time ahead of it starts a new interval. While the
+    catalogue cannot decide (below), no pass starts and the file is left as it
+    is: the replica asks again after 5 minutes.
     `ab_cdn_not_held.sql` counts, read only, what the next passes would
     retire. A pass retires the stored keys of entities the node definitely does
     not hold, and the stored files of entities its in-memory denylist names
-    (operator and remote lists). It first asks whether the catalogue can
+    (operator and remote lists). A file's holding is asked again under its
+    key's hold right before the removal. It first asks whether the catalogue can
     decide: the content
     sync state is `Syncing` on a node that is no unsynced copy of a peer
     (`SyncStatus::takes_deploys`) and `content.deployments` holds a live row
