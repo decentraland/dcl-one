@@ -16024,9 +16024,9 @@ Invariants:
   attempt; only a row that can never be sent (a malformed hash or manager) does.
 - Each pass first closes the `pending` rows whose credit has expired
   (`credits.authorizations.expires_at`, joined by `authorization_id`) as
-  `failed`, whatever their attempts: an expired credit cannot be spent. The
-  sweep therefore ends every unsent row, and `credits_revocations_pending`
-  counts only rows still at work. `credits_revocations_total{status="expired"}`
+  `failed`, whatever their attempts: an expired credit cannot be spent. A row at
+  the attempt limit is not sent again and stays in `credits_revocations_pending`
+  until then. `credits_revocations_total{status="expired"}`
   counts the closed ones.
 - A pass in which every row failed reports an error and is retried within a
   minute.
