@@ -217,6 +217,7 @@ Toolkit's base URLs) are done; see the Cast table and the client notes above.
    - PDFs render with hayro, not pdfjs: pixels differ, and annotation appearance streams are not drawn.
    - `ws://` LiveKit URLs are accepted on loopback hosts.
    - The SSRF resolver reads the hosts file.
+   - `GET /status` answers `{"active": bool}`: whether a bot holds a slot. Upstream has no such route.
    - A composing session keeps the `presentation` track, which upstream drops, for the clients that
      show it ([ADR](../../../../../../docs/adr/2026-11-20-cast-client-composition.md)), and encodes
      a slide's picture before it pushes the frame.

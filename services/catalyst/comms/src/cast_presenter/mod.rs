@@ -56,6 +56,9 @@
 //!   upstream drops it
 //!   (`docs/adr/2026-11-20-cast-client-composition.md`).
 //!
+//! - `GET /status` answers `{"active": bool}`: whether a bot holds a slot
+//!   ([`session`]), so a deployment can wait before it replaces this process.
+//!   An upload still being read holds none. Upstream has no such route.
 //! - `GET /ping` responds independently of presentation capacity. The
 //!   `GET /api/drive-video` proxy streams public files by ID for current
 //!   Drive playback or a configured allowlist.
@@ -127,6 +130,7 @@ pub fn router_with_drive(
     let drive = drive::router(presenter.clone(), allowed_ids, cors_origin);
     Router::new()
         .route("/ping", get(|| async { "/ping" }))
+        .route("/status", get(http::status))
         .route("/presentations", post(http::create_presentation))
         .route(
             "/presentations/{id}/slides/{file}",
