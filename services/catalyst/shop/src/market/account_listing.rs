@@ -1128,12 +1128,18 @@ pub async fn build(pool: &PgPool) -> Result<i64> {
     Ok(epoch)
 }
 
+/// How long freeing the build lock may take once its work has ended. Past it,
+/// its connection is dropped, which frees the lock once the server sees the
+/// close.
+const BUILD_LOCK_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// `work`, run while this process holds the build lock, which it then frees;
 /// `None`, running nothing, while another holds it. The lock's connection is
-/// detached, so a cancelled run drops it, and the lock, before another can
-/// start. Once `work` ends the lock is freed explicitly: a dropped connection
-/// frees its session lock only once the server sees it close, which the next
-/// build or reshape could race. If that fails, the close still frees it.
+/// detached, so a cancelled run drops it, and the server frees the lock once
+/// it sees the close. Once `work` ends, failed or not, the lock is freed
+/// explicitly, so the next build or reshape doesn't race that close. If the
+/// unlock fails, the close still frees it; if freeing takes longer than
+/// `BUILD_LOCK_RELEASE_TIMEOUT`, the connection is dropped instead.
 async fn with_build_lock<T, F: std::future::Future<Output = Result<T>>>(
     pool: &PgPool,
     work: impl FnOnce() -> F,
@@ -1148,11 +1154,30 @@ async fn with_build_lock<T, F: std::future::Future<Output = Result<T>>>(
         return Ok(None);
     }
     let done = work().await;
-    let _ =
-        sqlx::query("SELECT pg_advisory_unlock(hashtextextended('shop.account_listing_build', 0))")
-            .execute(&mut lock)
-            .await;
-    let _ = sqlx::Connection::close(lock).await;
+    let release = async move {
+        let unlocked: sqlx::Result<bool> = sqlx::query_scalar(
+            "SELECT pg_advisory_unlock(hashtextextended('shop.account_listing_build', 0))",
+        )
+        .fetch_one(&mut lock)
+        .await;
+        let _ = sqlx::Connection::close(lock).await;
+        unlocked
+    };
+    match tokio::time::timeout(BUILD_LOCK_RELEASE_TIMEOUT, release).await {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            tracing::warn!(
+                "Account listings: the build lock was no longer held when its work ended"
+            );
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Account listings: freeing the build lock failed; its connection was closed");
+        }
+        Err(_) => tracing::warn!(
+            timeout = ?BUILD_LOCK_RELEASE_TIMEOUT,
+            "Account listings: freeing the build lock timed out; its connection was dropped"
+        ),
+    }
     done.map(Some)
 }
 

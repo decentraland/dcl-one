@@ -3495,3 +3495,126 @@ async fn a_build_and_a_reshape_free_the_build_lock_before_they_return() {
     }
     db.drop().await;
 }
+
+/// A run whose work fails frees the lock before it returns too. The lock's
+/// connection passes through a proxy held silent from the work's failure for
+/// a moment, so a dropped connection's close couldn't reach the server
+/// before the lock is asked for: only an explicit unlock frees it in time.
+#[tokio::test]
+async fn a_failed_run_frees_the_build_lock_too() {
+    let Some(db) = OwnDb::create("account_lock_release_failed").await else {
+        return;
+    };
+    let options = (*db.pool.connect_options()).clone();
+    let proxy = crate::market::tests::support::StallProxy::start(format!(
+        "{}:{}",
+        options.get_host(),
+        options.get_port()
+    ))
+    .await;
+    let through = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            options
+                .host("127.0.0.1")
+                .port(proxy.port)
+                .ssl_mode(sqlx::postgres::PgSslMode::Disable),
+        )
+        .await
+        .unwrap();
+    let mut other = connect(&db.pool).await;
+    for round in 0..3 {
+        // The proxy resumes 300 ms after the work has stalled it, however long
+        // the lock's connection took to open.
+        let (stalled, on_stall) = tokio::sync::oneshot::channel::<()>();
+        let proxy = &proxy;
+        let (failed, ()) = tokio::join!(
+            async {
+                let ran = with_build_lock(&through, move || async move {
+                    proxy.stall();
+                    let _ = stalled.send(());
+                    Err::<(), _>(anyhow::anyhow!("refused"))
+                })
+                .await;
+                (ran, build_lock_free(&mut other).await)
+            },
+            async {
+                let _ = on_stall.await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                proxy.resume();
+            },
+        );
+        let (ran, free) = failed;
+        assert_eq!(
+            ran.unwrap_err().to_string(),
+            "refused",
+            "round {round}: the work's error is returned"
+        );
+        assert!(
+            free,
+            "round {round}: a failed run returned holding the lock"
+        );
+    }
+    db.drop().await;
+}
+
+/// The lock's connection goes half-open while the work runs (its socket stays
+/// open and nothing answers): freeing the lock gives up after
+/// `BUILD_LOCK_RELEASE_TIMEOUT` and the run returns what its work did. The
+/// server keeps the lock while that session lives, and frees it once the
+/// connection closes.
+#[tokio::test]
+async fn a_run_whose_lock_connection_stalls_returns_once_freeing_it_times_out() {
+    let Some(db) = OwnDb::create("account_lock_release_stall").await else {
+        return;
+    };
+    let options = (*db.pool.connect_options()).clone();
+    let proxy = crate::market::tests::support::StallProxy::start(format!(
+        "{}:{}",
+        options.get_host(),
+        options.get_port()
+    ))
+    .await;
+    let through = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            options
+                .host("127.0.0.1")
+                .port(proxy.port)
+                .ssl_mode(sqlx::postgres::PgSslMode::Disable),
+        )
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let ran = tokio::time::timeout(
+        BUILD_LOCK_RELEASE_TIMEOUT * 3,
+        with_build_lock(&through, || async {
+            proxy.stall();
+            Ok::<_, anyhow::Error>(7)
+        }),
+    )
+    .await
+    .expect("the run returns though its lock connection stalled")
+    .unwrap();
+    assert_eq!(ran, Some(7));
+    let waited = started.elapsed();
+    assert!(
+        waited >= BUILD_LOCK_RELEASE_TIMEOUT,
+        "returned after {waited:?}"
+    );
+    let mut other = connect(&db.pool).await;
+    assert!(
+        !build_lock_free(&mut other).await,
+        "the stalled session still holds the lock"
+    );
+    proxy.release();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !build_lock_free(&mut other).await {
+        assert!(
+            Instant::now() < deadline,
+            "the lock is freed once its connection closes"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    db.drop().await;
+}
