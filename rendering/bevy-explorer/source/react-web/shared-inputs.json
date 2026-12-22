@@ -21930,7 +21930,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/JumpInModal.tsx",
-      "sha256": "825bac19f8a0a65ba957575485e48eb65cbfba0fec34c25b146d4fb66353eed2"
+      "sha256": "d158e508b088ba6cb1d2ba88d548d035415d535840bd9125132ee3bdbd067001"
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.module.css",
@@ -21946,7 +21946,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "sha256": "14c93419209bd91a483eb3f07a6fa706de8269dedfc4cc667b5f35f971fd5a76"
+      "sha256": "caddaefa3e26f1dde786335f5c53e9d39aaa3f03158a792623de3fd182913e11"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceGrid.module.css",
@@ -22834,7 +22834,7 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "6aec74c578f4994416056844ed82d2b331c7f71aab387ac80e9bf0eaa52cd72c"
+      "sha256": "53a47c1b74d5e680e209917d34dcfdd0a83237c7d44105b1d8615abd4770bcdc"
     },
     {
       "path": "library/ui/components/Modal/useMobileDialogMotion.ts",
@@ -23310,7 +23310,7 @@
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.tsx",
-      "sha256": "23eec928189cd763aff595582050a4fff5bf2a086e1a7dd945a4f53a2bbd48a9"
+      "sha256": "552e0f51fa9959991e26f0fd33c442dc3499863fe2323d2a67790031dfb3a426"
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.module.css",
@@ -90622,6 +90622,21 @@
     {
       "from": "library/ui/components/Modal/Modal.tsx",
       "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "test:runtime"
     },
     {
