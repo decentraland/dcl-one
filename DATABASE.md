@@ -2188,8 +2188,9 @@ world's current thumbnail also has its own reference. Once an alias
 expires, the blob is collectable if no other reference keeps it. The
 hash-to-CID mapping remains, and the content denylist can withhold the bytes.
 
-Explore's manifest and poster copies take no lock. A configured source can
-supply a missing blob on the next manifest pass or poster read. Satellite
+Explore's poster copies take no lock. A configured source can supply a
+missing blob on the next poster read. The manifest publisher stores its blob
+under the shared lock ([World manifest workload](#world-manifest-workload)). Satellite
 region rows keep their blobs live for the collector. A missing region blob
 requires restoration from local data.
 
