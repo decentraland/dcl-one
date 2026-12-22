@@ -1134,14 +1134,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   selection are notices of their own, which unity-explorer has none of: with another notice on
   their row they stack under it.
 - **The third-person and drone cameras collide with scene geometry.** Each is pulled in front of
-  the scene colliders on both `CL_PHYSICS` and `CL_POINTER` and of the terrain, with unity-explorer's
-  camera radius, distances and easing times. The layer rule is unity-explorer's, kept so a scene
-  behaves the same in both clients: a physics-only collider, often an invisible wall, lets the
-  camera through, where the avatar and the photo camera stop at any `CL_PHYSICS` collider. A
-  collider stops the camera only inside the space its scene is drawn in. The shoulder offset
-  moves the pivot before the collision and eases (0.2 s in, 0.5 s out, never past the centre),
-  where unity-explorer shifts the camera after the collision and shortens the shift at once,
-  which jumped the camera sideways as a wall came in range and most of all in corners.
+  the scene colliders on both `CL_PHYSICS` and `CL_POINTER`, of the terrain and of the landscape's
+  trees and stones, with unity-explorer's camera radius, distances and easing times. The layer
+  rule is unity-explorer's, kept so a scene behaves the same in both clients: a physics-only
+  collider, often an invisible wall, lets the camera through, where the avatar and the photo
+  camera stop at any `CL_PHYSICS` collider. A collider stops the camera only inside the space its
+  scene is drawn in. A landscape tree's leaves stop the camera as their convex hull, which the
+  avatar passes through and which is left out while it holds the player's head. The bushes don't
+  stop the camera. The shoulder offset moves the pivot before the collision and eases (0.2 s in,
+  0.5 s out, never past the centre), where unity-explorer shifts the camera after the collision
+  and shortens the shift at once, which jumped the camera sideways as a wall came in range and
+  most of all in corners.
 - **A mesh that holds a camera obstacle does not fade; everything else between the camera and
   the player does.** While camera collisions are on, a scene mesh whose own entity holds a
   collider on both `CL_PHYSICS` and `CL_POINTER` is drawn opaque: the camera stops in front of
@@ -1724,9 +1727,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   in-world Shop reads, so the Shop can show a lower price than the card it was opened from.
   Creations keep the order the catalogue returns: the tab reads the first 100 of each kind, and
   reversing that page, as unity-explorer does, orders a longer list neither way. Equipped Items
-  still lists a wearable that another equipped item hides, since the equipped set carries no
-  item's hides and replaces lists, and it has no placeholder cards, since a profile arrives with
-  its items.
+  leaves out what another equipped item hides, as unity-explorer does, but by the avatar's own
+  priority of categories, so an item is hidden here when it is hidden on the avatar; unity-explorer's
+  passport goes by the order the profile lists the items in, so it can also leave out an item that
+  only a hidden one hides. A second item of a category, and an item with no model for the body shape,
+  hide nothing and stay listed, though the avatar doesn't wear them. The list has no placeholder
+  cards, since a profile arrives with its items.
 - **A profile field holding one of its list's values opens as that list.** unity-explorer shows
   every stored value as typed text and offers the list only for an empty field. Here the list
   stays a list showing the value, so a choice is changed with one pick, and only a value the list
@@ -1827,7 +1833,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   seen and is not shipped.
 - **The baked trees, bushes and stones** keep unity-explorer's layouts (Genesis City's and the
   Worlds'), prototypes, scale ranges, footprints, first level of detail, the trees' and bushes'
-  collider shapes, material values and occupancy rule, and differ in these ways.
+  collider shapes, material values and occupancy rule, and differ in these ways. A tree's leaves
+  have a collider besides, which only the camera meets (see the third-person camera above).
   - An instance is listed while it stands within the Landscape Distance of the player
     (horizontally, checked again when the player changes parcel) and no further than its kind
     can draw: with the impostors on, a bush out to about 480 m, a stone to about 415 m and a

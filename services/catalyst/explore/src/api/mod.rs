@@ -74,10 +74,11 @@ pub struct Sources {
     pub denylist: String,
     /// The feature-flags document itself (`.../explorer.json`).
     pub feature_flags: String,
-    /// Uncached Registry source reads (see [`registry`]): a loopback URL is the
-    /// local abgen runtime, any other a public Registry; empty serves `200 []`
-    /// to the boot reads.
+    /// Registry fallback for deployments with a single backend.
     pub registry: String,
+    /// An explicit blank selects local-only behavior for this operation.
+    pub registry_metadata: Option<String>,
+    pub registry_denylist: Option<String>,
     /// asset-bundle CDN: `GET {ab_cdn}/v{n}/{cid}_{platform}`, `/LOD/...`, `/manifest/...`;
     /// empty reads none.
     pub ab_cdn: String,
@@ -100,15 +101,23 @@ impl Sources {
             denylist: Self::DEFAULT_DENYLIST.into(),
             feature_flags: Self::DEFAULT_FEATURE_FLAGS.into(),
             registry: Self::DEFAULT_REGISTRY.into(),
+            registry_metadata: None,
+            registry_denylist: None,
             ab_cdn: Self::DEFAULT_AB_CDN.into(),
             satellite_maps: Self::DEFAULT_SATELLITE_MAPS.into(),
         }
     }
 
-    /// The six sources from [`Config`]; a blank one is none (the mirror
+    /// The sources from [`Config`]; a blank one is none (the mirror
     /// posture sets Decentraland's): its mirror does not run and its
     /// on-demand reader reads nothing.
     pub fn from_config(config: &Config) -> Self {
+        // A malformed nonblank source such as "/" must fail validation.
+        // Treating it as blank would silently drop external moderation.
+        let registry_source = |raw: &str| {
+            let raw = raw.trim();
+            value_or(raw, raw.to_owned())
+        };
         Self {
             lists: value_or(&config.explore.explorer_lists_source_url, String::new()),
             denylist: value_or(&config.explore.explorer_denylist_source_url, String::new()),
@@ -116,7 +125,17 @@ impl Sources {
                 &config.explore.explorer_feature_flags_source_url,
                 String::new(),
             ),
-            registry: value_or(&config.explore.explorer_registry_source_url, String::new()),
+            registry: registry_source(&config.explore.explorer_registry_source_url),
+            registry_metadata: config
+                .explore
+                .explorer_registry_metadata_source_url
+                .as_deref()
+                .map(registry_source),
+            registry_denylist: config
+                .explore
+                .explorer_registry_denylist_source_url
+                .as_deref()
+                .map(registry_source),
             ab_cdn: value_or(
                 config.ab_cdn.abgen_upstream_ab_cdn.as_deref().unwrap_or(""),
                 String::new(),
@@ -125,12 +144,38 @@ impl Sources {
         }
     }
 
-    pub fn all(&self) -> [(&'static str, &str); 6] {
+    fn metadata_source(&self) -> (&'static str, &str) {
+        match self.registry_metadata.as_deref() {
+            Some(url) => ("EXPLORER_REGISTRY_METADATA_SOURCE_URL", url),
+            None => ("EXPLORER_REGISTRY_SOURCE_URL", &self.registry),
+        }
+    }
+
+    fn moderation_source(&self) -> (&'static str, &str) {
+        match self.registry_denylist.as_deref() {
+            Some(url) => ("EXPLORER_REGISTRY_DENYLIST_SOURCE_URL", url),
+            None => ("EXPLORER_REGISTRY_SOURCE_URL", &self.registry),
+        }
+    }
+
+    fn moderation_warning(&self) -> Option<String> {
+        let (name, source) = self.moderation_source();
+        (source.is_empty() && !self.metadata_source().1.is_empty()).then(|| {
+            format!(
+                "{name} is blank while Registry metadata forwarding is enabled. \
+                 /asset-bundle-registry/denylist publishes only local rows. \
+                 Pollers may lift external denials."
+            )
+        })
+    }
+
+    pub fn all(&self) -> [(&'static str, &str); 7] {
         [
             ("EXPLORER_LISTS_SOURCE_URL", &self.lists),
             ("EXPLORER_DENYLIST_SOURCE_URL", &self.denylist),
             ("EXPLORER_FEATURE_FLAGS_SOURCE_URL", &self.feature_flags),
-            ("EXPLORER_REGISTRY_SOURCE_URL", &self.registry),
+            self.metadata_source(),
+            self.moderation_source(),
             ("ABGEN_UPSTREAM_AB_CDN", &self.ab_cdn),
             ("SATELLITE_MAPS_UPSTREAM_URL", &self.satellite_maps),
         ]
@@ -492,15 +537,27 @@ impl Settings {
             if source.is_empty() {
                 continue;
             }
-            if name == "EXPLORER_REGISTRY_SOURCE_URL"
-                && matches!(
+            if matches!(
+                name,
+                "EXPLORER_REGISTRY_SOURCE_URL"
+                    | "EXPLORER_REGISTRY_METADATA_SOURCE_URL"
+                    | "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL"
+            ) {
+                // The gateway appends each route, so this would ask for
+                // `/denylist/denylist` and fail every poll.
+                anyhow::ensure!(
+                    !source.trim_end_matches('/').ends_with("/denylist"),
+                    "{} must be the Registry root, without /denylist",
+                    named(name, source)
+                );
+                if matches!(
                     registry::Backend::parse(source).with_context(|| named(name, source))?,
                     registry::Backend::Native(_)
-                )
-            {
-                // The local abgen runtime: loopback by construction, never an
-                // SSRF target; a public Registry takes the checks below.
-                continue;
+                ) {
+                    // The local abgen runtime: loopback by construction, never an
+                    // SSRF target; a public Registry takes the checks below.
+                    continue;
+                }
             }
             let parsed = self
                 .guarded_url(source)
@@ -709,6 +766,9 @@ impl State {
         content: Arc<ContentState>,
     ) -> anyhow::Result<Shared> {
         settings.validate()?;
+        if let Some(warning) = settings.sources.moderation_warning() {
+            tracing::warn!("{warning}");
+        }
         let app = settings.feature_flags_app.clone();
         let settings_budget = (
             settings.satellite_source_budget_bytes,
@@ -810,10 +870,9 @@ impl State {
     /// Failed passes back off up to an hour for upstream requests and
     /// five minutes for the grouped comparison of a copied manifest.
     /// The comparer wakes on a copy reload hint and checks at least every
-    /// five minutes. The standalone manifest watcher checks every 15 seconds.
-    /// `explorer-map-grid` checks local inputs every 5 seconds regardless of
-    /// mirroring and backs off up to five minutes. Each process reloads
-    /// its local projections.
+    /// five minutes. Native publishers check on input hints, with a
+    /// minute recovery deadline while idle. Each process independently
+    /// reloads its local projections after publication.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         auth_api::register_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
@@ -831,18 +890,25 @@ impl State {
                 }
             },
         );
+        use crate::shared::notifications::wake;
+        let inputs = |topics: &[&'static str]| jobs.fleet_jobs().then(|| jobs.lazy_signals(topics));
+        // Trade and rental publication signals include empty head advances.
+        let map_inputs = inputs(&[wake::LAND, wake::MAP_INPUTS]);
         let s = self.clone();
         jobs.spawn_leased(map::JOB, move |ctx| {
             let s = s.clone();
-            async move { map::watch(&s, &ctx).await }
+            let signal = map_inputs.clone();
+            async move { map::watch(&s, &ctx, signal.as_deref()).await }
         });
         // Computed from this node's own rows, like the grid: above the
         // mirrors gate, so a node with no upstream serves one.
         if !self.settings.world_manifest_copied() || !self.settings.mirrors_enabled {
             let s = self.clone();
+            let scenes = inputs(&[wake::SCENE]);
             jobs.spawn_leased(world_manifest::native::JOB, move |ctx| {
                 let s = s.clone();
-                async move { world_manifest::native::watch(&s, &ctx).await }
+                let signal = scenes.clone();
+                async move { world_manifest::native::watch(&s, &ctx, signal.as_deref()).await }
             });
         }
         ab_cdn::spawn_jobs(self, jobs);

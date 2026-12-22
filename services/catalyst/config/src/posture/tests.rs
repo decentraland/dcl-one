@@ -2132,6 +2132,67 @@ fn island_and_journey_refuse_a_worlds_federation_peer_file() {
     assert_eq!(refusal(&[db, peers]), None);
 }
 
+#[test]
+fn isolated_postures_check_explicit_flags_under_their_environment_keys() {
+    let check_flags = |posture: &str, flag: &str| {
+        let (config, args) = Config::parse_with_matches_for_tests(&[
+            "catalyst",
+            "--database-url=postgres://db.example.org/catalyst",
+            "--public-url=https://node.example.org",
+            flag,
+        ])
+        .unwrap();
+        check_argv_hosts(&config, &args, &lookup(&env(&[(ENV, posture)])))
+    };
+    for posture in ["island", "journey"] {
+        for (flag, key) in [
+            (
+                "--explorer-registry-source-url",
+                "EXPLORER_REGISTRY_SOURCE_URL",
+            ),
+            (
+                "--explorer-registry-metadata-source-url",
+                "EXPLORER_REGISTRY_METADATA_SOURCE_URL",
+            ),
+            (
+                "--explorer-registry-denylist-source-url",
+                "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL",
+            ),
+            ("--explorer-lists-source-url", "EXPLORER_LISTS_SOURCE_URL"),
+        ] {
+            let error = check_flags(posture, &format!("{flag}=https://third.example.org/path"))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("{key} names third.example.org")),
+                "{error}"
+            );
+            assert!(!error.contains("/path"), "{error}");
+            check_flags(posture, &format!("{flag}=http://localhost:5147")).unwrap();
+        }
+        assert!(check_flags(posture, "--livekit-host=third.example.org:7880").is_err());
+        // An unescaped `/` in the password leaves no URL to read a host from.
+        for flag in [
+            "--nats-url=nats://user:example/pass@third.example.org",
+            "--explorer-lists-source-url=https://user:example/pass@third.example.org",
+        ] {
+            let error = check_flags(posture, flag).unwrap_err().to_string();
+            assert!(error.contains("names a URL that does not parse"), "{error}");
+            assert!(!error.contains("example"), "{error}");
+        }
+        check_flags(posture, "--content-url=https://node.example.org/content").unwrap();
+        check_flags(posture, "--shop-email-assets-url=https://cdn.example.org").unwrap();
+        check_flags(posture, "--explorer-registry-denylist-source-url=").unwrap();
+    }
+    for posture in ["mirror", ""] {
+        check_flags(
+            posture,
+            "--explorer-lists-source-url=https://third.example.org",
+        )
+        .unwrap();
+    }
+}
+
 /// Every variable the configuration reads is held to loopback and the
 /// node's own address off mirror, unless [`ANY_HOST`] names it: a new
 /// URL-valued field is covered the day it is added.

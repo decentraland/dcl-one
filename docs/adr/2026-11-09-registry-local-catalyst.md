@@ -41,19 +41,34 @@ profile-images service; each full-profile avatar carries exactly the `face256` a
 does not use Lambdas' profile response cache, so a subsequent read sees changes in
 the local entity view.
 
-The Explore Registry gateway serves these reads from the backend named by
-`EXPLORER_REGISTRY_SOURCE_URL`:
+The Explore Registry gateway selects two independent base URLs at startup.
 
-| Method | Paths |
+| Base URL | Reads |
 | --- | --- |
-| POST | `/entities/active`, `/entities/versions` |
-| GET | `/entities/status`, `/entities/status/{id}` |
-| GET | `/worlds/{world_name}/manifest` (a world this node holds is answered locally) |
-| GET | `/denylist`, `/queues/status` |
+| `EXPLORER_REGISTRY_METADATA_SOURCE_URL` | `POST /entities/active`, `POST /entities/versions`, `GET /entities/status`, `GET /entities/status/{id}`, `GET /queues/status` and forwarded world layouts |
+| `EXPLORER_REGISTRY_DENYLIST_SOURCE_URL` | `GET /denylist` and `HEAD /denylist` |
 
-The variable is the only selector; `ABGEN_ADMIN_URL` does not enable the gateway,
+Each omitted setting inherits `EXPLORER_REGISTRY_SOURCE_URL`. Each explicit
+blank disables forwarding for that group alone. Each base must name the
+Registry root. The gateway appends `/denylist` and the other routes, and
+startup refuses a base that already ends in `/denylist`. This selection is
+independent of the Content reader's `DENYLIST_URLS` and the wallet policy.
+Under `island` and `journey`, `serve`, `index` and `profile-images` check
+explicit command-line settings against the same host rules as environment
+variables. This includes both Registry overrides and their shared fallback.
+
+Keep the shared setting during a rolling upgrade. After every replica supports
+the split, select the metadata backend independently and verify entity versions,
+signed status reads, queue status and world layouts. Keep the moderation source
+unless the node owns the entire published list. An empty moderation source
+publishes local rows alone and can lift external denials for downstream readers.
+When metadata forwarding is enabled and moderation has no source, startup
+logs a warning naming the empty setting. A fully local Registry stays quiet.
+Restore the original selectors before rolling back the binary.
+
+`ABGEN_ADMIN_URL` does not enable the gateway
 because an abgen build without native Registry state answers these routes
-differently. The source is an `http(s)` base URL without credentials, query or
+differently. Each effective source is an `http(s)` base URL without credentials, query or
 fragment, and startup refuses any other value, naming the variable.
 
 - A loopback host (`127.0.0.0/8`, `::1`, `localhost`, the `ABGEN_ADMIN_URL` rule)

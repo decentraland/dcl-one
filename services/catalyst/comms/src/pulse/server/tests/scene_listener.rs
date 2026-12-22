@@ -17,6 +17,18 @@ use crate::pulse::hardening::{
 };
 use crate::pulse::interest::{SceneListenerCellMapper, SceneListenerState};
 
+/// What the server has counted as scene-listener messages dropped for lacking access; the series
+/// is absent until the first drop.
+fn forbidden_drops(handle: &dcl_metrics::PrometheusHandle) -> u64 {
+    handle
+        .render()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("pulse_scene_listener_forbidden_messages_dropped_total ")
+        })
+        .map_or(0, |value| value.trim().parse().unwrap())
+}
+
 #[tokio::test]
 async fn listener_connection_cap_moves_only_after_valid_auth_and_aoi() {
     let mut srv = PulseServer::new();
@@ -368,6 +380,7 @@ async fn committed_listener_handshake_is_idempotent_without_changing_aoi() {
 
 #[test]
 fn scene_listener_forbidden_messages_are_dropped_and_counted() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     listener(&mut srv, 7, "0xabc", "realm-a", &[10]);
 
@@ -423,7 +436,7 @@ fn scene_listener_forbidden_messages_are_dropped_and_counted() {
             Action::Ignore
         );
         expected += 1;
-        assert_eq!(srv.scene_listener_forbidden_drops, expected);
+        assert_eq!(forbidden_drops(&handle), expected);
     }
 
     let resync = client_msg(client_message::Message::Resync(ResyncRequest {
@@ -435,7 +448,8 @@ fn scene_listener_forbidden_messages_are_dropped_and_counted() {
         Action::Applied
     );
     assert_eq!(
-        srv.scene_listener_forbidden_drops, expected,
+        forbidden_drops(&handle),
+        expected,
         "resync is never a forbidden drop"
     );
     assert!(srv.peers[&7].resync_requests.is_some());
@@ -446,13 +460,15 @@ fn scene_listener_forbidden_messages_are_dropped_and_counted() {
         Action::Applied
     );
     assert_eq!(
-        srv.scene_listener_forbidden_drops, expected,
+        forbidden_drops(&handle),
+        expected,
         "the listener's own AoI is the one thing it may change"
     );
 }
 
 #[test]
 fn scene_listener_application_dispatch_keeps_avatar_state_read_only() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     listener(&mut srv, 7, "0xabc", "realm-a", &[10]);
     srv.peers.get_mut(&7).unwrap().features = FEATURE_APPLICATION_RELAY;
@@ -476,7 +492,7 @@ fn scene_listener_application_dispatch_keeps_avatar_state_read_only() {
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &input, 0, 0),
         Action::Ignore
     );
-    assert_eq!(srv.scene_listener_forbidden_drops, 1);
+    assert_eq!(forbidden_drops(&handle), 1);
     assert!(srv.is_scene_listener(7));
     assert_eq!(parcels_of(&srv, 7, "realm-a"), &HashSet::from([10]));
 }
@@ -531,6 +547,7 @@ fn scene_listener_application_dispatch_requires_auth_negotiation_and_reliable_ch
 
 #[test]
 fn scene_listener_choke_never_gates_players_or_unknown_peers() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     authed(&mut srv, 8, "0xplayer");
     let input = client_msg(client_message::Message::Input(PlayerStateInput {
@@ -546,7 +563,7 @@ fn scene_listener_choke_never_gates_players_or_unknown_peers() {
         Action::Ignore,
         "unknown peer falls through the normal auth gate, not the choke"
     );
-    assert_eq!(srv.scene_listener_forbidden_drops, 0);
+    assert_eq!(forbidden_drops(&handle), 0);
 }
 
 #[tokio::test]
@@ -1028,6 +1045,7 @@ fn scene_listener_update_rejects_overlong_realm() {
 
 #[test]
 fn scene_listener_update_from_player_is_dropped_before_the_rate_limiter() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     authed(&mut srv, 8, "0xplayer");
     let update = update_msg(vec![aoi("realm-a", vec![rect(5, 5, 5, 5)])]);
@@ -1049,7 +1067,8 @@ fn scene_listener_update_from_player_is_dropped_before_the_rate_limiter() {
         "a client bug, not an attack surface: no disconnect"
     );
     assert_eq!(
-        srv.scene_listener_forbidden_drops, attempts,
+        forbidden_drops(&handle),
+        attempts,
         "counted, in both directions of the role check"
     );
 
@@ -1065,6 +1084,7 @@ fn scene_listener_update_from_player_is_dropped_before_the_rate_limiter() {
 
 #[test]
 fn scene_listener_update_from_unauthenticated_peer_is_ignored() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     let origin = srv.encoder.encode(0, 0);
     let mut st = PeerState::new(PeerConnectionState::PendingAuth, 0);
@@ -1083,13 +1103,15 @@ fn scene_listener_update_from_unauthenticated_peer_is_ignored() {
     );
     assert_eq!(parcels_of(&srv, 7, "main"), &encoded(&srv, &[(0, 0)]));
     assert_eq!(
-        srv.scene_listener_forbidden_drops, 0,
+        forbidden_drops(&handle),
+        0,
         "pre-auth traffic is the auth gate's business, not the role check's"
     );
 }
 
 #[test]
 fn scene_listener_update_rides_the_discrete_bucket() {
+    let (handle, _guard) = super::metrics_lifecycle::recorder();
     let mut srv = PulseServer::new();
     srv.gameplay_limiter = GameplayRateLimiter::new(20, 16, 1, 1);
     let origin = srv.encoder.encode(0, 0);
@@ -1125,7 +1147,8 @@ fn scene_listener_update_rides_the_discrete_bucket() {
         "the throttled update never reached the AoI; the accepted one is still in force"
     );
     assert_eq!(
-        srv.scene_listener_forbidden_drops, 0,
+        forbidden_drops(&handle),
+        0,
         "throttling is not a role violation"
     );
     assert_eq!(

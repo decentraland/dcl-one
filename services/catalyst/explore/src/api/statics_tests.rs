@@ -2109,8 +2109,26 @@ async fn an_unchanged_city_repeats_the_last_world_manifest_pass_until_the_recomp
         watcher.tick(&node, &ctx, t0).await.unwrap().state,
         Outcome::Published
     );
+    assert_eq!(watcher.next_check(t0), WATCH_INTERVAL);
     let current = watcher.tick(&node, &ctx, t0).await.unwrap();
     assert_eq!(current.state, Outcome::Current);
+    let signal = tokio::sync::Notify::new();
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    assert!(watcher.wait(&ctx, Some(&signal), 0, t0).await);
+    assert_eq!(
+        start.elapsed().as_secs(),
+        world_manifest::native::RECORD_INTERVAL.as_secs()
+    );
+    let start = tokio::time::Instant::now();
+    signal.notify_one();
+    assert!(watcher.wait(&ctx, Some(&signal), 0, t0).await);
+    assert_eq!(start.elapsed().as_secs(), WATCH_INTERVAL.as_secs());
+    let start = tokio::time::Instant::now();
+    signal.notify_one();
+    assert!(watcher.wait(&ctx, Some(&signal), 1, t0).await);
+    assert_eq!(start.elapsed().as_secs(), (WATCH_INTERVAL * 2).as_secs());
+    tokio::time::resume();
     assert_eq!(watcher.computations(), 2);
     let mut at = t0;
     for _ in 0..3 {
