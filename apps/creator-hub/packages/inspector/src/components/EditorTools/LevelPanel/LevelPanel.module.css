@@ -1,6 +1,12 @@
 /* What the shared overlay (../shared/Overlay.module.css) doesn't have. */
-.modes {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+/* Two-word names stay on one line, four tiles across. */
+.tile {
+  padding: 0;
+  white-space: nowrap;
+}
+
+.tile > span {
+  font-size: 12px;
 }
 
 .previewIcon {

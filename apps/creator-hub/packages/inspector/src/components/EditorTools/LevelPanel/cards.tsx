@@ -103,7 +103,7 @@ export const ModeTiles: React.FC<Props & { label: string; modes: LevelMode[] }> 
   const hover = usePreview();
   return (
     <div
-      className={`${overlay.tiles} ${styles.modes}`}
+      className={overlay.tiles}
       role="radiogroup"
       aria-label={label}
     >
@@ -116,7 +116,7 @@ export const ModeTiles: React.FC<Props & { label: string; modes: LevelMode[] }> 
             role="radio"
             aria-checked={mode === state.mode}
             aria-label={tile.label}
-            className={overlay.tile}
+            className={`${overlay.tile} ${styles.tile}`}
             {...hover({
               id: `level-${mode}`,
               art: <span className={styles.previewIcon}>{tile.icon}</span>,
@@ -177,7 +177,7 @@ export const CombineTiles: React.FC<Props> = ({ state, perform }) => {
         <button
           key={id}
           type="button"
-          className={overlay.tile}
+          className={`${overlay.tile} ${styles.tile}`}
           disabled={!state.selected?.others || state.busy}
           {...hover({
             id: `level-${id}`,

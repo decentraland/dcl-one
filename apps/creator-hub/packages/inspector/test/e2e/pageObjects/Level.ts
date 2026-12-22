@@ -40,6 +40,9 @@ class LevelPageObject {
     if (group === name) return;
     await panel().getByRole('radio', { name, exact: true }).click();
     await panel().getByRole('radio', { name, exact: true, checked: true }).waitFor();
+    // Off the tile: its help picture shrinks the card in a short window, and the card would
+    // grow back under the next click.
+    await panel().getByRole('heading', { name: group, exact: true }).hover();
   }
 
   /** A point of the viewport, as fractions of its width and height. */
