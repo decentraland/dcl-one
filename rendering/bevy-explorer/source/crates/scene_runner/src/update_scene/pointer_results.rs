@@ -234,8 +234,9 @@ pub fn max_player_distance(
     }
 }
 
-/// How far the cursor ray reaches from the camera, in metres. Nothing farther is hovered or
-/// pressed, a scene entity or an avatar alike; an entry's own distances only narrow this.
+/// How far the cursor ray reaches from the camera, in metres. Nothing farther is a cursor target,
+/// a scene entity or an avatar alike; an entry's own distances only narrow this. Proximity entries
+/// do not use the ray.
 const CURSOR_RAY_MAX_DISTANCE: f32 = 100.0;
 
 /// Default player distance applied to PROXIMITY entries that set neither
