@@ -2,6 +2,7 @@
 //       marketplace@3bf3662f:webapp/src/modules/nft/sagas.ts (TRANSFER_NFT)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
+import { relayWaitText } from "@shop/checkout/lib/errors";
 import type { ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, isAddress } from "viem";
 
@@ -96,8 +97,8 @@ export async function transferItem(opts: {
         },
       });
     } catch (e) {
-      if (posted && !relayRefused(e)) throw new OutcomeUnknownError();
-      if (!posted || opts.relayOnly) throw e;
+      if (posted && !relayRefused(e)) throw new OutcomeUnknownError(relayWaitText(e));
+      if (!posted || opts.relayOnly || relayWaitText(e)) throw e;
     }
     if (relayed) return confirmed(relayed);
   }

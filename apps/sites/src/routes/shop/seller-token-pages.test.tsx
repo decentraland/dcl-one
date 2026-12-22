@@ -713,6 +713,19 @@ describe("Remove from sale", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
+  it("shows a throttled cancellation as unknown without offering to pay", async () => {
+    const wallet = fakeWallet();
+    const routes = await listing(wallet);
+    relayOk = false;
+    refusal = () => new Response(JSON.stringify({ ok: false, code: "rate_limited" }), { status: 429 });
+    mountShop({ path: page("105312"), who: "web3", wallet, routes });
+    await remove();
+    const unknown = await screen.findByTestId("shop-remove-unknown");
+    expect(unknown).toHaveTextContent("Too many fee-free requests");
+    expect(within(unknown).getAllByRole("button").map((button) => button.textContent)).toEqual(["Close"]);
+    expect(wallet.sent).toHaveLength(0);
+  });
+
   it("never offers to pay for a cancellation that the network rejected: the listing may be gone already", async () => {
     const wallet = fakeWallet();
     const routes = await listing(wallet);

@@ -13,7 +13,7 @@ import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError } from "@shop/checkout/lib/errors";
+import { friendlyError, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { chainLabel, gasTokenSymbol, isPolygon } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
@@ -57,7 +57,7 @@ type Phase =
   /** The relay sent nothing: the owner may send it and pay the fee. */
   | { kind: "pays" }
   | { kind: "pending"; txHash: string }
-  | { kind: "unknown" }
+  | { kind: "unknown"; wait?: string }
   | { kind: "error"; message: ReactNode; retry: boolean }
   | { kind: "done"; txHash: string };
 
@@ -69,7 +69,9 @@ function cancelFailure(error: unknown, token: TokenRecord): Phase {
     </>
   );
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  const throttle = relayThrottleText(error);
+  if (throttle) return { kind: "error", retry: true, message: throttle };
   if (error instanceof MetaTransactionError) return { kind: "pays" };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
   // What a contract rejects is most often a listing already sold or removed: paying for another try would lose the fee.
@@ -231,7 +233,7 @@ function RemoveListing({ token, keep, onClose, wait }: { token: TokenRecord; kee
       ) : null}
 
       {phase.kind === "unknown" ? (
-        <PendingBody testId="shop-remove-unknown" text={<>We couldn&apos;t tell whether the cancellation of {named} went out. Check your wallet&apos;s activity before you try again.</>}>
+        <PendingBody wait={phase.wait} testId="shop-remove-unknown" text={<>We couldn&apos;t tell whether the cancellation of {named} went out. Check your wallet&apos;s activity before you try again.</>}>
           <DialogCtas>
             <DialogButton variant="primary" onClick={onClose}>
               Close
