@@ -252,7 +252,8 @@ fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Result<f64, Str
 /// `shared`: one slope shared at each state; `old`: each segment starts on its sent velocity;
 /// `linear`: straight lines between states), `spring` (off:
 /// corrections snap), `extrapolation` (off: hold the newest state), `extrapolation-ms` (20 to
-/// 1000, 200: how long past the newest state the path runs on), `snap-m` (1 to 1000, 100: a
+/// 1000, 200: how long past the newest state the path runs on; an avatar in the air whose
+/// acceleration is known flies on longer), `snap-m` (1 to 1000, 100: a
 /// correction past it snaps in view), `offscreen-snap` (off: a correction past 4 m out of view
 /// closes as one in view), `closing-share` (0.1 to 3, 0.7: a correction closes at most this share
 /// of the sender's speed) and `closing-floor` (0.5 to 50, 5: m/s, for a sender that stands).

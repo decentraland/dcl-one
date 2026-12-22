@@ -103,6 +103,18 @@ impl Locomotion {
         }
     }
 
+    /// The state of an avatar that landed past its newest state, before its sender says so: it
+    /// stands on the ground.
+    pub(crate) fn landed(self) -> Self {
+        Self {
+            grounded: true,
+            announced: Announced::None,
+            take_off: None,
+            movement_blend: self.movement_blend.map(|_| 0.0),
+            ..self
+        }
+    }
+
     /// Whether `next` ends a jump or an air move this state shows.
     fn ended_by(&self, next: &Self) -> bool {
         (self.take_off.is_some() && next.take_off.is_none())

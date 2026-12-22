@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use super::RemoteTimeline;
-use crate::remote_timeline::{buffer::Point, curve::evaluate};
+use crate::remote_timeline::buffer::Point;
 
 /// One frame of a remote avatar's playback, as [`RemoteTimeline::probe`] reads it after the
 /// playback systems ran.
@@ -91,19 +91,7 @@ impl RemoteTimeline {
     /// and held at the newest point past it when they do not extrapolate. `None` while nothing is
     /// kept.
     pub(crate) fn path_at(&self, t: f64) -> Option<Vec3> {
-        let shaping = self.sampler.shaping();
-        let points = self.buffer.points();
-        let t = match points.last() {
-            Some(last) if !shaping.extrapolate => t.min(last.s),
-            _ => t,
-        };
-        evaluate(points, t, shaping.edge, shaping.reach).map(|pose| {
-            if pose.extrapolating {
-                pose.position + self.blocked
-            } else {
-                pose.position
-            }
-        })
+        self.sampler.path_at(self.buffer.points(), t, self.blocked)
     }
 }
 
