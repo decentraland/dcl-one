@@ -1,7 +1,8 @@
-// The pieces the signing-intent checks share (`signingIntent.ts`, `purchaseIntent.ts`): the mismatch they throw, and
-// strict readers of typed-data values as a signer hashes them.
+// The pieces the signing-intent checks share (`signingIntent.ts`, `purchaseIntent.ts`): the mismatch they throw, strict
+// readers of typed-data values as a signer hashes them, and the one reader of a meta-transaction's envelope.
 
 import type { Hex } from "viem";
+import type { MetaTxStyle } from "../../checkout/chain/contracts";
 
 /** The item a trade lists, bids for or sells: a minted token (a resale), or a collection item (a primary sale, a mint). */
 export type IntentAsset =
@@ -63,6 +64,7 @@ export const DOMAIN_TYPES = [
 ] as const;
 
 const UINT = /^\d{1,78}$/;
+const UINT256_LIMIT = 2n ** 256n;
 export const HEX = /^0x([0-9a-fA-F]{2})*$/;
 export const WORD = /^0x[0-9a-fA-F]{64}$/;
 export const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -103,4 +105,47 @@ export function sameFields(fields: unknown, expected: readonly { name: string; t
 
 export function chainSalt(chainId: number): string {
   return `0x${chainId.toString(16).padStart(64, "0")}`;
+}
+
+/** A contract a meta-transaction may be signed for: its own EIP-712 domain. */
+type MetaTxContract = { address: string; name: string; version: string };
+
+/**
+ * The call a meta-transaction signs for `account`, and the contract of `contracts` it is for, once the rest of it is
+ * exactly as the Shop builds it: `MetaTransaction` as its primary type, that contract's own domain on `chainId` (its name,
+ * version and address, the chain in `salt`), that type alone with its call under the contract's field (`fieldOf`; null
+ * for a contract that takes none), and a message of nothing but a nonce a uint256 holds, the account and a call at least
+ * a selector long. The domain's own type: `declared` must be written out as the domain's; `derived` may also be left
+ * out, as wallets derive it from the domain.
+ */
+export function readMetaTransaction<C extends MetaTxContract>(
+  typedData: Record<string, unknown>,
+  contracts: readonly C[],
+  fieldOf: (contract: C) => MetaTxStyle | null,
+  chainId: number,
+  account: string,
+  domainType: "declared" | "derived",
+): { contract: C; call: Hex } {
+  if (typedData.primaryType !== "MetaTransaction") mismatch("kind");
+  const { domain, types, message } = typedData;
+  if (!hasExactly(domain, DOMAIN_FIELDS)) mismatch("domain");
+  const contract = contracts.find((c) => c.address.toLowerCase() === lower(domain.verifyingContract));
+  const field = contract ? fieldOf(contract) : null;
+  if (!contract || !field || domain.name !== contract.name || domain.version !== contract.version || lower(domain.salt) !== chainSalt(chainId)) mismatch("domain");
+  if (!isRecord(types)) mismatch("types");
+  if ("EIP712Domain" in types ? !sameFields(types.EIP712Domain, DOMAIN_TYPES) : domainType === "declared") mismatch("types");
+  const names = Object.keys(types).filter((name) => name !== "EIP712Domain");
+  const expected = [
+    { name: "nonce", type: "uint256" },
+    { name: "from", type: "address" },
+    { name: field, type: "bytes" },
+  ];
+  if (names.length !== 1 || names[0] !== "MetaTransaction" || !sameFields(types.MetaTransaction, expected)) mismatch("types");
+  if (!hasExactly(message, ["nonce", "from", field])) mismatch("message");
+  const nonce = uint(message.nonce);
+  if (nonce === null || nonce >= UINT256_LIMIT) mismatch("message");
+  if (lower(message.from) !== account.toLowerCase()) mismatch("from");
+  const call = message[field];
+  if (typeof call !== "string" || !HEX.test(call) || call.length < 10) mismatch("call");
+  return { contract, call: call.toLowerCase() as Hex };
 }
