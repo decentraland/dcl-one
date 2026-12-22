@@ -82,7 +82,13 @@ pub fn admission_world(realm: &str) -> Option<String> {
     world_name(realm).or_else(|| {
         let url = world_url(realm)?;
         base_domain::decentraland_domain(url.as_str())?;
-        let path = strip_route(url.path(), "/worlds-content-server").unwrap_or(url.path());
+        // The gateway routes both the worlds and peer aliases to the root.
+        let path = ["/worlds", "/peer"]
+            .into_iter()
+            .filter_map(|prefix| strip_route(url.path(), prefix))
+            .find(|rest| rest.starts_with('/'))
+            .unwrap_or(url.path());
+        let path = strip_route(path, "/worlds-content-server").unwrap_or(path);
         name_from_path(path)
     })
 }
@@ -342,9 +348,6 @@ pub(super) async fn check_world_access(
             };
             let mut error = None;
             loop {
-                if superseded.is_superseded() {
-                    return Err(RealmChangeError::Refused(superseded.refusal()));
-                }
                 let (answer, answered) = oneshot::channel();
                 let prompt = WorldPasswordPrompt {
                     world: world.to_owned(),
@@ -644,6 +647,9 @@ mod tests {
         for realm in [
             "https://worlds-content-server.decentraland.org/world/club.dcl.eth",
             "https://gateway.decentraland.org/worlds-content-server/world/club.dcl.eth",
+            "https://gateway.decentraland.org/worlds/world/club.dcl.eth",
+            "https://gateway.decentraland.org/peer/world/club.dcl.eth",
+            "https://gateway.decentraland.zone/peer/worlds-content-server/world/club.dcl.eth",
             "https://gateway.decentraland.org./WORLDS-CONTENT-SERVER/World/Club.dcl.eth",
             "https://worlds-content-server.decentraland.org/World/club.dcl.eth",
             "https://worlds-content-server.decentraland.zone/world/club.dcl.eth",
@@ -692,6 +698,14 @@ mod tests {
     #[test]
     fn only_local_world_aliases_map_to_the_configured_server() {
         let canonical = crate::map_realm_name("club.dcl.eth");
+        for prefix in ["peer", "worlds"] {
+            assert_eq!(
+                crate::map_realm_name(&format!(
+                    "https://gateway.decentraland.org/{prefix}/world/club.dcl.eth"
+                )),
+                canonical
+            );
+        }
         assert_eq!(
             crate::map_realm_name("https://gateway.decentraland.org/World/club.dcl.eth"),
             canonical

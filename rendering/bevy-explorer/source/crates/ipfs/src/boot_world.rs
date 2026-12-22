@@ -12,7 +12,7 @@ use wallet::Wallet;
 use crate::{change_realm, world_access::SUPERSEDED, ChangeRealmEvent, RealmInitialLocation};
 
 #[derive(Resource)]
-struct BootWorldRealm {
+pub struct BootWorldRealm {
     realm: String,
     parcel: Option<IVec2>,
     reply: Option<RpcResultReceiver<Result<(), String>>>,
@@ -23,25 +23,33 @@ struct BootWorldRealm {
 #[derive(Resource)]
 pub struct HeldWorldLink;
 
-/// Called after the client installs its launch holds. Welcome and consent
-/// already request a change when the player chooses to enter.
-pub fn hold_boot_world(app: &mut App, realm: String, parcel: Option<IVec2>) {
-    app.insert_resource(HeldWorldLink);
-    if app.world().contains_resource::<WorldHold>() {
-        return;
-    }
-    app.insert_resource(WorldHold)
-        .insert_resource(BootWorldRealm {
-            realm,
-            parcel,
-            reply: None,
-        })
-        .add_systems(
+pub struct BootWorldPlugin {
+    pub realm: String,
+    pub parcel: Option<IVec2>,
+}
+
+impl Plugin for BootWorldPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(HeldWorldLink).add_systems(
             PostUpdate,
             enter_boot_world
                 .before(change_realm)
                 .run_if(resource_exists::<BootWorldRealm>),
         );
+    }
+
+    fn finish(&self, app: &mut App) {
+        // All launch plugins have built. Welcome and consent request their
+        // own change when the player enters, even if installed after us.
+        if !app.world().contains_resource::<WorldHold>() {
+            app.insert_resource(WorldHold)
+                .insert_resource(BootWorldRealm {
+                    realm: self.realm.clone(),
+                    parcel: self.parcel,
+                    reply: None,
+                });
+        }
+    }
 }
 
 fn enter_boot_world(
@@ -73,8 +81,6 @@ fn enter_boot_world(
                 boot.reply = None
             }
             Err(reason) => {
-                commands.remove_resource::<WorldHold>();
-                commands.remove_resource::<HeldWorldLink>();
                 commands.remove_resource::<BootWorldRealm>();
                 print.write(PrintConsoleLine::new(format!(
                     "Failed to set realm `{}`: {reason}",
@@ -126,7 +132,11 @@ mod tests {
             .add_event::<PrintConsoleLine>()
             .init_resource::<CurrentRealm>()
             .insert_resource(RealmInitialLocation::None);
-        hold_boot_world(&mut app, WORLD.to_owned(), Some(PARCEL));
+        app.add_plugins(BootWorldPlugin {
+            realm: WORLD.to_owned(),
+            parcel: Some(PARCEL),
+        });
+        app.finish();
         app
     }
 
@@ -174,6 +184,19 @@ mod tests {
     }
 
     #[test]
+    fn a_later_welcome_hold_leaves_entry_to_the_host() {
+        let mut app = App::new();
+        app.add_plugins(BootWorldPlugin {
+            realm: WORLD.to_owned(),
+            parcel: None,
+        });
+        app.insert_resource(WorldHold);
+        app.finish();
+        assert!(app.world().contains_resource::<HeldWorldLink>());
+        assert!(!app.world().contains_resource::<BootWorldRealm>());
+    }
+
+    #[test]
     fn waits_for_main_and_an_address_then_sends_one_change() {
         let mut app = app();
         login(&mut app, 7);
@@ -193,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_prompt_releases_main_and_reports_the_reason_once() {
+    fn cancellation_reports_once_and_leaves_release_to_change_realm() {
         let mut app = app();
         resolve_main(&mut app);
         login(&mut app, 7);
@@ -201,7 +224,8 @@ mod tests {
             .response
             .send(Err("password cancelled".to_owned()));
         assert!(tick(&mut app).is_empty());
-        assert!(!app.world().contains_resource::<WorldHold>());
+        assert!(app.world().contains_resource::<WorldHold>());
+        assert!(app.world().contains_resource::<HeldWorldLink>());
         assert_eq!(
             messages(&mut app),
             ["Failed to set realm `boot.dcl.eth`: password cancelled"]

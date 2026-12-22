@@ -3,7 +3,7 @@
 mod batch_sizes;
 pub mod bevy_variants;
 mod boot_world;
-pub use boot_world::{hold_boot_world, HeldWorldLink};
+pub use boot_world::{BootWorldPlugin, BootWorldRealm, HeldWorldLink};
 pub mod cache_heal;
 pub mod content_hash;
 mod debug_panel;
@@ -755,11 +755,23 @@ impl Plugin for IpfsIoPlugin {
         if let Some(realm) = &self.starting_realm {
             let ipfs = app.world().resource::<IpfsResource>().clone();
             let realm = realm.clone();
+            let link = app.world().contains_resource::<HeldWorldLink>();
             let content_server_override = self.content_server_override.clone();
             IoTaskPool::get()
                 .spawn_compat(async move {
-                    // a failure is published by set_realm itself (no realm to stay in at boot)
-                    let _ = ipfs.set_realm(realm, content_server_override, None).await;
+                    // A slow main must leave time for the linked World to answer too.
+                    let boot = ipfs.set_realm(realm.clone(), content_server_override, None);
+                    if link {
+                        if platform::within(Duration::from_secs(30), boot)
+                            .await
+                            .is_none()
+                        {
+                            warn!("main timed out before World entry");
+                            ipfs.publish_disconnected_boot(realm).await;
+                        }
+                    } else {
+                        let _ = boot.await;
+                    }
                 })
                 .detach();
         }
@@ -912,15 +924,9 @@ pub fn change_realm(
         let result = match change.result.poll_once() {
             Ok(None) => return true,
             Ok(Some(result)) => result,
-            Err(()) => {
-                if change.id == latest {
-                    loading.write(LoadingEvent::RealmResolved {
-                        id: change.id,
-                        result: RealmLoadResult::Refused,
-                    });
-                }
-                return false;
-            }
+            Err(()) => Err(RealmChangeError::Refused(
+                "realm change cancelled".to_owned(),
+            )),
         };
         // A failed change leaves the player in the current realm, so the landing target it set up
         // for the new one must not carry over to a later change. Only the latest request owns it.
@@ -1003,11 +1009,6 @@ pub fn change_realm(
         }
     }
 
-    // the boot realm never lands in `in_flight`, so a lobby holds until it asks to enter a realm
-    if released && world_hold.is_some() {
-        commands.remove_resource::<WorldHold>();
-        commands.remove_resource::<HeldWorldLink>();
-    }
     // the launch's content server has reached its realm: a later change there carries its own
     let held_content_server = held_content_server.filter(|_| !held_realm_entered);
     if held_realm_entered {
@@ -1039,6 +1040,7 @@ pub fn change_realm(
             }
             // as for a change that failed: the landing asked for is not kept for a later change
             *target = RealmInitialLocation::None;
+            released |= held_link.is_some() && !ids.was_banned;
         } else {
             let mut requests = change_realm_requests.read().collect::<Vec<_>>();
             let request = requests.pop().unwrap();
@@ -1095,9 +1097,6 @@ pub fn change_realm(
                     .map(|(entity, transform)| LoadingOrigin::now(entity, transform.translation)),
                 held: world_hold.is_some(),
             });
-            // A world is entered only once it says the player may (see world_access). Not on a
-            // server (it hosts, it never enters) and not without an identity (nothing to check
-            // against, and no comms to be kept out of).
             let world = world_access::world_name(&new_realm)
                 .filter(|_| !server_mode())
                 .zip(wallet.as_deref().filter(|w| w.address().is_some()).cloned());
@@ -1166,6 +1165,12 @@ pub fn change_realm(
                 })
                 .detach();
         }
+    }
+
+    // Only release after settling the target, including a synchronous refusal.
+    if released && world_hold.is_some() {
+        commands.remove_resource::<WorldHold>();
+        commands.remove_resource::<HeldWorldLink>();
     }
 }
 
@@ -1492,20 +1497,24 @@ impl IpfsIo {
             .await;
         if let Err(e) = &res {
             error!("failed to set realm: {e}");
-            if self.context.read().await.about.is_none() {
-                self.realm_config_sender
-                    .send(Some(RealmConfig {
-                        about_url: new_realm.clone(),
-                        address: new_realm,
-                        about: Default::default(),
-                        connected: false,
-                        secret: None,
-                        spawn_parcel: None,
-                    }))
-                    .expect("channel closed");
-            }
+            self.publish_disconnected_boot(new_realm).await;
         }
         res
+    }
+
+    async fn publish_disconnected_boot(&self, realm: String) {
+        if self.context.read().await.about.is_none() {
+            self.realm_config_sender
+                .send(Some(RealmConfig {
+                    about_url: realm.clone(),
+                    address: realm,
+                    about: Default::default(),
+                    connected: false,
+                    secret: None,
+                    spawn_parcel: None,
+                }))
+                .expect("channel closed");
+        }
     }
 
     pub fn set_realm_about(&self, about: ServerAbout) {
@@ -3106,7 +3115,11 @@ mod tests {
         });
         let (mut app, _) = realm_change_test_app();
         app.insert_resource(WorldHold);
-        hold_boot_world(&mut app, realm.clone(), None);
+        app.add_plugins(BootWorldPlugin {
+            realm: realm.clone(),
+            parcel: None,
+        });
+        app.finish();
         app.update();
         let ipfs = app.world().resource::<IpfsResource>().clone();
         let readers = ipfs.realm_config_sender.receiver_count();
@@ -3142,6 +3155,40 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn a_disabled_change_releases_a_link_only_after_clearing_its_parcel() {
+        use super::*;
+
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(WorldHold);
+        app.add_plugins(BootWorldPlugin {
+            realm: "club.dcl.eth".to_owned(),
+            parcel: None,
+        });
+        app.finish();
+        app.world_mut().resource_mut::<PreviewMode>().is_preview = true;
+        app.insert_resource(RealmInitialLocation::Parcel {
+            parcel: IVec2::ONE,
+            spawn_point: None,
+        });
+        let (response, mut reply) = RpcResultSender::channel();
+        app.world_mut().send_event(ChangeRealmEvent {
+            new_realm: "club.dcl.eth".to_owned(),
+            content_server_override: None,
+            response,
+            report: false,
+        });
+        app.update();
+        assert!(matches!(reply.poll_once(), Ok(Some(Err(_)))));
+        assert_eq!(
+            *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::None
+        );
+        assert!(!app.world().contains_resource::<WorldHold>());
+        assert!(!app.world().contains_resource::<HeldWorldLink>());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn a_refused_replacement_releases_a_link_but_never_a_lobby() {
         use super::*;
 
@@ -3149,7 +3196,11 @@ mod tests {
             let (mut app, _) = realm_change_test_app();
             app.insert_resource(WorldHold);
             if link {
-                hold_boot_world(&mut app, "club.dcl.eth".to_owned(), None);
+                app.add_plugins(BootWorldPlugin {
+                    realm: "club.dcl.eth".to_owned(),
+                    parcel: None,
+                });
+                app.finish();
             }
             assert_eq!(
                 change_realm_and_wait(&mut app, "other.dcl.eth"),

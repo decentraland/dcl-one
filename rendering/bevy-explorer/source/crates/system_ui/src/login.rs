@@ -596,6 +596,12 @@ fn account_locked(wallet: &Wallet, world_hold: &Option<Res<WorldHold>>) -> bool 
     world_hold.is_none() && wallet.address().is_some()
 }
 
+// Only a welcome or lobby hold defers the new profile for naming. The
+// engine's direct link hold can also run with no welcome page at all.
+fn hold_new_profile(deployed: bool, held: bool, entering_link: bool) -> bool {
+    !deployed && held && !entering_link
+}
+
 fn process_login_bridge(
     mut e: EventReader<SystemApi>,
     ipfas: IpfsAssetServer,
@@ -623,7 +629,7 @@ fn process_login_bridge(
     mut current_profile: ResMut<CurrentUserProfile>,
     mut commands: Commands,
     mut config: ResMut<AppConfig>,
-    world_hold: Option<Res<WorldHold>>,
+    (world_hold, boot_world): (Option<Res<WorldHold>>, Option<Res<ipfs::BootWorldRealm>>),
     preview: Res<PreviewMode>,
     autopilot: Option<Res<Autopilot>>,
     (mut referral, launch_referrer): (
@@ -981,8 +987,8 @@ fn process_login_bridge(
                 let resave = mark_account(&mut profile, guest_account);
                 current_profile.profile = Some(profile);
                 current_profile.is_deployed = deployed;
-                // held, the host shows its welcome page, which deploys the new profile
-                current_profile.deploy_held = !deployed && world_hold.is_some();
+                current_profile.deploy_held =
+                    hold_new_profile(deployed, world_hold.is_some(), boot_world.is_some());
                 current_profile.reset_saves();
                 if deployed && resave {
                     // as any deploying edit: peers hear the saved version number (already marked
@@ -1003,6 +1009,14 @@ fn process_login_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_account_on_a_direct_link_with_terms_accepted_deploys_at_login() {
+        assert!(!hold_new_profile(false, true, true));
+        assert!(hold_new_profile(false, true, false));
+        assert!(!hold_new_profile(true, true, false));
+        assert!(!hold_new_profile(false, false, false));
+    }
 
     #[test]
     fn a_guest_account_is_marked_and_an_old_copy_saved_again() {

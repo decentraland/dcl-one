@@ -342,7 +342,11 @@ mod tests {
             app.insert_resource(WorldHold);
         }
         if link {
-            ipfs::hold_boot_world(&mut app, "club.dcl.eth".to_owned(), None);
+            app.add_plugins(ipfs::BootWorldPlugin {
+                realm: "club.dcl.eth".to_owned(),
+                parcel: None,
+            });
+            app.finish();
         }
         app.update();
 

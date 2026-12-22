@@ -536,7 +536,7 @@ impl DecentralandApp {
             let welcome = !decentraland_app_config.app_config.terms_accepted()
                 && !decentraland_app_config.arguments.guest
                 && !autopilot;
-            // a realm that waits for the player's consent holds the world too, on the home realm
+            // A realm that needs consent holds on home, or on main for a pinned World
             // (`starting_realm`): the page's launch gate asks, then travels to it or quits
             let realm_held = decentraland_app_config.realm_awaits_consent();
             if (server.is_none() || welcome || realm_held) && !launch.preview {
@@ -766,7 +766,10 @@ impl DecentralandApp {
             &decentraland_app_config.app_config,
         );
         if let Some(realm) = &decentraland_app_config.boot_world {
-            ipfs::hold_boot_world(&mut app, realm.clone(), arguments.location());
+            app.add_plugins(ipfs::BootWorldPlugin {
+                realm: realm.clone(),
+                parcel: arguments.location(),
+            });
         }
         if decentraland_app_config.arguments.client.autopilot {
             let arguments = &decentraland_app_config.arguments;
