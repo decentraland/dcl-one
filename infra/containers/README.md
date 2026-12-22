@@ -479,7 +479,8 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
   not raise it: Social's key-package claims, message blob budget, direct messages,
   community federation calls and community post content uploads; Shop's trade posts,
   studio grants, federation calls, tip forwards and Wert signing requests;
-  Explore's place reports and poster uploads; the player report evidence budgets per
+  Explore's place reports and poster uploads; Builder's newsletter subscriptions per email
+  and for the node; the player report evidence budgets per
   client address; content deployments per pointer, for an entity of at most 1,000
   pointers. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
   value. A spend waits at most 250 ms for the database; past that the process applies its

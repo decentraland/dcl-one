@@ -10,6 +10,7 @@ use futures::StreamExt;
 
 const OPERATION: Duration = Duration::from_secs(2);
 const SCAN: Duration = Duration::from_secs(20);
+const RECOVERY_JOB: &str = "comms-occupancy-recovery";
 const MAX_ROOMS: usize = 4096;
 /// The most unanswered rooms one pass hands to the gatekeeper to re-home; later passes find the rest.
 const MAX_UNANSWERED: usize = 64;
@@ -670,7 +671,7 @@ impl Presence {
         jobs: &crate::jobs::Jobs,
     ) {
         let presence = self.clone();
-        jobs.spawn("comms-occupancy-recovery", move |ctx| async move {
+        jobs.spawn(RECOVERY_JOB, move |ctx| async move {
             let _events = events;
             let mut retry = Duration::from_secs(1);
             loop {
@@ -678,7 +679,10 @@ impl Presence {
                     _ = ctx.cancel.cancelled() => return Ok(()),
                     // Nothing restarts this job, so a panic counts as a failed pass.
                     result = crate::jobs::catch_panic(presence.recover_complete(&state)) => {
-                        result.unwrap_or_else(|panic| Err(RecoveryFailure::Panicked(panic)))
+                        result.unwrap_or_else(|panic| {
+                            tracing::error!(job = RECOVERY_JOB, %panic, "occupancy pass panicked");
+                            Err(RecoveryFailure::Panicked(panic))
+                        })
                     }
                 };
                 declarations::PRESENCE_RECOVERY_PASSES.handle([result.as_ref().map_or_else(RecoveryFailure::reason, |()| "ok")])
@@ -692,6 +696,7 @@ impl Presence {
                     _ = ctx.cancel.cancelled() => return Ok(()),
                     result = crate::jobs::catch_panic(state.rehome_rooms(unanswered, SCAN)) => {
                         if let Err(panic) = result {
+                            tracing::error!(job = RECOVERY_JOB, %panic, "re-homing rooms panicked");
                             ctx.error(format!("re-homing LiveKit rooms panicked: {panic}"));
                         }
                     }

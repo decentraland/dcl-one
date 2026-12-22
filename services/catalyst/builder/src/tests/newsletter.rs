@@ -524,8 +524,9 @@ async fn two_processes_share_the_budgets_of_an_email_and_of_the_node() {
 async fn the_node_forwards_at_most_its_own_bound_whatever_the_sources() {
     let (fake, url) = FakeNewsletter::start().await;
     let Some(node) = node_tuned(Some(url), |state| {
-        state.limits.newsletter_node =
-            crate::limits::newsletter_node(2, std::time::Duration::from_secs(3_600));
+        let hour = std::time::Duration::from_secs(3_600);
+        state.limits.newsletter_node = crate::limits::newsletter_node(2, hour);
+        state.limits.newsletter_emails = crate::limits::newsletter_emails(1, hour * 24);
     })
     .await
     else {
@@ -541,14 +542,17 @@ async fn the_node_forwards_at_most_its_own_bound_whatever_the_sources() {
             200
         );
     }
-    let (status, _, retry) = subscribe(
-        &node,
-        "/v1/newsletter",
-        Some("203.0.113.70"),
-        &body_for(&email(9)),
-    )
-    .await;
-    assert_eq!(status, 429);
-    assert_waits_about(retry, 1_800);
+    for _ in 0..2 {
+        let (status, _, retry) = subscribe(
+            &node,
+            "/v1/newsletter",
+            Some("203.0.113.70"),
+            &body_for(&email(9)),
+        )
+        .await;
+        assert_eq!(status, 429);
+        // The node's wait each time: a refusal gives the email's budget back.
+        assert_waits_about(retry, 1_800);
+    }
     assert_eq!(fake.received().len(), 2);
 }

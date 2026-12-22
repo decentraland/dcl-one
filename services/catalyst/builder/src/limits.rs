@@ -435,18 +435,20 @@ pub fn spend_newsletter_source(state: &SharedState, source: &str) -> Result<(), 
 /// A valid subscription's budgets of its email and of the node. The shared
 /// table holds the email's hash, never the email.
 pub async fn spend_newsletter_email(state: &SharedState, email: &str) -> Result<(), ApiError> {
-    let limits = &state.limits;
+    let (limits, pool) = (&state.limits, state.items.pool());
+    let refused = |denial| {
+        ApiError::Limited(match denial {
+            RateLimitDenial::RetryAfter(wait) => wait,
+            RateLimitDenial::CostExceedsCapacity => HOUR,
+        })
+    };
     let email = hex::encode(alloy_primitives::keccak256(email));
-    for (budget, key) in [
-        (&limits.newsletter_emails, email.as_str()),
-        (&limits.newsletter_node, "node"),
-    ] {
-        match budget.reserve(state.items.pool(), key, 1).await {
-            // Dropping the receipt keeps the charge.
-            Ok(spent) => drop(spent),
-            Err(RateLimitDenial::RetryAfter(wait)) => return Err(ApiError::Limited(wait)),
-            Err(RateLimitDenial::CostExceedsCapacity) => return Err(ApiError::Limited(HOUR)),
-        }
+    let of_email = limits.newsletter_emails.reserve(pool, &email, 1).await;
+    let of_email = of_email.map_err(refused)?;
+    // A receipt that is dropped keeps its charge.
+    if let Err(denial) = limits.newsletter_node.reserve(pool, "node", 1).await {
+        of_email.refund(pool).await;
+        return Err(refused(denial));
     }
     Ok(())
 }

@@ -110,7 +110,8 @@ node's budget.
 - These budgets per client also stay whole in each process, so a client that
   reaches N processes can spend up to N times each: the Builder's budgets other
   than the newsletter's per email and per node, transaction relay requests a
-  minute, `POST /entities` a day and `/contents` reads a minute. The relay's
+  minute, `POST /entities` a day and `/contents` reads a minute, an hour and a
+  day. The relay's
   daily quotas, which bound what it spends, count in SQL.
 - Every `serve` keeps its own complete LiveKit occupancy reads at their cadence,
   because presence corrects missed room events from them
