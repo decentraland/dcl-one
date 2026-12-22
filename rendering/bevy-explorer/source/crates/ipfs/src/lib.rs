@@ -928,17 +928,12 @@ pub fn change_realm(
             if result.is_err() {
                 *target = RealmInitialLocation::None;
             }
-            // A link released by the HUD already reports its own refusal. Let it
-            // leave the player on main too, without releasing a ban or a newer trip.
-            if let Some(link) = held_link.as_ref() {
-                if change_realm_requests.is_empty()
-                    && map_realm_name(&link.0) == map_realm_name(&change.realm)
-                    && !matches!(&result, Err(RealmChangeError::Refused(reason))
-                        if reason == REALM_CHANGE_BANNED || reason == world_access::SUPERSEDED)
-                {
-                    released = true;
-                }
-            }
+            // After a link, the last choice owns the hold, even if the player
+            // replaced the destination more than once. A lobby owns its own hold.
+            released |= held_link.is_some()
+                && change_realm_requests.is_empty()
+                && !matches!(&result, Err(RealmChangeError::Refused(reason))
+                    if reason == REALM_CHANGE_BANNED || reason == world_access::SUPERSEDED);
             loading.write(LoadingEvent::RealmResolved {
                 id: change.id,
                 result: match &result {
@@ -3092,20 +3087,22 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_refused_welcome_world_releases_main_only_for_the_held_link() {
+    fn a_refused_replacement_releases_a_link_but_never_a_lobby() {
         use super::*;
 
-        let (mut app, _) = realm_change_test_app();
-        app.insert_resource(WorldHold);
-        hold_boot_world(&mut app, "club.dcl.eth".to_owned(), None);
-        assert!(change_realm_and_wait(&mut app, "other.dcl.eth").is_err());
-        assert!(app.world().contains_resource::<WorldHold>());
-        assert_eq!(
-            change_realm_and_wait(&mut app, &map_realm_name("club.dcl.eth")),
-            Err("sign in to enter this World".to_owned())
-        );
-        assert!(!app.world().contains_resource::<WorldHold>());
-        assert!(!app.world().contains_resource::<HeldWorldLink>());
+        for link in [false, true] {
+            let (mut app, _) = realm_change_test_app();
+            app.insert_resource(WorldHold);
+            if link {
+                hold_boot_world(&mut app, "club.dcl.eth".to_owned(), None);
+            }
+            assert_eq!(
+                change_realm_and_wait(&mut app, "other.dcl.eth"),
+                Err("sign in to enter this World".to_owned())
+            );
+            assert_eq!(app.world().contains_resource::<WorldHold>(), !link);
+            assert!(!app.world().contains_resource::<HeldWorldLink>());
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

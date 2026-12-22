@@ -3,7 +3,7 @@
 use bevy::{ecs::event::EventCursor, prelude::*};
 use bevy_console::PrintConsoleLine;
 use common::{
-    platform_ban::REALM_CHANGE_BANNED,
+    platform_ban::{PlatformBanStatus, REALM_CHANGE_BANNED},
     rpc::{RpcResultReceiver, RpcResultSender},
     structs::{CurrentRealm, WorldHold},
 };
@@ -18,16 +18,16 @@ struct BootWorldRealm {
     reply: Option<RpcResultReceiver<Result<(), String>>>,
 }
 
-/// The welcome or consent screen sends its own travel. A refusal of that link must
-/// still let the player into main. Other lobby choices keep their usual behaviour.
+/// A link keeps the loading screen up until the final travel succeeds or is refused.
+/// The lobby starts on main without this marker and keeps its hold on refusal.
 #[derive(Resource)]
-pub struct HeldWorldLink(pub(super) String);
+pub struct HeldWorldLink;
 
-/// Called after the client installs its launch holds. The lobby, welcome and consent screens
+/// Called after the client installs its launch holds. Welcome and consent
 /// already request a change when the player chooses to enter.
 pub fn hold_boot_world(app: &mut App, realm: String, parcel: Option<IVec2>) {
+    app.insert_resource(HeldWorldLink);
     if app.world().contains_resource::<WorldHold>() {
-        app.insert_resource(HeldWorldLink(realm));
         return;
     }
     app.insert_resource(WorldHold)
@@ -51,12 +51,12 @@ fn enter_boot_world(
     mut seen: Local<EventCursor<ChangeRealmEvent>>,
     mut target: ResMut<RealmInitialLocation>,
     wallet: Option<Res<Wallet>>,
+    ban: Option<Res<PlatformBanStatus>>,
     current: Res<CurrentRealm>,
     mut print: EventWriter<PrintConsoleLine>,
 ) {
     // A request from the player takes precedence even if it arrives with our reply.
-    if let Some(other) = seen.read(&changes).last() {
-        commands.insert_resource(HeldWorldLink(other.new_realm.clone()));
+    if seen.read(&changes).next().is_some() {
         commands.remove_resource::<BootWorldRealm>();
         return;
     }
@@ -69,10 +69,12 @@ fn enter_boot_world(
         match result {
             // No other request was issued. The login changed, so keep the destination for
             // the next login. It may already be here, even with the same wallet address.
-            Err(reason) if reason == SUPERSEDED => boot.reply = None,
-            // Successful changes release the hold themselves. A platform ban keeps it.
-            Err(reason) if reason != REALM_CHANGE_BANNED => {
+            Err(reason) if reason == SUPERSEDED || reason == REALM_CHANGE_BANNED => {
+                boot.reply = None
+            }
+            Err(reason) => {
                 commands.remove_resource::<WorldHold>();
+                commands.remove_resource::<HeldWorldLink>();
                 commands.remove_resource::<BootWorldRealm>();
                 print.write(PrintConsoleLine::new(format!(
                     "Failed to set realm `{}`: {reason}",
@@ -80,14 +82,17 @@ fn enter_boot_world(
                 )));
                 return;
             }
-            _ => {
+            Ok(()) => {
                 commands.remove_resource::<BootWorldRealm>();
                 return;
             }
         }
     }
     // Wait for the initial load so it cannot overwrite a later, admitted destination.
-    if current.about_url.is_empty() || wallet.as_deref().and_then(Wallet::address).is_none() {
+    if current.about_url.is_empty()
+        || wallet.as_deref().and_then(Wallet::address).is_none()
+        || ban.is_some_and(|status| status.ban().is_some())
+    {
         return;
     }
     *target = match boot.parcel {
@@ -251,20 +256,27 @@ mod tests {
     }
 
     #[test]
-    fn does_not_take_over_an_existing_hold_or_release_a_platform_ban() {
-        let mut lobby = App::new();
-        lobby.insert_resource(WorldHold);
-        hold_boot_world(&mut lobby, WORLD.to_owned(), None);
-        assert!(!lobby.world().contains_resource::<BootWorldRealm>());
-
+    fn retries_only_after_the_platform_ban_is_lifted() {
+        use common::platform_ban::{PlatformBanInfo, PlatformBanSource};
         let mut app = app();
         resolve_main(&mut app);
         login(&mut app, 7);
         request(&mut app)
             .response
             .send(Err(REALM_CHANGE_BANNED.to_owned()));
+        let mut ban = PlatformBanStatus::new();
+        ban.apply_platform_ban(
+            Some(PlatformBanInfo::from_refusal("fixture ban")),
+            PlatformBanSource::SceneAdmissionRefusal,
+            0.0,
+        );
+        app.insert_resource(ban);
         assert!(tick(&mut app).is_empty());
         assert!(app.world().contains_resource::<WorldHold>());
-        assert!(!app.world().contains_resource::<BootWorldRealm>());
+        assert!(messages(&mut app).is_empty());
+        app.world_mut()
+            .resource_mut::<PlatformBanStatus>()
+            .apply_platform_ban(None, PlatformBanSource::SceneAdmissionRefusal, 1.0);
+        let _retry = request(&mut app);
     }
 }

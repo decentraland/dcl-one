@@ -88,6 +88,11 @@ pub fn handle_world_access(
     }
 
     while let Ok(prompt) = prompts.incoming.try_recv() {
+        // A cancelled admission can already be in the queue. It cannot replace
+        // the live request that the player is answering.
+        if prompt.answer.is_closed() {
+            continue;
+        }
         if prompts.streams.is_empty() {
             // nothing to show it: the world can't be entered rather than hang
             let _ = prompt.answer.send(None);
@@ -100,5 +105,49 @@ pub fn handle_world_access(
             let _ = stream.send(request(&prompt));
         }
         prompts.pending = Some(prompt);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_prompt_cannot_displace_the_current_one() {
+        let mut app = App::new();
+        app.add_event::<SystemApi>()
+            .add_systems(Update, handle_world_access);
+        install_prompter(&mut app);
+        let (stream, mut events) = RpcStreamSender::channel();
+        app.world_mut()
+            .send_event(SystemApi::GetWorldAccessStream(stream));
+        let send = |app: &App, world: &str| {
+            let (answer, reply) = tokio::sync::oneshot::channel();
+            app.world()
+                .resource::<WorldPasswordPrompter>()
+                .0
+                .send(WorldPasswordPrompt {
+                    world: world.to_owned(),
+                    error: None,
+                    answer,
+                })
+                .unwrap();
+            reply
+        };
+        let mut current = send(&app, "current.dcl.eth");
+        app.update();
+        assert!(matches!(
+            events.try_recv(),
+            Ok(WorldAccessEvent::PasswordRequest(_))
+        ));
+        drop(send(&app, "cancelled.dcl.eth"));
+        app.update();
+        assert!(events.try_recv().is_err());
+        app.world_mut()
+            .send_event(SystemApi::SetWorldPassword(Some(WorldPassword(
+                "fixture".to_owned(),
+            ))));
+        app.update();
+        assert_eq!(current.try_recv(), Ok(Some("fixture".to_owned())));
     }
 }

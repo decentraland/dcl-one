@@ -36,6 +36,19 @@ pub struct Superseded {
 }
 
 impl Superseded {
+    // Drop the lookup or validation as soon as another entry takes over. In
+    // particular, a late wrong-password answer must not open another prompt.
+    async fn while_current<T>(
+        &mut self,
+        operation: impl std::future::Future<Output = T>,
+    ) -> Result<T, RealmChangeError> {
+        tokio::select! {
+            biased;
+            reason = self.wait() => Err(RealmChangeError::Refused(reason)),
+            answer = operation => Ok(answer),
+        }
+    }
+
     pub fn is_superseded(&self) -> bool {
         self.latest.borrow().id != self.id
     }
@@ -303,8 +316,9 @@ pub(super) async fn check_world_access(
     prompter: Option<&WorldPasswordPrompter>,
     superseded: &mut Superseded,
 ) -> Result<Option<String>, RealmChangeError> {
-    match world_entry(world, wallet, client)
-        .await
+    match superseded
+        .while_current(world_entry(world, wallet, client))
+        .await?
         .map_err(RealmChangeError::Load)?
     {
         WorldEntry::Open | WorldEntry::Listed => Ok(None),
@@ -313,8 +327,9 @@ pub(super) async fn check_world_access(
         )),
         WorldEntry::Password => {
             if let Some(password) = known_secret {
-                if validate_password(realm, world, &password, wallet, client)
-                    .await
+                if superseded
+                    .while_current(validate_password(realm, world, &password, wallet, client))
+                    .await?
                     .is_ok()
                 {
                     return Ok(Some(password));
@@ -327,6 +342,9 @@ pub(super) async fn check_world_access(
             };
             let mut error = None;
             loop {
+                if superseded.is_superseded() {
+                    return Err(RealmChangeError::Refused(superseded.refusal()));
+                }
                 let (answer, answered) = oneshot::channel();
                 let prompt = WorldPasswordPrompt {
                     world: world.to_owned(),
@@ -346,7 +364,10 @@ pub(super) async fn check_world_access(
                         "this world needs a password to enter".to_owned(),
                     ));
                 };
-                match validate_password(realm, world, &password, wallet, client).await {
+                match superseded
+                    .while_current(validate_password(realm, world, &password, wallet, client))
+                    .await?
+                {
                     Ok(()) => return Ok(Some(password)),
                     Err(e) => error = Some(e),
                 }
@@ -631,6 +652,21 @@ mod tests {
         }
         assert!(admission_world("https://realm.example/world/club.dcl.eth").is_none());
         assert!(admission_world("https://realm-provider-ea.decentraland.org/main").is_none());
+    }
+
+    #[test]
+    fn cancellation_wins_over_a_ready_password_result() {
+        let (_sender, latest) = super::watch::channel(super::Issued {
+            id: 2,
+            refusal: super::SUPERSEDED,
+        });
+        let mut first = super::Superseded { id: 1, latest };
+        let result = async_std::task::block_on(
+            first.while_current(async { panic!("the superseded check ran") }),
+        );
+        assert!(
+            matches!(result, Err(super::RealmChangeError::Refused(reason)) if reason == super::SUPERSEDED)
+        );
     }
 
     #[test]

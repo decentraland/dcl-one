@@ -249,6 +249,7 @@ fn pipe_scene_loading_ui_stream(
     mut last_state: Local<Option<SceneLoadingUi>>,
     current_realm: Res<CurrentRealm>,
     world_hold: Option<Res<WorldHold>>,
+    held_link: Option<Res<ipfs::HeldWorldLink>>,
 ) {
     // Collect new stream subscribers
     senders.extend(requests.read().filter_map(|ev| {
@@ -268,10 +269,11 @@ fn pipe_scene_loading_ui_stream(
     }
 
     // Compute current state
-    // held for a lobby, the player waits out-of-world but nothing is loading
+    // A lobby waits for a choice. A link is already entering its destination,
+    // including the time spent checking access and asking for a password.
     let visible = wallet.address().is_some()
-        && oow.iter().any(OutOfWorld::shows_loading_screen)
-        && world_hold.is_none();
+        && (held_link.is_some()
+            || (world_hold.is_none() && oow.iter().any(OutOfWorld::shows_loading_screen)));
 
     let current_state = if let (true, Ok(player)) = (visible, player.single()) {
         let (title, pending_assets) =
@@ -315,7 +317,7 @@ mod tests {
 
     use super::*;
 
-    fn loading_screen_shown(landing: Landing) -> bool {
+    fn loading_screen_shown(landing: Landing, hold: bool, link: bool) -> bool {
         let mut app = App::new();
         let mut wallet = Wallet::default();
         wallet.finalize_as_guest();
@@ -336,6 +338,12 @@ mod tests {
         app.world_mut()
             .send_event(SystemApi::GetSceneLoadingUiStream(sender));
 
+        if hold {
+            app.insert_resource(WorldHold);
+        }
+        if link {
+            ipfs::hold_boot_world(&mut app, "club.dcl.eth".to_owned(), None);
+        }
         app.update();
 
         receiver.try_recv().unwrap().visible
@@ -343,13 +351,29 @@ mod tests {
 
     #[test]
     fn an_arrival_shows_the_loading_screen() {
-        assert!(loading_screen_shown(Landing::SpawnPoint(None)));
+        assert!(loading_screen_shown(
+            Landing::SpawnPoint(None),
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn a_world_link_loads_while_a_lobby_waits_for_a_choice() {
+        assert!(!loading_screen_shown(
+            Landing::SpawnPoint(None),
+            true,
+            false
+        ));
+        assert!(loading_screen_shown(Landing::SpawnPoint(None), true, true));
     }
 
     #[test]
     fn a_reload_hold_shows_no_loading_screen() {
-        assert!(!loading_screen_shown(Landing::Stay(Vec3::new(
-            8.0, 3.0, -8.0
-        ))));
+        assert!(!loading_screen_shown(
+            Landing::Stay(Vec3::new(8.0, 3.0, -8.0)),
+            false,
+            false
+        ));
     }
 }
