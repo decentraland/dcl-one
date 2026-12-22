@@ -55,6 +55,8 @@ type BlogCardInput = {
   title?: string;
   description?: string;
   image?: string | null;
+  /** The image is a small square (an author's picture), so the card is `summary`. */
+  smallImage?: boolean;
   url?: string;
   noindex?: boolean;
   type?: "website" | "article";
@@ -63,11 +65,13 @@ type BlogCardInput = {
 };
 
 /** A blog page's card, as decentraland.org's blog worker wrote it: `{title} | Decentraland` over the blog defaults. */
-function blogCard({ title, description, image, ...rest }: BlogCardInput): MetaDescriptor[] {
+function blogCard({ title, description, image, smallImage, ...rest }: BlogCardInput): MetaDescriptor[] {
+  const own = httpsImage(image);
   return socialMeta({
     title: title ? `${title} | ${SITE_NAME}` : BLOG_DEFAULT_TITLE,
     description: description || BLOG_DEFAULT_DESCRIPTION,
-    image: httpsImage(image) ?? BLOG_DEFAULT_IMAGE,
+    image: own ?? BLOG_DEFAULT_IMAGE,
+    smallImage: smallImage && Boolean(own),
     ...rest,
   });
 }
@@ -103,6 +107,7 @@ export function blogListMeta(data: BlogListPayload | undefined, base: string | u
     title: data.kind === "author" ? `Posts by ${data.title}` : data.title,
     description: data.subtitle,
     image: data.shareImage,
+    smallImage: data.kind === "author",
     url: path ? absoluteUrl(base, page > 1 ? `${path}?page=${page}` : path) : undefined,
   });
 }

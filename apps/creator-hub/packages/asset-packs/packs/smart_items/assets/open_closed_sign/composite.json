@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::Transform",
@@ -142,16 +142,6 @@
                 "default": true
               }
             ]
-          }
-        }
-      }
-    },
-    {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "0": {
-          "json": {
-            "componentIds": ["asset-packs::States"]
           }
         }
       }

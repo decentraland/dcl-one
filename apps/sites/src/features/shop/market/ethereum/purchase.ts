@@ -29,6 +29,7 @@ import { balanceAt, callAt, estimateGasAt, headAtLeast, onceBlockIsThere, pendin
 import { SendLockUnavailableError, TurnTakenError, type SendLock, type Turn } from "./lock";
 import { dismissRecords, minedFloor, notePrice, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
 import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, standingOf } from "./resolve";
+import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
 import { ethereumMana, isUsdPegged, pairedCause, purchaseKey, screenStep, spenderLabel, venueOf, venueState, type EthereumPurchase } from "./venue";
 
@@ -294,15 +295,24 @@ export class EthereumPurchaseStore {
   }
 
   /** Confirms what the review shows, with its fee as the ceiling, and starts sending. Answers whether it ended `done`. */
-  confirm = async (): Promise<boolean> => {
+  confirm = (): Promise<boolean> => this.confirmWith(this.walletNow());
+
+  /**
+   * `confirm`, held to `wallet`: the one the account had when it pressed, read by whoever pressed before reading anything
+   * else. Null sends nothing.
+   */
+  confirmWith = async (wallet: EthereumWallet | null): Promise<boolean> => {
     const plan = this.plan;
     if (!plan || this.view.busy || this.view.mustStayOpen) return false;
     // One review, one confirmation.
     this.plan = null;
     this.steps = stepsOf(plan).map((step) => ({ step, state: "waiting" as const }));
     const intent = this.intentFor(plan, plan.approve);
-    if (intent) await this.inTurn(() => this.send(confirmIntent(intent), plan));
-    else this.fail("rejected", null);
+    if (intent) {
+      // Confirmed on the press and held to its wallet: not to the one there once the account's turn comes.
+      const confirmed = this.confirmed(intent, wallet);
+      await this.inTurn(() => this.send(confirmed, plan));
+    } else this.fail("rejected", null);
     return this.view.done !== null;
   };
 
@@ -325,7 +335,10 @@ export class EthereumPurchaseStore {
   }
 
   /** After the fee moved: binds the new ceiling and sends the steps left. Answers whether it ended `done`. */
-  confirmFee = async (): Promise<boolean> => {
+  confirmFee = (): Promise<boolean> => this.confirmFeeWith(this.walletNow());
+
+  /** `confirmFee`, held to `wallet`, as `confirmWith` is. */
+  confirmFeeWith = async (wallet: EthereumWallet | null): Promise<boolean> => {
     const next = this.pendingFee;
     if (!next || this.view.busy || this.view.mustStayOpen) return false;
     const done = (step: SendStep) => this.steps.some((s) => s.step === step && s.state === "confirmed");
@@ -334,10 +347,23 @@ export class EthereumPurchaseStore {
     const intent = this.intentFor(next, approve);
     if (intent) {
       this.pendingFee = null;
-      await this.inTurn(() => this.send(confirmIntent(intent), next));
+      const confirmed = this.confirmed(intent, wallet);
+      await this.inTurn(() => this.send(confirmed, next));
     } else this.fail("rejected", null);
     return this.view.done !== null;
   };
+
+  /** `intent` confirmed and held to `wallet` (`holdWallet`): only that wallet, on that sign-in, sends it; with none, nothing does. */
+  private confirmed(intent: EthereumPurchaseIntent, wallet: EthereumWallet | null): ConfirmedIntent<EthereumPurchaseIntent> {
+    const confirmed = confirmIntent(intent);
+    holdWallet(confirmed, wallet);
+    return confirmed;
+  }
+
+  /** The account's wallet here, read on a press that hands no wallet of its own. */
+  private walletNow(): EthereumWallet | null {
+    return ethereumWalletNow(this.deps.account.toLowerCase());
+  }
 
   private intentFor(plan: Plan, approve: Plan["approve"]): EthereumPurchaseIntent | null {
     const intent: EthereumPurchaseIntent = {

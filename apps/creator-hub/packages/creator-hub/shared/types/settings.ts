@@ -31,6 +31,12 @@ export type PreviewOptions = {
   client: PREVIEW_CLIENT;
 };
 
+/** The options one preview starts with: the saved ones, plus a setting kept outside them. */
+export type PreviewStartOptions = PreviewOptions & {
+  // See `AppSettings.useDclDevPlay`. The renderer sets it only in a non-production build.
+  useDclDevPlay?: boolean;
+};
+
 export enum RENDERER {
   // The built-in Babylon.js renderer.
   BABYLON = 'babylon',
@@ -82,6 +88,13 @@ export type AppSettings = {
   // `/upload-assets` can be tested before merge. The toggle is shown and honored ONLY in
   // non-production builds (`!import.meta.env.PROD`); a production release ignores it entirely.
   useDevAssetCatalog?: boolean;
+  // Experimental: the scene editor's terrain tool. Off when absent; shown and honored only in
+  // non-production builds, like the rest of the Experimental tab.
+  experimentalTerrain?: boolean;
+  // Dev/QA only: open the Bevy web preview in dcl.dev/play instead of the client sdk-commands
+  // opens (decentraland.org/bevy-web). Shown and honored only in non-production builds, like
+  // `useDevAssetCatalog`. Not in DEFAULT_CONFIG: absent reads as off.
+  useDclDevPlay?: boolean;
   // Run the app against dcl.dev (the `dcl-one` environment) instead of production, as
   // `--env=dcl-one` does. Read once at startup (`applyEnvSetting`), so a change needs a restart;
   // an `--env` launch argument wins over it. Not in DEFAULT_CONFIG: absent reads as off.

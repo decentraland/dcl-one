@@ -122,6 +122,7 @@ def main():
     parser.add_argument('--apis', help='the image that runs `catalyst serve` (default: the worker image, '
                                        'which carries the same catalyst binary)')
     parser.add_argument('--content', default='https://peer.decentraland.org/content')
+    parser.add_argument('--reuse', action='store_true', help='opt in to up to eight jobs per Bevy process')
     parser.add_argument('--cpus', default='2', help="the worker container's CPU limit, and LP_NUM_THREADS")
     parser.add_argument('--timeout', type=int, default=900, help='seconds each picture may take')
     parser.add_argument('--logs', type=Path, default=ROOT / '.cache/profile-images-smoke')
@@ -209,9 +210,10 @@ def main():
 
         # The worker as a pod with a CPU limit runs it: the image's entrypoint and settings, lavapipe
         # told how many processors it has, the renderer's wearables from the content server.
+        reuse = ['-e', 'PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=8'] if args.reuse else []
         docker('run', '-d', '--name', worker, *hardened, '--tmpfs', '/tmp:rw,exec,size=2g',
                '--cpus', args.cpus, '-e', f'LP_NUM_THREADS={args.cpus}', '-e', f'CONTENT_URL={content}/',
-               args.worker)
+               *reuse, args.worker)
         wait_until(lambda: sql("SELECT count(*) FROM social.profile_image_worker") == '1', 'the worker seen')
         deploy(deployed, deployed_pointer, deployed_metadata)
         queued = sql("SELECT priority FROM social.profile_image_jobs WHERE entity_id = :'v1'", deployed)
@@ -282,6 +284,11 @@ def main():
         *names, cached = listing.stdout.split() or ['']
         worker_tmp = (f"{', '.join(names) or 'nothing'}; Mesa's cache folder holds {cached} files"
                       if listing.returncode == 0 else f'not readable ({listing.stderr.strip()[:200]})')
+        def renderer_stopped():
+            running = docker('top', worker, '-eo', 'pid,comm').stdout.splitlines()
+            return not any(row.split()[-1] in ('avatar_render', 'dcl_deno_ipc') for row in running if row.strip())
+
+        wait_until(renderer_stopped, 'the idle worker to release its renderer and sidecar', timeout=30)
         zombies, first = worker_processes()
         assert first == 'tini', f'Process 1 of the worker container is {first}, not the image\'s init'
         assert not zombies, f'{zombies} zombie processes in the worker container (process 1 is {first})'
@@ -289,7 +296,8 @@ def main():
         seconds = dict(line.split('|') for line in sql(
             "SELECT entity_id, round(EXTRACT(EPOCH FROM updated_at - created_at)) "
             "FROM social.profile_image_jobs").splitlines())
-        lines = ['### Profile pictures end to end (images)', '',
+        mode = 'reuse enabled' if args.reuse else 'image defaults'
+        lines = [f'### Profile pictures end to end ({mode})', '',
                  f'`serve` and `catalyst profile-images` ({args.worker}, --cpus {args.cpus}, '
                  f'LP_NUM_THREADS={args.cpus}) on one PostgreSQL and one blob volume; profiles from {content}.', '',
                  '| Profile | Queued by | Queued to stored (s) | Face bytes | Body bytes |',

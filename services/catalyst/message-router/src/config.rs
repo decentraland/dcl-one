@@ -51,11 +51,11 @@ pub struct Cli {
     #[arg(long, env = "MESSAGE_ROUTER_RATE_LIMIT_REFILL_PER_SECOND", default_value_t = 5.0, value_parser = positive)]
     pub rate_limit_refill_per_second: f64,
 
-    /// Attempts per connection (each with a fresh token).
+    /// Fast attempts with fresh tokens. Transient outages then use a slower backoff.
     #[arg(long, env = "MESSAGE_ROUTER_CONNECT_ATTEMPTS", default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..))]
     pub connect_attempts: u32,
 
-    /// The wait between two connection attempts, in milliseconds.
+    /// Wait between fast connection attempts, in milliseconds.
     #[arg(long, env = "MESSAGE_ROUTER_CONNECT_DELAY_MS", default_value_t = 1000)]
     pub connect_delay_ms: u64,
 

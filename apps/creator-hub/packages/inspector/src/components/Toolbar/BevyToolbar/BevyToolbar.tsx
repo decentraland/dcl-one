@@ -26,6 +26,8 @@ import {
   useHotkey,
 } from '../../../hooks/useHotkey';
 import type { EditorCameraMode } from '../../../lib/renderer/types';
+import { deactivateTool } from '../../../lib/tools/active';
+import { EditorToolButtons } from '../../EditorTools';
 import { BevyGizmos } from '../BevyGizmos';
 import { PreviewControls } from '../PreviewControls';
 import { ToolButton, ToolFrame, ToolGroup } from '../ToolButton';
@@ -136,7 +138,9 @@ const BevyToolbar = withSdk(({ sdk }) => {
   useHotkey([UNDO, UNDO_ALT], handleUndoShortcut);
   useHotkey([REDO, REDO_2, REDO_ALT, REDO_ALT_2], handleRedoShortcut);
 
+  // Like picking Scene in the tree: an open editor tool, which hides the right panel, closes.
   const handleEditScene = useCallback(async () => {
+    deactivateTool();
     sdk.operations.updateSelectedEntity(sdk.engine.RootEntity, false);
     await sdk.operations.dispatch();
   }, [sdk]);
@@ -175,6 +179,7 @@ const BevyToolbar = withSdk(({ sdk }) => {
           </ToolButton>
         </ToolGroup>
         <BevyGizmos />
+        <EditorToolButtons variant="bevy" />
         {audio && (
           <ToolFrame>
             <ToolButton

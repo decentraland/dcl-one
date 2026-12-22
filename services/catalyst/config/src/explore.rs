@@ -7,9 +7,7 @@ use clap::Args;
 /// Explore: the places, world-catalogue and events mirrors and the explorer boot surface.
 #[derive(Args, Clone)]
 pub struct ExploreConfig {
-    // explore: the places, world-catalogue and events mirrors (the old
-    // catalyrst-places / catalyrst-events names).
-    /// Mirror the place catalogue from `PLACES_UPSTREAM_URL`.
+    /// Legacy option. Scheduled place imports are disabled.
     #[arg(long, env = "PLACES_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub places_mirror_upstream: bool,
 
@@ -21,9 +19,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "PLACES_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub places_mirror_interval_secs: u64,
 
-    /// Derive the whole place catalogue from this node's active scene
-    /// deployments (the old production mode); without `PLACES_MIRROR_UPSTREAM`
-    /// only. Every node derives its own local scenes either way.
+    /// Derive places from all active scenes instead of only locally published scenes.
     #[arg(long, env = "PLACES_DERIVE_FROM_CONTENT", default_value_t = false, action = clap::ArgAction::Set)]
     pub places_derive_from_content: bool,
 
@@ -31,7 +27,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "PLACES_DERIVE_INTERVAL_SECS", default_value_t = 300)]
     pub places_derive_interval_secs: u64,
 
-    /// Mirror the world catalogue (the places API's `/api/worlds` list) from `WORLDS_UPSTREAM_URL`.
+    /// Legacy option. Scheduled world listing imports are disabled.
     #[arg(long, env = "WORLDS_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_mirror_upstream: bool,
 
@@ -42,7 +38,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "WORLDS_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub worlds_mirror_interval_secs: u64,
 
-    /// Mirror the event catalogue from `EVENTS_UPSTREAM_URL`.
+    /// Legacy option. Scheduled event imports are disabled.
     #[arg(long, env = "EVENTS_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub events_mirror_upstream: bool,
 
@@ -280,9 +276,7 @@ pub struct ExploreConfig {
     )]
     pub world_manifest_mirror_interval_secs: u64,
 
-    /// The event poster bucket `/poster[-vertical]/{file}` reads through
-    /// while `EVENTS_MIRROR_UPSTREAM` is on (the old `@upstream-poster`; the
-    /// mirror posture's); empty reads none.
+    /// Optional poster bucket for missing historical images. Empty disables read-through.
     #[arg(long, env = "EVENTS_POSTER_UPSTREAM_URL", default_value = "")]
     pub events_poster_upstream_url: String,
 
@@ -517,6 +511,20 @@ pub struct AbCdnConfig {
     /// asset-bundle CDN); empty serves none. The mirror posture names Decentraland's (`NODE_POSTURE`).
     #[arg(long, env = "SATELLITE_MAPS_UPSTREAM_URL", default_value = "")]
     pub satellite_maps_upstream_url: String,
+
+    /// Where `/satellite-maps/base/...` reads the map's base chunks until the tile source names a set of its own
+    /// (`"base"` in its manifest): a URL with `{version}`, `{col}` and `{row}` in it, the chunk at that cell and
+    /// version. Needs `SATELLITE_MAPS_BASE_SOURCE_VERSION`, and takes effect where tiles are served
+    /// (`SATELLITE_MAPS_UPSTREAM_URL`). Empty reads none. The mirror posture names the community repository's chunks
+    /// (`NODE_POSTURE`).
+    #[arg(long, env = "SATELLITE_MAPS_BASE_SOURCE_URL", default_value = "")]
+    pub satellite_maps_base_source_url: String,
+
+    /// The version of the chunk set that `SATELLITE_MAPS_BASE_SOURCE_URL` names, and what the manifest then advertises
+    /// as `"base"`: a commit of the repository, so a change upstream reaches no client until this is changed. 1 to 64
+    /// letters, digits, `.`, `_` or `-`. Empty reads none.
+    #[arg(long, env = "SATELLITE_MAPS_BASE_SOURCE_VERSION", default_value = "")]
+    pub satellite_maps_base_source_version: String,
 
     /// What the LAND/Estate metadata `image` points at; unset, `<PUBLIC_URL>/api/v1`.
     #[arg(long, env = "MAP_IMAGE_BASE_URL")]

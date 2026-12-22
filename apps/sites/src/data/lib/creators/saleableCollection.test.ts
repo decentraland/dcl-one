@@ -52,6 +52,16 @@ describe('when reading a collection the way the discount modal does', () => {
     expect(sale.items[0].thumbnail).toContain('Qm0')
   })
 
+  it.each([
+    ['visible', 'Qmapproved', expect.stringMatching(/\/storage\/contents\/Qmapproved$/)],
+    ['visible', undefined, ''],
+    ['approved', undefined, expect.stringMatching(/\/storage\/contents\/Qm0$/)]
+  ] as const)('should show a thumbnail anyone can read (%s, %s)', (unsentChanges, approvedThumbnail, expected) => {
+    const changed = { ...item('0'), unsentChanges, approvedThumbnail }
+    const sale = toSaleableCollection(collection, [changed], listings, { chainId: CHAIN_ID, manaListings: false })
+    expect(sale.items[0].thumbnail).toEqual(expected)
+  })
+
   it('should price a discounted MANA listing in credits at the live rate, and leave it unpriced without one', () => {
     const on = { chainId: CHAIN_ID, manaListings: true }
     const withRate = toSaleableCollection(collection, [item('1')], listings, { ...on, manaRate: 9n * 10n ** 16n })

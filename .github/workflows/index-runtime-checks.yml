@@ -1,0 +1,88 @@
+name: Catalyst index release checks
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: "Full SHA of a trusted ancestor after #5224 with the same schema as HEAD"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ${{ vars.RUNNER_LINUX_X86_UBUNTU_24_04_16CORE || 'ubuntu-24.04-16core' }}
+    timeout-minutes: 120
+    env:
+      BASELINE: ${{ inputs.baseline }}
+      GIT_LFS_SKIP_SMUDGE: '1'
+      CATALYST_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+      PG_CONTAINER: index-pg-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check revisions and tooling
+        run: |
+          [[ "$BASELINE" =~ ^[0-9a-f]{40}$ && "$BASELINE" != "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$BASELINE" HEAD
+          python3 tooling/index-runtime-perf.py --check-baseline-ref "$BASELINE"
+          python3 -m unittest discover -s tooling/tests -p 'test_index*.py'
+          toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("services/catalyst/rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$toolchain" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/index-target" >> "$GITHUB_ENV"
+          echo "PAIR=$RUNNER_TEMP/index-pair" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler libclang-dev libssl-dev pkg-config
+      - name: Prepare isolated PostgreSQL with statement counters
+        run: |
+          docker run -d --rm --name "$PG_CONTAINER" -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328 -c shared_preload_libraries=pg_stat_statements \
+            -c pg_stat_statements.max=50000
+          for i in {1..60}; do
+            if docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U postgres; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Compare writers and exercise upgrade and rollback
+        run: python3 tooling/index-runtime-versions.py --baseline-ref "$BASELINE" --bin-dir "$PAIR"
+      - name: Check Polygon seller repair across rollback
+        run: python3 tooling/index-runtime-versions.py --bin-dir "$PAIR" --seller-rollback
+      - name: Check recovery against clean replay
+        shell: bash
+        run: |
+          "$PAIR/candidate" market::index_tests::conformance:: --nocapture --test-threads=1 |& tee recovery.log
+          # One generator check plus three seeds per registered fixture.
+          count=$("$PAIR/candidate" market::index_tests::conformance:: --list | grep -c ': test$')
+          test "$count" -gt 1
+          grep -F "test result: ok. $count passed; 0 failed; 0 ignored;" recovery.log
+          test "$(grep -cE ' chain [0-9]+ seed [0-9]+' recovery.log)" = "$(((count - 1) * 3))"
+          if grep -Fq 'skipping:' recovery.log; then exit 1; fi
+      - name: Compare matched workloads
+        run: |
+          docker exec "$PG_CONTAINER" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' \
+            -c 'SELECT pg_stat_statements_reset()'
+          status=0
+          python3 tooling/index-runtime-perf.py --baseline "$PAIR/baseline" \
+            --candidate "$PAIR/candidate" --rounds 3 > comparison.tmp || status=$?
+          if [ "$status" -le 1 ]; then
+            test -s comparison.tmp
+            python3 -m json.tool comparison.tmp > /dev/null
+            mv comparison.tmp comparison.json
+          fi
+          exit "$status"
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker stop "$PG_CONTAINER" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: index-comparison-${{ github.sha }}
+          path: |
+            comparison.json
+            recovery.log
+          if-no-files-found: warn
