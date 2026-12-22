@@ -21,10 +21,11 @@ The lists lead to those pages. Such an account browses LAND, as everyone does.
 An item on Ethereum, which the catalogue's search finds for everyone, shows it
 the copies on sale. Resales on Polygon stay for who holds MANA there.
 
-Used NAMEs stay with web3 wallets for now, offers on them included. Their new
-owner has to reclaim the NAME's ENS record in another transaction. The Shop
-doesn't send it yet, and an email account sends only what the Shop's screens
-confirm.
+Used NAMEs stay with web3 wallets for now, offers on them included. Their
+buyer has to reclaim the NAME's ENS record in another transaction. The Shop
+doesn't send that reclaim after a purchase yet, and an email account sends only
+what the Shop's screens confirm. A transfer is not that case: it hands the
+record over itself, as below.
 
 The account qualifies while the switch is on and this browser holds its
 sign-in:
