@@ -40,7 +40,7 @@ const BRAKING_CONE_COS: f32 = 0.866_025_4;
 /// a correction this large is checked, in the frame it happens.
 const OFFSET_UNSEEN_SNAP: f64 = 4.0;
 /// A correction past this snaps even in view, m: running 100 m at a catch-up's pace takes
-/// tens of seconds, during which the avatar shows somewhere its sender left long ago. A nearer one
+/// 40 s behind an 8 m/s run and minutes behind a walk, during which the avatar shows somewhere its sender left long ago. A nearer one
 /// in view is run over.
 const OFFSET_SNAP: f64 = 100.0;
 /// An offset closes no faster than this many times the path's speed ([`path_speed`]).
@@ -127,7 +127,7 @@ impl Shaping {
     }
 
     /// `share` times the path's `speed`, m/s, or the closing floor for a path that stands.
-    fn share_of(&self, speed: f32, share: f64) -> f64 {
+    pub(crate) fn share_of(&self, speed: f32, share: f64) -> f64 {
         if speed < REST_SPEED {
             self.closing_floor
         } else {
@@ -1049,7 +1049,15 @@ impl PoseSampler {
             };
             let path = now.velocity.as_dvec3().dot(course) * step.rate;
             let mut kept = whole;
-            let back = whole.dot(course) - path.min(0.0) * dt_real;
+            // How far the path itself went over the frame: one that turned round within it goes
+            // back along its new course.
+            let t_before = step.t_play - step.rate * dt_real;
+            let went = self
+                .evaluate(&shaping, points, t_before, Vec3::ZERO)
+                .map_or(DVec3::ZERO, |before| {
+                    (now.position - before.position).as_dvec3()
+                });
+            let back = whole.dot(course) - went.dot(course).min(0.0);
             if back < 0.0 {
                 kept -= course * back;
                 let along = self.offset.velocity.dot(course);
@@ -3058,7 +3066,7 @@ mod tests {
 
     #[test]
     fn an_offset_at_rest_settles_twice_as_fast() {
-        // Standing still; the sample of 1.0 s, 8 cm aside, arrives with the playhead at 1.2 s: near
+        // Standing still; the sample of 1.0 s, 30 cm aside, arrives with the playhead at 1.2 s: near
         // enough to close within the floor speed.
         let mut buffer =
             buffer_of((0..10).map(|k| (0.1 * k as f64, moving(Vec3::ZERO, Vec3::ZERO, true))));
@@ -3068,7 +3076,7 @@ mod tests {
         buffer.insert(sample(
             1.0,
             SampleKind::Delta,
-            moving(Vec3::X * 0.08, Vec3::ZERO, true),
+            moving(Vec3::X * 0.3, Vec3::ZERO, true),
         ));
         for k in 0..=12 {
             let offset = sampler
@@ -3080,7 +3088,7 @@ mod tests {
                 )
                 .unwrap()
                 .offset;
-            let left = settled(-0.08, 2.0 * OFFSET_RATE, dt * f64::from(k));
+            let left = settled(-0.3, 2.0 * OFFSET_RATE, dt * f64::from(k));
             assert!((offset.x - left).abs() < 1e-5, "{k}: {offset} vs {left}");
         }
     }
@@ -4033,6 +4041,31 @@ mod tests {
         assert!(back >= -2e-3, "drawn back at {back} m/s");
         let (now, last) = frames.last().unwrap();
         assert!(last.offset.length() < 1e-2, "{now}: {} m off", last.offset);
+    }
+
+    #[test]
+    fn a_long_frame_over_a_reversal_stays_on_the_path() {
+        // A run at 8 m/s along x that turns round at 1.0 s, on a clean link, with one 200 ms frame
+        // from 0.85 s over the turn: the path ends the frame ahead of where it began, on its way
+        // back, and the avatar goes with it.
+        let buffer = buffer_of((0..=20).map(|k| {
+            let s = 0.1 * f64::from(k);
+            let (x, v) = if k < 10 {
+                (8.0 * s, 8.0)
+            } else {
+                (16.0 - 8.0 * s, -8.0)
+            };
+            (s, moving(Vec3::X * x as f32, Vec3::X * v, true))
+        }));
+        let mut sampler = PoseSampler::new(EdgeMode::default());
+        let mut t = 0.75;
+        for dt in [0.05, 0.05, 0.2, 0.05, 0.05] {
+            t += dt;
+            let pose = sampler
+                .sample(&buffer, &step(t, false), dt, in_view)
+                .unwrap();
+            assert!(pose.offset.length() < 1e-3, "{t}: {} off", pose.offset);
+        }
     }
 
     /// A run along x at 8 m/s, sent every 100 ms and received 20 ms later, whose sender's uplink

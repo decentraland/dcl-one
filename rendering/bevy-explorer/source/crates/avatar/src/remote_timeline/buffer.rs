@@ -399,9 +399,9 @@ fn unexplained(jump: Vec3, v0: Option<Vec3>, v1: Option<Vec3>, gap: f64) -> Vec3
 /// less than the same start to [`START_SPEED_SHARE`] times `speed`, the sender's speed by its
 /// packets, the gap's chord over its length at least. A start from rest at constant acceleration
 /// ends at twice its mean speed, and the cubic drawn through it moves no faster than that or the
-/// sent velocity, so the travel the gap hid is drawn no faster than the catch-up's bound. `None`
-/// when that takes the whole gap: the start would lie before the gap began, and the pair is
-/// drawn across the gap instead.
+/// sent velocity, so the path runs the travel the gap hid no faster than that. `None` when that
+/// takes the whole gap: the start would lie before the gap began, and the pair is drawn across the
+/// gap instead.
 fn start_secs(jump: Vec3, velocity: Option<Vec3>, speed: f32, gap: f64) -> Option<f64> {
     let length = f64::from(jump.length());
     let sent = velocity.map_or(0.0, Vec3::length);
