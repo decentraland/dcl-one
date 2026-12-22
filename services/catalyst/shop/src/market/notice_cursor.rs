@@ -161,8 +161,9 @@ fn log_source(producer: &str) -> sqlx::Result<(&'static str, &'static str)> {
 /// otherwise force another locked scan on every wake. Recheck the common
 /// published bound and absence of a match together. The bound can move
 /// between the page and this statement. Rewinds and the NFT backfill take
-/// the same cursor lock. The sales history repair does not. Never change the
-/// seed or step past a catalogue wait.
+/// the same cursor lock. The sales history repair does not, and can add a
+/// mint below the published block, so mints never advance here. Never change
+/// the seed or step past a catalogue wait.
 pub(crate) async fn finish_empty(
     tx: sqlx::Transaction<'_, sqlx::Postgres>,
     producer: &'static str,
@@ -184,7 +185,7 @@ pub(super) async fn finish_empty_on(
     trade_chains: (i64, i64),
 ) -> sqlx::Result<()> {
     let (table, kind) = log_source(producer)?;
-    if matches!(kind, "order_successful" | "bid_accepted") {
+    if producer == SALES_MINT_MATIC || matches!(kind, "order_successful" | "bid_accepted") {
         return tx.rollback().await;
     }
     let (net, indexes) = reads(producer).ok_or_else(|| {
@@ -196,9 +197,7 @@ pub(super) async fn finish_empty_on(
     let now = "timezone('UTC', statement_timestamp())";
     let published = match producer {
         SALES_TRADED_ETHEREUM | SALES_TRADED_MATIC => Some(trade_chains),
-        BID_RECEIVED | SALES_MINT_MATIC => {
-            Some((ChainNet::Ethereum.chain_id(), ChainNet::Matic.chain_id()))
-        }
+        BID_RECEIVED => Some((ChainNet::Ethereum.chain_id(), ChainNet::Matic.chain_id())),
         _ => None,
     };
     let ready = match published {
@@ -1077,7 +1076,7 @@ mod tests {
             (SALES_TRADED_MATIC, 137, 60, 10),
             (SALES_TRADED_MATIC, 80_002, 45, 45),
             (BID_RECEIVED, 80_002, i64::MAX, 43),
-            (SALES_MINT_MATIC, 80_002, 60, 48),
+            (SALES_MINT_MATIC, 80_002, 60, 10),
         ] {
             let mut tx = pool.begin().await.unwrap();
             lock(&mut tx, producer).await.unwrap();

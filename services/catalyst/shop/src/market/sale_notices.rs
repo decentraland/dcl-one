@@ -1401,6 +1401,41 @@ mod tests {
         .unwrap()
     }
 
+    /// The sales repair can add a mint below the published block, once its
+    /// collection is listed. A page emptied by a long bid tail leaves the
+    /// cursor where it was, so that mint is still announced.
+    #[tokio::test]
+    async fn a_mint_repaired_after_an_empty_page_is_still_announced() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        seed_assets(&pool).await;
+        let links = Links {
+            marketplace: "https://market.example".into(),
+            land_images: "https://api.example".into(),
+            items_mirror_enabled: true,
+            trade_chains: (1, 137),
+        };
+        publish_sales(&pool, 100).await;
+        run_once(&pool, &links, Utc::now()).await.unwrap();
+        for block in 101..=140 {
+            let cancelled = Ev {
+                kind: "bid_cancelled",
+                ..bid(block, "7", "1", 4)
+            };
+            sale_event(&pool, cancelled).await;
+        }
+        publish_sales(&pool, 150).await;
+        run_once(&pool, &links, Utc::now()).await.unwrap();
+        assert_eq!(
+            sales_cursor(&pool, notice_cursor::SALES_MINT_MATIC).await,
+            (100, i32::MAX)
+        );
+        sale_event(&pool, mint(120, 1, COLLECTION, "8", "0", Some("7"), 9)).await;
+        let emitted = run_once(&pool, &links, Utc::now()).await.unwrap().emitted;
+        assert_eq!(emitted, 1);
+    }
+
     /// On a network the collections index owns, a sale of an item the
     /// catalogue lacks holds the cursor until the index's publication covers
     /// the sale's block, whatever the items mirror's recorded pass says:

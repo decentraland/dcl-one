@@ -5466,7 +5466,9 @@ stay unchanged. A reorg rewind, or an NFT backfill that reaches the last
 1,000 blocks, locks every affected cursor before it commits, even one
 still below the range, so a page cannot step past the changed logs. An
 older backfill is history and locks no cursor. The sales history repair
-takes no cursor lock and announces no sale below a cursor.
+takes no cursor lock and can add a mint below the published block, so an
+empty page never advances the mint cursor. A repaired sale below one already
+handled is not announced.
 A zero lag gauge includes a verified absence of pending events even when
 the stored cursor trails the publication.
 A signed `shop.tip_claim` is required for a tip. A MANA publication with
