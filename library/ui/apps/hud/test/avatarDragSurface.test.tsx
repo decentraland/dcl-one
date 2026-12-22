@@ -108,6 +108,24 @@ describe('AvatarDragSurface', () => {
     expect(zoom).toBeLessThan(0.7)
   })
 
+  it('returns to the Backpack category on inward scroll after Fit at normal size', async () => {
+    const framePreview = vi.fn()
+    const onZoom = vi.fn()
+    const onScroll = vi.fn()
+    const view = render(<AvatarDragSurface onRotate={vi.fn()} onZoom={onZoom} onScroll={onScroll} framePreview={framePreview} fitClassName="fitView" />)
+    const el = view.getByTestId('avatar-drag-surface')
+    Object.defineProperty(el, 'offsetHeight', { value: 400 })
+    el.getBoundingClientRect = () => new DOMRect(0, 0, 240, 400)
+    fireEvent.click(view.getByRole('button', { name: 'Fit avatar in view' }))
+    act(() => onZoom.mock.calls[0][2].applied(1))
+    expect(framePreview).toHaveBeenLastCalledWith(true)
+    fireEvent.wheel(el, { deltaY: -100 })
+    await waitFor(() => expect(framePreview).toHaveBeenLastCalledWith(false))
+    expect(onScroll).not.toHaveBeenCalled()
+    fireEvent.wheel(el, { deltaY: -100 })
+    await waitFor(() => expect(onScroll).toHaveBeenCalledTimes(1))
+  })
+
   it('keeps the displayed zoom while Fit waits and after a cancellation', async () => {
     const { el, onZoom, view } = surface()
     const fit = view.getByRole('button', { name: 'Fit avatar in view' })

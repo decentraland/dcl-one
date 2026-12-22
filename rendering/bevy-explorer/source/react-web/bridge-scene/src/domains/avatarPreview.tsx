@@ -566,6 +566,8 @@ export function releasePreview(): void {
   if (held == null || held.entity !== cameraEntity || TextureCamera.has(held.entity)) return
   TextureCamera.createOrReplace(held.entity, held.value)
   fitCamera()
+  // A load or Fit can finish while the passport has the camera removed.
+  if (!showLoad?.holdReset && !pendingFit) applyFraming(framing)
 }
 
 function takeState() {

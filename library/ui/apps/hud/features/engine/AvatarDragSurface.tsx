@@ -149,7 +149,7 @@ export function AvatarDragSurface({
     const surface = self.current
     const panel = surface?.getBoundingClientRect()
     if (!surface?.offsetHeight || !panel?.width || !panel.height) {
-      fitted.current = !fitAtNormalSize
+      fitted.current = framePreview != null
       zoom.current = sent.current = scale
       onZoom?.(scale, 0.5)
       return
@@ -167,7 +167,7 @@ export function AvatarDragSurface({
         if (fitting.current !== timer) return
         finishFit()
         if (cancelled) return
-        fitted.current = value < 1
+        fitted.current = framePreview != null
         zoom.current = sent.current = value
       }
     })

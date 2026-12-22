@@ -500,6 +500,23 @@ describe('camera timing when a wearable changes', () => {
     }
   })
 
+  it.each(['before', 'after'])('restores the preview when the passport closes %s the outfit finishes', async (when) => {
+    const page = await dressed(null)
+    const { holdPreview, releasePreview } = await import('../../bridge-scene/src/domains/avatarPreview')
+    page.zoom(PREVIEW_MIN_ZOOM)
+    const fitted = page.camera()
+    page.wear('urn:coat')
+    page.zoom(1)
+    holdPreview()
+    if (when === 'after') page.report(2, 4)
+    releasePreview()
+    if (when === 'before') {
+      expect(page.camera()).toBe(fitted)
+      page.report(2, 4)
+    }
+    expect(page.camera()).toBeCloseTo(BODY)
+  })
+
   it('keeps a normal-size whole-body fit until the new hat appears', async () => {
     const page = await dressed(null)
     page.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
