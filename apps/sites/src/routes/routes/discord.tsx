@@ -35,7 +35,7 @@ export function loader({ request }: Route.LoaderArgs) {
 
 export async function action({ request }: Route.ActionArgs) {
   const answer = (status: number, invite: string | null = null) =>
-    data({ invite }, { status, headers: { "Cache-Control": "private, no-store" } });
+    data({ invite, limited: status === 429 }, { status, headers: { "Cache-Control": "private, no-store" } });
   if (request.method !== "POST") return answer(405);
   const config = discordConfig();
   if (!config) return answer(503);
@@ -69,7 +69,7 @@ export async function clientAction({ serverAction, request }: Route.ClientAction
     return await serverAction();
   } catch {
     request.signal.throwIfAborted();
-    return { invite: null };
+    return data({ invite: null, limited: false }, { status: 503 });
   }
 }
 
@@ -81,6 +81,7 @@ export default function Discord({ loaderData }: Route.ComponentProps) {
         sitekey={loaderData.sitekey}
         pending={fetcher.state !== "idle"}
         invite={fetcher.data?.invite}
+        limited={fetcher.data?.limited}
         submit={(token) => void fetcher.submit({ "captcha-response": token }, { method: "post" })}
       />
     </SitesLayout>

@@ -40,6 +40,7 @@ function loadCaptcha() {
 type Props = {
   sitekey: string | null;
   pending: boolean;
+  limited?: boolean;
   invite?: string | null;
   submit: (token: string) => void;
 };
@@ -67,14 +68,18 @@ function Challenge({ sitekey, submit, fail }: Pick<Props, "submit"> & { sitekey:
   return <div ref={element} />;
 }
 
-export function DiscordInvite({ sitekey, pending, invite, submit }: Props) {
+export function DiscordInvite({ sitekey, pending, limited, invite, submit }: Props) {
   const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(false);
+  useEffect(() => { if (pending) setRetry(false); }, [pending]);
+  const paused = limited && !retry;
   return (
     <DiscordInvitePage
+      limited={paused}
       pending={pending}
-      invite={invite}
-      onRetry={sitekey ? () => setFailed(false) : undefined}
-      challenge={sitekey && !failed ? <Challenge sitekey={sitekey} submit={submit} fail={() => setFailed(true)} /> : null}
+      invite={limited ? undefined : invite}
+      onRetry={sitekey ? () => { setFailed(false); setRetry(true); } : undefined}
+      challenge={sitekey && !failed && !paused ? <Challenge sitekey={sitekey} submit={submit} fail={() => setFailed(true)} /> : null}
     />
   );
 }

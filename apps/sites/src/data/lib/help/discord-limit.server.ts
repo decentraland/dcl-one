@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { pairingDatabaseUrl, pairingPool } from "../catalyst/pool.server";
 import { clientIp, rateKey } from "../client-ip.server";
@@ -13,9 +14,15 @@ const spend = `
     WHERE b.full_at <= (SELECT at FROM clock) + $4 * interval '1 millisecond'
 `;
 
-function bucket(scope: string, capacity: number, refillMs: number) {
+export function bucket(
+  scope: string, capacity: number, refillMs: number,
+  pool = () => pairingDatabaseUrl() ? pairingPool() : undefined,
+) {
+  const salt = randomBytes(16);
+  const overflow = new Float64Array(256);
   const fullAt = new Map<string, number>();
   const maxDebt = (capacity - 1) * refillMs;
+  let overflowUntil = 0;
   let sweepAt = 0;
   return async (key: string) => {
     const now = Date.now();
@@ -23,14 +30,28 @@ function bucket(scope: string, capacity: number, refillMs: number) {
       for (const [id, until] of fullAt) if (until <= now) fullAt.delete(id);
       sweepAt = now + 60_000;
     }
-    const until = fullAt.get(key);
-    if (until === undefined && fullAt.size >= 10_000) return false;
+    // Keep existing budgets intact. Excess networks share fixed slots until those slots refill.
+    let until = fullAt.get(key);
+    let slot: number | undefined;
+    if (until === undefined && (fullAt.size >= 10_000 || overflowUntil > now)) {
+      const index = createHmac("sha256", salt).update(key).digest().readUInt8(0);
+      if (fullAt.size >= 10_000 || overflow[index] > now) {
+        slot = index;
+        until = overflow[index];
+      }
+    }
     if (until !== undefined && until > now + maxDebt) return false;
-    fullAt.set(key, Math.max(now, until ?? now) + refillMs);
-    if (!pairingDatabaseUrl()) return true;
+    const next = Math.max(now, until ?? now) + refillMs;
+    if (slot === undefined) fullAt.set(key, next);
+    else {
+      overflow[slot] = next;
+      overflowUntil = Math.max(overflowUntil, next);
+    }
     try {
+      const db = pool();
+      if (!db) return true;
       const result = await withDeadline(
-        () => pairingPool().query(spend, [scope, key, refillMs, maxDebt]), 250,
+        () => db.query(spend, [scope, key, refillMs, maxDebt]), 250,
       );
       return result.rowCount === 1;
     } catch {

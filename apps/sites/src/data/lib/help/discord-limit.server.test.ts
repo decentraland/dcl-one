@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pairingPool } from "../catalyst/pool.server";
-import { allowVerification } from "./discord-limit.server";
+import { allowVerification, bucket } from "./discord-limit.server";
 import { createInvite } from "./discord.server";
 
 vi.mock("../catalyst/pool.server", () => ({
@@ -22,6 +22,23 @@ afterEach(() => {
 });
 
 describe("Discord provider budgets", () => {
+  it("shares bounded overflow slots without resetting a network when regular slots reopen", async () => {
+    vi.stubEnv("CATALYST_DATABASE_URL", "");
+    vi.useFakeTimers();
+    const check = bucket("test", 2, 120_000);
+    for (let i = 0; i < 10_000; i++) await check(String(i));
+    vi.advanceTimersByTime(60_000);
+    expect(await check("extra")).toBe(true);
+    expect(await check("extra")).toBe(true);
+    expect(await check("extra")).toBe(false);
+    expect(await check("0")).toBe(true);
+    expect(await check("0")).toBe(false);
+    vi.advanceTimersByTime(60_000);
+    expect(await check("extra")).toBe(false);
+    vi.advanceTimersByTime(60_000);
+    expect(await check("extra")).toBe(true);
+  });
+
   it("limits verification by network and restores one attempt after two minutes", async () => {
     vi.stubEnv("CATALYST_DATABASE_URL", "");
     vi.useFakeTimers();

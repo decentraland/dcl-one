@@ -1,3 +1,4 @@
+import { createMemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { action, clientAction, loader, shouldRevalidate } from "./discord";
 
@@ -75,8 +76,23 @@ describe("/discord", () => {
 
   it("preserves the inline retry after network failure", async () => {
     const serverAction = vi.fn().mockRejectedValue(new TypeError("offline"));
-    expect(await clientAction({ serverAction, request: new Request(base) } as never)).toEqual({ invite: null });
-    expect(shouldRevalidate({ formMethod: "POST", defaultShouldRevalidate: true } as never)).toBe(false);
+    expect(await clientAction({ serverAction, request: new Request(base) } as never)).toMatchObject({ data: { invite: null }, init: { status: 503 } });
+    const rootLoader = vi.fn().mockRejectedValue(new TypeError("offline"));
+    const router = createMemoryRouter([{
+      id: "root", loader: rootLoader,
+      children: [{
+        id: "discord", path: "discord", shouldRevalidate,
+        action: ({ request }) => clientAction({ serverAction, request } as never),
+      }],
+    }], { initialEntries: ["/discord"], hydrationData: { loaderData: { root: {} } } });
+    try {
+      await router.fetch("invite", "discord", "/discord", { formMethod: "POST", formData: new FormData() });
+      expect(serverAction).toHaveBeenCalledTimes(2);
+      expect(rootLoader).not.toHaveBeenCalled();
+      expect(router.state.errors).toBeNull();
+    } finally {
+      router.dispose();
+    }
   });
 
   it("shares one verification budget across document and data submissions", async () => {
@@ -86,7 +102,7 @@ describe("/discord", () => {
     }) } as never);
     fetch.mockImplementation(async () => Response.json({ success: false }));
     for (let i = 0; i < 5; i++) expect((await submit("/discord")).init?.status).toBe(422);
-    expect((await submit("/discord.data")).init?.status).toBe(429);
+    expect(await submit("/discord.data")).toMatchObject({ data: { limited: true }, init: { status: 429 } });
     expect(fetch).toHaveBeenCalledTimes(5);
   });
 
@@ -100,6 +116,6 @@ describe("/discord", () => {
     fetch.mockResolvedValueOnce(Response.json({ success: true })).mockResolvedValueOnce(Response.json({ code: "../admin" }));
     expect((await post()).data.invite).toBeNull();
     fetch.mockRejectedValueOnce(new Error("provider unavailable"));
-    expect((await post()).data).toEqual({ invite: null });
+    expect((await post()).data).toEqual({ invite: null, limited: false });
   });
 });
