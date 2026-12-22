@@ -235,24 +235,26 @@ impl ImageCache {
     }
 }
 
-/// Drops rows until the rest fit `LOW_WATER * max`: first those of entities no
-/// longer a profile here (replaced, or an origin's copy of one this node never
-/// held), oldest first, then the current profiles' oldest, which nothing draws
-/// again while `serve` queues no readers' jobs. Their blobs go with the next
-/// `storage::gc` run unless another row or domain names them. One pass every
-/// [`SWEEP_AFTER_BYTES`] written, which reads `content.deployments` only over
-/// the budget.
+/// Drops pictures until the rest fit `LOW_WATER * max`: first those that no
+/// current profile here has (replaced, or an origin's copy of one this node
+/// never held), oldest first, then the current profiles' oldest, which come
+/// back only from the origin while `serve` queues no readers' jobs. Profiles
+/// with the same avatar share a blob: it counts once and its rows go together,
+/// with the next `storage::gc` run unless another domain names it. One pass
+/// every [`SWEEP_AFTER_BYTES`] written, which reads `content.deployments` only
+/// over the budget.
 pub async fn sweep_to_budget(pool: &PgPool, max: u64) -> Result<u64, sqlx::Error> {
     let target = crate::casts::f64_to_i64(crate::casts::approx_u64_f64(max) * LOW_WATER);
     let done = sqlx::query(
         "DELETE FROM social.profile_images p \
-         USING (SELECT i.entity_id, i.kind, \
-                       sum(i.byte_size) OVER (ORDER BY d.entity_id IS NULL, i.stored_at DESC, i.entity_id, i.kind) AS kept \
+         USING (SELECT i.blob_cid, \
+                       sum(max(i.byte_size)) OVER (ORDER BY bool_and(d.entity_id IS NULL), max(i.stored_at) DESC, i.blob_cid) AS kept \
                 FROM social.profile_images i \
                 LEFT JOIN content.deployments d \
-                  ON d.entity_id = i.entity_id AND d.deleter_deployment IS NULL) r \
-         WHERE p.entity_id = r.entity_id AND p.kind = r.kind AND r.kept > $1 \
-           AND (SELECT sum(byte_size) FROM social.profile_images) > $2",
+                  ON d.entity_id = i.entity_id AND d.deleter_deployment IS NULL \
+                GROUP BY i.blob_cid) r \
+         WHERE p.blob_cid = r.blob_cid AND r.kept > $1 \
+           AND (SELECT sum(byte_size) FROM (SELECT DISTINCT blob_cid, byte_size FROM social.profile_images) b) > $2",
     )
     .bind(target)
     .bind(i64::try_from(max).unwrap_or(i64::MAX))

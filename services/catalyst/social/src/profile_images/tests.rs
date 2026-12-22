@@ -692,9 +692,47 @@ async fn the_sweep_drops_replaced_profiles_first() {
         kept,
         "the current ones and the newest replaced one"
     );
-    // Nothing replaced is left to drop: the oldest current ones go.
+    // The last replaced one goes, then the oldest current one.
     assert_eq!(sweep_to_budget(&db.pool, 2500).await.unwrap(), 2);
     assert_eq!(left().await, entities[1..3].to_vec());
+    db.drop().await;
+}
+
+/// Profiles with the same avatar share one blob: it counts once, and counts as
+/// current while one of them is.
+#[tokio::test]
+async fn a_picture_profiles_share_counts_once_against_the_budget() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_shared", Schema::Full, 2).await else {
+        return;
+    };
+    // The first is current and shares its picture with the two after it.
+    let entities: Vec<String> = (0..5).map(|_| fake_cid()).collect();
+    for (i, entity) in entities.iter().enumerate() {
+        sqlx::query(
+            "WITH deployed AS (INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             VALUES ('0x1', 'v3', 'profile', $1, now(), '{}', now(), '[]', $2)) \
+             INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+             VALUES ($1, 'face', $3, 1000, 'render', timestamp '2999-01-01' + make_interval(secs => $4))",
+        )
+        .bind(entity)
+        .bind((i > 0).then_some(1))
+        .bind(&entities[if i < 3 { 0 } else { i }])
+        .bind(i as f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    // Five rows, three pictures.
+    assert_eq!(sweep_to_budget(&db.pool, 3000).await.unwrap(), 0);
+    assert_eq!(sweep_to_budget(&db.pool, 2500).await.unwrap(), 1);
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT entity_id FROM social.profile_images ORDER BY stored_at")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, [&entities[..3], &entities[4..]].concat());
     db.drop().await;
 }
 

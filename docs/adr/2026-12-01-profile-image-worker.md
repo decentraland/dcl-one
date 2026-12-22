@@ -194,9 +194,11 @@ event bus and no separate service for social events.
   cluster can probe and scrape it.
 - A picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` now applies to
   copies of the origin's pictures only. `PROFILE_IMAGES_CACHE_MAX_BYTES` still bounds both
-  kinds: it drops the pictures of profiles no longer current first, then the oldest. With
-  `PROFILE_IMAGES_RENDER_ENABLED` a current profile's dropped picture is drawn again when it is
-  next asked for; without it `/profile-images` answers 404 until the profile is deployed again.
+  kinds: it drops the pictures of entities with no live deployment here first, then the oldest.
+  A picture that several profiles share counts once. A current profile's dropped picture comes
+  back when it is next asked for, from an origin that has it or, with
+  `PROFILE_IMAGES_RENDER_ENABLED`, by a new render; with neither, `/profile-images` answers 404
+  until the profile is deployed again.
   Every `NODE_POSTURE` sets the budget to 5 GiB, for the worker as well as for `serve`; a
   process with no posture is unbounded unless it is set. Each process sweeps only after its
   own writes.

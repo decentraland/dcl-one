@@ -6668,16 +6668,17 @@ Invariants:
   stays. A backlog or failed passes can delay removal beyond the retention window.
 - a picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` applies to copies
   of the origin's pictures (`source = 'origin'`), which the origin may have drawn again. The
-  byte budget `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds both. Over it, a sweep drops the rows of
-  entities without a live `content.deployments` row (`entity_id`, `deleter_deployment IS NULL`)
-  first, oldest first, then the oldest of the rest, down to 90%. Every `NODE_POSTURE` sets it to
-  5 GiB; without one it is 0, unbounded, and every profile ever drawn keeps its two rows and
-  blobs (the blob collector counts `blob_cid` as a reference). Each process sweeps only after its
-  own writes, once per 64 MiB: the worker after the pictures it draws, `serve` after the origin's
-  pictures it copies. A sweep under the budget reads `social.profile_images` once and no deployment;
-  one over it also reads the live rows of `content.deployments` from
-  `deployments_active_entity_timestamp_idx` alone: 0.6 s for 60,000 pictures and 800,000
-  deployments, a quarter of them live;
+  byte budget `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds both. Profiles with the same avatar share
+  a blob, which counts once and whose rows go together. Over the budget, a sweep drops the blobs
+  of which no entity has a live `content.deployments` row (`entity_id`, `deleter_deployment IS
+  NULL`) first, oldest first, then the oldest of the rest, down to 90%. Every `NODE_POSTURE` sets
+  it to 5 GiB; without one it is 0, unbounded, and every profile ever drawn keeps its two rows
+  and blobs (the blob collector counts `blob_cid` as a reference). Each process sweeps only after
+  its own writes, once per 64 MiB: the worker after the pictures it draws, `serve` after the
+  origin's pictures it copies. A sweep under the budget reads `social.profile_images` once and no
+  deployment; one over it also reads every live row of `content.deployments`, which
+  `deployments_active_entity_timestamp_idx` covers: up to 1.2 s for 60,000 pictures and 1,200,000
+  live deployments;
 - the pictures of a job commit with its `done` or `reused` status, never after it;
 - the workload reads `content.deployments`, `content.content_files` and
   `content.active_pointers` and writes none of them. The trigger is the one object it adds to
