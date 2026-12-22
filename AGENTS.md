@@ -176,8 +176,12 @@ Code that serves none of these deliverables is removed, not kept for reference:
   `dapps-shop-ethereum-by-email`, the page of a token on Ethereum sells it to an email account that can send the
   transactions from its own address, and takes its offers on it
   ([ADR](docs/adr/2026-12-16-email-accounts-pay-on-ethereum.md)). Such an account also sees the copies on sale of an
-  item on Ethereum. Used NAMEs stay out: their ENS record needs a reclaim that the Shop doesn't send yet. `everyone`
-  pages take signed-out visitors too; the Shop's Marketplace tabs and the site's LAND link show only once signed in.
+  item on Ethereum. Used NAMEs stay out: their ENS record needs a reclaim that the Shop doesn't send yet. Behind
+  `dapps-shop-email-trading`, an email account sells a Polygon wearable or emote it holds, changes its listing's price
+  and takes it down, on the web Shop's pages only; the node can't tell its writes from a wallet's, so that switch holds
+  in the page's in-app signer, an exception to the eligibility rule below
+  ([ADR](docs/adr/2026-12-22-email-accounts-sell-on-polygon.md)). `everyone` pages take signed-out visitors too; the
+  Shop's Marketplace tabs and the site's LAND link show only once signed in.
   Apart from that page, a web2 account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in
   sites recorded (`apps/sites/src/data/lib/auth/signin-kind.ts`) with a wallet here to sign, never an installed extension
   alone. One exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
@@ -193,7 +197,8 @@ Code that serves none of these deliverables is removed, not kept for reference:
   or on Polygon outside the relay (a legacy order, a rental), it is asked for a web3 wallet, except for a token on
   sale on Ethereum, on its own page behind `dapps-shop-ethereum-by-email`, as above. The cart and the in-world Shop
   always ask for one.
-- Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient.
+- Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient. An
+  exception: `dapps-shop-email-trading`, above, holds in the page's in-app signer.
 
 ## Self-contained, public tree
 
