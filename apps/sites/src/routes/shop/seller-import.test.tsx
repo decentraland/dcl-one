@@ -500,11 +500,25 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       importable([listing("o1", "Neon Jacket")]);
       vi.mocked(prepareImportRow).mockRejectedValueOnce(new Error("unavailable (500)")).mockResolvedValueOnce(read("o1"));
       const dialog = await mount("web2");
-      expect(await within(dialog).findByRole("alert")).toHaveTextContent("This listing couldn't be read, so nothing was sent.");
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("We couldn't check this listing.");
       expect(listButton(dialog, 1)).toBeDisabled();
       fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
       expect([vi.mocked(prepareImportRow).mock.calls.length, vi.mocked(importListing).mock.calls.length]).toEqual([2, 0]);
+    });
+
+    it("reads the list again once the dialog closes, so a changed row opens next time as it is now", async () => {
+      const reads = importable([listing("o1", "Neon Jacket")], [listing("o1", "Neon Jacket", { manaWei: MANA(4) })]);
+      vi.mocked(prepareImportRow).mockRejectedValueOnce(new OldListingChangedError()).mockImplementation(async (item) => read(item.oldTradeId));
+      let dialog = await mount("web2");
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(OLD_LISTING_CHANGED_MESSAGE);
+      expect(reads.reads()).toBe(1);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(reads.reads()).toBe(2));
+      fireEvent.click(await screen.findByRole("button", { name: "Review and list" }));
+      dialog = screen.getByRole("dialog", { name: "Bring your listings into the Shop" });
+      await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+      expect(vi.mocked(prepareImportRow).mock.calls.map(([item]) => item.manaWei)).toEqual([MANA(3), MANA(4)]);
     });
 
     it("reads the rows again for a new sign-in of the same account, and lists under that one", async () => {

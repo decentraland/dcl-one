@@ -61,7 +61,7 @@ type Outcome = { state: "done" } | { state: "failed"; message: string } | { stat
 /** An email account's old listing for a row, as read when the dialog opened (`prepareImportRow`). */
 type PreparedRow = { kind: "reading" } | { kind: "ready"; trade: Trade } | { kind: "unread" } | { kind: "changed" };
 
-const UNREAD_ROW = "This listing couldn't be read, so nothing was sent.";
+const UNREAD_ROW = "We couldn't check this listing.";
 
 /**
  * An email account's old listings, each read and matched to its row as the dialog opens, before anything is confirmed:
@@ -142,6 +142,11 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   );
   // An email account lists only rows whose old listing was read and matched (or is known to be down already).
   const preparedRow = (c: ImportItem) => (removed[c.oldTradeId] ? null : (prepared?.rows[c.oldTradeId] ?? null));
+  // A row read as changed asks to close and open the dialog again: closing reads the list again, so it opens as it is now.
+  const close = () => {
+    if (creations.some((c) => preparedRow(c)?.kind === "changed")) void qc.invalidateQueries({ queryKey: ["importable"] });
+    onClose();
+  };
   const unprepared = inApp && (!prepared || chosen.some((c) => !removed[c.oldTradeId] && preparedRow(c)?.kind !== "ready"));
   const priceOf = (c: ImportItem) => {
     const v = Number(prices[c.oldTradeId]);
@@ -250,7 +255,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const actions =
     creations.length === 0 ? (
       <>
-        <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
+        <Button size="lg" viewport="responsive" variant="secondary" onClick={close}>
           Close
         </Button>
         <Button size="lg" viewport="responsive" href={shopPath("myItems")}>
@@ -258,12 +263,12 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         </Button>
       </>
     ) : allListed ? (
-      <Button size="lg" viewport="responsive" onClick={onClose}>
+      <Button size="lg" viewport="responsive" onClick={close}>
         Close
       </Button>
     ) : (
       <>
-        <Button size="lg" viewport="responsive" variant="secondary" disabled={running} onClick={onClose}>
+        <Button size="lg" viewport="responsive" variant="secondary" disabled={running} onClick={close}>
           Cancel
         </Button>
         <Button size="lg" viewport="responsive" disabled={!provider || !!block || running || chosen.length === 0 || invalid || unprepared} onClick={() => void run()}>
@@ -273,7 +278,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
     );
 
   return (
-    <Modal layout="purchase" title="Bring your listings into the Shop" subtitle={subtitle} actions={actions} dismissible={!running} closeButton={!running} closeOnBackdrop={false} onClose={onClose}>
+    <Modal layout="purchase" title="Bring your listings into the Shop" subtitle={subtitle} actions={actions} dismissible={!running} closeButton={!running} closeOnBackdrop={false} onClose={close}>
       <div className={styles.body} data-testid="shop-import">
         {creations.length === 0 && resales.length === 0 ? (
           <EmptyState appearance="shop" titleAs="h2" variant="inline" title="You are all set!" subtitle="Nothing of yours is listed in MANA only." data-testid="shop-import-empty" />
@@ -314,12 +319,14 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
                       const row = outcome?.state === "done" || outcome?.state === "working" || unsure[c.oldTradeId] ? null : preparedRow(c);
                       if (row?.kind === "unread")
                         return (
-                          <p className={styles.importStatus} role="alert">
-                            {UNREAD_ROW}{" "}
-                            <Button variant="inline" disabled={running} onClick={() => setAgain((n) => n + 1)}>
+                          <div className={styles.importRetry}>
+                            <p className={styles.importStatus} role="alert">
+                              {UNREAD_ROW}
+                            </p>
+                            <Button size="sm" variant="secondary" disabled={running} onClick={() => setAgain((n) => n + 1)}>
                               Try again
                             </Button>
-                          </p>
+                          </div>
                         );
                       if (row?.kind === "changed")
                         return (

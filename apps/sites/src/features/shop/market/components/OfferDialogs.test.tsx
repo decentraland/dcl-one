@@ -898,7 +898,7 @@ describe("an email account's cancellation of its own offer", () => {
     const { stored, row } = await offer(bidder);
     const reads = serve(bidder, 500, stored);
     open(bidder, row);
-    expect(await screen.findByRole("alert")).toHaveTextContent("This offer couldn't be read. Nothing was sent.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't check your offer. Try again in a moment.");
     expect(buttons()).toEqual(["Close", "Keep offer", "Try again"]);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(cancelButton()).toBeEnabled());

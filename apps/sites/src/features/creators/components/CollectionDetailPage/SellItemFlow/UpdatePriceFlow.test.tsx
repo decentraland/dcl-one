@@ -223,7 +223,7 @@ describe('UpdatePriceFlow', () => {
     })
 
     it.each<['unread' | 'changed', string, string]>([
-      ['unread', 'prepared-order-retry', 'couldn’t read this listing'],
+      ['unread', 'prepared-order-retry', 'couldn’t check this listing'],
       ['changed', 'prepared-order-refresh', 'This listing changed']
     ])('should send nothing for an order that is %s, offering what to do', async (kind, action, title) => {
       prepared = { kind }

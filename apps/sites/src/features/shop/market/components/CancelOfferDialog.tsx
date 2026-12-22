@@ -261,7 +261,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
           {relayed ? <FeeRow label="Network fee" value="No fee" testId="shop-cancel-offer-fee" /> : fee}
           {relayed ? null : avoid}
           {prepared.kind === "reading" ? <p role="status">Checking your offer…</p> : null}
-          {prepared.kind === "unread" ? <DialogWarning alert>This offer couldn&apos;t be read. Nothing was sent.</DialogWarning> : null}
+          {prepared.kind === "unread" ? <DialogWarning alert>We couldn&apos;t check your offer. Try again in a moment.</DialogWarning> : null}
           {prepared.kind === "changed" ? <DialogWarning alert>{prepared.message}</DialogWarning> : null}
           {prepared.kind === "unread" ? (
             <DialogCtas stack>

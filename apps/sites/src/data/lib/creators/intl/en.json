@@ -540,10 +540,10 @@
     },
     "prepare": {
       "checking": "Checking your listing…",
-      "unread_title": "We couldn’t read this listing",
-      "unread_description": "Nothing was sent. Please try again in a moment.",
+      "unread_title": "We couldn’t check this listing",
+      "unread_description": "Please try again in a moment.",
       "changed_title": "This listing changed",
-      "changed_description": "It changed since this page loaded, so nothing was sent. Refresh to see it as it is now.",
+      "changed_description": "It changed since this page loaded. Refresh to see it as it is now.",
       "refresh": "Refresh"
     },
     "update_price": {
