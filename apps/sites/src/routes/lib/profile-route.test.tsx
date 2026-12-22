@@ -92,8 +92,7 @@ function mount(path: string, loader: () => unknown = profileClientLoader) {
         path: "/",
         ErrorBoundary: () => <h1>Something went wrong</h1>,
         children: [
-          { path: "profile/:address", ...route },
-          { path: "profile/:address/:tab", ...route },
+          { path: "profile/:address/:tab?", ...route },
           { path: "other", Component: Other },
         ],
       },

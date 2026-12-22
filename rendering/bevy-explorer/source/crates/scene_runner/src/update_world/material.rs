@@ -42,6 +42,7 @@ use dcl_types::interface::{ComponentPosition, CrdtType};
 use scene_material::{SceneBound, SceneMaterial};
 
 use super::{
+    gltf_container::filterable_base_color,
     mesh_renderer::{update_mesh, PendingPrimitive},
     scene_ui::UiTextureOutput,
     AddCrdtInterfaceExt,
@@ -902,7 +903,7 @@ pub fn update_materials(
                     base: StandardMaterial {
                         base_color_texture: base_color_texture
                             .map(|t| t.image)
-                            .or(base.and_then(|b| b.material.base_color_texture.clone())),
+                            .or(base.and_then(|b| filterable_base_color(&images, &b.material))),
                         emissive_texture: emissive_texture
                             .map(|t| t.image)
                             .or(base.and_then(|b| b.material.emissive_texture.clone())),
@@ -1132,11 +1133,16 @@ fn add_missing_tangents(
         let mapped = materials
             .get(material)
             .is_some_and(|material| material.base.normal_map_texture.is_some());
-        // read first: `get_mut` marks the mesh changed, which uploads it again
-        let bare = meshes
-            .get(mesh)
-            .is_some_and(|mesh| !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT));
-        if mapped && bare {
+        if !mapped {
+            continue;
+        }
+        // read first: `get_mut` marks the mesh changed, which uploads it again. A mesh only the
+        // render world keeps has no data here once extracted, and reading it panics
+        let bare = meshes.get(mesh).is_some_and(|mesh| {
+            mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD)
+                && !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT)
+        });
+        if bare {
             if let Some(mesh) = meshes.get_mut(mesh) {
                 let _ = mesh.generate_tangents();
             }

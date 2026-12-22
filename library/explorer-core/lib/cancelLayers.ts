@@ -19,11 +19,13 @@ export function nextLayerOrder(): number {
   return ++order
 }
 
-const layers: { onCancel: () => void; order: number }[] = []
+const layers: { onCancel: () => void; order: number; onOtherAction?: () => void }[] = []
 
-/** Register while open/mounted; returns the unregister. The handler closes the layer. */
-export function registerCancelLayer(onCancel: () => void): () => void {
-  const layer = { onCancel, order: nextLayerOrder() }
+/** Register while open/mounted; returns the unregister. The handler closes the layer. `onOtherAction`: the layer only
+ *  holds a state until the next input, so any other action the session acts on (a hotkey, a gamepad button) ends it
+ *  too, and the next Cancel goes to what that action opened. */
+export function registerCancelLayer(onCancel: () => void, onOtherAction?: () => void): () => void {
+  const layer = { onCancel, order: nextLayerOrder(), onOtherAction }
   layers.push(layer)
   return () => {
     const i = layers.lastIndexOf(layer)
@@ -38,4 +40,9 @@ export function dispatchCancelLayer(openedAfter = 0): boolean {
   if (top == null || top.order <= openedAfter) return false
   top.onCancel()
   return true
+}
+
+/** The session acted on an action other than Cancel: tell the layers that end on one. */
+export function dispatchOtherAction(): void {
+  for (const layer of [...layers]) layer.onOtherAction?.()
 }

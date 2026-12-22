@@ -3,10 +3,14 @@ import "@/features/shop/test-setup";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
 import { CHAIN } from "@shop/model/chain";
+import { formatMana } from "@shop/model/money";
+import { bidPrice } from "@/features/shop/market/purchase/bids";
+import { reserveOfferAccept, resetCancelledOffersForTests, tokenKey } from "@/features/shop/market/store/cancelledOffers";
 import { BOOK, RATE } from "@shop/payment/fixtures";
 import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
 import { resetArchivedBidsForTests } from "@/features/shop/market/store/archivedBids";
@@ -15,11 +19,17 @@ import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MA
 import type { Bid } from "@shop/market/lib/api";
 import { fakeChain, fakeWallet, legacyBidStub, PENDING, STALL, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, testIdentity } from "./market-test-harness";
-import { createBidTrade } from "@/features/shop/market/lib/trades";
+import { createBidTrade, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { resetShopQueries } from "@shop/discovery/queryCache";
 import { reviewAttempt } from "@shop/model/review";
 import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { primeRemoteFlags, REMOTE_FLAG } from "@dcl/one-ui/apps/shop/remote-flags";
+import { failureProperties, reportShopFailure } from "@/features/shop/market/lib/failureReport";
+
+vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/shop/market/lib/failureReport")>()),
+  reportShopFailure: vi.fn(async () => {}),
+}));
 
 const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
 const MANA_POLYGON = manaToken(CHAIN.POLYGON).address;
@@ -28,6 +38,11 @@ const originalFetch = globalThis.fetch;
 let relayed: Hex[] = [];
 
 // An offer goes out under a Web Lock, which jsdom has none of.
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => void Object.defineProperty(navigator, "locks", { value: createFakeLocks(), configurable: true }));
 afterEach(() => void Reflect.deleteProperty(navigator, "locks"));
 
@@ -35,6 +50,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: FIXTURE_NOW, shouldAdvanceTime: true });
   localStorage.clear();
   resetArchivedBidsForTests();
+  // What a page sent for offers lasts as long as the page: each test is a page of its own.
+  resetCancelledOffersForTests();
   resetShopQueries();
   relayed = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -53,8 +70,9 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-function chain(overrides: { legacy?: Bid; approved?: boolean; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint } = {}) {
+function chain(overrides: { legacy?: Bid; approved?: boolean | typeof STALL; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint; pending?: boolean } = {}) {
   restoreChain = fakeChain({
+    ...(overrides.pending ? { pending: { has: () => true } as unknown as Set<string> } : {}),
     contracts: {
       ...legacyBidStub(overrides.legacy ?? LEGACY_BID_ROW),
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
@@ -460,8 +478,7 @@ describe("old links naming a bid", () => {
       ],
     });
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    expect(confirm).toHaveTextContent("receive");
-    expect(confirm).toHaveTextContent("9.75");
+    expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent("9.75 MANA");
   });
 
   it("a bid that is no longer open says so on My items", async () => {
@@ -486,6 +503,12 @@ describe("Transfer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     return screen.findByTestId("shop-transfer-confirm");
   };
+  /** Confirms it, once what is at the address was read. */
+  const confirm = async (review: HTMLElement) => {
+    const transfer = within(review).getByRole("button", { name: "Transfer" });
+    await waitFor(() => expect(transfer).toBeEnabled());
+    fireEvent.click(transfer);
+  };
 
   it("the owner transfers a Polygon wearable gasless, over its page, once they confirm the address", async () => {
     const wallet = fakeWallet();
@@ -499,20 +522,20 @@ describe("Transfer", () => {
 
     const review = await address(BOOK.reseller);
     expect(within(review).getByTestId("shop-transfer-address").textContent).toBe(BOOK.reseller);
-    expect(within(review).getByTestId("shop-transfer-warning")).toHaveTextContent("We'll try it with no network fee first. If that isn't available, your wallet may ask you to pay one on Polygon.");
+    expect(within(review).getByTestId("shop-transfer-warning")).toHaveTextContent("We'll try it with no network fee first. If that isn't available, you can choose to pay one on Polygon.");
     expect(within(review).getByTestId("shop-transfer-warning")).toHaveTextContent("It can take a few minutes to show up in their items.");
     // Back keeps what was typed, and nothing went out yet.
     fireEvent.click(within(review).getByRole("button", { name: "Back" }));
     expect(await screen.findByPlaceholderText("0x...")).toHaveValue(BOOK.reseller);
     expect(relayed).toHaveLength(0);
 
-    fireEvent.click(within(await address(BOOK.reseller)).getByRole("button", { name: "Transfer" }));
+    await confirm(await address(BOOK.reseller));
     const done = await screen.findByTestId("shop-transfer-done");
     expect(done).toHaveTextContent("Neon Jacket is on its way to");
     expect(done).toHaveTextContent("It can take a few minutes to show up in their items.");
     const inner = decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]! }).args![1] as Hex;
     const call = decodeFunctionData({ abi: ERC721_ABI, data: inner });
-    expect(call.functionName).toBe("transferFrom");
+    expect(call.functionName).toBe("safeTransferFrom");
     expect(String(call.args![1]).toLowerCase()).toBe(BOOK.reseller.toLowerCase());
     fireEvent.click(within(done).getByRole("button", { name: "Go to my items" }));
     await waitFor(() => expect(m.router.state.location.pathname).toBe("/shop/my-items"));
@@ -567,7 +590,7 @@ describe("Transfer", () => {
     expect(await within(review).findByTestId("shop-transfer-address-name")).toHaveTextContent(/^Ada$/);
     // The address itself is still there to check.
     expect(within(review).getByTestId("shop-transfer-address").textContent).toBe(BOOK.reseller);
-    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+    await confirm(review);
     const done = await screen.findByTestId("shop-transfer-done");
     expect(done).toHaveTextContent("Neon Jacket is on its way to Ada.");
     expect(within(done).getByTitle(BOOK.reseller)).toHaveTextContent("Ada");
@@ -579,10 +602,10 @@ describe("Transfer", () => {
     mountShop({ path, who: "web2", wallet, host: { provider: () => wallet }, routes: [nfts([owned(wallet.address)])] });
     const review = await address(BOOK.reseller);
     expect(within(review).getByTestId("shop-transfer-warning")).toHaveTextContent("There is no network fee.");
-    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+    await confirm(review);
     expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
     const inner = decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]! }).args![1] as Hex;
-    expect(decodeFunctionData({ abi: ERC721_ABI, data: inner }).functionName).toBe("transferFrom");
+    expect(decodeFunctionData({ abi: ERC721_ABI, data: inner }).functionName).toBe("safeTransferFrom");
   });
 
   it("a web2 owner whose transfer the relay refuses is told so, never that they cancelled it, whatever it says", async () => {
@@ -594,7 +617,7 @@ describe("Transfer", () => {
     globalThis.fetch = (async (url: string, init?: RequestInit) =>
       init?.method === "POST" && String(url).includes("/transactions") ? new Response(JSON.stringify({ ok: false, message: "User rejected the request.", error: "relay_disabled", not_sent: true }), { status: 503 }) : before(url, init)) as typeof fetch;
     onTestFinished(() => void (globalThis.fetch = before));
-    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+    await confirm(review);
     expect(await within(screen.getByTestId("shop-transfer")).findByRole("alert")).toHaveTextContent("A transfer with no network fee isn't available right now. Nothing was sent.");
     expect(wallet.sent).toHaveLength(0);
   });
@@ -610,7 +633,7 @@ describe("Transfer", () => {
       return before(url, init);
     }) as typeof fetch;
     onTestFinished(() => void (globalThis.fetch = before));
-    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+    await confirm(review);
     expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("Check whether it's still in My items before you try again.");
     expect(screen.getByRole("dialog", { name: /^Check your items/ })).toBeInTheDocument();
   });
@@ -685,10 +708,53 @@ describe("Place a bid: MANA only", () => {
     const cancel = await screen.findByRole("button", { name: "Cancel bid" });
     expect(cancel).toBeEnabled();
     fireEvent.click(cancel);
-    await waitFor(() => expect(relayed).toHaveLength(1));
+    expect(relayed).toHaveLength(0);
+    fireEvent.click(within(await screen.findByTestId("shop-cancel-offer-confirm")).getByRole("button", { name: "Cancel offer" }));
+    const done = await screen.findByTestId("shop-cancel-offer-done");
+    expect(relayed).toHaveLength(1);
     const outer = decodeFunctionData({ abi: MARKETPLACE_ABI, data: relayed[0]! });
     expect(outer.functionName).toBe("executeMetaTransaction");
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: outer.args![1] as Hex }).functionName).toBe("cancelSignature");
+    fireEvent.click(within(done).getByRole("button", { name: "Done" }));
+    // Until the list learns of it, the row says so and can't be cancelled again.
+    expect(await screen.findByText("Cancelled")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel bid" })).toBeNull();
+  });
+
+  it("a cancellation the network is still taking isn't offered again once My items is left and opened again", async () => {
+    const wallet = fakeWallet();
+    chain({ pending: true });
+    const trade = await createBidTrade({ provider: wallet, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "77" }, priceWei: 3n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+    const made = MADE_BIDS.map((b) => ({ ...b, bidder: wallet.address }));
+    const open = () =>
+      mountShop({
+        path: "/shop/my-items?section=bids",
+        who: "web2",
+        wallet,
+        manaHeld: true,
+        host: { provider: () => wallet },
+        routes: [
+          importable(0),
+          { method: "GET", path: /^\/v1\/bids$/, reply: ({ url }) => ({ body: { ok: true, data: { results: url.searchParams.get("bidder") ? made : [], total: 1, page: 0, pages: 1, limit: 1000 } } }) },
+          { method: "GET", path: /^\/v1\/trades\/bid-trade-b3$/, reply: () => ({ body: { ok: true, data: { ...trade, id: "bid-trade-b3", contract: MARKET } } }) },
+        ],
+      });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+    open();
+    fireEvent.click(await screen.findByRole("tab", { name: "Made" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel bid" }));
+    fireEvent.click(within(await screen.findByTestId("shop-cancel-offer-confirm")).getByRole("button", { name: "Cancel offer" }));
+    // The relay sent it, and the network's answer is still awaited when the page is left.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(relayed).toHaveLength(1);
+    cleanup();
+    open();
+    fireEvent.click(await screen.findByRole("tab", { name: "Made" }));
+    expect(await screen.findByText("Cancel pending")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel bid" })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(200_000));
+    expect(screen.queryByRole("button", { name: "Cancel bid" })).toBeNull();
+    expect(relayed).toHaveLength(1);
   });
 
   it("a web2 account sees no Review on a bid it received: reviewing and accepting stay a web3 wallet's", async () => {
@@ -1398,6 +1464,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       });
 
       it("says the approval stays when the offer after it is declined", async () => {
+        vi.mocked(reportShopFailure).mockClear();
         const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
         const request = m.wallet.request.bind(m.wallet);
         vi.spyOn(m.wallet, "request").mockImplementation(async (args) => {
@@ -1410,6 +1477,9 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. The approval for 180 MANA stays.")).toBeInTheDocument();
         expect(relayed).toHaveLength(1);
         expect(m.posted).toHaveLength(0);
+        // Reported as the user's own decline, not as an unknown failure.
+        await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+        expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "make_offer", reason: "user_rejected", error_code: "4001" });
       });
     });
 
@@ -1459,26 +1529,111 @@ describe("Accept a bid", () => {
     const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    expect(confirm).toHaveTextContent("receive");
-    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
-    // Kept as typed, with what is wrong: a comma doesn't drop out to make another amount match.
-    fireEvent.change(typed, { target: { value: `${typed.placeholder},0` } });
-    expect(typed).toHaveValue(`${typed.placeholder},0`);
-    expect(within(confirm).getByText(/with a point for decimals/)).toBeInTheDocument();
-    expect(within(confirm).getByRole("button", { name: "Proceed" })).toBeDisabled();
-    fireEvent.change(typed, { target: { value: typed.placeholder } });
-    fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
-    expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+    const price = formatMana(bidPrice(legacy)!, { group: true });
+    expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent(`${price} MANA`);
+    expect(confirm).toHaveTextContent("Review the offer before accepting. This action can't be undone.");
+    expect(wallet.sent).toHaveLength(0);
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent(`You sold Neon Jacket for ${price} MANA. Any fees and royalties came out of that amount before it reached your wallet.`);
     expect(wallet.sent[0]!.data.slice(0, 10)).toBe("0xb88d4fde");
+    // The list still has the offers until it learns of the sale: no other can be accepted.
+    expect(within(row).queryByRole("button", { name: "Accept" })).toBeNull();
+  });
+
+  it.each([
+    ["is still confirming", "shop-accept-pending"],
+    ["may have gone out, its answer lost", "shop-accept-unknown"],
+  ])("an acceptance that %s can't be sent again from the page once its dialog is closed", async (_, ended) => {
+    const wallet = fakeWallet();
+    chain({ pending: ended === "shop-accept-pending" });
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
+    const open = (path = `/shop/token/${BOOK.collection}/105312/bids`) =>
+      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+    open();
+    if (ended === "shop-accept-unknown") wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    // The network's answer is waited for minutes: the clock moves past that wait at once.
+    else vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+    const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    const price = formatMana(bidPrice(legacy)!, { group: true });
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    if (ended === "shop-accept-pending") await act(() => vi.advanceTimersByTimeAsync(200_000));
+    await screen.findByTestId(ended);
+    fireEvent.click(within(screen.getByTestId("shop-accept")).getAllByRole("button", { name: "Close" })[0]!);
+    await waitFor(() => expect(screen.queryByTestId("shop-accept")).toBeNull());
+    // The list still has the offer until it learns how the acceptance ended: it can't be accepted again meanwhile.
+    expect(within(screen.getByTestId("shop-token-bid").closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
+    // Nor once the offers are opened again, by hand or from a link to this one.
+    const sends = wallet.sent.length;
+    for (const path of [`/shop/token/${BOOK.collection}/105312/bids`, `/shop/token/${BOOK.collection}/105312/bids?bid=${legacy.id}`]) {
+      cleanup();
+      open(path);
+      expect(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
+      expect(screen.queryByTestId("shop-accept")).toBeNull();
+    }
+    expect(wallet.sent).toHaveLength(sends);
+  });
+
+  it("an acceptance the network is still taking can't be sent again from the page once it is left and opened again", async () => {
+    const wallet = fakeWallet();
+    chain({ pending: true });
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
+    const open = (path = `/shop/token/${BOOK.collection}/105312/bids`) =>
+      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+    open();
+    fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    const price = formatMana(bidPrice(legacy)!, { group: true });
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    // The wallet sent it, and the network's answer is still awaited when the page is left.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(wallet.sent).toHaveLength(1);
+    for (const path of [`/shop/token/${BOOK.collection}/105312/bids`, `/shop/token/${BOOK.collection}/105312/bids?bid=${legacy.id}`]) {
+      cleanup();
+      open(path);
+      expect(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
+      expect(screen.queryByTestId("shop-accept")).toBeNull();
+    }
+    // Still not once that first one stops waiting.
+    await act(() => vi.advanceTimersByTimeAsync(200_000));
+    expect(within(screen.getByTestId("shop-token-bid").closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("an acceptance the owner declined can be confirmed again, once the page is opened again too", async () => {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
+    const open = () => mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+    open();
+    wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
+    fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    const price = formatMana(bidPrice(legacy)!, { group: true });
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet.");
+    cleanup();
+    open();
+    fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));
+    expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
   });
 
   /** The owner's offers page with one bid, by hand or from a link to it. */
-  async function offersWith(over: Record<string, unknown>, linked = false) {
+  async function offersWith(over: Record<string, unknown>, linked = false, approved: boolean | typeof STALL = true) {
     let read = 0;
-    const wallet = fakeWallet();
+    const wallet = fakeWallet({ chainId: (over.chainId as number | undefined) ?? CHAIN.POLYGON });
     const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
     const bid = { ...LEGACY_BID_ROW, seller: wallet.address, ...over };
-    chain({ legacy: bid });
+    chain({ legacy: bid, approved });
     mountShop({
       path: `/shop/token/${BOOK.collection}/105312/bids${linked ? `?bid=${bid.id}` : ""}`,
       who: "web3",
@@ -1515,10 +1670,11 @@ describe("Accept a bid", () => {
     ["V1", CHAIN.POLYGON, "0x540fb08edb56aae562864b390542c97f562825ba", "Polygon", "https://polygonscan.com"],
     ["V2", CHAIN.ETHEREUM, "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7", "Ethereum", "https://etherscan.io"],
   ])("says what approving the marketplace of a signed offer covers before anything is asked: %s on chain %s", async (version, chainId, contract, network, explorer) => {
-    const { wallet, row } = await offersWith({ tradeId: "t-9", tradeContractAddress: contract, chainId });
+    // While the permission is still being read, the wallet may ask for it.
+    const { wallet, row } = await offersWith({ tradeId: "t-9", tradeContractAddress: contract, chainId }, false, STALL);
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent(
+    expect(await within(confirm).findByTestId("shop-accept-approval")).toHaveTextContent(
       `This offer uses Decentraland Marketplace ${version} on ${network}. If you haven't approved it, you'll be asked to let it transfer all your tokens in this collection until you revoke that permission.`,
     );
     expect(within(confirm).getByRole("link", { name: `Decentraland Marketplace ${version} (opens in a new tab)` })).toHaveAttribute("href", `${explorer}/address/${contract.toLowerCase()}`);
@@ -1529,11 +1685,12 @@ describe("Accept a bid", () => {
     const { wallet, row, reads } = await offersWith({ tradeId: "t-gone", tradeContractAddress: MARKET });
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
-    fireEvent.change(typed, { target: { value: typed.placeholder } });
     const before = reads();
-    fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
-    expect(await within(confirm).findByText("This offer isn't open any more, so nothing was sent.")).toBeInTheDocument();
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: "8" } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    const failed = within(await screen.findByTestId("shop-accept"));
+    expect(await failed.findByRole("alert")).toHaveTextContent("It expired or was withdrawn before you confirmed. No wallet request was sent.");
+    expect(failed.queryByRole("button", { name: "Try again" })).toBeNull();
     await waitFor(() => expect(reads()).toBe(before + 1));
     expect([wallet.sent, wallet.signed]).toEqual([[], []]);
   });
@@ -1557,11 +1714,11 @@ describe("Accept a bid", () => {
     const address = within(confirm).getByTestId("shop-accept-bidder");
     expect(address.textContent).toBe(bidder);
     expect(address).toHaveAttribute("dir", "ltr");
-    const who = within(confirm).getByTitle(bidder);
-    expect([who.tagName, who.textContent]).toEqual(["BDI", shown]);
+    // Their face and name, as the item page shows a creator, linked to their page in a new tab.
+    const who = within(confirm).queryByTestId("shop-accept-bidder-name");
+    expect(who && [who.tagName, within(who).getByTestId("creator-display").textContent]).toEqual(name === null ? null : ["BDI", shown]);
+    if (who) expect(within(who).getByRole("link")).toMatchObject({ target: "_blank", pathname: `/shop/accounts/${bidder}` });
     expect(address).not.toContainElement(who);
-    // The rest of the warning is outside the name's element.
-    expect([who.previousSibling?.textContent, who.nextSibling?.textContent].join("|")).toBe(" goes to | and you receive the MANA. This cannot be undone.");
   });
 
   it("says nothing of an approval for a legacy offer, which needs none", async () => {
@@ -1577,17 +1734,17 @@ describe("Accept a bid", () => {
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeEnabled();
   });
 
-  it("takes only the exact price of a bid: one wei less doesn't confirm it", async () => {
+  it("shows the exact price of a bid, to its last digit, before it is accepted", async () => {
     const { wallet, row } = await offersWith({ price: "14000000000000000001" });
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    const typed = within(confirm).getByLabelText("Confirm the price");
-    const proceed = within(confirm).getByRole("button", { name: "Proceed" });
-    expect(proceed).toBeDisabled();
+    expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent("14.000000000000000001 MANA");
+    // One wei less doesn't confirm it.
+    const typed = within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" });
     fireEvent.change(typed, { target: { value: "14" } });
-    expect(proceed).toBeDisabled();
+    expect(within(confirm).getByRole("button", { name: "Accept offer" })).toBeDisabled();
     fireEvent.change(typed, { target: { value: "14.000000000000000001" } });
-    fireEvent.click(proceed);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect(wallet.sent).toHaveLength(1);
   });
@@ -1640,7 +1797,7 @@ describe("Accept a bid", () => {
 
     asked.length = 0;
     const linked = visit("?bid=b100");
-    expect(await screen.findByTestId("shop-accept-confirm")).toHaveTextContent("for 1");
+    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-price")).toHaveTextContent(/^1 MANA$/);
     expect(asked).toEqual(["100@0", "100@100"]);
     linked.unmount();
 
@@ -1654,7 +1811,7 @@ describe("Accept a bid", () => {
     const before = asked.length;
     down = false;
     fireEvent.click(retry);
-    expect(await screen.findByTestId("shop-accept-confirm")).toHaveTextContent("for 1");
+    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-price")).toHaveTextContent(/^1 MANA$/);
     expect(asked.slice(before)).toEqual(["100@100"]);
   });
 
@@ -1681,8 +1838,6 @@ describe("Accept a bid", () => {
     const first = (await screen.findAllByTestId("shop-token-bid"))[0]!.closest("tr")!;
     fireEvent.click(within(first).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
-    fireEvent.change(typed, { target: { value: "5" } });
     if (back) fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
 
     await act(async () => answer());
@@ -1692,9 +1847,120 @@ describe("Accept a bid", () => {
       return;
     }
     const still = screen.getByTestId("shop-accept-confirm");
-    expect(still).toHaveTextContent(`goes to ${BOOK.reseller.slice(0, 6)}…${BOOK.reseller.slice(-4)}`);
-    expect(within(still).getByLabelText("Confirm the price")).toHaveValue("5");
-    expect(within(still).getByRole("button", { name: "Proceed" })).toBeEnabled();
+    expect(within(still).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.reseller);
+    fireEvent.change(within(still).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: "5" } });
+    expect(within(still).getByRole("button", { name: "Accept offer" })).toBeEnabled();
+  });
+
+  it.each([
+    ["opens the linked bid once an acceptance lock on its token is released", "release"],
+    ["never opens the linked bid while that lock lasts", "lasting"],
+    ["keeps the bid picked by hand once the lock is released", "picked"],
+  ] as const)("%s", async (_, how) => {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const all = [0, 1].map((i) => ({ ...RECEIVED_BIDS[0]!, id: `b${i}`, seller: wallet.address, bidder: i === 1 ? BOOK.creator : BOOK.reseller, price: String(5n * 10n ** 18n) }));
+    const bids: FakeRoute = { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: all, total: 2 } } }) };
+    // An acceptance on this token is on its way from this page when the link is opened.
+    const hold = reserveOfferAccept(tokenKey({ chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, tokenId: "105312" }))!;
+    mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids?bid=b1`, who: "web3", wallet, routes: [nfts([token]), bids] });
+    await screen.findAllByTestId("shop-token-bid");
+    await act(async () => {});
+    expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+    if (how === "lasting") {
+      await act(async () => hold.sent());
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+      return;
+    }
+    if (how === "picked") {
+      await act(async () => hold.release());
+      // The link opened its bid; the owner goes back and picks the other one, which keeps the review.
+      const linked = await screen.findByTestId("shop-accept-confirm");
+      expect(within(linked).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.creator);
+      fireEvent.click(within(linked).getByRole("button", { name: "Cancel" }));
+      const first = screen.getAllByTestId("shop-token-bid")[0]!.closest("tr")!;
+      fireEvent.click(within(first).getByRole("button", { name: "Accept" }));
+      await act(async () => {});
+      expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.reseller);
+      return;
+    }
+    await act(async () => hold.release());
+    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.creator);
+  });
+
+  it.each([
+    ["opens the linked bid that a read made while the lock lasted brings", "read during the lock"],
+    ["waits for a read on its way at the release before deciding on the link", "read at the release"],
+  ] as const)("%s", async (_, how) => {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const all = [0, 1].map((i) => ({ ...RECEIVED_BIDS[0]!, id: `b${i}`, seller: wallet.address, bidder: i === 1 ? BOOK.creator : BOOK.reseller, price: String(5n * 10n ** 18n) }));
+    // The first read is of a page made before the linked bid; the next ones have it.
+    let reads = 0;
+    let answer: () => void = () => {};
+    let held: Promise<void> | null = null;
+    const bids: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/bids$/,
+      reply: async () => {
+        const first = reads++ === 0;
+        if (!first && held) await held;
+        const results = first ? all.slice(0, 1) : all;
+        return { body: { ok: true, data: { results, total: results.length } } };
+      },
+    };
+    const hold = reserveOfferAccept(tokenKey({ chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, tokenId: "105312" }))!;
+    const m = mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids?bid=b1`, who: "web3", wallet, routes: [nfts([token]), bids] });
+    expect(await screen.findAllByTestId("shop-token-bid")).toHaveLength(1);
+    if (how === "read during the lock") {
+      await act(() => m.client.invalidateQueries({ queryKey: ["bids-by-asset"] }));
+      await waitFor(() => expect(screen.getAllByTestId("shop-token-bid")).toHaveLength(2));
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+      await act(async () => hold.release());
+    } else {
+      held = new Promise<void>((resolve) => (answer = resolve));
+      await act(async () => {
+        void m.client.invalidateQueries({ queryKey: ["bids-by-asset"] });
+      });
+      await waitFor(() => expect(reads).toBe(2));
+      await act(async () => hold.release());
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+      await act(async () => answer());
+    }
+    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.creator);
+  });
+
+  it("keeps the sale's confirmation when the item can't be read again after it", async () => {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
+    let down = false;
+    let failed = 0;
+    const tokens = nfts([token]);
+    mountShop({
+      path: `/shop/token/${BOOK.collection}/105312/bids`,
+      who: "web3",
+      wallet,
+      routes: [
+        { ...tokens, reply: (req) => (down ? (failed++, { status: 500, body: { ok: false, message: "down" } }) : tokens.reply(req)) },
+        { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) },
+      ],
+    });
+    const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    down = true;
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: formatMana(bidPrice(legacy)!, { group: true }).replace(/,/g, "") } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+    // The sale reads the item again, and that read fails.
+    await waitFor(() => expect(failed).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(screen.getByTestId("shop-accept-done")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
   });
 
   it("keeps who offers and how much on a phone", async () => {

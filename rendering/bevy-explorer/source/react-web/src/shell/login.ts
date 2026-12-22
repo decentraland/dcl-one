@@ -10,6 +10,7 @@ import {
   rootAddress,
   signOutGuest,
   storeAccountLogin,
+  type AuthIdentity,
   type StoredLogin
 } from '@explorer-core/features/auth/sso'
 import { completeEmailSignIn, startEmailSignIn } from '@explorer-core/shell/emailLogin'
@@ -26,6 +27,14 @@ import { personalSign } from '@explorer-core/shell/sign'
 const entryLocation = { hostname: location.hostname, search: location.search }
 let held: StoredLogin | null = null
 let pinned = false
+
+// The preview's wallet delegation belongs to this shell document. The new
+// app frame gets only publicLogin and uses the existing signing channel.
+export function holdWalletLogin(identity: AuthIdentity): void {
+  held = { address: rootAddress(identity).toLowerCase(), identity }
+  pinned = true
+}
+
 function currentLogin(): StoredLogin | null {
   if (!pinned || !held || loginExpired(held)) {
     held = getStoredLogin()

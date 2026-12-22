@@ -434,6 +434,16 @@ class DevTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             dev.runtime_env({**self.config, 'scene_proxy_hosts': 'rooms.example.test'})
 
+    def test_the_cast_relay_path_requires_an_executable(self):
+        relay = self.state / 'cast-relay'
+        config = {**self.config, 'cast_relay_bin': str(relay)}
+        with patch('sys.stderr', new_callable=io.StringIO) as warning:
+            self.assertNotIn('CAST_RELAY_BIN', dev.runtime_env(config))
+        self.assertIn('cast_relay_bin', warning.getvalue())
+        relay.write_text('#!/bin/sh\n')
+        relay.chmod(0o755)
+        self.assertEqual(dev.runtime_env(config)['CAST_RELAY_BIN'], str(relay.resolve()))
+
     def test_a_stale_cast_bot_path_warns_and_stops_no_command(self):
         bot = self.state / 'cast-bot'
         with patch('sys.stderr', new_callable=io.StringIO) as warning:
@@ -1061,6 +1071,14 @@ class DevTest(unittest.TestCase):
         self.assertNotIn('PROFILE_IMAGES_ORIGIN_URL', offline)
         self.assertEqual(env['SATELLITE_MAPS_UPSTREAM_URL'], 'https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps')
         self.assertNotIn('SATELLITE_MAPS_UPSTREAM_URL', offline)
+        # The base chunks come from the community repository at a commit, until the tile source names a set.
+        self.assertEqual(
+            env['SATELLITE_MAPS_BASE_SOURCE_URL'],
+            'https://media.githubusercontent.com/media/genesis-city/parcels/{version}/maps/lod-0/3/{col}%2C{row}.jpg',
+        )
+        self.assertRegex(env['SATELLITE_MAPS_BASE_SOURCE_VERSION'], r'^[0-9a-f]{40}$')
+        self.assertNotIn('SATELLITE_MAPS_BASE_SOURCE_URL', offline)
+        self.assertNotIn('SATELLITE_MAPS_BASE_SOURCE_VERSION', offline)
         # The map grid is built from the node's own indexes, not copied from api.decentraland.org.
         self.assertNotIn('EXPLORER_MAP_SOURCE_URL', env)
         self.assertEqual(env['PRICE_POLL_ENABLED'], 'true')
@@ -1073,7 +1091,8 @@ class DevTest(unittest.TestCase):
             catalogue_env = dev.runtime_env({**self.config, 'profile': profile})
             for key in ('PLACES_MIRROR_UPSTREAM', 'PLACES_UPSTREAM_URL',
                         'WORLDS_MIRROR_UPSTREAM', 'WORLDS_UPSTREAM_URL',
-                        'WORLD_MANIFEST_UPSTREAM_URL', 'EVENTS_POSTER_UPSTREAM_URL'):
+                        'WORLD_MANIFEST_UPSTREAM_URL', 'WORLD_MANIFEST_MIRROR_INTERVAL_SECS',
+                        'EVENTS_POSTER_UPSTREAM_URL'):
                 self.assertNotIn(key, catalogue_env, (profile, key))
 
     def test_the_testnet_profile_trades_and_relays_on_amoy(self):

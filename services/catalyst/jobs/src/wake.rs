@@ -15,21 +15,29 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{JobContext, Jobs, PeriodicCfg};
 
+#[path = "payload.rs"]
+mod payload;
+
 const CHANNEL: &str = "catalyst_jobs";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Wake subscribers after committing the work. Send a static topic only.
 /// The caller's commit remains successful even if the hint is lost.
 pub async fn notify(pool: &PgPool, topic: &str) {
-    let send = sqlx::query("SELECT pg_notify($1, $2)")
-        .bind(CHANNEL)
-        .bind(topic)
-        .execute(pool);
-    match tokio::time::timeout(Duration::from_secs(1), send).await {
+    match tokio::time::timeout(Duration::from_secs(1), send(pool, topic)).await {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => tracing::warn!(%error, "job wake failed"),
         Err(_) => tracing::warn!("job wake timed out"),
     }
+}
+
+async fn send(pool: &PgPool, topic: &str) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(CHANNEL)
+        .bind(topic)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 type Observers = mpsc::UnboundedSender<BoxFuture<'static, ()>>;
@@ -42,6 +50,7 @@ pub(super) struct Wakes {
     pool: Option<PgPool>,
     routes: Routes,
     channel_observer: Option<ChannelObserver>,
+    payloads: Arc<payload::Channels>,
     observers: OnceLock<Observers>,
     subscribers: Arc<Subscribers>,
 }
@@ -91,7 +100,54 @@ impl Subscribers {
     }
 }
 
+// A single permit represents every commit since the last send. A commit
+// during the query leaves a trailing permit. Never queue behind API work.
+async fn send_batch(pool: &PgPool, topic: &'static str) -> &'static str {
+    if pool.size() >= pool.options().get_max_connections() && pool.num_idle() == 0 {
+        return "busy";
+    }
+    match tokio::time::timeout(Duration::from_millis(50), send(pool, topic)).await {
+        Ok(Ok(_)) => "sent",
+        Ok(Err(_)) => "error",
+        Err(_) => "timeout",
+    }
+}
+
 impl Jobs {
+    /// Forward committed work through the shared wake task. Only for jobs
+    /// with durable discovery on a recovery timer. No per-request task.
+    pub fn forward_wakes(
+        &self,
+        signal: Arc<Notify>,
+        pool: PgPool,
+        topic: &'static str,
+        interval: Duration,
+    ) {
+        let cancel = self.root_token();
+        self.observe(topic, async move {
+            let forward = async {
+                loop {
+                    signal.notified().await;
+                    let outcome = send_batch(&pool, topic).await;
+                    crate::instrumentation::FORWARDED_WAKES
+                        .handle([topic, outcome])
+                        .increment(1);
+                    // One permit covers a failed batch plus any new commits.
+                    // Retry no sooner than the next interval, even under load.
+                    if outcome != "sent" {
+                        signal.notify_one();
+                    }
+                    tokio::time::sleep(interval).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                _ = forward => {}
+            }
+        });
+    }
+
     // The listener captures its configuration once. Reject late builder calls
     // instead of accepting settings that the running listener cannot see.
     fn assert_wake_setup_open(&self) {
@@ -212,7 +268,7 @@ impl Jobs {
         self.wakes.subscribers.subscribe(&[topic])
     }
 
-    pub(super) fn owns_cache_signal(&self, topic: &str, signal: &Arc<Notify>) -> bool {
+    pub fn owns_cache_signal(&self, topic: &str, signal: &Arc<Notify>) -> bool {
         self.wakes
             .subscribers
             .0
@@ -226,8 +282,13 @@ impl Jobs {
     }
 
     /// A request consumes the pending permit. No observer or timer is needed.
-    pub(super) fn lazy_signal(&self, topic: &'static str) -> Arc<Notify> {
-        let signal = self.cache_signal(topic);
+    pub fn lazy_signal(&self, topic: &'static str) -> Arc<Notify> {
+        self.lazy_signals(&[topic])
+    }
+
+    /// One pending permit for any of these inputs, including while a pass is running.
+    pub fn lazy_signals(&self, topics: &[&'static str]) -> Arc<Notify> {
+        let signal = self.wakes.subscribers.subscribe(topics);
         if self.wakes.pool.is_some() {
             self.start_listener();
         }
@@ -253,6 +314,7 @@ impl Jobs {
             let subscribers = self.wakes.subscribers.clone();
             let routes = self.wakes.routes;
             let observer = self.wakes.channel_observer;
+            let payloads = self.wakes.payloads.clone();
             // LISTEN belongs to a session. A separate one-slot pool
             // bounds reconnects and leaves the serving pool available.
             let listener_pool = self.wakes.pool.as_ref().map(|pool| {
@@ -270,7 +332,7 @@ impl Jobs {
                         .for_each_concurrent(None, std::convert::identity) => {}
                     _ = async {
                         if let Some(pool) = listener_pool {
-                            listen(&ctx, &pool, routes, &subscribers, observer).await;
+                            listen(&ctx, &pool, routes, &subscribers, observer, &payloads).await;
                         } else {
                             std::future::pending::<()>().await;
                         }
@@ -289,6 +351,7 @@ async fn listen(
     routes: Routes,
     subscribers: &Subscribers,
     observer: Option<ChannelObserver>,
+    payloads: &payload::Channels,
 ) {
     let mut channels = vec![CHANNEL];
     if let Some((channel, _)) = observer
@@ -296,7 +359,11 @@ async fn listen(
     {
         channels.push(channel);
     }
-    for &(source, _, _) in routes {
+    for source in routes
+        .iter()
+        .map(|r| r.0)
+        .chain(payloads.names.iter().copied())
+    {
         if !channels.contains(&source) {
             channels.push(source);
         }
@@ -315,6 +382,7 @@ async fn listen(
             retry = Duration::from_secs(1);
             ctx.progress("listening");
             subscribers.catch_up();
+            payloads.catch_up();
             loop {
                 match tokio::time::timeout(Duration::from_secs(30), listener.try_recv()).await {
                     Ok(Ok(Some(message))) => {
@@ -324,8 +392,12 @@ async fn listen(
                             observe();
                         }
                         subscribers.dispatch(routes, message.channel(), message.payload());
+                        payloads.dispatch(message.channel(), message.payload());
                     }
-                    Ok(Ok(None)) => subscribers.catch_up(),
+                    Ok(Ok(None)) => {
+                        subscribers.catch_up();
+                        payloads.catch_up();
+                    }
                     Ok(Err(error)) => return Err(error),
                     Err(_) => {
                         tokio::time::timeout(
@@ -349,7 +421,9 @@ async fn listen(
     }
 }
 
-pub(super) async fn wait(
+/// Wait for the recovery deadline or one coalesced hint after `min_gap`.
+/// Pass `None` during backoff. Returns false when the lease is cancelled.
+pub async fn wait(
     cancel: &CancellationToken,
     delay: Duration,
     wake: Option<&Notify>,
@@ -374,6 +448,147 @@ pub(super) async fn wait(
 mod tests {
     use super::*;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test(start_paused = true)]
+    async fn local_activity_ignores_hints_after_failure_until_a_read_succeeds() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let gap = Duration::from_millis(500);
+        let mut fail = true;
+        jobs.watch_local_activity(
+            "socket",
+            Arc::new(Notify::new()),
+            gap,
+            Duration::from_secs(60),
+            move || {
+                tx.send(tokio::time::Instant::now()).unwrap();
+                std::future::ready(if std::mem::take(&mut fail) {
+                    Err(anyhow::anyhow!("pool exhausted"))
+                } else {
+                    Ok(true)
+                })
+            },
+        );
+        let failed = rx.recv().await.unwrap();
+        jobs.wakes.subscribers.signal("socket");
+        let recovered = rx.recv().await.unwrap();
+        assert_eq!(recovered - failed, gap);
+        jobs.wakes.subscribers.signal("socket");
+        assert_eq!(rx.recv().await.unwrap() - recovered, gap / 2);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_activity_ignores_remote_hints_until_bound_then_coalesces_and_recovers() {
+        let jobs = Jobs::new();
+        let local = Arc::new(Notify::new());
+        let (tx, mut rx) = unbounded_channel();
+        let mut bound = false;
+        let gap = Duration::from_millis(500);
+        jobs.watch_local_activity(
+            "socket",
+            local.clone(),
+            gap,
+            Duration::from_secs(60),
+            move || {
+                tx.send(tokio::time::Instant::now()).unwrap();
+                let was_bound = bound;
+                bound = true;
+                std::future::ready(Ok(was_bound))
+            },
+        );
+        let first = rx.recv().await.unwrap();
+        jobs.wakes.subscribers.signal("socket");
+        tokio::time::advance(gap * 2).await;
+        tokio::task::yield_now().await;
+        assert!(rx.try_recv().is_err());
+        local.notify_one();
+        let second = rx.recv().await.unwrap();
+        assert!(second - first >= gap * 2);
+        for _ in 0..10 {
+            jobs.wakes.subscribers.signal("socket");
+        }
+        let third = rx.recv().await.unwrap();
+        assert_eq!(third - second, gap / 2);
+        assert_eq!(rx.recv().await.unwrap() - third, gap);
+        assert_eq!(jobs.report()[0].name, "job-wakes");
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_full_pool_defers_a_hint_and_bursts_share_a_single_send() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let held = pool.acquire().await.unwrap();
+        assert_eq!(send_batch(&pool, "batch").await, "busy");
+        drop(held);
+        let mut listener = PgListener::connect_with(
+            &PgPoolOptions::new().connect_lazy_with((*pool.connect_options()).clone()),
+        )
+        .await
+        .unwrap();
+        listener.listen(CHANNEL).await.unwrap();
+        let jobs = Jobs::new();
+        let signal = Arc::new(Notify::new());
+        jobs.forward_wakes(
+            signal.clone(),
+            pool.clone(),
+            "batch",
+            Duration::from_secs(60),
+        );
+        for _ in 0..100 {
+            signal.notify_one();
+        }
+        let first = tokio::time::timeout(Duration::from_secs(3), listener.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.payload(), "batch");
+        signal.notify_one();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.recv())
+                .await
+                .is_err()
+        );
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_single_hint_survives_a_full_pool_and_reaches_an_idle_subscriber() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let reader = Jobs::new().with_wake_pool(pool.clone());
+        let wake = reader
+            .subscribe(&PeriodicCfg::every(Duration::from_secs(5)).with_idle_wake("receipt"))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), wake.notified())
+            .await
+            .unwrap();
+
+        let writer = Jobs::new();
+        let held = pool.acquire().await.unwrap();
+        let signal = Arc::new(Notify::new());
+        writer.forward_wakes(
+            signal.clone(),
+            pool.clone(),
+            "receipt",
+            Duration::from_millis(50),
+        );
+        signal.notify_one();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), wake.notified())
+                .await
+                .is_err()
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(10), wake.notified())
+            .await
+            .unwrap();
+        assert!(writer.shutdown(Duration::from_secs(2)).await.is_empty());
+        assert!(reader.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
 
     #[tokio::test]
     async fn repeated_lazy_watch_reuses_the_same_subscription() {
@@ -526,6 +741,25 @@ mod tests {
         );
         assert!(body.contains(r#"dcl_job_in_progress{worker="lazy-cache-probe-lazy"} 0"#));
         pool.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_hints_never_accelerate_the_active_schedule() {
+        let cfg = PeriodicCfg::every(Duration::from_secs(5)).with_idle_wake("batch");
+        let signal = Notify::new();
+        let cancel = CancellationToken::new();
+        signal.notify_one();
+        let start = tokio::time::Instant::now();
+        assert!(
+            wait(
+                &cancel,
+                Duration::from_secs(60),
+                Some(&signal),
+                cfg.wake_min_gap
+            )
+            .await
+        );
+        assert_eq!(start.elapsed(), cfg.interval);
     }
 
     #[tokio::test(start_paused = true)]
@@ -758,6 +992,30 @@ mod tests {
         jobs.wakes.subscribers.signal("source");
         assert_eq!(passes.recv().await, Some(Duration::from_secs(41)));
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_leased_pass_coalesces_inputs_and_respects_recovery_backoff_and_cancellation() {
+        let jobs = Jobs::new();
+        let signal = jobs.lazy_signals(&["market", "land"]);
+        let cancel = CancellationToken::new();
+        let gap = Duration::from_secs(5);
+        let recovery = Duration::from_secs(60);
+        let started = tokio::time::Instant::now();
+        for source in ["market", "land", "market"] {
+            jobs.wakes.subscribers.signal(source);
+        }
+        assert!(wait(&cancel, recovery, Some(&signal), gap).await);
+        assert_eq!(started.elapsed(), gap);
+        assert!(wait(&cancel, recovery, Some(&signal), gap).await);
+        assert_eq!(started.elapsed(), gap + recovery);
+        jobs.wakes.subscribers.catch_up();
+        assert!(wait(&cancel, recovery, None, gap).await);
+        assert_eq!(started.elapsed(), gap + recovery * 2);
+        assert!(wait(&cancel, recovery, Some(&signal), gap).await);
+        assert_eq!(started.elapsed(), gap * 2 + recovery * 2);
+        cancel.cancel();
+        assert!(!wait(&cancel, recovery, Some(&signal), gap).await);
     }
 
     #[tokio::test]
