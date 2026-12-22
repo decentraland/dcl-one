@@ -9,8 +9,9 @@ import { createPgPairStore } from "./pair-store.server";
 import type { PairStore } from "./pair-store.server";
 
 // Needs a PostgreSQL the test may create a database in (the variable the catalyst tests read).
-// The suite creates its own scratch database from schemas/11_explore_api.sql and drops it.
+// The Explore triggers need the projection functions from the content schema.
 const ADMIN_URL = process.env.CATALYST_TEST_DATABASE_URL;
+const CONTENT = fileURLToPath(new URL("../../../../../../schemas/00_content.sql", import.meta.url));
 const SCHEMA = fileURLToPath(new URL("../../../../../../schemas/11_explore_api.sql", import.meta.url));
 
 const input = { ephemeral: "0x" + "1".repeat(40), expiration: "2030-01-01T00:00:00.000Z", message: "m" };
@@ -44,6 +45,7 @@ describe.skipIf(!ADMIN_URL)("pair store on PostgreSQL", () => {
     dbUrl = u.toString();
     const setup = new Pool({ connectionString: dbUrl, max: 1 });
     try {
+      await setup.query(readFileSync(CONTENT, "utf8"));
       await setup.query(readFileSync(SCHEMA, "utf8"));
     } finally {
       await setup.end();

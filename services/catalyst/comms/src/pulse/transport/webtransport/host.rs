@@ -1,3 +1,4 @@
+use dashmap::DashMap;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -45,8 +46,9 @@ pub struct WtMetrics {
     pub send_failures_unknown_peer: AtomicU64,
     /// Sends after the WebTransport thread had stopped.
     pub send_failures_host_stopped: AtomicU64,
-    /// Reliable frames that were queued but not written: the one whose write failed and every one
-    /// queued behind it. They count as rejected sends.
+    /// Reliable frames queued but never written: a failed write, every frame queued behind it, and
+    /// every frame still queued when the session closed, before or during writing. They count as
+    /// rejected sends.
     pub stream_write_failures: Arc<AtomicU64>,
     /// Microseconds each pass that drained the command queue took, kept until the server takes
     /// them.
@@ -82,7 +84,7 @@ impl WtMetrics {
     /// Counts one sent packet of `bytes` payload.
     fn sent(&self, bytes: usize) {
         self.sent_bytes
-            .fetch_add(crate::casts::usize_u64(bytes), Ordering::Relaxed);
+            .fetch_add(crate::casts::len_u64(bytes), Ordering::Relaxed);
         self.sent_packets.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -160,7 +162,7 @@ struct ApplicationPeer {
 
 struct ApplicationSenders {
     global: ApplicationGlobal,
-    peers: Mutex<HashMap<u32, ApplicationPeer>>,
+    peers: DashMap<u32, ApplicationPeer>,
 }
 
 pub struct WtHost {
@@ -224,7 +226,7 @@ impl WtHost {
         let thread_rtt = rtt.clone();
         let application = Arc::new(ApplicationSenders {
             global: ApplicationBudget::global(),
-            peers: Mutex::new(HashMap::new()),
+            peers: DashMap::new(),
         });
         let thread_application = application.clone();
         let max_message_bytes = config.max_message_bytes;
@@ -242,7 +244,7 @@ impl WtHost {
                     thread_rtt,
                     thread_application,
                 );
-                discard_queued(&outbound_rx, &thread_metrics);
+                discard_queued(outbound_rx, &thread_metrics);
             })?;
 
         Ok((
@@ -310,9 +312,8 @@ impl WtHost {
         let destination = self
             .application
             .peers
-            .lock()
             .get(&peer)
-            .cloned()
+            .map(|entry| entry.value().clone())
             .ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::NotConnected,
@@ -367,10 +368,14 @@ struct WtSession {
     deduper: DatagramDeduper,
 }
 
-/// Drops the commands left in the queue once the thread has stopped and takes them off the outbound
-/// depth, so the gauge does not keep reporting commands that will never run.
-fn discard_queued(outbound_rx: &StdReceiver<Outbound>, metrics: &WtMetrics) {
+/// Takes the commands left in the queue off the outbound depth and closes the queue, so the gauge
+/// does not keep reporting commands that will never run. A send after the close fails and
+/// `enqueue` rolls its count back. This narrows the race rather than removing it: a send that lands
+/// between the count and the close is discarded without being subtracted, so the gauge can stay
+/// high by the number of such sends after the thread stops.
+fn discard_queued(outbound_rx: StdReceiver<Outbound>, metrics: &WtMetrics) {
     let left = outbound_rx.try_iter().count();
+    drop(outbound_rx);
     metrics
         .outbound_depth
         .fetch_sub(i64::try_from(left).unwrap_or(i64::MAX), Ordering::Relaxed);
@@ -614,7 +619,7 @@ fn handle_connect(
     if let Some(micros) = quic.rtt_us(peer_id) {
         rtt.set(slot, micros);
     }
-    application.peers.lock().insert(
+    application.peers.insert(
         slot,
         ApplicationPeer {
             connection: peer_id,
@@ -732,7 +737,7 @@ fn handle_disconnect(
     };
     quic_by_peer.remove(&session.our_peer);
     rtt.remove(session.our_peer);
-    application.peers.lock().remove(&session.our_peer);
+    application.peers.remove(&session.our_peer);
     free_slots.push(session.our_peer);
     tracing::debug!(peer = session.our_peer, "webtransport peer disconnected");
     send_event(
@@ -765,7 +770,7 @@ mod tests {
             rtt: Arc::new(RttBoard::default()),
             application: Arc::new(ApplicationSenders {
                 global: ApplicationBudget::global(),
-                peers: Mutex::new(HashMap::new()),
+                peers: DashMap::new(),
             }),
             max_message_bytes: 4096,
             max_datagram_bytes: 1200,
@@ -775,6 +780,43 @@ mod tests {
 
     fn depth(host: &WtHost) -> i64 {
         host.counters().outbound_depth.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn queued_application_packets_keep_their_connection_across_slot_reuse() {
+        let (host, commands) = undrained();
+        let connect = |connection| {
+            host.application.peers.insert(
+                1,
+                ApplicationPeer {
+                    connection,
+                    budget: ApplicationBudget::new(host.application.global.clone()),
+                },
+            );
+        };
+        let send = || {
+            host.send_application(
+                1,
+                Packet {
+                    channel: CHANNEL_RELIABLE,
+                    flags: PacketFlags(0),
+                    data: bytes::Bytes::from_static(b"x"),
+                },
+            )
+        };
+        connect(10);
+        send().unwrap();
+        host.application.peers.remove(&1);
+        assert_eq!(send().unwrap_err().kind(), std::io::ErrorKind::NotConnected);
+        connect(11);
+        send().unwrap();
+
+        for expected in [10, 11] {
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Outbound::Application { peer: 1, connection, .. }) if connection == expected
+            ));
+        }
     }
 
     #[test]
@@ -805,9 +847,20 @@ mod tests {
         host.refuse_connection(7, 0);
         assert_eq!(depth(&host), 2);
 
-        discard_queued(&commands, host.counters());
+        discard_queued(commands, host.counters());
         assert_eq!(depth(&host), 0);
-        assert!(commands.try_recv().is_err());
+
+        // The queue is closed by then: a later send fails and leaves no count behind.
+        host.disconnect(3, 0);
+        assert!(!host.send(
+            4,
+            Packet {
+                channel: 0,
+                flags: PacketFlags(0),
+                data: bytes::Bytes::from_static(b"x"),
+            }
+        ));
+        assert_eq!(depth(&host), 0);
     }
 
     #[test]
@@ -868,5 +921,50 @@ mod tests {
             2
         );
         assert_eq!(metrics.sent_packets.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_send_after_the_thread_stopped_returns_false_and_counts_host_stopped() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let (host, events) = WtHost::start(WtConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            cert_pem: cert.cert.pem(),
+            key_pem: cert.signing_key.serialize_pem(),
+            slot_base: 100,
+            slot_capacity: 1,
+            max_message_bytes: 4096,
+            max_datagram_bytes: 1200,
+            service_timeout_ms: 1,
+            server_full_reason: 6,
+        })
+        .unwrap();
+        let packet = || Packet::reliable(CHANNEL_RELIABLE, vec![1; 4]);
+        assert!(host.send(100, packet()), "the thread is running");
+        assert_eq!(
+            host.metrics
+                .send_failures_host_stopped
+                .load(Ordering::Relaxed),
+            0
+        );
+
+        // The thread stops once nobody listens to its events.
+        drop(events);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while host.send(100, packet()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the thread never stopped"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!host.send(100, packet()));
+        assert!(!host.send(100, packet()));
+        assert_eq!(
+            host.metrics
+                .send_failures_host_stopped
+                .load(Ordering::Relaxed),
+            3,
+            "each refused send counts once"
+        );
     }
 }

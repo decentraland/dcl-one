@@ -626,7 +626,11 @@ Shop mirrors and the fence:
   is ahead of its fold, a build can take the rows of the next fold,
   committed but not yet published, while `source_folded_block_*` names the
   published block (harmless for statistical neighbours; the blocks are only
-  checked for NULL). Each pass is one keyed read of
+  checked for NULL). The rebuild deduplicates items across the selected
+  networks by wallet and item key, then counts each wallet's distinct
+  items with a window function. This keeps the wallet order for streaming
+  without joining the holdings back to a separate list of eligible wallets.
+  Each pass is one keyed read of
   `shop.item_neighbors_meta` and the two cursor rows, plus a second meta read
   after a rebuild. A pass that fails (a database error, the cursors' read
   included, or the fence refusing the swap after a lease handoff) builds
@@ -866,6 +870,17 @@ is when the bucket is back to full. A row whose `full_at` has passed and no row
 are the same bucket. The
 [fleet-wide limits decision](docs/adr/2026-12-02-fleet-wide-rate-limits.md) states
 the two tiers and the failure rule.
+
+Sites spends from the same table before each Discord provider request.
+`sites-discord-verify` keys hCaptcha attempts by client IPv4 or IPv6 /64.
+It holds five attempts and restores one every two minutes.
+`sites-discord-invite` uses the single key `all` across clients after a
+successful challenge. It holds ten attempts and restores one every twelve
+seconds. Each local admission costs one conditional upsert through the Sites
+write pool. Sites releases the connection before provider I/O and uses its
+local budget alone when the store is absent, fails or exceeds 250 ms.
+Each process retains up to 10,000 verification keys, removing full buckets
+on the next spend after a minute. No token or invite is stored.
 
 Workload. One statement per spend the process's own bucket admitted: a
 conditional upsert by primary key that moves `full_at` only when the spend fits,
@@ -2907,7 +2922,10 @@ grace or cut at the bound. `xact_start` is visible only for sessions of the
 reading role, or to a role with `pg_read_all_stats`; every writer runs as the
 pool's role. The horizon read is one scan of `pg_stat_activity` and
 `pg_locks` per page request, which the 5 s deployments memo shares across
-identical polls.
+identical polls. Deployments and pointer changes take the same parameter
+prefix as the parser. The cache key keeps repeated values in request order
+and preserves the full order for encoded or indexed names that may alias.
+This keeps a malformed query from sharing a result with a valid query.
 
 The anonymous Registry `GET /denylist` feed reads `content.denylist` through the
 existing content pool: `id`, `added_by` and `added_at`, ordered newest first.
@@ -3354,9 +3372,11 @@ it is closed and replaced, as one that failed the ping was.
   read again for them is the serial retry above. The `shared` warn lines
   name the leader (`shared_from`), whose own line carries its `bound_ms`, so
   a short leader failing its waiters can be seen.
-- **The unshared forms stay** where a failure is the caller's own answer
-  rather than a failed read of the key, and outside the market's read
-  routes: there a waiter still runs the read again.
+- **Outside the market** the same sharing applies to Content history,
+  snapshot and active scene reads, Explore and Social copy markers and
+  source lookups, and Worlds ENS and preview pointer reads. Only callers
+  waiting on the same key share its failure. Each handler still chooses
+  its own fallback. A caller-specific refusal stays unshared.
 - **`pg_stat_statements` gains two utility statements with top call counts:**
   the hook's `set_config` pair, and the `RESET`.
 
@@ -9647,7 +9667,7 @@ publication under `missing_publication`. The reasons are `epoch_change`,
 `boundary_hash_mismatch`, `boundary_hash_unavailable` and `no_surviving_prefix`. Subsequent catch-up windows advance
 the new publication.
 
-`shop.sale_publication` records the common block and hash and the three source identities and revisions. All three source tips must match the RPC branch. The accounting job locks and rechecks the input cursors before committing the facts and their marker together. Readers can obtain a read-only repeatable-read transaction for one network or both. Each requested network needs a recent whole-history publication, no newly owed history, matching source revisions and a recent accounting marker. The earliest of those freshness deadlines bounds use of the snapshot. A capped ordinary advance retains the previous freshness deadline until a near-head prefix earns a new one. Excluding an unlisted store issuer requires a complete Polygon factory cursor through the purchase. The fold saves the verified exclusion height on the factory cursor under the publication locks. A factory rewind clips that height to the surviving prefix. A rebuild clears it. A newly discovered issuer reopens repair even below a saved exclusion. The saved set in `shop.sale_covered_collection` bounds the next historical refold to additions, removals or changed backfill heights since that marker. Within the read limits, a late collection provably created above the marker's block withholds no read. Above means a `backfill_from_block` above it for a watch (for a changed key, both its current and covered backfill), or, for a collection without a watch, a `proxy_created` factory event above it while the collections cursor is neither quarantined nor diverged; a creation time alone withholds. The read takes the marker's block and those collections in one statement, and compares the marker's late count with the covered set. The pass still waits for every intake; the pass that covers the collection appends its sales and keeps the generation and published state. A watch's backfill is a lower bound on creation, so a collection the factory log places above the marker withholds again if its watch's backfill is at or below it. Reads count refusals in `catalyst_shop_sales_admission_refusals_total`.
+`shop.sale_publication` records the common block and hash and the three source identities and revisions. All three source tips must match the RPC branch. The accounting job locks and rechecks the input cursors before committing the facts and their marker together. Readers can obtain a read-only repeatable-read transaction for one network or both. Each requested network needs a recent whole-history publication, no newly owed history, matching source revisions and a recent accounting marker. The earliest of those freshness deadlines bounds use of the snapshot. A capped ordinary advance retains the previous freshness deadline until a near-head prefix earns a new one. Excluding an unlisted store issuer requires a complete Polygon factory cursor through the purchase. The fold saves the verified exclusion height on the factory cursor under the publication locks. A factory rewind clips that height to the surviving prefix. A rebuild clears it. A newly discovered issuer reopens repair even below a saved exclusion. The saved set in `shop.sale_covered_collection` bounds the next historical refold to additions, removals or changed backfill heights since that marker. The read compares the publication block, changed watches and covered count in one statement. A watch with both available bounds above the publication leaves it readable. For a missing watch, the earliest `proxy_created` must be above the publication and the collections cursor must be neither quarantined nor diverged. A newly added watch can also use a verified factory creation when its estimated backfill reaches into published history (see Sales admission state). Accounting still waits for intake and uses the original bounds to decide whether to append or recompute history. Reads count refusals in `catalyst_shop_sales_admission_refusals_total`.
 
 The sales publication identifies each asset by network, transaction hash, zero-based venue execution ordinal in that transaction, and zero-based asset ordinal in the execution. The execution ordinal counts raw successful orders, accepted bids, marketplace trades, distinct store Bought logs and NAME purchases by log order, before catalogue checks. Store Issue and transfer logs do not increment it. Re-inclusion preserves the relative order even when the transaction moves to a different block or its first log index changes. Adding a venue to this set requires a new publication version.
 
@@ -9659,7 +9679,7 @@ The fold upgrades prior publications in the same fenced transaction as the new m
 
 A wearable or emote filter on `/v1/sales` requires a published items source. The page and its total include sales whose item proves a requested category. A sale without category evidence remains in unfiltered history. In mirror mode, a newly created item can appear after a later items pass. Wearable requests that include Ethereum also require its collections source. Ethereum v1 resales use the token's latest Issue at or before execution and the published v1 collection and wearable item to classify the sale.
 
-Category pages with a buyer, seller, contract, token ID or item ID start with the matching ledger rows and classify those rows for both the page and the count. Other category pages use the time and price indexes on `shop.sale_category`. Each requested category and network contributes at most `skip + first` matching sale keys below its publication height. Sale type and price or time ranges can require examining additional keys to find those matches. Ties use the public sale ID. The count can use the narrower category and publication-height index. It stops at the request's existing count cap (5,000 on the first page). The reader resolves sellers and builds the response on the same repeatable-read snapshot. Ethereum v1 keys require the current collections and items evidence on that snapshot. An Issue queues token sales from its log position forward. A change above the publication does not delay a read of the published prefix. Before opening its repeatable-read snapshot, a category request takes access-share locks on the classification, payment and page sources. Inserts, updates and deletes proceed concurrently. The reader waits up to 250 ms per conflicting lock so a short autovacuum tail truncation can finish. A longer exclusive maintenance lock returns 503 sales-index. A truncate arriving during the read waits for the page and count to finish.
+Category pages with a buyer, seller, contract, token ID or item ID start with the matching ledger rows and classify those rows for both the page and the count. Other category pages use the time and price indexes on `shop.sale_category`. Each requested category and network contributes at most `skip + first` matching sale keys below its publication height. For a sale type on a standing page without pending changes, the reader first takes up to 129 positive-price asset positions from `sale_asset_read_kind` across the requested networks. Up to 128 positions form a complete candidate set. The reader joins them to the published category keys by position and applies the same filters, publication bounds, ordering and count cap. A 129th position discards the sample and selects the ordinary category scans. This keeps a missing or rare type from scanning the entire category without adding a write-time index. Common types and price or time ranges can still require examining additional keys to find matches. Ties use the public sale ID. The count can use the narrower category and publication-height index. It stops at the request's existing count cap (5,000 on the first page). The reader resolves sellers and builds the response on the same repeatable-read snapshot. Ethereum v1 keys require the current collections and items evidence on that snapshot. An Issue queues token sales from its log position forward. A change above the publication does not delay a read of the published prefix. Before opening its repeatable-read snapshot, a category request takes access-share locks on the classification, payment and page sources. Inserts, updates and deletes proceed concurrently. The reader waits up to 250 ms per conflicting lock so a short autovacuum tail truncation can finish. A longer exclusive maintenance lock returns 503 sales-index. A truncate arriving during the read waits for the page and count to finish.
 
 On a busy existing database, operators can prebuild the two source indexes before schema migration. Run each statement outside a transaction and confirm both indexes are valid before starting the migration. The object pass creates the ordered indexes on the new, empty category table.
 
@@ -12596,7 +12616,12 @@ and the item's first listing for `newest`, and the item's sale time for
 and fetches complete legacy listing values for the page keys.
 
 When reading trades directly, these pages read open item orders and NFT
-orders separately. A wearable or emote subcategory restricts item orders
+orders separately. Only the ranked sale page makes the creator and
+collection minter checks unconditional in its item arm, which already
+selects only public item orders. This lets PostgreSQL plan both checks
+as semi-joins. Per-item reads, grouped reads and the versioned item
+offers decision retain their conditional checks.
+A wearable or emote subcategory restricts item orders
 to the contract and canonical item ID pairs of approved items in that
 subcategory. The pair can match several networks. The page checks the
 network and remaining filters when ranking. Without a subcategory the
@@ -13023,6 +13048,15 @@ at every commit, whichever binary writes, so the read probes a few rows:
     below its block and compares up to 16 changed keys. A seventeenth key
     withholds the publication until the sales pass reconciles the backlog.
     The reader never uses a partial count to establish coverage.
+  - For an added watch whose time-based estimate reaches the publication,
+    the reader probes the earliest `proxy_created` by network and address.
+    A creation strictly after the publication resolves both the changed
+    and owed checks for that address. The full-history collections cursor
+    must match the NFT chain, cover the estimate through the creation,
+    have a tip hash and a fold through creation within the last 30 minutes,
+    and have no quarantine, divergence or pending rebuild. Missing evidence,
+    corrections and removals retain the original bounds. At most 16 added
+    watches need this lookup. The reader persists no exception.
   - The sales pass reads the count, the owed flag, the earliest changed block
     and the changed keys (`address/current/covered`, in address order) in one
     statement, so its bare pooled connection reads them in one snapshot.

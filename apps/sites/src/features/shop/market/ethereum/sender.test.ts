@@ -575,6 +575,16 @@ describe("the Ethereum purchase sender", () => {
       expect(chain.sent).toEqual([]);
       expect(records.read(signer.address)).toEqual([]);
     });
+
+    it("should say the sign-in ended, not that the wallet failed, when it ended while the wallet signed", async () => {
+      const wrong = testSigner((tx) => ({ ...tx, gas: tx.gas + 1n }));
+      // The guard passes, then the account's sign-in goes before the wallet answers.
+      signer = { ...wrong, signTransaction: (tx: Parameters<typeof wrong.signTransaction>[0], guard: () => void) => wrong.signTransaction(tx, () => (guard(), (holds = false))) };
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "capability" });
+      expect(chain.sent).toEqual([]);
+      expect(records.read(signer.address)).toEqual([]);
+    });
   });
 
   describe("when the account's wallet is Magic", () => {

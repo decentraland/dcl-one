@@ -79,7 +79,7 @@ async function review(parcels = PARCELS, listed: "order" | "trade" | null = null
   const nft = { ...row.nft, contractAddress: estate, itemId: null, chainId: 1, network: "ETHEREUM", category: "estate", data: { estate: { size: parcels.length, parcels, description: null } } };
   const order = row.order && { ...row.order, contractAddress: estate, chainId: 1, network: "ETHEREUM", marketplaceAddress: listed === "trade" ? market : VENUE, tradeId: listed === "trade" ? "t-old" : null };
   const nfts: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [{ ...row, nft, order }], total: 1 } }) };
-  const orders: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: listed === "order" ? [order] : [], total: listed === "order" ? 1 : 0 } }) };
+  const orders: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: order ? [order] : [], total: order ? 1 : 0 } }) };
   const old: FakeRoute = { method: "GET", path: /^\/v1\/trades\/t-old$/, reply: () => ({ body: { ok: true, data: { ...signedBefore, id: "t-old", contract: market } } }) };
   mountShop({ path: `/shop/token/${estate}/7/sell`, who: "web3", wallet, routes: [nfts, orders, old, trades] });
   const dialog = () => within(screen.getByTestId("shop-sell"));
@@ -124,7 +124,7 @@ describe("listing an Estate", () => {
     // The index has the Estate but not its parcels yet, until the seller asks again: neither the page nor the dialog knows them.
     let behind = true;
     const nfts: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [{ ...row, nft: behind ? { ...nft, data: {} } : nft }], total: 1 } }) };
-    mountShop({ path: `/shop/token/${estate}/7/sell`, who: "web3", wallet, routes: [nfts, trades] });
+    mountShop({ path: `/shop/token/${estate}/7/sell`, who: "web3", wallet, routes: [nfts, { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [], total: 0 } }) }, trades] });
     const dialog = () => within(screen.getByTestId("shop-sell"));
     const unread = "We couldn't read this Estate's parcels, so it can't be listed yet.";
     expect(await screen.findByText(unread)).toBeInTheDocument();
@@ -198,7 +198,7 @@ describe("putting an Estate up again at another price", () => {
     const { wallet, dialog } = await review(PARCELS, "order");
     changesAfter(wallet, "cancelOrder", "changed");
     await sell();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. The earlier listing was taken down, so Dragon City isn't for sale now.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. The earlier listing was removed. Check My items for any other listings of Dragon City.");
     expect(sentCalls(wallet)).toEqual(["cancelOrder"]);
     expect([wallet.signed.length, posted.length]).toEqual([0, 0]);
   });
@@ -245,7 +245,7 @@ describe("putting an Estate up again at another price", () => {
     const { wallet, dialog } = await review(PARCELS, "order");
     const failed = unreadAfterCancel(wallet, 5);
     await sell();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("We couldn't read this Estate's parcels. The earlier listing was taken down, so Dragon City isn't for sale now.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("We couldn't read this Estate's parcels. The earlier listing was removed. Check My items for any other listings of Dragon City.");
     expect([failed(), sentCalls(wallet), wallet.signed.length, posted.length]).toEqual([3, ["cancelOrder"], 0, 0]);
   });
 });

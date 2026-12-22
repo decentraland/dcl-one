@@ -1,0 +1,310 @@
+//! Screen-relative renderer groups. Levels run from most to least detailed.
+use crate::structs::PLAYER_CAMERA_FOV;
+use bevy::prelude::*;
+
+/// Middle of the reference quality presets (0.75, 1, 1.25). Measuring with
+/// the player reference FOV cancels the effect of zoom on switch distances.
+pub const DEFAULT_LOD_BIAS: f32 = 1.0;
+
+/// Apparent height at unit distance. Divide by distance for the screen fraction,
+/// or by the threshold to get the switch distance.
+pub fn projected_size(size: f32, fov: f32, bias: f32) -> f32 {
+    size * 0.5 * bias / (fov * 0.5).tan()
+}
+
+pub fn screen_height(size: f32, distance: f32, fov: f32, bias: f32) -> f32 {
+    height_at(projected_size(size, fov, bias), distance)
+}
+
+fn height_at(projected: f32, distance: f32) -> f32 {
+    if distance == 0. {
+        f32::MAX
+    } else {
+        projected / distance
+    }
+}
+
+/// The finer level owns equality. Falling below every threshold means culled.
+pub fn level_index(height: f32, thresholds: impl IntoIterator<Item = f32>) -> usize {
+    thresholds
+        .into_iter()
+        .take_while(|&cut| height < cut)
+        .count()
+}
+
+/// The last level's threshold is the cull boundary. Zero keeps it at all distances.
+#[derive(Clone, Debug, Reflect)]
+pub struct Lod {
+    pub screen_relative_transition_height: f32,
+    pub renderers: Vec<Entity>,
+}
+
+impl Lod {
+    pub fn new(height: f32, renderers: impl IntoIterator<Item = Entity>) -> Self {
+        Self {
+            screen_relative_transition_height: height,
+            renderers: renderers.into_iter().collect(),
+        }
+    }
+}
+
+/// Attach to the object root. Each renderer is a dedicated mesh entity, owned by
+/// one group. The same renderer can occur in several levels of that group.
+/// Renderer entities must exist when the group binds. Meshes and materials
+/// can arrive later. Replace the listed entity ID if a renderer is respawned.
+/// While bound, the group owns renderer visibility. Hide the object on an
+/// ancestor so a level change cannot undo a hide on an already hidden member.
+#[derive(Component, Clone, Debug, Reflect)]
+#[reflect(Component)]
+#[require(Transform, Visibility, LodState)]
+pub struct LodGroup {
+    pub levels: Vec<Lod>,
+    pub size: f32,
+    pub local_reference_point: Vec3,
+    pub enabled: bool,
+    pub forced_level: Option<usize>,
+    /// Override the player camera. An unavailable override falls back to the player.
+    pub camera: Option<Entity>,
+    /// Use the same reference as landscape objects. Set to None to follow camera zoom.
+    pub reference_fov: Option<f32>,
+    /// Overrides for objects that don't use the shared quality settings.
+    pub bias: Option<f32>,
+    pub fade_seconds: Option<f32>,
+}
+
+#[derive(Resource, Debug, Reflect)]
+#[reflect(Resource)]
+pub struct LodSettings {
+    pub bias: f32,
+    pub cross_fade_animation_duration: f32,
+}
+
+impl Default for LodSettings {
+    fn default() -> Self {
+        Self {
+            bias: DEFAULT_LOD_BIAS,
+            cross_fade_animation_duration: 0.5,
+        }
+    }
+}
+
+impl LodGroup {
+    pub fn new(size: f32, levels: impl IntoIterator<Item = Lod>) -> Self {
+        Self {
+            levels: levels.into_iter().collect(),
+            size,
+            local_reference_point: Vec3::ZERO,
+            enabled: true,
+            forced_level: None,
+            camera: None,
+            reference_fov: Some(PLAYER_CAMERA_FOV),
+            bias: None,
+            fade_seconds: None,
+        }
+    }
+
+    pub fn valid(&self, settings: &LodSettings) -> bool {
+        let mut previous = f32::INFINITY;
+        let duration = self
+            .fade_seconds
+            .unwrap_or(settings.cross_fade_animation_duration);
+        !self.levels.is_empty()
+            && duration.is_finite()
+            && duration >= 0.
+            && self
+                .reference_fov
+                .is_none_or(|fov| fov > 0. && fov < std::f32::consts::PI)
+            && self.local_reference_point.is_finite()
+            && [self.size, self.bias.unwrap_or(settings.bias)]
+                .into_iter()
+                .all(|x| x.is_finite() && x > 0.)
+            && self.forced_level.is_none_or(|i| i < self.levels.len())
+            && self.levels.iter().all(|level| {
+                let height = level.screen_relative_transition_height;
+                let valid = (0.0..=1.0).contains(&height) && height < previous;
+                previous = height;
+                valid
+            })
+    }
+
+    /// Screen fraction and a conservative camera travel distance before the
+    /// next possible level change. Motion in any direction can change the
+    /// distance to the object by at most the distance the camera moved.
+    pub fn measure(
+        &self,
+        root: &GlobalTransform,
+        camera: &GlobalTransform,
+        projection: &Projection,
+        settings: &LodSettings,
+    ) -> Option<(f32, f32)> {
+        let size = self.size * root.scale().abs().max_element();
+        let bias = self.bias.unwrap_or(settings.bias);
+        if !size.is_finite() {
+            return None;
+        }
+        let (height, radius) = match projection {
+            Projection::Perspective(p) => {
+                let distance = camera
+                    .translation()
+                    .distance(root.transform_point(self.local_reference_point));
+                if !distance.is_finite() {
+                    return None;
+                }
+                let projected = projected_size(size, self.reference_fov.unwrap_or(p.fov), bias);
+                let height = height_at(projected, distance);
+                let gap = self
+                    .levels
+                    .iter()
+                    .map(|l| l.screen_relative_transition_height)
+                    .filter(|cut| *cut > 0.)
+                    .map(|cut| (distance - projected / cut).abs())
+                    .fold(f32::INFINITY, f32::min);
+                // Allow for rounding at the boundary. At equality any movement matters.
+                (height, (gap - 4. * distance * f32::EPSILON).max(0.))
+            }
+            Projection::Orthographic(p) if p.area.height() > 0. => {
+                (size * bias / p.area.height(), f32::INFINITY)
+            }
+            _ => return None,
+        };
+        height.is_finite().then_some((height, radius))
+    }
+
+    pub fn select(&self, height: f32) -> usize {
+        self.forced_level.unwrap_or_else(|| {
+            level_index(
+                height,
+                self.levels
+                    .iter()
+                    .map(|level| level.screen_relative_transition_height),
+            )
+        })
+    }
+}
+
+/// Neighbours share the finer level's weight, including when the camera reverses.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component)]
+pub enum LodState {
+    #[default]
+    Inactive,
+    /// An index equal to the level count is the culled state.
+    Showing(usize),
+    Fading {
+        fine: usize,
+        fine_weight: f32,
+    },
+}
+
+impl LodState {
+    /// Adjacent levels start at the previous weight and advance linearly.
+    /// The shader keeps both endpoints just inside the fade on the crossing frame.
+    pub fn advance(self, target: usize, step: f32) -> Self {
+        match self {
+            Self::Showing(old) if old.abs_diff(target) == 1 => Self::Fading {
+                fine: old.min(target),
+                fine_weight: if old < target { 1. } else { 0. },
+            },
+            Self::Fading { fine, fine_weight } if target == fine || target == fine + 1 => {
+                let weight = fine_weight + if target == fine { step } else { -step };
+                if (target == fine && weight >= 1.) || (target != fine && weight <= 0.) {
+                    Self::Showing(target)
+                } else {
+                    Self::Fading {
+                        fine,
+                        fine_weight: weight,
+                    }
+                }
+            }
+            _ => Self::Showing(target),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lod_screen_height_and_culling() {
+        let settings = LodSettings::default();
+        let mut group = LodGroup::new(2., [Lod::new(0.5, []), Lod::new(0.1, [])]);
+        group.local_reference_point = Vec3::Z;
+        let root = GlobalTransform::from_scale(Vec3::new(-2., 1., 1.));
+        let camera = GlobalTransform::from_xyz(0., 0., 5.);
+        let projection = Projection::Perspective(PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            ..default()
+        });
+        let fixed = group.measure(&root, &camera, &projection, &settings);
+        assert_eq!(
+            fixed,
+            group.measure(
+                &root,
+                &camera,
+                &Projection::Perspective(default()),
+                &settings
+            )
+        );
+        group.reference_fov = None;
+        let (height, _) = group
+            .measure(&root, &camera, &projection, &settings)
+            .unwrap();
+        assert!((height - 0.5).abs() < 1e-5);
+        assert_eq!(group.select(0.5001), 0);
+        assert_eq!(group.select(0.5), 0);
+        assert_eq!(group.select(0.1), 1);
+        assert_eq!(group.select(0.099), 2);
+        group.bias = Some(2.);
+        let ortho = Projection::Orthographic(OrthographicProjection {
+            area: Rect::from_center_size(Vec2::ZERO, Vec2::splat(8.)),
+            ..OrthographicProjection::default_3d()
+        });
+        assert_eq!(
+            group.measure(&root, &camera, &ortho, &settings),
+            Some((1., f32::INFINITY))
+        );
+        assert!(group.valid(&settings));
+        group.levels[1].screen_relative_transition_height = 0.5;
+        assert!(!group.valid(&settings));
+        group.levels[1].screen_relative_transition_height = 0.;
+        group.fade_seconds = Some(f32::NAN);
+        assert!(!group.valid(&settings));
+    }
+
+    #[test]
+    fn lod_animated_crossfade() {
+        use LodState::*;
+        let step = 0.125 / LodSettings::default().cross_fade_animation_duration;
+        let crossing = Showing(0).advance(1, step);
+        assert_eq!(
+            crossing,
+            Fading {
+                fine: 0,
+                fine_weight: 1.
+            }
+        );
+        let partial = crossing.advance(1, step);
+        assert_eq!(
+            partial,
+            Fading {
+                fine: 0,
+                fine_weight: 0.75
+            }
+        );
+        assert_eq!(partial.advance(0, step), Showing(0));
+        assert_eq!(
+            partial.advance(1, step).advance(1, step).advance(1, step),
+            Showing(1)
+        );
+        assert_eq!(Showing(0).advance(2, step), Showing(2));
+        assert_eq!(partial.advance(2, step), Showing(2));
+        assert_eq!(
+            Showing(2).advance(1, step),
+            Fading {
+                fine: 1,
+                fine_weight: 0.
+            }
+        );
+    }
+}

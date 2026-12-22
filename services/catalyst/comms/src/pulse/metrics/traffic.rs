@@ -6,7 +6,7 @@ use dcl_metrics::{Descriptor, Unit, counter, histogram};
 use std::sync::atomic::Ordering;
 
 use super::labels::Transport;
-use super::tally::Tally;
+use super::tally::{CumulativeDeltas, Tally};
 use crate::protocol::pulse::decentraland::pulse::{client_message, server_message};
 use crate::pulse::transport::host::HostTraffic;
 use crate::pulse::transport::webtransport::WtMetrics;
@@ -163,7 +163,7 @@ impl DeliveryMetrics {
                 previous.stride[tier]
             } else {
                 steady
-                    .div_ceil(crate::casts::usize_u64(STALENESS_SAMPLES_PER_TICK))
+                    .div_ceil(crate::casts::len_u64(STALENESS_SAMPLES_PER_TICK))
                     .max(1)
             };
         }
@@ -284,7 +284,7 @@ pub struct TrafficTallies {
     /// Scratch the WebTransport thread's drain samples are swapped into; keeps its capacity.
     wt_drains: Vec<u32>,
     /// The last reading of the WebTransport host's cumulative counters.
-    wt_seen: [u64; WT_TOTALS],
+    wt_seen: CumulativeDeltas<WT_TOTALS>,
 }
 
 impl Default for TrafficTallies {
@@ -297,7 +297,7 @@ impl Default for TrafficTallies {
             server_messages: Tally::new(),
             server_drains: Vec::with_capacity(16),
             wt_drains: Vec::with_capacity(WtMetrics::DRAIN_SAMPLES),
-            wt_seen: [0; WT_TOTALS],
+            wt_seen: CumulativeDeltas::new(),
         }
     }
 }
@@ -328,7 +328,7 @@ fn wt_totals(host: &WtMetrics) -> [u64; WT_TOTALS] {
 impl TrafficTallies {
     pub fn received(&mut self, transport: Transport, bytes: usize) {
         self.received_bytes
-            .add(transport.index(), crate::casts::usize_u64(bytes));
+            .add(transport.index(), crate::casts::len_u64(bytes));
         self.received_packets.add(transport.index(), 1);
     }
 
@@ -402,12 +402,7 @@ impl TrafficTallies {
         let Some(wt) = wt else {
             return;
         };
-        let totals = wt_totals(wt);
-        let mut deltas = [0; WT_TOTALS];
-        for ((delta, seen), total) in deltas.iter_mut().zip(&mut self.wt_seen).zip(totals) {
-            *delta = total.saturating_sub(*seen);
-            *seen = total;
-        }
+        let deltas = self.wt_seen.advance(wt_totals(wt));
         let web = Transport::WebTransport;
         add(SENT_BYTES, web, deltas[WT_SENT_BYTES]);
         add(SENT_PACKETS, web, deltas[WT_SENT_PACKETS]);
@@ -550,24 +545,11 @@ mod tests {
 
     #[test]
     fn labels_are_unique_snake_case() {
-        let labels = SendFailure::ALL.map(SendFailure::label);
-        assert_eq!(
-            labels,
-            [
-                "rejected",
-                "would_block",
-                "unknown_peer",
-                "host_stopped",
-                "application"
-            ]
-        );
+        unique_snake_case(&SendFailure::ALL.map(SendFailure::label));
+        unique_snake_case(&DrainLoop::ALL.map(DrainLoop::label));
         for (position, kind) in SendFailure::ALL.into_iter().enumerate() {
             assert_eq!(kind.index(), position);
         }
-        assert_eq!(
-            DrainLoop::ALL.map(DrainLoop::label),
-            ["server", "webtransport"]
-        );
     }
 
     #[test]

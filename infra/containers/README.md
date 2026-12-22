@@ -5,7 +5,7 @@ are external. Explorer images: pipeline.
 
 | Output (local tag) | Command | State |
 | --- | --- | --- |
-| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs; Pulse's region data (read-only, `share/dcl-one/geo`) |
+| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `linker`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
@@ -89,6 +89,7 @@ are external. Explorer images: pipeline.
   reader password and nothing else secret. Open 5000 to the gateway alone (it trusts the gateway's single
   `X-Real-IP`, `SCENE_INSIGHTS_TRUSTED_PROXY_CIDRS`) and probe 5001.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
+- Run [`catalyst linker`](../../services/catalyst/docs/linker.md) separately. Mount the read-only operator key only in that container. It needs no database.
 - Profile pictures are drawn by `catalyst profile-images`, a process beside `serve`
   ([decision](../../docs/adr/2026-12-01-profile-image-worker.md)). The APIs image does not carry its
   renderer, the Explorer's `avatar_render`; the profile-images image does (`.#image-profile-images`,
@@ -243,7 +244,25 @@ are external. Explorer images: pipeline.
   See [Rolling a Catalyst API](#rolling-a-catalyst-api) for separate connector routing.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
-- `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+- `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` defaults to the registry manager. The Polygon variant is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+
+## Shop settlement
+
+Set `SHOP_CHAIN_ID` on the Sites server to `137` for Polygon or `80002` for Amoy.
+Set `SHOP_CREDITS_MANAGER` alongside it to use the address configured as the API's
+`CREDITS_MANAGER_CONTRACT`. Use a nonzero 0x-prefixed 20-byte hexadecimal address.
+With only a runtime chain, the Shop uses that chain's registry manager. The deployment
+pair replaces the entire build pair. Omit both settings to keep the image defaults.
+Empty strings count as omitted. An invalid chain, malformed address or manager without a chain fails
+the root loader. Restart Sites and refresh cached documents after changing the settings.
+
+The root document supplies these public settings to the web checkout and the play
+shell, including visits that begin on a missing page. The auth page checks Credits
+purchases against the deployed chain. With no runtime chain it keeps the existing
+host selection. Gifts and tips keep their own relay configuration. Previous build
+and registry managers remain recognizable for revocation and signature checks.
+
+The image labels and `/shop-settlement.json` describe build defaults only.
 
 ## Rolling a Catalyst API
 

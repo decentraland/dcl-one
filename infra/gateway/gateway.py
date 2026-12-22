@@ -852,6 +852,7 @@ http {{
         default "";
         "~^[^:]*:/__protected_storage(/|$)" "";
         {" ".join(alias_moves)}
+        "~^(social|synapse):/profile-pictures/" "";
         "~^gateway:" "";
         {" ".join(settled)}
         "~^badges:/badges/({badges_mounts})(/|$)" "";

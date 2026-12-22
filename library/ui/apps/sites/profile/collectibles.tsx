@@ -233,6 +233,8 @@ export type CollectiblesState =
     }
 
 type CollectiblesPanelProps = {
+  /** Caps the creation grid at six columns and puts View all below the filters on phones. */
+  creations?: boolean
   /** The category tabs; shown above every state. */
   filters?: ReactNode
   /** Beside the filters, e.g. a "View all" link. */
@@ -263,6 +265,7 @@ function panelTabIndex(
 
 /** A profile's Creations, Assets or Photos tab body: the filters, then loading, an error, an empty state or the list. */
 export function CollectiblesPanel({
+  creations,
   filters,
   aside,
   panel,
@@ -276,7 +279,7 @@ export function CollectiblesPanel({
   const more = state.kind === 'list' || state.kind === 'empty-note' ? state.more : undefined
 
   return (
-    <div className={styles.root}>
+    <div className={styles.root} data-creations={creations || undefined}>
       {filters || aside ? (
         <div className={styles.header}>
           {filters}
