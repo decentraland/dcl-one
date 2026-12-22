@@ -21,6 +21,8 @@ import { turnToward } from './turn';
 export var orientation = 0;
 // Gait the keys ask for once the input modifier has had its say (the animation's movement blend).
 export var gait: Gait = 'idle';
+// Whether a stick moves the player this tick, not keys (the animation's movement blend).
+export var stickMoves = false;
 // World-space unit direction of the movement input (zero when there is none).
 export var movementAxis = Vector3.Zero();
 // Horizontal speed of the move alone, without the scene's pushes or the slide down a steep face, cut by a steep slope, a
@@ -100,7 +102,7 @@ function readInput() {
     // a stick goes from the walk to the jog the further it is pushed
     : stick !== undefined ? walkSpeed + (jogSpeed - walkSpeed) * stick.push : jogSpeed;
   input.grounded = grounded;
-  input.stick = stick !== undefined;
+  input.stick = stickMoves = stick !== undefined;
   if (!isGliding) input.limit *= slopeSpeedFactor();
   gait = input.x === 0 && input.z === 0 ? 'idle' : keyGait(key);
 }
@@ -121,7 +123,7 @@ function slopeSpeedFactor(): number {
 }
 
 // Removes float noise from an axis so an unpressed axis is exactly 0.
-function snap(a: number): number {
+export function snap(a: number): number {
   return Math.abs(a) < 1e-4 ? 0 : a;
 }
 

@@ -1,7 +1,7 @@
 import { AssetLoad, AudioSource, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, Entity, MovementAnimation, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
-import { gait, moveSpeed, orientation, recordSentSlide, relativeDegrees, updateHorizontalVelocity, updateMoveStick } from './horizontal';
+import { gait, moveSpeed, orientation, recordSentSlide, relativeDegrees, stickMoves, updateHorizontalVelocity, updateMoveStick } from './horizontal';
 import { animationVerticalSpeed, cutLanding, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpsGivenBack, jumpStartHeight, landingCut, landingStuns, recordSlideReply, stunned, stunPending, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
 import { slope } from './slope';
@@ -188,7 +188,7 @@ function selectAnimation(): MovementAnimation {
   const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
   const engineMoveSpeed = engineMoveVelocity === undefined ? undefined : Math.hypot(engineMoveVelocity.x, engineMoveVelocity.z);
   const { params, jumpingOrFalling, newJump, locomotion, gait: animatedGait } = animationParameters.update({
-    gait, horizontalSpeed: moveSpeed, engineMoveSpeed,
+    gait, horizontalSpeed: moveSpeed, stick: stickMoves, engineMoveSpeed,
     verticalSpeed: held.verticalSpeed, grounded: held.grounded, jumpCount: jumpCount(), isDoubleJump, jumpsGivenBack, jumpStartHeight,
     glideProp,
     stunned: held.stunned,

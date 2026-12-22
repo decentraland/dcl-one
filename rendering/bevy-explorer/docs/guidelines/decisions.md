@@ -984,7 +984,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   while a key or a button moves the player, so a stick that drifts does not steer the keys, and
   while walking is on, where the speed is the walk's and the direction one of the eight. A flick
   to the side turns the move over a few frames and a stick pulled back turns it at once, as the
-  opposite key does.
+  opposite key does. The animation goes from the walk to the jog with the speed, and the avatar
+  jogs from about half push on.
 - **A tap of the walk key toggles walking.** unity-explorer walks only while the key is held. Here,
   on every platform, a tap of the walk key (left Ctrl, `IaWalk`; let go within 0.25 s, as a
   right-button tap toggles the camera lock) turns walking on until the next tap, and a hold walks

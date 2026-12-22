@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { initialState, State, step, stickOf } from '../src/horizontal'
+import { initialState, snap, State, step, stickOf } from '../src/horizontal'
 
 test('a stick gives its direction, z forward, and how far it is pushed', () => {
   const stick = stickOf({ x: 0.3, y: 0.4 })!
@@ -18,11 +18,12 @@ test('no stick, a stick at rest and one that is not a number leave the move to t
 const JOG = 8
 
 // The axis speeds after `frames` frames of 1/60 s with the stick pushed all the way, `deg` degrees to the right of forward.
+// The axes go through `snap` as the scene's input does, so a stick on an axis leaves the other at exactly 0.
 function push(s: State, deg: number, frames: number) {
   const { x, z } = stickOf({ x: Math.sin(deg * Math.PI / 180), y: Math.cos(deg * Math.PI / 180) })!
   let slowest = Infinity
   for (let i = 0; i < frames; i++) {
-    step(s, { x, z, limit: JOG, grounded: true, stick: true }, 1 / 60, true)
+    step(s, { x: snap(x), z: snap(z), limit: JOG, grounded: true, stick: true }, 1 / 60, true)
     slowest = Math.min(slowest, Math.hypot(s.ax, s.az))
   }
   return slowest

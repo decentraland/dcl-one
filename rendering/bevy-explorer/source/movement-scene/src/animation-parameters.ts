@@ -42,6 +42,7 @@ export const ENGINE_RUN_SPEED = 9.5;
 export type ModelState = {
   gait: Gait; // the gait the keys ask for, idle without movement input
   horizontalSpeed: number; // m/s, of the move alone: a scene's push does not change the gait
+  stick?: boolean; // a stick moves the player, at any speed from the walk's to the jog's (stickBlend)
   // m/s, the horizontal speed of a move the engine makes itself (a timed movePlayerTo), while it makes it: no key is held,
   // so its gait (engineMoveGait) and its speed take the place of the keys'
   engineMoveSpeed?: number;
@@ -67,7 +68,7 @@ export type AnimationTick = {
   jumpingOrFalling: boolean;
   newJump: boolean; // a jump launched on this tick
   locomotion: LocomotionClip; // the clip the Movement state plays on this tick
-  gait: Gait; // the gait the animation plays: the keys', or that of a move the engine makes
+  gait: Gait; // the gait the animation plays: the keys', the one a stick's speed is nearer to, or that of a move the engine makes
 };
 
 // The clip that a state whose clip the scene picks (Movement, the fall states) plays on this tick.
@@ -115,7 +116,9 @@ export class AnimationParameters {
 
     const gait = m.engineMoveSpeed === undefined ? m.gait : engineMoveGait(m.engineMoveSpeed);
     const horizontalSpeed = m.engineMoveSpeed ?? m.horizontalSpeed;
-    this.updateMoveBlend(gait, horizontalSpeed, dt);
+    // the run key and a disabled jog leave a stick one speed, and that gait's blend
+    const stick = m.stick === true && m.engineMoveSpeed === undefined && gait === 'jog';
+    this.updateMoveBlend(gait, horizontalSpeed, dt, stick);
     // not while a jump of the player's own rises: the model counts it again on the same tick
     const restart = m.jumpsGivenBack && !this.prevJumpsGivenBack && m.jumpStartHeight === undefined;
     this.prevJumpsGivenBack = m.jumpsGivenBack;
@@ -154,7 +157,8 @@ export class AnimationParameters {
       transitionSeconds: this.stopFromWalk && src === LOCOMOTION.idle ? settings.transWalkStop : settings.transLocomotion,
     };
     this.prevLocomotion = src;
-    return { params, jumpingOrFalling: !isGrounded, newJump, locomotion, gait };
+    const steps = stick && stickBlend(horizontalSpeed) < 1.5 ? 'walk' : gait;
+    return { params, jumpingOrFalling: !isGrounded, newJump, locomotion, gait: steps };
   }
 
   // Where this tick's locomotion clip starts. A gait clip that gives way to Idle records its gait phase, and the next
@@ -197,12 +201,20 @@ export class AnimationParameters {
 
   // The movement blend over this tick, on the ground and in the air alike. With no movement input its target is 0
   // whatever the speed.
-  private updateMoveBlend(gait: Gait, horizontalSpeed: number, dt: number) {
+  private updateMoveBlend(gait: Gait, horizontalSpeed: number, dt: number, stick: boolean) {
     const kind = gaitIndex(gait);
-    const target = kind === 0 ? 0 : Math.min(1, horizontalSpeed / gaitClipSpeed(gait)) * kind;
+    const target = kind === 0 ? 0 : stick ? stickBlend(horizontalSpeed) : Math.min(1, horizontalSpeed / gaitClipSpeed(gait)) * kind;
     this.moveBlend = moveTowards(this.moveBlend, target, dt * MOVE_BLEND_RATE * Math.max(Math.abs(this.moveBlend - target), 1));
     if (this.moveBlend < 0.01) this.moveBlend = 0;
   }
+}
+
+// The movement blend of a stick's move: the walk's at the walk's speed, the jog's at the jog's, and between them in
+// proportion. A stick holds any of those speeds. As a share of the jog, a held 1.5 m/s would play Walk at 0.6 of its
+// rate, and a gait picked from the speed would change the clip's rate at once while the stick is held near the limit.
+export function stickBlend(horizontalSpeed: number): number {
+  if (horizontalSpeed <= WALK_CLIP_SPEED) return horizontalSpeed / WALK_CLIP_SPEED;
+  return Math.min(2, 1 + (horizontalSpeed - WALK_CLIP_SPEED) / (JOG_CLIP_SPEED - WALK_CLIP_SPEED));
 }
 
 // The gait of a move the engine makes itself (a timed movePlayerTo), from its horizontal speed: no key is held to ask
