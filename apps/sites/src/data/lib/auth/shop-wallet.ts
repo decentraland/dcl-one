@@ -8,7 +8,8 @@ import type { ShellShopWallet } from "@play/shell/shop/purchase";
 import type { WalletKind } from "@dcl/one-ui/apps/shop/session";
 import { registerBoundSender, registerBoundSigner, typedDataSnapshot, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
 import { isEthereumChain, type EthereumChainId, type EthereumPurchaseIntent, type SendRequest, type SendStep } from "@shop/market/lib/sendIntent";
-import { boundKind, checkSigningIntent, type BidIntent } from "@shop/market/lib/signingIntent";
+import { intentClass, type IntentClass } from "@shop/market/lib/resaleIntent";
+import { boundKind, checkSigningIntent, type BidIntent, type SigningIntent } from "@shop/market/lib/signingIntent";
 
 import { landChainId } from "../shop/land-chain";
 import { magicSigningKeyFor } from "./magic-session";
@@ -86,6 +87,35 @@ const noOffer: EthereumOfferSign = async () => {
   throw new WalletError("The in-app wallet does not sign offers on Ethereum here.", 4200);
 };
 
+/**
+ * The web Shop's word on a step of an email account's resale (`resaleIntent.ts`: a marketplace's permission, the old
+ * listing's cancellation, the new listing), which the in-app signer asks before it signs one
+ * (`features/shop/seller/lib/resaleAuthority.ts`): it refuses with a 4100 `WalletError` unless the step belongs to the
+ * operation the account's screen reviewed, and answers what must still hold until the signature is handed back.
+ */
+export type ResaleAuthority = (
+  account: string,
+  intent: ConfirmedIntent,
+  typedData: unknown,
+  step: Extract<IntentClass, { kind: "resale" }>,
+  now?: number,
+) => Promise<() => boolean>;
+
+// Unless the host hands it one, the in-app wallet signs no resale step: only the web Shop's host does (routes/shop/host.tsx),
+// so the in-world Shop, /play and the creators' pages never sell, re-price or take down a resale, whatever the switch says.
+const noResale: ResaleAuthority = async () => {
+  throw new WalletError("The in-app wallet does not sell or take down listings here.", 4100);
+};
+
+/** The class of a confirmed intent for the in-app signer; one of no known shape is refused before anything is signed. */
+function classOf(intent: SigningIntent): IntentClass {
+  try {
+    return intentClass(intent);
+  } catch {
+    throw new WalletError("This isn't what you confirmed, so nothing was signed.", 4100);
+  }
+}
+
 // One check for the page, so the collections it confirms are remembered across the providers it hands out. It loads on
 // the first signature: the contract tables it reads stay out of the pages that never sign.
 let pageCheck: Promise<ManagedTypedDataCheck> | null = null;
@@ -111,6 +141,8 @@ const managedCheck: ManagedTypedDataCheck = async (typedData) => {
  * purchase on Ethereum paid from the account's own ETH and MANA is sent only through the screen's confirmed intent, by
  * `send`, a step at a time, which the host hands it (none: it sends nothing). And an offer on a token there is signed only
  * by `signOffer`, with a check of its own: `check` takes nothing on Ethereum, so nothing else is ever signed there.
+ * A step of a resale (a marketplace's permission, a resale listing or its cancellation) is signed only as `resale`
+ * allows, which the web Shop's host alone hands it (none: never), for as long as it holds.
  */
 export function managedShopProvider(
   account: string,
@@ -118,6 +150,7 @@ export function managedShopProvider(
   check: ManagedTypedDataCheck = managedCheck,
   send: EthereumSend = noSend,
   signOffer: EthereumOfferSign = noOffer,
+  resale: ResaleAuthority = noResale,
 ): Eip1193Provider {
   const self = account.toLowerCase();
   // `live`: the confirmation a bound signature is for, signed by the sign-in there when it was asked. The check may wait (a
@@ -159,8 +192,16 @@ export function managedShopProvider(
     // Checked again here, by the signer: the intent is the screen's, the typed data the builder's.
     checkSigningIntent(intent, typed);
     if (intent.account.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
+    const step = classOf(intent);
+    // A resale step holds only while the web Shop's operation does: read with the confirmation at every point the signer
+    // reads it, the check's and Magic's waits included, and once more before the signature is handed back.
+    let held = live;
+    if (step.kind === "resale") {
+      const holds = await resale(self, intent, typed, step);
+      held = () => live() && holds();
+    }
     if (intent.kind === "bid" && isEthereumChain(intent.chainId) && from.toLowerCase() === self) return signOffer(self, typed, intent, live);
-    return signChecked(from, typed, live);
+    return signChecked(from, typed, held);
   });
   registerBoundSender(
     provider,
