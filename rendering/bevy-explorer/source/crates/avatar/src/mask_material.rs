@@ -62,7 +62,7 @@ mod decl {
 
     #[derive(ShaderType, Debug, Clone)]
     pub struct MaskData {
-        pub(super) color: Vec4,
+        pub(crate) color: Vec4,
     }
 }
 use decl::*;

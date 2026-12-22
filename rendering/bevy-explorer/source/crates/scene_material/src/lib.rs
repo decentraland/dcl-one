@@ -179,6 +179,7 @@ pub fn insert_gltf_scene_material(
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct SceneBoundKey {
+    ranges: bool,
     inverted_scale: bool,
 }
 
@@ -186,6 +187,7 @@ impl From<&SceneBound> for SceneBoundKey {
     fn from(value: &SceneBound) -> Self {
         Self {
             inverted_scale: value.inverted_scale,
+            ranges: value.data.flags & 0x1000 != 0,
         }
     }
 }
@@ -582,6 +584,9 @@ impl MaterialExtension for SceneBound {
                 SCENE_MATERIAL_SHOW_OUTSIDE_BOUNDS_MESH_TAG,
             ));
             fragment.shader_defs.extend(avatar_style_shader_defs());
+            if data.ranges {
+                fragment.shader_defs.push("CROWD_RANGES".into());
+            }
             fragment.shader_defs.extend(reveal_shader_defs());
             // the material has no cell table (`webgl2`), so scene_bounds.wgsl leaves it out too
             if cfg!(feature = "webgl2") {

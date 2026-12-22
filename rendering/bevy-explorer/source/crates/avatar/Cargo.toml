@@ -9,6 +9,8 @@ workspace = true
 [lib]
 
 [features]
+# Opt-in WebGPU preview command for a fixed demo crowd.
+avatar-merge-experiment = []
 default = ["explorer"]
 # the materials without the scene-bounds cell table, for a WebGL2 build (see scene_material)
 webgl2 = ["scene_material/webgl2"]
