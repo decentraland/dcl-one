@@ -231,7 +231,7 @@ macro_rules! bad_network_cells {
 // run-on ends until states come again.
 bad_network_cells! {
     jog_n7: Scenario::jog_start_stop(false), Net::N7 => [CatchUp(1.59)];
-    jog_n8: Scenario::jog_start_stop(false), Net::N8 => [CatchUp(1.02)];
+    jog_n8: Scenario::jog_start_stop(false), Net::N8 => [];
     jog_n9: Scenario::jog_start_stop(false), Net::N9 => [];
     jog_n10: Scenario::jog_start_stop(false), Net::N10 => [CatchUp(1.36)];
     jog_weak_sender: Scenario::jog_start_stop(false), Net::WEAK_SENDER => [];
