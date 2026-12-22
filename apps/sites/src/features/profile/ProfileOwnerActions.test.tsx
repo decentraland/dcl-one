@@ -42,6 +42,8 @@ vi.mock("./hooks", () => ({
   useProfileFlags: () => ({ data: { referral: net.referralEnabled } }),
 }));
 
+import { SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
+
 import { emptyProfile } from "@/data/lib/catalyst/social/profile";
 import { ProfileDialogHost } from "./ProfilePage";
 import { ProfileFriendsCount, ProfileInviteFriends, ProfileShareOwn } from "./ProfileOwnerActions";
@@ -52,10 +54,11 @@ const NEXT = "0x2222222222222222222222222222222222222222";
 const identity = { signer: ME };
 const profile = { ...emptyProfile(ME), name: "Alice", hasClaimedName: true };
 
-function show(node: ReactNode) {
+function show(node: ReactNode, locale?: SitesLocale) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter([{ path: "*", element: <ProfileDialogHost sid="owner-session">{node}</ProfileDialogHost> }]);
-  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  const page = <QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>;
+  render(locale ? <SitesLocaleContext.Provider value={{ locale, onSelect: () => {} }}>{page}</SitesLocaleContext.Provider> : page);
   return router;
 }
 
@@ -155,6 +158,45 @@ describe("Profile owner's Friends dialog", () => {
     expect(screen.getByRole("dialog", { name: "Sam" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Back to friends" }));
     expect(screen.getByRole("link", { name: /Sam/ })).toBeTruthy();
+  });
+
+  it("names a friend's profile while it loads", async () => {
+    const user = userEvent.setup();
+    net.list.mockResolvedValue({ addresses: [FIRST], total: 1 });
+    net.summaries.mockResolvedValue({ [FIRST]: { name: "Sam" } });
+    net.profile.mockReturnValue({ isPending: true });
+    show(<ProfileFriendsCount address={ME} />);
+    await user.click(await screen.findByRole("button", { name: "21 Friends" }));
+    await user.click(await screen.findByRole("link", { name: /Sam/ }));
+    expect(screen.getByRole("progressbar", { name: "Loading profile" })).toBeTruthy();
+  });
+
+  it("writes a friend's loading profile in the site's language", async () => {
+    const user = userEvent.setup();
+    net.list.mockResolvedValue({ addresses: [FIRST], total: 1 });
+    net.summaries.mockResolvedValue({ [FIRST]: { name: "Sam" } });
+    net.profile.mockReturnValue({ isPending: true });
+    show(<ProfileFriendsCount address={ME} />, "es");
+    await user.click(await screen.findByRole("button", { name: /21/ }));
+    await user.click(await screen.findByRole("link", { name: /Sam/ }));
+    expect(screen.getByRole("progressbar", { name: "Cargando perfil" })).toBeTruthy();
+    expect(screen.queryByRole("progressbar", { name: "Loading profile" })).toBeNull();
+  });
+
+  it("writes a friend's failed profile and its retry in the site's language", async () => {
+    const user = userEvent.setup();
+    const refetch = vi.fn();
+    net.list.mockResolvedValue({ addresses: [FIRST], total: 1 });
+    net.summaries.mockResolvedValue({ [FIRST]: { name: "Sam" } });
+    net.profile.mockReturnValue({ isError: true, refetch });
+    show(<ProfileFriendsCount address={ME} />, "es");
+    await user.click(await screen.findByRole("button", { name: /21/ }));
+    await user.click(await screen.findByRole("link", { name: /Sam/ }));
+    expect(screen.getByRole("alert").textContent).toContain("No se pudo cargar este perfil.");
+    expect(screen.queryByText("This profile could not be loaded.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Reintentar" }));
+    expect(refetch).toHaveBeenCalledOnce();
   });
 
   it("shows the public profile tabs even if the friend has no avatar yet", async () => {

@@ -42,11 +42,11 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
 use super::casts::{self, RowCount};
-use super::chain_jobs::gate::{completed, optional, splittable};
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
 use super::collections_fold::IMAGE_BASE;
 use crate::chain_index::curations;
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, Rpc, RpcLog};
+use crate::chain_index::runtime::admission;
 
 /// The collection factories on Polygon mainnet (`CollectionFactory` and
 /// `CollectionFactoryV3` under `matic` in `evm/addresses.json`) with the
@@ -990,8 +990,7 @@ struct PendingCalls<'a> {
 /// the target. A slower next response or a lock wait can still time out.
 fn flush_due(deadline: tokio::time::Instant, sent: tokio::time::Instant) -> bool {
     let now = tokio::time::Instant::now();
-    super::chain_jobs::gate::flush_deadline(deadline).saturating_duration_since(now)
-        <= now.duration_since(sent)
+    admission::flush_deadline(deadline).saturating_duration_since(now) <= now.duration_since(sent)
 }
 
 impl<'a> PendingCalls<'a> {
@@ -1044,7 +1043,7 @@ impl<'a> PendingCalls<'a> {
                     json!({ "jsonrpc": "2.0", "id": i, "method": method, "params": params })
                 })
                 .collect();
-            let refused = match splittable(child, rpc.batch(&body))
+            let refused = match admission::splittable(child, rpc.batch(&body))
                 .await
                 .and_then(Result::ok)
             {
@@ -1179,7 +1178,7 @@ async fn refresh_hints_every(
             size(latest_size, factory)?,
         ));
     }
-    completed("factory sizes");
+    admission::completed("factory sizes");
     let mut out = Refreshed::default();
     let mut unread = Vec::new();
     let mut budget = HINT_READS_PER_REFRESH;
@@ -1328,7 +1327,7 @@ async fn refresh_hints_every(
                     };
                     // A chunk with no validated addresses is not gate progress.
                     if !idxs.is_empty() {
-                        completed("factory chunk commit");
+                        admission::completed("factory chunk commit");
                     }
                     result?;
                 }
@@ -1543,7 +1542,7 @@ async fn read_seeds_every(
                 return Ok(written);
             };
             if added > 0 {
-                completed("creation batch");
+                admission::completed("creation batch");
                 written += added;
             }
             answers.drain(..count * selectors.len());
@@ -1667,7 +1666,7 @@ fn accept_headers(
     }
     if out.len() > before {
         single_first.store(false, Ordering::Relaxed);
-        completed("header batch");
+        admission::completed("header batch");
     }
 }
 
@@ -1682,7 +1681,7 @@ async fn block_hashes(
     let mut out = HashMap::new();
     // A shared walk must neither consume nor arm a solo retry.
     let shared = AtomicBool::new(false);
-    let single_first = if super::chain_jobs::gate::is_solo() {
+    let single_first = if admission::is_solo() {
         single_first
     } else {
         &shared
@@ -1695,7 +1694,7 @@ async fn block_hashes(
         let mut pending = false;
         if !single_first.swap(false, Ordering::Relaxed) {
             single_first.store(true, Ordering::Relaxed);
-            match splittable(false, batch.as_mut()).await {
+            match admission::splittable(false, batch.as_mut()).await {
                 Some(Ok(headers)) => accept_headers(chunk, headers, &mut out, single_first),
                 Some(Err(_)) => {}
                 None => pending = true,
@@ -1744,7 +1743,7 @@ async fn block_hashes(
             };
             single_first.store(false, Ordering::Relaxed);
             out.insert(number, header.hash);
-            completed("single header");
+            admission::completed("single header");
         }
     }
     Ok(out)
@@ -1833,6 +1832,85 @@ async fn revalidate_reads(
     revalidate_with_retry(pool, rpc, max_heights, &AtomicBool::new(false)).await
 }
 
+/// One round-robin page plus one height to distinguish the last page from
+/// a partial turn. The caller only advances past the hashes actually checked.
+async fn pending_heights(
+    pool: &PgPool,
+    walked: Option<i64>,
+    through: Option<i64>,
+    max_heights: usize,
+) -> sqlx::Result<Vec<i64>> {
+    // Seek on proof height so legacy rows sort below every page boundary.
+    // Only finite heights from read_block reach the final bigint cast.
+    // Both halves use one snapshot. A full suffix leaves a zero limit
+    // for the wrap, so we never need to sort the full set of heights.
+    let limit = i64::try_from(max_heights.saturating_add(1)).unwrap_or(i64::MAX);
+    sqlx::query_scalar(
+        "WITH suffix AS (
+             SELECT DISTINCT shop.collection_hint_proof_height(read_hash, read_block) AS height
+             FROM shop.collection_hint
+             WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE
+               AND shop.collection_hint_proof_height(read_hash, read_block)
+                   > GREATEST($2::bigint, $3::bigint)::numeric
+             ORDER BY height LIMIT $4
+         ), wrap AS (
+             SELECT DISTINCT shop.collection_hint_proof_height(read_hash, read_block) AS height
+             FROM shop.collection_hint
+             WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE
+               AND shop.collection_hint_proof_height(read_hash, read_block) > $2::bigint::numeric
+               AND shop.collection_hint_proof_height(read_hash, read_block) <= $3::bigint::numeric
+             ORDER BY height LIMIT ($4 - (SELECT count(*) FROM suffix))
+         )
+         SELECT height::bigint FROM (
+             SELECT 1 AS part, height FROM suffix
+             UNION ALL SELECT 2, height FROM wrap
+         ) page ORDER BY part, height",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .bind(walked.unwrap_or(-1).max(-1))
+    .bind(through.unwrap_or(-1))
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// The cursor and rotation from one snapshot. A missing walk row and an
+/// existing row with a NULL rotation both need the same initial scan.
+#[derive(Debug, PartialEq, Eq)]
+struct WalkState {
+    token: ReadsToken,
+    walked: Option<i64>,
+    checked_through: Option<i64>,
+    walk_row: bool,
+}
+
+async fn revalidation_state<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    net: ChainNet,
+) -> sqlx::Result<WalkState> {
+    // Always return one row. Rotation can exist before the first cursor,
+    // while a partial walk carries a token but cannot decide old hints.
+    let (generation, epoch, walked, through): (Option<i64>, Option<i64>, Option<i64>, Option<i64>) =
+        sqlx::query_as(
+            "SELECT c.owner_generation, w.epoch,
+                    CASE WHEN c.full_history THEN c.last_block END, w.checked_through
+             FROM (VALUES ($2::text)) AS n(network)
+             LEFT JOIN shop.chain_cursor c ON c.network = n.network AND c.indexer = $1
+             LEFT JOIN shop.collection_walk w ON w.network = n.network",
+        )
+        .bind(INDEXER_COLLECTIONS)
+        .bind(net.db_name())
+        .fetch_one(executor)
+        .await?;
+    let token = generation.map(|g| (g, epoch.unwrap_or(0)));
+    Ok(WalkState {
+        token,
+        walked,
+        checked_through: through,
+        walk_row: epoch.is_some(),
+    })
+}
+
 async fn revalidate_with_retry(
     pool: &PgPool,
     rpc: &Rpc<'_>,
@@ -1840,39 +1918,10 @@ async fn revalidate_with_retry(
     single_first: &AtomicBool,
 ) -> anyhow::Result<usize> {
     let net = ChainNet::Matic;
-    let token = reads_token(pool, net).await?;
-    let walked: Option<i64> = sqlx::query_scalar(
-        "SELECT last_block FROM shop.chain_cursor WHERE indexer = $1 AND network = $2 AND full_history",
-    )
-    .bind(INDEXER_COLLECTIONS)
-    .bind(net.db_name())
-    .fetch_optional(pool)
-    .await?;
-    // The heights the walk's log does not decide.
-    let heights: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT read_block FROM shop.collection_hint \
-         WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE \
-           AND shop.collection_hint_proof_height(read_hash, read_block) > $2::bigint::numeric \
-         ORDER BY read_block",
-    )
-    .bind(net.db_name())
-    .bind(walked.unwrap_or(-1).max(-1))
-    .fetch_all(pool)
-    .await?;
-    let through: Option<i64> =
-        sqlx::query_scalar("SELECT checked_through FROM shop.collection_walk WHERE network = $1")
-            .bind(net.db_name())
-            .fetch_optional(pool)
-            .await?
-            .flatten();
-    let from = through.unwrap_or(-1);
-    let mut turn: Vec<i64> = heights
-        .iter()
-        .filter(|h| **h > from)
-        .chain(heights.iter().filter(|h| **h <= from))
-        .take(max_heights)
-        .copied()
-        .collect();
+    let state = revalidation_state(pool, net).await?;
+    let mut turn = pending_heights(pool, state.walked, state.checked_through, max_heights).await?;
+    let pending = turn.len();
+    turn.truncate(max_heights);
     let mut left = Vec::new();
     if !turn.is_empty() {
         let ask = turn
@@ -1899,16 +1948,27 @@ async fn revalidate_with_retry(
             })
             .collect();
     }
-    let next_through = (heights.len() > turn.len())
+    let next_through = (pending > turn.len())
         .then(|| turn.last().copied())
         .flatten();
+    apply_revalidation(pool, net, state.token, next_through, &left).await
+}
+
+async fn apply_revalidation(
+    pool: &PgPool,
+    net: ChainNet,
+    token: ReadsToken,
+    next_through: Option<i64>,
+    left: &[(i64, String)],
+) -> anyhow::Result<usize> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
         .bind(READS_LOCK)
         .bind(net.chain_id_i32())
         .execute(&mut *tx)
         .await?;
-    if reads_token(&mut *tx, net).await? != token {
+    let current = revalidation_state(&mut *tx, net).await?;
+    if current.token != token {
         tracing::info!(
             network = net.db_name(),
             "collections: the walk moved while the lists were checked; the next attempt checks them again"
@@ -1921,7 +1981,7 @@ async fn revalidate_with_retry(
         .fetch_one(&mut *tx)
         .await?;
     let mut undone = usize::try_from(demoted)?;
-    for (block, hash) in &left {
+    for (block, hash) in left {
         undone += sqlx::query(
             "UPDATE shop.collection_hint h SET finalized = false, read_block = NULL, read_hash = NULL, verified = false \
              WHERE h.network = $1 AND h.finalized IS TRUE AND h.verified IS FALSE \
@@ -1934,10 +1994,20 @@ async fn revalidate_with_retry(
         .await?
         .rows_usize();
     }
+    // The rotation can move without changing the token. Compare under
+    // the advisory lock, and still create the first empty checkpoint.
+    if current.walk_row && undone == 0 && current.checked_through == next_through {
+        tx.commit().await?;
+        return Ok(0);
+    }
+    // The SQL guard protects against writers outside READS_LOCK. Only
+    // skipping the statement above avoids the conflict row lock.
     sqlx::query(
         "INSERT INTO shop.collection_walk (network, epoch, checked_through) VALUES ($1, $2, $3) \
          ON CONFLICT (network) DO UPDATE \
-         SET epoch = shop.collection_walk.epoch + $2, checked_through = EXCLUDED.checked_through",
+         SET epoch = shop.collection_walk.epoch + $2, checked_through = EXCLUDED.checked_through \
+         WHERE EXCLUDED.epoch <> 0 \
+            OR shop.collection_walk.checked_through IS DISTINCT FROM EXCLUDED.checked_through",
     )
     .bind(net.db_name())
     .bind(i64::from(undone > 0))
@@ -1984,16 +2054,16 @@ pub(super) async fn gate_with_retry(
     super::ensure_chain(&chain_walk::RpcSource::new(*rpc), factories.chain)
         .await
         .context("collections matic: the endpoint's chain")?;
-    completed("chain identity");
+    admission::completed("chain identity");
     let finalized = rpc
         .finalized_header()
         .await
         .context("collections matic: the finalized block")?;
-    completed("finalized header");
+    admission::completed("finalized header");
     let undone = revalidate_with_retry(pool, rpc, HEIGHTS_PER_GATE, single_first)
         .await
         .context("collections matic: checking the reads ahead of the walk")?;
-    completed("read revalidation");
+    admission::completed("read revalidation");
     if undone > 0 {
         tracing::warn!(
             undone,
@@ -2003,7 +2073,7 @@ pub(super) async fn gate_with_retry(
     let hinted = refresh_hints(factories, pool, rpc, &finalized)
         .await
         .context("collections matic: reading the factory lists")?;
-    completed("factory refresh");
+    admission::completed("factory refresh");
     if hinted.added > 0 {
         tracing::info!(
             hinted = hinted.added,
@@ -2031,7 +2101,7 @@ pub(super) async fn gate_with_retry(
     match seeds {
         None => tracing::warn!("collections matic: creation budget spent; retrying next pass"),
         Some(Ok(seeded)) => {
-            completed("creation reads");
+            admission::completed("creation reads");
             if seeded > 0 {
                 tracing::info!(seeded, "collections matic: creation state read");
             }
@@ -2055,8 +2125,8 @@ async fn optional_reads<T>(
 ) -> (Option<T>, Option<()>) {
     use std::time::Duration;
     tokio::join!(
-        optional(Duration::from_secs(120), Duration::from_secs(30), seeds),
-        optional(Duration::from_secs(30), Duration::from_secs(1), repair),
+        admission::optional(Duration::from_secs(120), Duration::from_secs(30), seeds),
+        admission::optional(Duration::from_secs(30), Duration::from_secs(1), repair),
     )
 }
 
@@ -2068,7 +2138,7 @@ async fn repair_curations(
 ) {
     match super::curation_attestation::attest(pool, rpc, graph, finalized)
         .await
-        .inspect(|_| completed("curation attestation"))
+        .inspect(|_| admission::completed("curation attestation"))
     {
         Ok(done) if done == super::curation_attestation::Attested::default() => {}
         Ok(done) => tracing::info!(
@@ -4244,6 +4314,7 @@ mod tests {
                 requests: groups.len(),
                 charge: groups.len(),
                 portal_sends: 0,
+                shortening: Default::default(),
             })
         }
         async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
@@ -4739,6 +4810,243 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn revalidation_state_matches_the_write_fence_even_for_partial_history() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let net = ChainNet::Matic;
+        sqlx::query("INSERT INTO shop.collection_walk(network, epoch, checked_through) VALUES ('matic',7,42)")
+            .execute(&pool).await.unwrap();
+        assert_eq!(
+            revalidation_state(&pool, net).await.unwrap(),
+            WalkState {
+                token: None,
+                walked: None,
+                checked_through: Some(42),
+                walk_row: true
+            }
+        );
+        for full in [false, true] {
+            sqlx::query(
+                "INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,full_history)
+                VALUES ('collections','matic',0,100,$1) ON CONFLICT (indexer,network)
+                DO UPDATE SET full_history=EXCLUDED.full_history",
+            )
+            .bind(full)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let token = reads_token(&pool, net).await.unwrap();
+            assert_eq!(token.unwrap().1, 7);
+            assert_eq!(
+                revalidation_state(&pool, net).await.unwrap(),
+                WalkState {
+                    token,
+                    walked: full.then_some(100),
+                    checked_through: Some(42),
+                    walk_row: true
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn existing_cursor_inserts_a_checkpoint_then_skips_a_repeated_partial_turn() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let net = ChainNet::Matic;
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,full_history)
+            VALUES ('collections','matic',0,0,true)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let before = revalidation_state(&pool, net).await.unwrap();
+        assert!(!before.walk_row);
+        assert_eq!(before.token.unwrap().1, 0);
+        let http = crate::http::Outbound::for_tests();
+        let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
+        let rpc = Rpc::at(&http, &url);
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 0);
+        let inserted = revalidation_state(&pool, net).await.unwrap();
+        assert!(inserted.walk_row);
+        assert_eq!(inserted.token, before.token);
+        hint_read(&pool, 0, OLDER, 10, &header(10).hash).await;
+        hint_read(&pool, 1, CREATED, 20, &header(20).hash).await;
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 0);
+        // Another checker read the same page before this one committed.
+        let checkpoint = || async {
+            sqlx::query_as::<_, (i64, String, String)>(
+                "SELECT checked_through, xmin::text, xmax::text FROM shop.collection_walk WHERE network='matic'"
+            ).fetch_one(&pool).await.unwrap()
+        };
+        let partial = checkpoint().await;
+        assert_eq!(partial.0, 10);
+        // The first ON CONFLICT update can leave a nonzero xmax. Compare
+        // both transaction IDs across the replay to detect a write or lock.
+        assert_eq!(
+            apply_revalidation(&pool, net, inserted.token, Some(10), &[])
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(checkpoint().await, partial);
+    }
+
+    #[tokio::test]
+    async fn idle_checks_insert_then_preserve_the_walk_tuple_until_rotation_changes() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let http = crate::http::Outbound::for_tests();
+        let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
+        let rpc = Rpc::at(&http, &url);
+        let checkpoint = || async {
+            sqlx::query_as::<_, (String, i64, Option<i64>)>(
+                "SELECT xmin::text, epoch, checked_through FROM shop.collection_walk WHERE network='matic'",
+            ).fetch_one(&pool).await.unwrap()
+        };
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 0);
+        let first = checkpoint().await;
+        assert_eq!((first.1, first.2), (0, None));
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 0);
+        assert_eq!(first, checkpoint().await);
+        let xmax: String =
+            sqlx::query_scalar("SELECT xmax::text FROM shop.collection_walk WHERE network='matic'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(xmax, "0");
+        sqlx::query("UPDATE shop.collection_walk SET checked_through=42 WHERE network='matic'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 0);
+        assert_eq!(checkpoint().await.2, None);
+        // A demotion must change epoch even with the same NULL rotation.
+        hint_read(&pool, 0, CREATED, 10, &left_branch()).await;
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 1);
+        let changed = checkpoint().await;
+        assert_eq!((changed.1, changed.2), (1, None));
+    }
+
+    #[tokio::test]
+    async fn pending_pages_match_the_full_rotation_with_one_lookahead() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        assert!(
+            pending_heights(&pool, None, None, 100)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        sqlx::query(
+            "INSERT INTO shop.collection_hint
+             (network, factory, idx, address, finalized, verified, read_block, read_hash)
+             SELECT 'matic','f',n,n::text,n <> 208,n = 209,
+                    CASE WHEN n <> 207 THEN n / 2 END,
+                    CASE WHEN n NOT IN (206,207) THEN 'h' END
+             FROM generate_series(0,209) n
+             UNION ALL SELECT 'ethereum','f',0,'other',true,false,103,'h'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (walked, through, limit) in [
+            (None, None, 100),
+            (Some(2), Some(100), 100),
+            (Some(1), Some(102), 100),
+            (Some(101), Some(999), 1),
+            (Some(102), None, 100),
+            (None, Some(99), 0),
+            (Some(-10), Some(3), 200),
+        ] {
+            let mut expected: Vec<i64> = (0..103).filter(|h| *h > walked.unwrap_or(-1)).collect();
+            let pivot = expected.partition_point(|h| *h <= through.unwrap_or(-1));
+            expected.rotate_left(pivot);
+            expected.truncate(limit + 1);
+            assert_eq!(
+                pending_heights(&pool, walked, through, limit)
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "manual timings with an isolated PostgreSQL database"]
+    async fn benchmark_collection_pending_pages() {
+        let pool = crate::db::scratch::isolated_pool(2)
+            .await
+            .expect("set CATALYST_TEST_DATABASE_URL");
+        let http = crate::http::Outbound::for_tests();
+        let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
+        let rpc = Rpc::at(&http, &url);
+        for (rows, density, legacy) in [
+            (0, 1, 0),
+            (100, 1, 0),
+            (10_000, 100, 0),
+            (10_000, 1, 0),
+            (50_000, 1, 0),
+            (50_000, 500, 0),
+            (50_000, 1, 48_000),
+        ] {
+            sqlx::query("TRUNCATE shop.collection_hint")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO shop.collection_hint
+                 (network, factory, idx, address, finalized, read_block, read_hash)
+                 SELECT 'matic','f',n,n::text,true,n/$2,CASE WHEN n >= $3 THEN 'h' END
+                 FROM generate_series(0,$1::int - 1) n",
+            )
+            .bind(rows)
+            .bind(density)
+            .bind(legacy)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("ANALYZE shop.collection_hint")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let mut samples = Vec::new();
+            for i in 0..23 {
+                let start = std::time::Instant::now();
+                if rows == 0 {
+                    // The empty case includes the idle checkpoint write path.
+                    assert_eq!(
+                        revalidate_reads(&pool, &rpc, HEIGHTS_PER_GATE)
+                            .await
+                            .unwrap(),
+                        0
+                    );
+                } else {
+                    let through = i64::from(rows / density - 10);
+                    let page = pending_heights(&pool, None, Some(through), HEIGHTS_PER_GATE)
+                        .await
+                        .unwrap();
+                    assert_eq!(page.len(), ((rows - legacy) / density).min(101) as usize);
+                    assert_eq!(page[9], i64::from(legacy / density));
+                }
+                if i >= 3 {
+                    samples.push(start.elapsed());
+                }
+            }
+            samples.sort_unstable();
+            eprintln!(
+                "pending_pages rows={rows} density={density} legacy={legacy} p50={:?} p95={:?}",
+                samples[9], samples[18]
+            );
+        }
     }
 
     /// The hash of a block on a branch the chain left: never the fake
@@ -6371,8 +6679,8 @@ mod tests {
         use std::time::Duration;
         let saved = on_replies(
             &[&due],
-            super::super::chain_jobs::gate::solo(Duration::from_secs(60), async {
-                optional(
+            admission::solo(Duration::from_secs(60), async {
+                admission::optional(
                     Duration::from_secs(120),
                     Duration::from_secs(30),
                     read_seeds(&pool, &rpc, Unread::All),
@@ -6437,7 +6745,7 @@ mod tests {
         let rpc = Rpc::at(&http, &url);
         on_replies(&[&due], async {
             let start = tokio::time::Instant::now();
-            let verdict = super::super::chain_jobs::gate::solo(
+            let verdict = admission::solo(
                 std::time::Duration::from_secs(60),
                 gate(POLYGON, &pool, &rpc, None),
             )
@@ -6489,7 +6797,7 @@ mod tests {
         assert_eq!(standing(&pool).await.2, Some(97_700_000));
         on_replies(&[&due], async {
             let start = tokio::time::Instant::now();
-            let verdict = super::super::chain_jobs::gate::solo(
+            let verdict = admission::solo(
                 std::time::Duration::from_secs(60),
                 gate(POLYGON, &pool, &rpc, None),
             )
@@ -6564,8 +6872,8 @@ mod tests {
             let rpc = Rpc::at(&http, &url);
             let result = on_replies(
                 &[&due],
-                super::super::chain_jobs::gate::solo(Duration::from_secs(60), async {
-                    Ok(optional(
+                admission::solo(Duration::from_secs(60), async {
+                    Ok(admission::optional(
                         Duration::from_secs(120),
                         Duration::from_secs(30),
                         read_seeds(&pool, &rpc, Unread::All),
@@ -6844,7 +7152,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn curation_runs_even_when_creation_reaches_the_idle_cutoff() {
         use std::time::Duration;
-        super::super::chain_jobs::gate::solo(Duration::from_secs(60), async {
+        admission::solo(Duration::from_secs(60), async {
             let start = tokio::time::Instant::now();
             let (seeds, repair) = optional_reads(std::future::pending::<()>(), async {
                 tokio::time::sleep(Duration::from_secs(15)).await;
@@ -6902,7 +7210,7 @@ mod tests {
                             advances.next().expect("unexpected extra header read"),
                         )
                     },
-                    super::super::chain_jobs::gate::solo(
+                    admission::solo(
                         Duration::from_secs(60),
                         gate_with_retry(POLYGON, &pool, &rpc, None, &single_first),
                     ),
@@ -7032,10 +7340,7 @@ mod tests {
                             31_003
                         })
                     },
-                    super::super::chain_jobs::gate::solo(
-                        Duration::from_secs(60),
-                        gate(POLYGON, &pool, &rpc, None),
-                    ),
+                    admission::solo(Duration::from_secs(60), gate(POLYGON, &pool, &rpc, None)),
                 )
                 .await;
                 assert_eq!(result.unwrap(), None);
@@ -7094,8 +7399,8 @@ mod tests {
         let (result, elapsed) = held_clock(
             &mut rx,
             |_, _| Duration::from_millis(steps.next().unwrap()),
-            super::super::chain_jobs::gate::solo(Duration::from_secs(60), async {
-                optional(
+            admission::solo(Duration::from_secs(60), async {
+                admission::optional(
                     Duration::from_secs(120),
                     Duration::from_secs(30),
                     read_seeds(&pool, &rpc, Unread::All),
@@ -7111,7 +7416,7 @@ mod tests {
 
     #[tokio::test]
     async fn validated_venue_reads_renew_solo_idle() {
-        use super::super::{chain_jobs::gate, sales_index};
+        use super::super::sales_index;
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -7128,7 +7433,7 @@ mod tests {
         let rpc = Rpc::at(&http, &url);
         let checks = on_replies(
             &[&due],
-            gate::solo(
+            admission::solo(
                 std::time::Duration::from_secs(60),
                 sales_index::check_venues(&rpc, &pool, sales_index::POLYGON),
             ),
@@ -7192,10 +7497,7 @@ mod tests {
                 assert!(tokio::time::Instant::now() + step < at);
                 step
             },
-            super::super::chain_jobs::gate::solo(
-                Duration::from_secs(60),
-                gate(POLYGON, &pool, &rpc, None),
-            ),
+            admission::solo(Duration::from_secs(60), gate(POLYGON, &pool, &rpc, None)),
         )
         .await;
         assert_eq!(result.unwrap(), None);
@@ -7249,7 +7551,7 @@ mod tests {
                 let start = Instant::now();
                 let check = gate(POLYGON, &pool, &rpc, None);
                 let verdict = if progress {
-                    super::super::chain_jobs::gate::solo(idle, check).await
+                    admission::solo(idle, check).await
                 } else {
                     tokio::time::timeout(idle, check)
                         .await
@@ -7776,10 +8078,10 @@ mod tests {
         .await;
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        super::super::chain_jobs::gate::solo(std::time::Duration::from_secs(60), async {
+        admission::solo(std::time::Duration::from_secs(60), async {
             let results = eth_calls(&rpc, &[(to.to_owned(), nth(0))], &json!("latest")).await?;
             assert!(matches!(results.as_slice(), [Ok(Some(_))]));
-            assert_eq!(super::super::chain_jobs::gate::last_step(), "start");
+            assert_eq!(admission::last_step(), "start");
             Ok(())
         })
         .await
@@ -7799,7 +8101,6 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_fallback_headers_cannot_refresh_the_gate() {
-        use super::super::chain_jobs::gate;
         let http = crate::http::Outbound::for_tests();
         for (batches, reply) in [
             (Batches::Refused, format!("0x65 0x{:064x}", 101)),
@@ -7814,13 +8115,13 @@ mod tests {
             )
             .await;
             let rpc = Rpc::at(&http, &url);
-            gate::solo(std::time::Duration::from_secs(60), async {
+            admission::solo(std::time::Duration::from_secs(60), async {
                 assert!(
                     block_hashes(&rpc, &[100], &AtomicBool::new(false))
                         .await
                         .is_err()
                 );
-                assert_eq!(gate::last_step(), "start");
+                assert_eq!(admission::last_step(), "start");
                 Ok(())
             })
             .await
@@ -7934,17 +8235,13 @@ mod tests {
         // Four size reads and two addresses succeed. The last request gets a 502.
         let url = fake_rpc(calls.clone(), Batches::FailSingleAfter(6), Arc::default()).await;
         let rpc = Rpc::at(&http, &url);
-        let error =
-            super::super::chain_jobs::gate::solo(std::time::Duration::from_secs(60), async {
-                let result = refresh_hints(POLYGON, &pool, &rpc, &final_at(100)).await;
-                assert_eq!(
-                    super::super::chain_jobs::gate::last_step(),
-                    "factory chunk commit"
-                );
-                result
-            })
-            .await
-            .unwrap_err();
+        let error = admission::solo(std::time::Duration::from_secs(60), async {
+            let result = refresh_hints(POLYGON, &pool, &rpc, &final_at(100)).await;
+            assert_eq!(admission::last_step(), "factory chunk commit");
+            result
+        })
+        .await
+        .unwrap_err();
         assert!(error.to_string().contains("eth_call"), "{error:#}");
         let saved: Vec<i32> =
             sqlx::query_scalar("SELECT idx FROM shop.collection_hint WHERE finalized ORDER BY idx")

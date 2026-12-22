@@ -89,14 +89,6 @@ export class WalletAccountChangedError extends Error {
   }
 }
 
-/** An earlier MANA approval decision for the same account and spender has not ended (a wallet prompt, or its receipt). */
-export class ApprovalBusyError extends Error {
-  override name = "ApprovalBusyError";
-  constructor() {
-    super("Another MANA approval for this account is still in progress. Try again after it finishes. This attempt sent nothing.");
-  }
-}
-
 export function isTxReverted(e: unknown): e is TxRevertedError {
   return (e as { name?: string } | null)?.name === "TxRevertedError";
 }
@@ -105,6 +97,25 @@ export function isTxReverted(e: unknown): e is TxRevertedError {
 export function declined(e: unknown): boolean {
   if (isUserRejection(e)) return true;
   return /user (rejected|denied)/i.test((e as { message?: string } | null)?.message ?? "");
+}
+
+/** The wallet or the relay was asked and its answer was lost: the write may have gone out. */
+export class OutcomeUnknownError extends Error {
+  override name = "OutcomeUnknownError";
+  constructor() {
+    super("It isn't known whether the transaction went out.");
+  }
+}
+
+export const noFundsForFee = (e: unknown): boolean => /insufficient funds/i.test((e as { message?: string } | null)?.message ?? "");
+
+/**
+ * A wallet's answer to a send that says nothing went out: the owner's no, a request or an account it doesn't take (EIP-1193's
+ * 4100 and 4200), no funds for the fee. Not a wallet that disconnected meanwhile (4900, 4901), which may have sent it.
+ */
+export function walletRefused(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
 }
 
 /**
