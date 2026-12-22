@@ -3,7 +3,7 @@
 // the page's own within its bounds toward the pointer's height, given back on unmount (the Shop).
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { useLayoutEffect } from 'react'
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { AvatarDragSurface } from '../features/engine/AvatarDragSurface'
 import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@explorer-core/engine/protocol'
 
@@ -100,7 +100,7 @@ describe('AvatarDragSurface', () => {
     const request = onZoom.mock.calls[0][2]
     expect(request.panel).toEqual({ x: 10, y: 60, width: 250, height: 360 })
     expect(request.inset).toBe(16)
-    request.applied(0.67)
+    act(() => request.applied(0.67))
     fireEvent.wheel(el, { deltaY: -10 })
     await frame()
     const zoom = onZoom.mock.calls[1][0]
@@ -115,7 +115,11 @@ describe('AvatarDragSurface', () => {
     el.getBoundingClientRect = () => new DOMRect(0, 0, 240, 400)
     fit.getBoundingClientRect = () => new DOMRect(200, 360, 40, 40)
     fireEvent.click(fit)
-    onZoom.mock.calls[0][2].applied(1, true)
+    await waitFor(() => expect(fit).toHaveAttribute('aria-busy', 'true'))
+    fireEvent.click(fit)
+    expect(onZoom).toHaveBeenCalledTimes(1)
+    act(() => onZoom.mock.calls[0][2].applied(1, true))
+    expect(fit).not.toHaveAttribute('aria-busy')
     fireEvent.click(fit)
     fireEvent.wheel(el, { deltaY: -100 })
     await frame()

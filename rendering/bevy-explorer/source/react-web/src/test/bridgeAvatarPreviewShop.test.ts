@@ -184,6 +184,7 @@ describe('camera timing when a wearable changes', () => {
       expect(measure).toHaveBeenCalledTimes(1)
       expect(page.camera()).toBe(fitted)
       page.report(3, 4)
+      expect(page.camera()).toBe(fitted)
       await tick()
       expect(measure).toHaveBeenCalledTimes(2)
       expect(page.camera()).toBe(initial)
@@ -462,6 +463,80 @@ describe('camera timing when a wearable changes', () => {
       requestFit(page)
       await tick()
       expect(page.camera()).toBeCloseTo(BODY / (PREVIEW_MIN_ZOOM / 4))
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('keeps a normal-size whole-body fit until the new hat appears', async () => {
+    const page = await dressed(null)
+    page.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
+    page.frame(1)
+    expect(page.camera()).toBeCloseTo(HEAD)
+    page.emit({ kind: 'previewFocus', focus: 'body' } as PageToScene)
+    page.emit({ kind: 'previewZoom', zoom: 1, anchor: 0.5, fit: { requestId: 8, panel: WINDOW, inset: 32 } } as PageToScene)
+    page.wear('urn:hat')
+    page.emit({ kind: 'previewFocus', focus: 'head', outfitChanged: true } as PageToScene)
+    page.frame(1)
+    expect(page.camera()).toBeCloseTo(BODY)
+    page.report(2, 4)
+    expect(page.camera()).toBeCloseTo(HEAD)
+  })
+
+  it.each(['before', 'during', 'stopped'])('carries the selected emote at handoff (%s)', async (when) => {
+    const page = await dressed('catalog')
+    const play = (urn: string | null): void => page.emit({ kind: 'previewEmote', urn } as PageToScene)
+    if (when !== 'during') play('urn:wave')
+    page.wear('urn:coat')
+    if (when === 'during') play('urn:wave')
+    if (when === 'stopped') play(null)
+    page.report(2, 4)
+    const next = ecs.module.AvatarShape.get(page.target())
+    if (when === 'stopped') expect(next?.expressionTriggerId).toBeFalsy()
+    else expect(next).toMatchObject({ expressionTriggerId: 'urn:wave', expressionTriggerTimestamp: 1 })
+  })
+
+  it('remeasures after a cancelled query and throughout an emote', async () => {
+    const page = await dressed('catalog')
+    const measure = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(wide)
+    api.getAvatarTurnBounds = measure
+    try {
+      requestFit(page)
+      page.zoom(1)
+      await tick()
+      requestFit(page)
+      await tick()
+      expect(measure).toHaveBeenCalledTimes(2)
+      page.emit({ kind: 'previewEmote', urn: 'urn:wave' } as PageToScene)
+      requestFit(page)
+      await tick()
+      requestFit(page)
+      await tick()
+      expect(measure).toHaveBeenCalledTimes(4)
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('releases a waiting Fit at the deadline and displays an outfit that finishes later', async () => {
+    const page = await dressed('catalog')
+    const measure = vi.fn().mockResolvedValue(wide)
+    api.getAvatarTurnBounds = measure
+    try {
+      page.zoom(PREVIEW_MIN_ZOOM)
+      page.wear('urn:slow')
+      const late = page.target()
+      page.zoom(1)
+      requestFit(page)
+      for (let i = 0; i < 600; i++) page.frame(1 / 60)
+      await tick()
+      expect(page.send).toHaveBeenCalledWith(expect.objectContaining({ kind: 'previewFitted', cancelled: true }))
+      expect(measure).not.toHaveBeenCalled()
+      page.report(2, 4, late)
+      expect(ecs.module.CameraLayers.get(late)?.layers).toContain(12)
+      requestFit(page)
+      await tick()
+      expect(measure).toHaveBeenCalledWith(late, expect.any(Number))
     } finally {
       delete api.getAvatarTurnBounds
     }

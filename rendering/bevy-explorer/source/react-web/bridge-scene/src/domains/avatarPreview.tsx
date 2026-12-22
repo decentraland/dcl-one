@@ -180,7 +180,7 @@ let previewClip: Rect | null = null
 // Bumped for every emote the Shop plays: the engine plays a trigger whose timestamp is new.
 let emoteTrigger = 0
 let lastShapeKey = ''
-// A camera command cancels the request. Only a new look invalidates the measurement.
+// Camera input cancels a pending Fit. A change of outfit or emote invalidates the measured pose.
 let pendingFit: (() => void) | undefined
 
 function cancelFit(): void {
@@ -189,7 +189,7 @@ function cancelFit(): void {
   reply?.()
 }
 
-let measuredTurn: ReturnType<NonNullable<typeof BevyApi.getAvatarTurnBounds>> | null = null
+let measuredTurn: Awaited<ReturnType<NonNullable<typeof BevyApi.getAvatarTurnBounds>>> = null
 let cheerPending = false
 // The lobby stage swaps between two avatars, one on show and one standing by, so that a new look
 // loads out of sight and the one on show never goes missing: a look wanted on the stage goes on
@@ -231,13 +231,12 @@ function watchLoad(entity: Entity): LoadWatch {
   return { entity, since: latestLoad(entity)?.timestamp ?? 0, frames: 0, done: false }
 }
 
-// Done once the engine reports the load finished (well or not), or after long enough that it
-// never will.
-function pollLoad(watch: LoadWatch): void {
-  if (watch.done) return
+// The deadline bounds the wait for callers. A hidden replacement can still finish later.
+function pollLoad(watch: LoadWatch): number | undefined {
   const latest = latestLoad(watch.entity)
   const ended = latest != null && latest.timestamp > watch.since && [LOADING_FINISHED, LOADING_FINISHED_WITH_ERROR, LOADING_NOT_FOUND].includes(latest.state)
-  if (ended || ++watch.frames >= LOBBY_LOOK_FRAMES) watch.done = true
+  if (ended || (!watch.done && ++watch.frames >= LOBBY_LOOK_FRAMES)) watch.done = true
+  return ended ? latest.state : undefined
 }
 // The part of its rect the Backpack's camera frames the avatar in (the page's `focus`): how many times
 // the rect is taller than it, and how far down the rect its middle is.
@@ -646,6 +645,22 @@ function clearPreview(): void {
   previewClip = null
 }
 
+function promoteStandby(shown: Entity, next: Entity, layers: number[]): void {
+  CameraLayers.getMutable(next).layers = layers
+  CameraLayers.getMutable(shown).layers = [STANDBY_LAYER]
+  avatarEntity = next
+  standbyEntity = shown
+}
+
+// Read at handoff so starting or stopping an emote during the load also takes effect.
+function carryPreviewEmote(from: Entity, to: Entity): void {
+  const source = AvatarShape.get(from)
+  if (!source.expressionTriggerId) return
+  const target = AvatarShape.getMutable(to)
+  target.expressionTriggerId = source.expressionTriggerId
+  target.expressionTriggerTimestamp = source.expressionTriggerTimestamp
+}
+
 // Load each replacement on its own entity. A report then identifies the exact
 // request, even when an item fails or the renderer skips a hidden wearable.
 function prepareReplacement(current: Entity, key: string, shape: ShapeData): void {
@@ -659,6 +674,7 @@ function prepareReplacement(current: Entity, key: string, shape: ShapeData): voi
     return
   }
   const next = engine.addEntity()
+  setShape(next, shape)
   const transform = Transform.get(current)
   Transform.create(next, { position: { ...transform.position }, rotation: { ...transform.rotation }, scale: { ...transform.scale } })
   if (shownLoaded) {
@@ -666,36 +682,42 @@ function prepareReplacement(current: Entity, key: string, shape: ShapeData): voi
     CameraLayers.create(next, { layers: [STANDBY_LAYER] })
   } else {
     // The first look was superseded before it reached the screen.
+    carryPreviewEmote(current, next)
     engine.removeEntity(current)
     avatarEntity = next
     CameraLayers.create(next, { layers: [BACKPACK_LAYER, CAPTURE_LAYER] })
   }
-  setShape(next, shape)
   showLoad = { ...watchLoad(next), holdReset: showLoad?.holdReset }
 }
 
 function finishPreviewLoad(): void {
   if (showLoad == null || avatarEntity == null) return
-  pollLoad(showLoad)
+  const timedOut = showLoad.done
+  const state = pollLoad(showLoad)
   if (!showLoad.done) return
   if (standbyEntity != null) {
-    // Keep the working avatar if the replacement failed or timed out.
-    if (latestLoad(standbyEntity)?.state !== LOADING_FINISHED) {
-      engine.removeEntity(standbyEntity)
-      standbyEntity = null
-      if (showLoad.holdReset) applyFraming(framing)
-      showLoad = null
+    if (state == null) {
+      if (!timedOut) {
+        cancelFit()
+        if (showLoad.holdReset) applyFraming(framing)
+        showLoad.holdReset = false
+      }
       return
     }
-    Transform.getMutable(standbyEntity).rotation = { ...Transform.get(avatarEntity).rotation }
-    CameraLayers.getMutable(standbyEntity).layers = [BACKPACK_LAYER, CAPTURE_LAYER]
-    engine.removeEntity(avatarEntity)
-    avatarEntity = standbyEntity
+    if (state === LOADING_FINISHED) {
+      if (timedOut) cancelFit()
+      measuredTurn = null
+      carryPreviewEmote(avatarEntity, standbyEntity)
+      Transform.getMutable(standbyEntity).rotation = { ...Transform.get(avatarEntity).rotation }
+      promoteStandby(avatarEntity, standbyEntity, [BACKPACK_LAYER, CAPTURE_LAYER])
+    }
+    // After promotion the old avatar is on standby. On failure discard the failed one.
+    engine.removeEntity(standbyEntity)
     standbyEntity = null
   }
-  shownKey = lastShapeKey
+  if (state === LOADING_FINISHED || !shownLoaded) shownKey = lastShapeKey
   shownLoaded = true
-  if (showLoad.holdReset) applyFraming(framing)
+  if (showLoad.holdReset && !pendingFit) applyFraming(framing)
   showLoad = null
 }
 
@@ -788,11 +810,8 @@ function swapToStandby(): void {
   if (avatarEntity == null || standbyEntity == null) return
   const shown = avatarEntity
   const standby = standbyEntity
-  CameraLayers.getMutable(standby).layers = [LAYER]
-  CameraLayers.getMutable(shown).layers = [STANDBY_LAYER]
+  promoteStandby(shown, standby, [LAYER])
   Transform.getMutable(standby).rotation = Quaternion.fromEulerDegrees(0, YAW_BACK, 0)
-  avatarEntity = standby
-  standbyEntity = shown
   const wasShown = shownKey
   shownKey = standbyKey
   standbyKey = wasShown
@@ -867,15 +886,15 @@ async function fitAvatar(ctx: Ctx, request: NonNullable<PreviewZoomRequest['fit'
   const current = (): boolean => pendingFit === cancel
   let value = fallback
   if (BevyApi.getAvatarTurnBounds != null) {
-    while (current() && showLoad != null) await waitFrames(1)
+    while (current() && showLoad != null && !showLoad.done) await waitFrames(1)
     if (!current()) return
     const avatar = avatarEntity
     try {
-      measuredTurn ??= BevyApi.getAvatarTurnBounds(avatar, CAMERA_PITCH)
-      const bounds = await measuredTurn
+      const bounds = measuredTurn ?? await BevyApi.getAvatarTurnBounds(avatar, CAMERA_PITCH)
       if (!current()) return
+      // One-shot emotes can end without a stop message from the HUD.
+      if (!AvatarShape.getOrNull(avatar)?.expressionTriggerId) measuredTurn = bounds
       if (bounds != null) value = turnZoom(bounds, framingTo, CAMERA_PITCH, rect, fit, request) ?? fallback
-      else measuredTurn = null
     } catch {
       if (!current()) return
       measuredTurn = null
@@ -1011,7 +1030,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     cancelFit()
     if (msg.outfitChanged) {
       syncShape()
-      if (userView && shownLoaded && showLoad != null) showLoad.holdReset = true
+      if ((userView || to !== framingTo) && shownLoaded && showLoad != null && !showLoad.done) showLoad.holdReset = true
     } else if (showLoad?.holdReset && to !== framingTo) showLoad.holdReset = false
     if (to === framingTo && !userView) return
     scrollTarget = null
@@ -1050,7 +1069,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
       range: framingFrom.range + (framingTo.range - framingFrom.range) * e,
       centerY: framingFrom.centerY + (framingTo.centerY - framingFrom.centerY) * e
     }
-    if (!showLoad?.holdReset) applyFraming(framing)
+    if (!showLoad?.holdReset && !pendingFit) applyFraming(framing)
   })
   ctx.push((dt) => {
     if (scrollTarget == null || framingT < 1 || cameraEntity == null || !backpackOwnCamera()) return
@@ -1110,7 +1129,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     cancelFit()
     if (next === 1 && zoom !== 1) {
       syncShape()
-      if (shownLoaded && showLoad != null) showLoad.holdReset = true
+      if (shownLoaded && showLoad != null && !showLoad.done) showLoad.holdReset = true
     } else cancelReplacement()
     const anchor = Number.isFinite(msg.anchor) ? Math.min(1, Math.max(0, msg.anchor)) : 0.5
     // The height under the anchor stays where it is: the same share of the view above the framing's centre, before and after.
@@ -1157,6 +1176,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
   // The Shop's emote try-on and the Backpack's selected emote: played on the preview avatar, again for every
   // ask; null stops it (an empty trigger on a scene's avatar is the engine's stop).
   ctx.on('previewEmote', (msg) => {
+    cancelFit()
     measuredTurn = null
     playEmote(msg.urn ?? '')
   })
@@ -1208,7 +1228,7 @@ export async function lookShown(): Promise<void> {
   syncShape()
   const watch = showLoad
   if (watch == null) return
-  while (watch === showLoad && stage === 'backpack') await waitFrames(1)
+  while (watch === showLoad && !watch.done && stage === 'backpack') await waitFrames(1)
   await waitFrames(LOOK_DRAWN_FRAMES)
 }
 

@@ -2,7 +2,7 @@
 // locked drags to the scene. Backpack delegates scroll and pan to the scene.
 // Shop sends zoom directly and resumes from the scale returned by Fit.
 
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Button, Tooltip } from '@dcl/one-ui'
 import { releasePointerFocus } from '../../lib/pressedWith'
 import fitAvatarIcon from '../../assets/backpack/fit-avatar-view.png'
@@ -67,7 +67,14 @@ export function AvatarDragSurface({
   const drag = useRef<{ pointer: number; x: number; y: number; pan: boolean } | null>(null)
   // Only a fitted Backpack view intercepts pan and the first inward scroll.
   const fitted = useRef(false)
-  const fitting = useRef(false)
+  const fitting = useRef<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  const finishFit = (): void => {
+    if (fitting.current == null) return
+    window.clearTimeout(fitting.current)
+    fitting.current = null
+    setBusy(false)
+  }
   // Unmounting resets the last zoom sent, even when a newer wheel event is queued.
   const zoom = useRef(1)
   const sent = useRef(1)
@@ -85,7 +92,7 @@ export function AvatarDragSurface({
     const p = pending.current
     p.frame = 0
     if (p.zoom != null) {
-      fitting.current = false
+      finishFit()
       handlers.current.onZoom?.(p.zoom, p.anchor)
       fitted.current = false
       zoom.current = sent.current = p.zoom
@@ -109,8 +116,8 @@ export function AvatarDragSurface({
       turn?.stop()
       const turned = turn?.turned() ?? 0
       if (turned !== 0) handlers.current.onRotate(-turned)
-      if (sent.current !== 1 || fitting.current) handlers.current.onZoom?.(1, 0.5)
-      fitting.current = false
+      if (sent.current !== 1 || fitting.current != null) handlers.current.onZoom?.(1, 0.5)
+      finishFit()
     },
     []
   )
@@ -125,8 +132,8 @@ export function AvatarDragSurface({
     clearCameraInput()
     fitted.current = false
     zoom.current = 1
-    if (sent.current !== 1 || fitting.current) handlers.current.onZoom?.(1, 0.5)
-    fitting.current = false
+    if (sent.current !== 1 || fitting.current != null) handlers.current.onZoom?.(1, 0.5)
+    finishFit()
     sent.current = 1
     if (lookKey !== previousLook.current) framePreview?.(false, true)
     else framePreview?.(false)
@@ -135,6 +142,7 @@ export function AvatarDragSurface({
 
   const fitAvatar = (event: React.MouseEvent<HTMLButtonElement>): void => {
     releasePointerFocus(event)
+    if (fitting.current != null) return
     clearCameraInput()
     const scale = fitAtNormalSize ? 1 : PREVIEW_MIN_ZOOM
     framePreview?.(true)
@@ -149,13 +157,15 @@ export function AvatarDragSurface({
     const unit = panel.height / surface.offsetHeight
     const top = Math.max(0, panel.top)
     const bottom = Math.min(panel.bottom, event.currentTarget.getBoundingClientRect().top, window.innerHeight)
-    fitting.current = true
+    // Avoid flashing the spinner for a measurement that completes in the next frame.
+    const timer = window.setTimeout(() => setBusy(true), 200)
+    fitting.current = timer
     onZoom?.(scale, 0.5, {
       panel: { x: panel.left, y: top, width: panel.width, height: bottom - top },
       inset: 32 * unit,
       applied: (value, cancelled) => {
-        if (!fitting.current) return
-        fitting.current = false
+        if (fitting.current !== timer) return
+        finishFit()
         if (cancelled) return
         fitted.current = value < 1
         zoom.current = sent.current = value
@@ -222,7 +232,7 @@ export function AvatarDragSurface({
         const minimum = Math.min(PREVIEW_MIN_ZOOM, zoom.current)
         const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(minimum, zoom.current * Math.exp(-e.deltaY * ZOOM_PER_DELTA)))
         if (next === zoom.current) return
-        fitting.current = false
+        finishFit()
         zoom.current = next
         const box = self.current?.getBoundingClientRect() ?? null
         pending.current.anchor = box != null && box.height > 0 ? Math.min(1, Math.max(0, (e.clientY - box.top) / box.height)) : 0.5
@@ -236,7 +246,7 @@ export function AvatarDragSurface({
       {surface}
       {onZoom && fitClassName && (
         <Tooltip appearance="hud" side="top" label={FIT_LABEL} className={fitClassName}>
-          <Button iconOnly square="md" variant="translucent" aria-label={FIT_LABEL} onClick={fitAvatar}>
+          <Button iconOnly square="md" variant="translucent" aria-label={FIT_LABEL} loading={busy} onClick={fitAvatar}>
             <img src={fitAvatarIcon} width={24} height={24} alt="" draggable={false} />
           </Button>
         </Tooltip>
