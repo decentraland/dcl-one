@@ -13834,6 +13834,10 @@
           "kind": "regular"
         },
         {
+          "name": "shop-chain-env.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "shop-chain-env.ts",
           "kind": "regular"
         },

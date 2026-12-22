@@ -2,10 +2,8 @@
 let
   inherit (pkgs) lib;
   inherit (import ./layered.nix { inherit pkgs revision; }) labels image stream;
-  # Sites for a deployment whose Shop settles credits through dcl-one's own CreditsManager on
-  # Polygon (services/catalyst/shop/src/policy_entry.rs DCL_ONE_POLYGON_MANAGER); the plain
-  # `sites` keeps the registry's manager. Defined here, not in infra/packages, so the plain
-  # build and the Bevy artifact's inputs stay as they are.
+  # The Polygon image defaults to DCL_ONE_POLYGON_MANAGER and the plain image to the registry.
+  # SHOP_CHAIN_ID and SHOP_CREDITS_MANAGER can replace either image's settlement defaults.
   sitesPolygonCredits = sites.override {
     shopSettlement = { chainId = 137; creditsManager = "0xe21289022b9324f9b9145a91ee59297ceb040c06"; };
   };
