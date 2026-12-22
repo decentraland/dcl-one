@@ -148,12 +148,16 @@ impl LiveFailedDeploymentsStore {
     /// entity's zeroed retry state every time an entity reappears in a snapshot, and that must
     /// never rewind a backoff deadline or attempt count the retry worker already advanced. An
     /// undecided record re-reported undecided keeps its first failure time, which its backoff
-    /// and give-up are measured from.
+    /// and give-up are measured from. An entity already deployed gains no record: a pass that
+    /// lost its lease can report its failure after the next owner deployed it. A record it
+    /// already has still backs off.
     pub async fn report_failure(&self, failure: FailedDeployment) -> Result<(), SyncError> {
         let reason = reason_label(&failure.reason);
         sqlx::query(
             r#"INSERT INTO content.failed_deployments (entity_id, entity_type, failure_time, reason, auth_chain, error_description, snapshot_hash, retry_count, next_retry_at)
-               VALUES ($1, $2, to_timestamp($9::double precision / 1000.0), $3, $4::json, $5, $6, $7, to_timestamp($8::double precision / 1000.0))
+               SELECT $1, $2, to_timestamp($9::double precision / 1000.0), $3, $4::json, $5, $6, $7, to_timestamp($8::double precision / 1000.0)
+               WHERE NOT EXISTS (SELECT 1 FROM content.deployments WHERE entity_id = $1)
+                  OR EXISTS (SELECT 1 FROM content.failed_deployments WHERE entity_id = $1)
                ON CONFLICT (entity_id) DO UPDATE
                SET failure_time = CASE
                        WHEN failed_deployments.reason = 'Validation undecided' AND $3 = 'Validation undecided'
@@ -419,6 +423,42 @@ mod tests {
             reason_label(&FailureReason::DeploymentError),
             "Deployment error"
         );
+    }
+
+    /// The old owner of the sync lease reports late, after the next owner
+    /// deployed the entity.
+    #[tokio::test]
+    async fn a_late_failure_of_a_deployed_entity_is_not_recorded() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let store = LiveFailedDeploymentsStore::new(pool.clone());
+        let failure = |entity_id: &str| FailedDeployment {
+            entity_type: "scene".into(),
+            entity_id: entity_id.into(),
+            reason: FailureReason::DeploymentError,
+            auth_chain: Vec::new(),
+            error_description: "late".into(),
+            failure_timestamp: 1_700_000_000_000,
+            snapshot_hash: None,
+            retry_count: 0,
+            next_retry_at: 0,
+        };
+        sqlx::query(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+             VALUES ('0xabc', 'v3', 'scene', 'bafy-deployed', '{}'::json, timezone('UTC', now()), ARRAY['0,0'], \
+                 timezone('UTC', now()), '[]')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for entity_id in ["bafy-deployed", "bafy-missing"] {
+            store.report_failure(failure(entity_id)).await.unwrap();
+        }
+        let recorded = store.get_all_failed().await.unwrap();
+        let recorded: Vec<&str> = recorded.iter().map(|f| f.entity_id.as_str()).collect();
+        assert_eq!(recorded, ["bafy-missing"]);
     }
 }
 
