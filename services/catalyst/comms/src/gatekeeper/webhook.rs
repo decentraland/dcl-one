@@ -584,7 +584,8 @@ async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result
             sink.observe_room_event(&event);
         }
         // Only the attempt that completed the handoff publishes. Recovery
-        // can retry unrelated effects after this checkpoint.
+        // retries unrelated effects without resending a hint lost after
+        // this checkpoint. Periodic reads recover current occupancy.
         if canonical {
             share_room_event(state, &event).await;
         }

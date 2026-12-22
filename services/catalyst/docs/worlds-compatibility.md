@@ -243,8 +243,9 @@ A difference not listed here is a gap, not a decision.
   `/worlds-content-server` and `/comms-gatekeeper`) is the gatekeeper's one
   webhook: a missing or bad signature answers 401, an event it cannot read
   (not JSON, no `id` or `createdAt`, missing participant fields) 400, and
-  a completed event 200 with an empty body. A required badge or Credits
-  receiver that cannot store its fact keeps the webhook retryable (503).
+  a completed event 200 with an empty body. Failed required work keeps the
+  webhook retryable. It can return 500 if a database checkpoint fails or 503
+  if a required badge or Credits receiver cannot store its fact.
   Upstream answers 400 without `Authorization`, 500 on a bad signature and
   echoes the body.
 - **Offline comms when the SFU is down.** `/about` advertises
