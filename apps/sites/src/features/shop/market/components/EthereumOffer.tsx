@@ -23,7 +23,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useManaRate } from "../../credits/hooks";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
-import { ethereumWalletNow, holdWallet } from "../ethereum/capability";
+import { ethereumWalletNow, holdWallet, type EthereumWallet } from "../ethereum/capability";
 import { oneAtATime, TurnTakenError } from "../ethereum/lock";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
@@ -160,11 +160,14 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
     setStage(end.kind === "sent" ? { kind: "sent" } : { kind: "unsure", trade: end.trade });
   };
 
-  /** `approve`: how the approval is confirmed, at the fee on screen; null when none is due. */
-  const send = (approve: (() => Promise<boolean>) | null) => {
+  /**
+   * `approve`: how the approval is confirmed, at the fee on screen, held to the wallet of the press; null when none is due.
+   */
+  const send = (approve: ((wallet: EthereumWallet | null) => Promise<boolean>) | null) => {
     if (!account || !provider || amount === null || busy) return;
     const review = attempts.begin();
-    // The wallet the account confirms with, read on the press: the offer is held to it, whatever is read before it is signed.
+    // The wallet the account confirms with, read on the press: the approval and the offer are held to it, whatever is read
+    // before either is sent.
     const wallet = ethereumWalletNow(account);
     const priceWei = amount;
     let fingerprint: `0x${string}` | undefined;
@@ -177,7 +180,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
       check: async () => {
         fingerprint = await check();
       },
-      approve,
+      approve: approve && (() => approve(wallet)),
       covered: async () => {
         setStage({ kind: "busy", text: "Signing and publishing your offer…" });
         return latest.current.refresh();
@@ -245,7 +248,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
         txUrl={view.txUrl}
         usd={view.usd}
         busy={view.busy}
-        onConfirmFee={() => send(() => latest.current.confirmFee())}
+        onConfirmFee={() => send((wallet) => latest.current.confirmFeeWith(wallet))}
         onBuyEth={view.send.kind === "fee-moved" ? funding.onBuyEth : undefined}
         ethOnItsWay={funding.onItsWay.eth}
         onTryAgain={view.tryAgain ?? undefined}
@@ -355,7 +358,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
                       }
                     : undefined,
                 canSend: ready && !busy,
-                onSend: () => send(covered ? null : () => latest.current.confirm()),
+                onSend: () => send(covered ? null : (wallet) => latest.current.confirmWith(wallet)),
               };
 
   return (

@@ -10,7 +10,7 @@ import { parseAbi } from "viem";
 import { RpcError } from "../lib/rpc";
 import { REMOTE_FLAG, primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
-import { walletHeld } from "./capability";
+import { ethereumWalletNow, walletHeld } from "./capability";
 import { EthereumPurchaseStore, UNCONFIRMED_AFTER_MS } from "./purchase";
 import type { Turn } from "./lock";
 import { localRecordStore, type RecordStore, type SendRecord } from "./records";
@@ -165,6 +165,57 @@ describe("an email account's Ethereum purchase", () => {
       expect(s.snapshot().send).toMatchObject({ kind: "failed" });
       expect(signer.signed).toEqual([]);
       expect(chain.sent).toEqual([]);
+    });
+
+    it.each([
+      ["the wallet the account has", true],
+      ["a wallet the account had before it signed in again", false],
+    ])("should send what it confirmed with %s on the press, and nothing otherwise", async (_what, current) => {
+      // The wallet of the press, handed over by whoever read it there: the account may have signed in again since.
+      const pressed = ethereumWalletNow(signer.address);
+      if (!current) setThirdwebSession({ token: "example-session-2", address: signer.address });
+      const s = store(NAME, undefined, walletHeld);
+      await s.refresh();
+      await s.confirmWith(pressed);
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: current ? "complete" : "failed" });
+      expect(chain.sent).toHaveLength(current ? 2 : 0);
+      expect(signer.signed).toHaveLength(current ? 2 : 0);
+      expect(records.read(signer.address)).toHaveLength(current ? 2 : 0);
+    });
+
+    it("should send nothing it confirmed with no wallet", async () => {
+      const s = store(NAME, undefined, walletHeld);
+      await s.refresh();
+      await s.confirmWith(null);
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed" });
+      expect(signer.signed).toEqual([]);
+      expect(chain.sent).toEqual([]);
+    });
+
+    it.each([
+      ["the wallet the account has", true],
+      ["a wallet the account had before it signed in again", false],
+    ])("should send the steps left after a new fee confirmed with %s on its press, and nothing more otherwise", async (_what, current) => {
+      const s = store(NAME, undefined, walletHeld);
+      await s.refresh();
+      mined = () => {
+        chain.baseFee = 50_000_000_000n;
+        return { status: 1 };
+      };
+      await s.confirm();
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      // The new fee's own press reads the wallet there then; the account may sign in again before it is sent.
+      const pressed = ethereumWalletNow(signer.address);
+      if (!current) setThirdwebSession({ token: "example-session-2", address: signer.address });
+      await s.confirmFeeWith(pressed);
+      await settle(s);
+      expect(s.snapshot().send).toMatchObject({ kind: current ? "complete" : "failed" });
+      expect(chain.sent).toHaveLength(current ? 2 : 1);
+      expect(signer.signed).toHaveLength(current ? 2 : 1);
+      expect(records.read(signer.address).map((r) => r.step)).toEqual(current ? ["approve", "buy"] : ["approve"]);
     });
   });
 

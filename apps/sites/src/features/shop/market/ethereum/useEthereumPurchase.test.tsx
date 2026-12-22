@@ -19,7 +19,7 @@ import type { SendRecord } from "./records";
 import { purchaseKey, type EthereumPurchase } from "./venue";
 
 const capability = vi.hoisted(() => ({ on: false }));
-vi.mock("./capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {} }));
+vi.mock("./capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
 const forgetWalletsExcept = vi.hoisted(() => vi.fn());
 vi.mock("./wallets", async (original) => ({ ...(await original<typeof import("./wallets")>()), forgetWalletsExcept }));
 const wallet = vi.hoisted(() => ({ account: `0x${"a1".repeat(20)}`, host: { provider: () => null as object | null } }));

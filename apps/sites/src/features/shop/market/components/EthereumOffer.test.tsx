@@ -12,7 +12,7 @@ import { primeShopQuery, resetShopQueries } from "@shop/discovery/queryCache";
 import { landNetwork } from "@shop/land/contracts";
 import { forgetSignIn, recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
-import { walletHeld } from "../ethereum/capability";
+import { ethereumWalletNow, holdWallet, walletHeld, type EthereumWallet } from "../ethereum/capability";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
@@ -41,14 +41,14 @@ const net = landNetwork(1);
 const FUNDS = { mana: { needed: 80n * MANA, balance: 500n * MANA }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } };
 const REVIEW = { allowanceLeft: null, spender: "the Marketplace", price: 80n * MANA, approve: 80n * MANA, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["approve"] };
 const DONE = { kind: "approved", steps: [] };
-let did: { refresh: ReturnType<typeof vi.fn>; confirm: ReturnType<typeof vi.fn>; confirmFee: ReturnType<typeof vi.fn> };
+let did: { refresh: ReturnType<typeof vi.fn>; confirmWith: ReturnType<typeof vi.fn>; confirmFeeWith: ReturnType<typeof vi.fn> };
 const show = (over: Partial<Record<keyof EthereumPurchaseView, unknown>> = {}) => {
   s.view = { funds: FUNDS, review: REVIEW, usd: {}, send: null, done: null, tryAgain: null, lost: false, dismiss: null, waitsForAnother: null, historyBlocked: false, txUrl: null, mustStayOpen: false, busy: false, ...did, ...over };
 };
 const bid = (over = {}) => ({ id: "bid-1", tradeId: "trade-1", bidder: ACCOUNT, price: (120n * MANA).toString(), expiresAt: NOW + 7 * 86_400_000, chainId: 1, contractAddress: net.land, tokenId: "42", ...over });
 
 beforeEach(() => {
-  did = { refresh: vi.fn(async () => true), confirm: vi.fn(async () => true), confirmFee: vi.fn(async () => true) };
+  did = { refresh: vi.fn(async () => true), confirmWith: vi.fn(async () => true), confirmFeeWith: vi.fn(async () => true) };
   show();
   s.seen = [];
   s.intents = [];
@@ -86,6 +86,20 @@ const send = async () => {
 };
 
 describe("the wallet an offer is held to", () => {
+  /** What the store answers of a confirmation held to `wallet`: its sender sends only while that is the account's wallet. */
+  const storeAnswers = async (wallet: EthereumWallet | null) => {
+    const confirmed = { account: ACCOUNT };
+    holdWallet(confirmed, wallet);
+    return walletHeld(confirmed, ACCOUNT);
+  };
+  /** The account signs in again while the offer's first check reads its open offers. */
+  const signsInAgainOnTheCheck = () =>
+    api.open.mockImplementationOnce(async () => {
+      setThirdwebSession({ token: "token-for-the-test-5678", address: ACCOUNT });
+      return 0n;
+    });
+  const FEE_MOVED = { kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }], confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: 10n };
+
   beforeEach(() => {
     primeRemoteFlags({ [`dapps-${REMOTE_FLAG.ethereumByEmail}`]: true });
     recordSignIn(ACCOUNT, "managed");
@@ -119,6 +133,54 @@ describe("the wallet an offer is held to", () => {
     expect(did.refresh).toHaveBeenCalled();
     expect(walletHeld(s.intents[0] as object, ACCOUNT)).toBe(false);
   });
+
+  it.each([
+    ["signs in again while the offer is checked", true],
+    ["stays signed in as it was", false],
+  ])("should hold the approval to the wallet of the press when the account %s", async (_what, again) => {
+    show();
+    did.confirmWith.mockImplementation(storeAnswers);
+    await mount();
+    await type();
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    const pressed = ethereumWalletNow(ACCOUNT);
+    if (again) signsInAgainOnTheCheck();
+    await send();
+    await waitFor(() => expect(did.confirmWith).toHaveBeenCalledOnce());
+    expect(did.confirmWith).toHaveBeenCalledWith(pressed);
+    if (again) {
+      expect(await screen.findByRole("button", { name: /^(Offer|Send offer)/ })).toBeInTheDocument();
+      expect(api.sign).not.toHaveBeenCalled();
+      expect(api.post).not.toHaveBeenCalled();
+    } else await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
+  });
+
+  it.each([
+    ["signs in again while the offer is checked", true],
+    ["stays signed in as it was", false],
+  ])("should hold a new fee's confirmation to the wallet of its own press when the account %s", async (_what, again) => {
+    show();
+    did.confirmWith.mockResolvedValue(false);
+    did.confirmFeeWith.mockImplementation(storeAnswers);
+    const { update } = await mount();
+    await type();
+    await send();
+    // Signed in again before the new fee is confirmed: its press holds to the wallet there then, not the first one.
+    setThirdwebSession({ token: "token-for-the-test-9012", address: ACCOUNT });
+    show({ review: null, send: FEE_MOVED });
+    update();
+    const pressed = ethereumWalletNow(ACCOUNT);
+    if (again) signsInAgainOnTheCheck();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" })));
+    await waitFor(() => expect(did.confirmFeeWith).toHaveBeenCalledOnce());
+    expect(did.confirmFeeWith).toHaveBeenCalledWith(pressed);
+    expect(pressed).not.toEqual(did.confirmWith.mock.calls[0][0]);
+    if (again) {
+      await act(async () => {});
+      expect(api.sign).not.toHaveBeenCalled();
+      expect(api.post).not.toHaveBeenCalled();
+    } else await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
+  });
 });
 
 describe("EthereumOffer", () => {
@@ -135,7 +197,7 @@ describe("EthereumOffer", () => {
     await waitFor(() => expect(s.seen.at(-1)).toMatchObject({ kind: "offer", chainId: 1, open: 100n * MANA, price: 80n * MANA }));
     expect(screen.getByText(/Sending it also lets/)).toHaveTextContent("180 MANA on Ethereum: 80 for this offer and 100 for your other open offers");
     await send();
-    expect(did.confirm).toHaveBeenCalledOnce();
+    expect(did.confirmWith).toHaveBeenCalledOnce();
     expect(s.intents).toEqual([expect.objectContaining({ kind: "bid", account: ACCOUNT, chainId: 1, asset: { kind: "token", contract: net.land, tokenId: 42n }, priceWei: 80n * MANA })]);
     expect(api.post).toHaveBeenCalledOnce();
     expect(await screen.findByRole("dialog", { name: "Offer sent!" })).toBeInTheDocument();
@@ -147,7 +209,7 @@ describe("EthereumOffer", () => {
     await type();
     expect(await screen.findByText(/costs no network fee/)).toBeInTheDocument();
     await send();
-    expect(did.confirm).not.toHaveBeenCalled();
+    expect(did.confirmWith).not.toHaveBeenCalled();
     expect(api.post).toHaveBeenCalledOnce();
   });
 
@@ -164,7 +226,7 @@ describe("EthereumOffer", () => {
     await mount();
     await type();
     await send();
-    expect(did.confirm).toHaveBeenCalledOnce();
+    expect(did.confirmWith).toHaveBeenCalledOnce();
     expect(api.sign).not.toHaveBeenCalled();
     expect(api.post).not.toHaveBeenCalled();
     expect(await screen.findByLabelText("Price")).toHaveValue("80");
@@ -201,12 +263,12 @@ describe("EthereumOffer", () => {
     change();
     await act(async () => fireEvent.click(sendButton()));
     expect(await screen.findByText(new RegExp(says))).toBeInTheDocument();
-    expect(did.confirm).not.toHaveBeenCalled();
+    expect(did.confirmWith).not.toHaveBeenCalled();
     expect(api.sign).not.toHaveBeenCalled();
   });
 
   it("should stop at a fee that rose, and go on from there once it is confirmed", async () => {
-    did.confirm.mockResolvedValue(false);
+    did.confirmWith.mockResolvedValue(false);
     const { update } = await mount();
     await type();
     await send();
@@ -214,12 +276,12 @@ describe("EthereumOffer", () => {
     show({ review: null, send: { kind: "fee-moved", steps: [{ step: "approve", state: "waiting" }], confirmedMax: 1n, fee: { likely: 1n, max: 2n }, ethBalance: 10n } });
     update();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" })));
-    expect(did.confirmFee).toHaveBeenCalledOnce();
+    expect(did.confirmFeeWith).toHaveBeenCalledOnce();
     expect(api.post).toHaveBeenCalledOnce();
   });
 
   it("should go back to the form with the reason when something changed while the new fee waited", async () => {
-    did.confirm.mockResolvedValue(false);
+    did.confirmWith.mockResolvedValue(false);
     const { update } = await mount();
     await type();
     await send();
@@ -230,7 +292,7 @@ describe("EthereumOffer", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Confirm the new fee" })));
     expect(await screen.findByText(/Your open offers changed/)).toBeInTheDocument();
     expect(screen.getByLabelText("Price")).toHaveValue("80");
-    expect(did.confirmFee).not.toHaveBeenCalled();
+    expect(did.confirmFeeWith).not.toHaveBeenCalled();
     expect(did.refresh).toHaveBeenCalled();
   });
 
@@ -243,7 +305,7 @@ describe("EthereumOffer", () => {
 
   it("should sign nothing once it was closed", async () => {
     let approved: (value: boolean) => void = () => {};
-    did.confirm.mockImplementation(() => new Promise((resolve) => (approved = resolve)));
+    did.confirmWith.mockImplementation(() => new Promise((resolve) => (approved = resolve)));
     const { unmount } = await mount();
     await type();
     await send();
@@ -424,7 +486,7 @@ describe("EthereumOffer", () => {
       await type();
       await send();
       expect(await screen.findByText(/This Estate's parcels changed/)).toBeInTheDocument();
-      expect(did.confirm).not.toHaveBeenCalled();
+      expect(did.confirmWith).not.toHaveBeenCalled();
     });
   });
 
