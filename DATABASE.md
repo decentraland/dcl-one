@@ -5642,12 +5642,12 @@ and a failed or fenced transaction consumes nothing. The separate occurrence
 collector keeps its own journal and receipts.
 
 Community ranking reads current membership, posts, places and thumbnail facts in
-pages of 100 communities. For each community the scoring query stops at
-10 linked places, 100 posts and 50 members inside the inclusive seven-day
-window. These limits are the saturation points in `ranking_score.sql`.
-Public counts remain exact. The membership index also covers older
-members, so a community with little recent activity can still require
-reading the whole membership range. The query applies the weights and age
+pages of 100 communities. For each community the scoring query stops at its
+10 newest linked places and 100 newest posts, the saturation points in
+`ranking_score.sql`, in the order of `community_places_community_idx` and
+`community_posts_feed_idx`. Members inside the inclusive seven-day window are
+counted for the whole page in one grouped scan, which reads the page's older
+members too. Public counts remain exact. The query applies the weights and age
 boost in double precision, then updates only changed scores at `real`
 precision. The two-second statement timeout covers the calculation and
 write together. Five lifetime counters on `social.communities` retain
