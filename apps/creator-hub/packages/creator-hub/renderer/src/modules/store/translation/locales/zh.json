@@ -117,9 +117,22 @@
       "detached_dock": "带回此处",
       "new_chat": "新对话",
       "placeholder": "询问助手",
+      "quick_actions": {
+        "title": "快捷操作",
+        "turn_on": "在 设置 → AI 中开启 AI 助手，即可规划你的游戏或撰写社交媒体帖子。",
+        "plan_game": {
+          "label": "规划游戏",
+          "prompt": "帮我规划我的游戏并撰写它的设计文档（GDD）。先不要构建任何东西。缺少的信息请向我提问，一次只问一个问题。\n- 用我自己的话描述这个想法：\n- 玩家大部分时间在做什么：\n- 目标，以及如何获胜或失败：\n- 单人还是多人：\n- 我想要的感觉：\n- 面向的玩家：\n- 类似的游戏："
+        },
+        "social_posts": {
+          "label": "推广游戏",
+          "prompt": "使用 promote-scene 技能为我的场景制作社交媒体帖子。先写帖子，制作图片或视频之前先问我。\n- 面向的人群，以及他们常去的网络社区：\n- 类似的游戏或电影（请说明帖子是否可以提到它们）：\n- 已经发布还是即将推出？（日期）：\n- 要宣传的活动？（日期和时间，UTC）：\n- 需要保密的内容（结局、反转、解法）："
+        }
+      },
       "send": "发送",
       "stop": "停止",
       "thinking": "思考中…",
+      "open_file_failed": "无法打开此文件。它可能不在场景中。",
       "empty": "你好！我在这里为你提供帮助。你可以询问关于场景的问题、获取脚本编写方面的帮助，或者告诉我你想构建或修改什么。我可以检查你的场景并编写所需的代码，把你的想法变为现实。",
       "billing_title": "关于 AI 用量",
       "billing": "使用 AI 助手会消耗你所连接账户的额度。请留意你的账户用量。",
@@ -661,7 +674,7 @@
       "current": "当前"
     },
     "app_settings": {
-      "title": "應用程式首選項",
+      "title": "設定",
       "tabs": {
         "scenes": {
           "label": "場景"
@@ -738,6 +751,10 @@
         "dev_asset_catalog": {
           "toggle": "使用开发环境资源 CDN",
           "help": "从开发环境 CDN（而非生产环境）加载智能物件，以便在合并前测试从 pull request 上传的资源。更改此项后请重启编辑器并重新添加物件。仅限开发版本。"
+        },
+        "dcl_dev_play": {
+          "toggle": "网页预览使用 dcl.dev/play",
+          "help": "在 dcl.dev/play 中打开网页（Bevy）预览，而不是 decentraland.org 上的旧版本。下次点击“运行”时生效。如果浏览器请求访问设备上的应用，请允许，以便加载场景。仅限开发版本。"
         },
         "ai_assistant": {
           "label": "启用 AI 助手",
@@ -829,7 +846,7 @@
         "applying": "正在應用更新。",
         "dont_close": "請勿關閉應用程序。",
         "auto_restart": "更新後 Creator Hub 將自動重啟。",
-        "downloading": "正在下載... {progress}%",
+        "downloading_title": "正在下載更新",
         "install": "立即安裝",
         "installing": "正在安裝…",
         "update": "立即更新",
@@ -946,6 +963,12 @@
       "updating_sdk_skills": "正在安裝最新的 AI 技能...",
       "sdk_skills_updated": "AI 技能已是最新版本",
       "sdk_skills_update_failed": "無法安裝 AI 技能",
+      "updating_smart_items": "正在更新智能物件...",
+      "smart_items_updated": "已更新 {count} 个智能物件",
+      "smart_items_partly_updated": "已更新 {count} 个智能物件，另有 {failed} 个无法下载，仍为旧版本。",
+      "smart_items_up_to_date": "此场景中的智能物件已是最新版本。",
+      "smart_items_update_failed": "无法更新智能物件。场景未发生任何更改。",
+      "smart_items_half_updated": "智能物件更新中途失败，部分文件可能已更改。请使用“撤销”，或删除这些物件后重新添加。",
       "installing_dependencies": "安装依赖项",
       "installing_dependencies_failed": "安装依赖项失败",
       "invalid_scenes_folder": "无效的场景文件夹。请在创建场景之前在设置中配置有效的场景文件夹。",
@@ -993,6 +1016,12 @@
     },
     "new_dependency_version": {
       "title": "偵測到新的依賴項版本",
+      "actions": {
+        "update": "更新"
+      }
+    },
+    "outdated_smart_items": {
+      "title": "此场景中有 {count} 个智能物件已过时。",
       "actions": {
         "update": "更新"
       }
@@ -1825,7 +1854,8 @@
       }
     },
     "terms": {
-      "updated_line": "最后更新：{date} · 版本 {version}",
+      "title": "Creator Fund 条款",
+      "updated_line": "最后更新：{date}",
       "region": "计划条款",
       "hint": "滚动到底部以查看完整条款。",
       "accept_checkbox": "我已阅读并接受 Creator Fund 计划条款",

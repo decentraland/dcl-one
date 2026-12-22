@@ -1,5 +1,6 @@
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import rarityStyles from './rarity.module.css'
+import { ItemLabel } from '../ItemLabel/ItemLabel'
 import styles from './WearableCard.module.css'
 
 /** The rarities the foundations colour, and `base` for an item with none. */
@@ -45,8 +46,13 @@ export type WearableCardProps = {
   rarity?: WearableCardRarity
   art?: WearableCardArt
   equipped?: boolean
-  /** Open in a detail panel: the card's pressed state, with no ring unless `pick`. */
+  /** Open in a detail panel: the card's pressed state, with no ring unless `pick` or `selectedRing`. */
   selected?: boolean
+  /** Draws a `selected` card's 4px ruby-to-lavender ring with its pink glow, as Figma's `backpack-item` does. Off by default. */
+  selectedRing?: boolean
+  /** The tile's size: 126px, drawn 3px left of and 6px below a 120px grid cell (the default), or Figma
+   *  `backpack-item`'s 120px, filling the cell. Every part of the card scales with it. */
+  size?: 126 | 120
   isNew?: boolean
   /** Shows the smart item badge. */
   isSmart?: boolean
@@ -99,6 +105,8 @@ export function WearableCard({
   art,
   equipped = false,
   selected = false,
+  selectedRing = false,
+  size = 126,
   isNew = false,
   isSmart = false,
   incompatible = false,
@@ -129,7 +137,8 @@ export function WearableCard({
           ? text.unequip
           : null
         : text.equip
-  const ringed = pick ? selected : equipped
+  // An equipped card that the selected ring marks shows that ring alone: the design draws no state with both.
+  const ringed = pick ? selected : equipped && !(selectedRing && selected)
   const hostArt = {
     '--wearable-card-tile': url(art?.tile),
     '--wearable-card-flap': url(art?.flap),
@@ -143,7 +152,8 @@ export function WearableCard({
         styles.card,
         rarityStyles.tone,
         ringed && styles.equipped,
-        pick && styles.pick
+        pick && styles.pick,
+        size === 120 && styles.size120
       ]
         .filter(Boolean)
         .join(' ')}
@@ -176,10 +186,16 @@ export function WearableCard({
             <span className={styles.flapIcon}>{categoryIcon}</span>
           </span>
         )}
-        {isNew && <span className={styles.new}>{text.isNew}</span>}
+        {isNew && (
+          <ItemLabel variant="new" className={styles.new}>
+            {text.isNew}
+          </ItemLabel>
+        )}
         {isSmart && <span className={styles.smart}>{text.smart}</span>}
         {slotNumber != null && <span className={styles.slotNumber}>{slotNumber}</span>}
-        {count != null && count > 1 && <span className={styles.count}>{`x${count}`}</span>}
+        {count != null && count > 1 && (
+          <ItemLabel variant="amount" className={styles.count}>{`x${count}`}</ItemLabel>
+        )}
         {covered && (
           <span className={styles.incompatibleCover}>
             <span className={`${styles.incompatibleNote} ${styles.shownNote}`}>{coverNote}</span>
@@ -191,6 +207,7 @@ export function WearableCard({
           </span>
         )}
       </span>
+      {selectedRing && selected && !pick && <span className={styles.selectedRing} aria-hidden="true" />}
       <span
         className={[styles.ring, art?.ring == null && styles.plainRing].filter(Boolean).join(' ')}
         aria-hidden="true"

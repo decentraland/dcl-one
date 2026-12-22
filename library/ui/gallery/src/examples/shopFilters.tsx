@@ -37,7 +37,6 @@ function FiltersExample({
   const [onSale, setOnSale] = useState(true)
   const [smart, setSmart] = useState(false)
   const [section, setSection] = useState<string>('Wearables')
-  const statusLabel = STATUSES.find(([value]) => value === status)?.[1] ?? ''
   return (
     <div style={{ width: fill ? '100%' : 291 }}>
       <ShopFilters>
@@ -59,7 +58,6 @@ function FiltersExample({
           title="Type"
           open={open.type}
           onToggle={() => setOpen((o) => ({ ...o, type: !o.type }))}
-          summary={types.join(', ')}
           divider
         >
           <div role="group" aria-label="Type" className={styles.marks}>
@@ -79,7 +77,6 @@ function FiltersExample({
           title="Status"
           open={open.status}
           onToggle={() => setOpen((o) => ({ ...o, status: !o.status }))}
-          summary={status === 'all' ? '' : statusLabel}
           divider
         >
           <div role="radiogroup" aria-label="Status" className={styles.marks}>
@@ -136,7 +133,7 @@ export const shopFiltersEntry: GalleryEntry = {
     { id: 'panel', title: 'Panel: sections open', render: () => <FiltersExample /> },
     {
       id: 'closed',
-      title: 'Panel: every section closed, with its summary',
+      title: 'Panel: every section closed',
       render: () => <FiltersExample allClosed />
     },
     { id: 'sheet', title: 'Sheet: the filters on a phone', render: () => <SheetExample /> }

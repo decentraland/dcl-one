@@ -15,7 +15,14 @@ vi.mock("./wallet", async (actual) => ({
 
 vi.mock("./signin-kind", () => ({ signInKindFor: () => facts.recorded }));
 
-import { currentWalletKind, playShopWallet, sitesWalletKind, web3Usable } from "./shop-wallet";
+import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { encodeFunctionData, erc721Abi } from "viem";
+import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { landNetwork } from "@shop/land/contracts";
+import { manaToken } from "@shop/market/lib/contracts";
+import { NAME_PRICE_WEI } from "@shop/names/name";
+import { approveCallData, sendRequestParams, type EthereumPurchaseIntent } from "@shop/market/lib/sendIntent";
+import { currentWalletKind, managedShopProvider, playShopWallet, sitesWalletKind, web3Usable } from "./shop-wallet";
 
 const ACCOUNT = "0x" + "ab".repeat(20);
 
@@ -104,5 +111,116 @@ describe("the identity's kind from this browser's facts", () => {
     facts.recorded = "web3";
     expect(web3Usable(me)).toBe(false);
     expect(playShopWallet().marketplace?.(ACCOUNT)).toBe(false);
+  });
+});
+
+describe("the in-app wallet's Ethereum purchases", () => {
+  const controller = landNetwork(1).nameController.toLowerCase();
+  const mana = manaToken(1).address.toLowerCase();
+  const intentFor = (account: string): EthereumPurchaseIntent => ({
+    kind: "ethereumPurchase",
+    account,
+    chainId: 1,
+    venue: { kind: "name", controller, name: "juanito" },
+    approve: { token: mana, spender: controller, amount: NAME_PRICE_WEI, reset: false },
+    fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 300_000n } },
+    clock: null,
+  });
+  const approveRequest = (intent: EthereumPurchaseIntent) => ({
+    method: "eth_sendTransaction",
+    params: [sendRequestParams({ chainId: 1, from: intent.account, to: mana, data: approveCallData(intent)!, value: 0n, gas: 60_000n, maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n })],
+  });
+
+  it("should send a confirmed step through its sender, for its own account", async () => {
+    const send = vi.fn(async () => `0x${"ab".repeat(32)}`);
+    const provider = managedShopProvider(ACCOUNT, vi.fn(), vi.fn(), send);
+    const intent = intentFor(ACCOUNT);
+    const live = () => true;
+    await expect(intentProvider(provider, confirmIntent(intent), live).request(approveRequest(intent))).resolves.toBe(`0x${"ab".repeat(32)}`);
+    expect(send).toHaveBeenCalledWith(ACCOUNT, expect.objectContaining({ to: mana }), expect.objectContaining({ kind: "ethereumPurchase" }), "approve", live);
+  });
+
+  it("should send nothing when its host handed it no sender (the in-world Shop, /play, the creators' pages)", async () => {
+    const provider = managedShopProvider(ACCOUNT, vi.fn(), vi.fn());
+    const intent = intentFor(ACCOUNT);
+    await expect(intentProvider(provider, confirmIntent(intent), () => true).request(approveRequest(intent))).rejects.toMatchObject({ code: 4200 });
+  });
+
+  it("should send nothing on a plain request", async () => {
+    const send = vi.fn();
+    const provider = managedShopProvider(ACCOUNT, vi.fn(), vi.fn(), send);
+    await expect(provider.request(approveRequest(intentFor(ACCOUNT)))).rejects.toMatchObject({ code: 4200 });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("should refuse an intent confirmed for another account", async () => {
+    const send = vi.fn();
+    const other = "0x" + "cd".repeat(20);
+    const provider = managedShopProvider(ACCOUNT, vi.fn(), vi.fn(), send);
+    const intent = intentFor(other);
+    await expect(intentProvider(provider, confirmIntent(intent), () => true).request(approveRequest(intent))).rejects.toMatchObject({ code: 4100 });
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("the in-app wallet's signature for a confirmed operation", () => {
+  const collection = "0x00000000000000000000000000000000000000c0";
+  const market = latestOffChainMarketplace(137).address;
+  const grant = { kind: "operatorGrant", account: ACCOUNT, chainId: 137, registry: collection, operator: market } as const;
+  const request = {
+    method: "eth_signTypedData_v4",
+    params: [
+      ACCOUNT,
+      JSON.stringify({
+        types: {
+          EIP712Domain: [
+            { name: "name", type: "string" },
+            { name: "version", type: "string" },
+            { name: "verifyingContract", type: "address" },
+            { name: "salt", type: "bytes32" },
+          ],
+          MetaTransaction: [
+            { name: "nonce", type: "uint256" },
+            { name: "from", type: "address" },
+            { name: "functionSignature", type: "bytes" },
+          ],
+        },
+        domain: { name: "Decentraland Collection", version: "2", verifyingContract: collection, salt: `0x${(137).toString(16).padStart(64, "0")}` },
+        primaryType: "MetaTransaction",
+        message: { nonce: "0", from: ACCOUNT, functionSignature: encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [market, true] }) },
+      }),
+    ],
+  };
+  const signedIn = (token: string) => (facts.inApp = { address: ACCOUNT, token });
+
+  it("is signed under the sign-in there when it was asked, which the signer gets to hold to", async () => {
+    signedIn("example-session-1");
+    const sign = vi.fn(async () => "0xsigned");
+    await expect(intentProvider(managedShopProvider(ACCOUNT, sign, async () => undefined), confirmIntent(grant), () => true).request(request)).resolves.toBe("0xsigned");
+    expect(sign).toHaveBeenCalledWith(expect.anything(), ACCOUNT, { live: expect.any(Function), signIn: { kind: "thirdweb", token: "example-session-1" } });
+  });
+
+  it("is refused when the sign-in changed while the page-wide check read, before the signer is asked", async () => {
+    signedIn("example-session-1");
+    const sign = vi.fn(async () => "0xsigned");
+    const check = vi.fn(async () => void signedIn("example-session-2"));
+    await expect(intentProvider(managedShopProvider(ACCOUNT, sign, check), confirmIntent(grant), () => true).request(request)).rejects.toMatchObject({ code: 4100 });
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("is not handed back when the sign-in changed while the signer signed", async () => {
+    signedIn("example-session-1");
+    const sign = vi.fn(async () => (signedIn("example-session-2"), "0xsigned"));
+    await expect(intentProvider(managedShopProvider(ACCOUNT, sign, async () => undefined), confirmIntent(grant), () => true).request(request)).rejects.toMatchObject({ code: 4100 });
+    expect(sign).toHaveBeenCalledTimes(1);
+  });
+
+  it("is refused once the confirmation ended while the page-wide check read", async () => {
+    signedIn("example-session-1");
+    let live = true;
+    const sign = vi.fn(async () => "0xsigned");
+    const check = vi.fn(async () => void (live = false));
+    await expect(intentProvider(managedShopProvider(ACCOUNT, sign, check), confirmIntent(grant), () => live).request(request)).rejects.toMatchObject({ name: "ReviewEndedError" });
+    expect(sign).not.toHaveBeenCalled();
   });
 });

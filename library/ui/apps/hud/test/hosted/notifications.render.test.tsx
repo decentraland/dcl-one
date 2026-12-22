@@ -9,10 +9,11 @@ vi.mock('../../features/communities/CommunityModal', async (importOriginal) => (
 }))
 import { NotificationsPanel } from '../../features/notifications/NotificationsPanel'
 import type { AppNotification } from '@explorer-core/engine/protocol'
+import { pending, sessionId } from '@explorer-core/lib/analytics'
 import type { NotificationsState } from '../../features/session/useEngineSession'
 
 function panel(list: AppNotification[]): NotificationsState {
-  return { list, unread: list.filter((n) => !n.read).length, open: true, toggle: vi.fn(), markAllRead: vi.fn() }
+  return { list, unread: list.filter((n) => !n.read).length, open: true, toggle: vi.fn(), close: vi.fn(), markAllRead: vi.fn() }
 }
 
 describe('NotificationsPanel rendering', () => {
@@ -107,6 +108,20 @@ describe('NotificationsPanel rendering', () => {
     expect(screen.getByText("You've been invited to join SheFi.")).toBeInTheDocument()
   })
 
+  it('draws the type icon for a Credits notification, which carries no picture, and the plain frame for another type', () => {
+    const list: AppNotification[] = [
+      { id: 'cg', type: 'credits_on_demand_granted', timestamp: new Date().toISOString(), read: false, metadata: { title: 'Credits added to your account' } },
+      { id: 'is', type: 'item_sold', timestamp: new Date().toISOString(), read: false, metadata: { title: 'Item sold' } }
+    ]
+    render(<NotificationsPanel notifications={panel(list)} />)
+    const picture = (title: string): Element => screen.getByText(title).parentElement!.previousElementSibling!
+    const icon = picture('Credits added to your account').children
+    expect(icon).toHaveLength(1)
+    expect(icon[0]!.tagName).toBe('svg')
+    expect(icon[0]).toHaveAttribute('width', '50')
+    expect(picture('Item sold').children).toHaveLength(2)
+  })
+
   it('draws event notifications as the shared EventEntry, unread and read', () => {
     const list: AppNotification[] = [
       { id: 'e1', type: 'events_started', timestamp: new Date().toISOString(), read: false, metadata: { title: 'The Art Bazaar is live!', description: 'The community event has started.', image: 'https://x/e.png' } },
@@ -121,5 +136,20 @@ describe('NotificationsPanel rendering', () => {
     expect(entries[1]).toHaveTextContent('Starts in one hour')
     expect(entries[1]!.querySelector('[role="img"][aria-label="Unread"]')).toBeNull()
     expect(screen.getByText('Item sold').closest('[data-event-entry]')).toBeNull()
+  })
+
+  it("a community's new event opens that community's card; an event that names no community leads nowhere", async () => {
+    const list: AppNotification[] = [
+      { id: 'e1', type: 'event_created', timestamp: new Date().toISOString(), read: false, metadata: { title: 'Community Event Added', description: 'The Builders Community has added a new event.', eventId: 'ev1', communityId: 'c8', communityName: 'Builders' } },
+      { id: 'e2', type: 'event_created', timestamp: new Date().toISOString(), read: false, metadata: { title: 'Another event', description: 'Without a community.', eventId: 'ev2' } }
+    ]
+    render(<NotificationsPanel notifications={panel(list)} />)
+    expect(screen.getByText('Another event').closest('[role="button"]')).toBeNull()
+    const row = screen.getByText('Community Event Added').closest('[role="button"]') as HTMLElement
+    expect(row.querySelector('[data-event-entry="explorer"]')).not.toBeNull()
+    const first = pending().length
+    await userEvent.click(row)
+    // the card's opening is counted as a profile click on that community
+    expect(pending().slice(first).filter((event) => event.event === 'open_community_profile').map((event) => event.properties)).toEqual([{ community_id: 'c8', session_id: sessionId() }])
   })
 })

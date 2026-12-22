@@ -3,7 +3,7 @@
 // camera's, which useMapCamera writes on the viewport.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { GRID, PARCELS_CHUNK_PARCELS, PARCELS_PER_TILE, parcelsChunks, satelliteChunkCenter, tileUrl } from '@explorer-core/features/map/atlas'
+import { GRID, PARCELS_CHUNK_PARCELS, PARCELS_PER_TILE, baseChunkUrl, parcelsChunks, satelliteChunkCenter } from '@explorer-core/features/map/atlas'
 import { clusterMarkers, type Cluster } from '@explorer-core/features/map/clusters'
 import { PARCEL_UNITS, parcelCenter, parcelKey, playerMarkerPosition, type Vec2 } from '@explorer-core/features/map/mapCoords'
 import type { MapLayer } from '@explorer-core/features/map/mapLayersStore'
@@ -12,8 +12,9 @@ import type { PinMarker } from '@explorer-core/features/map/mapPins'
 import type { CategoryKey } from '@explorer-core/features/map/navmap'
 import { useOptionalSession } from '../session/SessionContext'
 import type { PlayerPose } from '../session/useEngineSession'
-import { CAT_PINS, MARKER_ART, SEA_ART, SEA_SIZE } from './mapArt'
+import { CAT_PINS, MARKER_ART, SEA_ART, SEA_CENTER, SEA_SIZE } from './mapArt'
 import { SatelliteDetailLayer } from './SatelliteDetailLayer'
+import { useBaseChunkSource } from './useBaseChunkSource'
 import type { MapCamera } from './useMapCamera'
 import styles from './MapCanvas.module.css'
 
@@ -24,23 +25,25 @@ const DRAG_THRESHOLD = 10
 
 type Bounds = MapCamera['visible']
 
-const SATELLITE_CHUNKS = Array.from({ length: GRID * GRID }, (_, i) => {
-  const col = Math.floor(i / GRID)
-  const row = i % GRID
-  const center = satelliteChunkCenter(col, row)
-  return { key: `${col},${row}`, url: tileUrl(col, row), x: center.x * PARCEL_UNITS, y: center.y * PARCEL_UNITS, size: PARCELS_PER_TILE * PARCEL_UNITS }
-})
+/** The base chunks, read from `prefix` (`baseChunkPrefix`) or, with none, from the community's. */
+const satelliteChunks = (prefix: string | null): readonly Chunk[] =>
+  Array.from({ length: GRID * GRID }, (_, i) => {
+    const col = Math.floor(i / GRID)
+    const row = i % GRID
+    const center = satelliteChunkCenter(col, row)
+    return { key: `${col},${row}`, url: baseChunkUrl(col, row, prefix), x: center.x * PARCEL_UNITS, y: center.y * PARCEL_UNITS, size: PARCELS_PER_TILE * PARCEL_UNITS }
+  })
 
-// The satellite imagery carries a border beyond the city; these cover it with the shore's sand,
-// leaving the city and its two strips of extra parcels. Centre and size, map units.
+// The satellite imagery (x -3060..3340, y -3360..3040) carries a border beyond the city; these
+// cover it with the island's ground, leaving the city and its two strips of extra parcels. They
+// stay inside the imagery, so none reaches past the island's shore. Centre and size, map units.
 const EDGE_PATCHES = [
-  { x: -3320, y: -20, w: 600, h: 7200 }, // west of the city
-  { x: 280, y: -3320, w: 6600, h: 600 }, // south
-  { x: 3290, y: -930, w: 580, h: 4180 }, // east, south of the east strip
-  { x: 3420, y: 2080, w: 320, h: 1840 }, // east of the east strip
+  { x: -3040, y: -160, w: 40, h: 6400 }, // west of the city
+  { x: 160, y: -3190, w: 6360, h: 340 }, // south
+  { x: 3170, y: -930, w: 340, h: 4180 }, // east, south of the east strip
+  { x: 3300, y: 2080, w: 80, h: 1840 }, // east of the east strip
   { x: -900, y: 3020, w: 4240, h: 40 }, // north, west of the north strip
-  { x: 3410, y: 3020, w: 340, h: 40 }, // north, east of the north strip
-  { x: 280, y: 3310, w: 6600, h: 540 } // north of the imagery
+  { x: 3290, y: 3020, w: 100, h: 40 } // north, east of the north strip
 ]
 
 interface Chunk {
@@ -310,6 +313,9 @@ export function MapCanvas(props: MapCanvasProps): React.JSX.Element {
 
   const parcelsOn = layers.has('parcels')
   const parcels = useParcelsChunks(parcelsOn)
+  // none until the manifest has said where they are, so none loads from the wrong place
+  const baseSource = useBaseChunkSource()
+  const baseChunks = useMemo(() => (baseSource.ready ? satelliteChunks(baseSource.prefix) : []), [baseSource])
 
   // stable, so the pointer moving over the map re-renders no pin
   const { onPlace } = props
@@ -388,13 +394,13 @@ export function MapCanvas(props: MapCanvasProps): React.JSX.Element {
     >
       {layers.has('satellite') && (
         <div className={styles.world}>
-          <img className={styles.chunk} style={{ '--cx': 0, '--cy': 0, '--size': SEA_SIZE } as CSSProperties} src={SEA_ART} alt="" draggable={false} decoding="async" />
+          <img className={styles.chunk} style={{ '--cx': SEA_CENTER.x, '--cy': SEA_CENTER.y, '--size': SEA_SIZE } as CSSProperties} src={SEA_ART} alt="" draggable={false} decoding="async" />
         </div>
       )}
       {parcelsOn && <Atlas chunks={parcels} visible={camera.visible} loadingTile />}
       {layers.has('satellite') && (
         <>
-          <Atlas chunks={SATELLITE_CHUNKS} visible={camera.visible} loadingTile={false} />
+          <Atlas chunks={baseChunks} visible={camera.visible} loadingTile={false} />
           <SatelliteDetailLayer camera={camera} enabled={props.satelliteDetail === true} />
           <div className={styles.world}>
             {EDGE_PATCHES.map((patch, i) => (

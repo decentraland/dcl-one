@@ -36,6 +36,70 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
 }
 
 #[test]
+fn event_links_use_the_public_gateway_on_island_and_journey() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let public = ("PUBLIC_URL", "https://sites.example.org/gateway/");
+    for posture in ["island", "journey"] {
+        let config = parsed(&[db, (ENV, posture), public]);
+        assert_eq!(
+            config.events_site_url(),
+            "https://sites.example.org/gateway"
+        );
+        assert_eq!(
+            config.jump_in_site_url(),
+            "https://sites.example.org/gateway/jump"
+        );
+        let config = parsed_with_flags(
+            &[db, (ENV, posture), public],
+            &["--public-url=https://flag.example.org/"],
+        );
+        assert_eq!(config.jump_in_site_url(), "https://flag.example.org/jump");
+        for invalid in ["", "missing-origin", "https://sites.example.org/?q=1"] {
+            let config = parsed(&[db, (ENV, posture), ("PUBLIC_URL", invalid)]);
+            assert_eq!(config.events_site_url(), "https://decentraland.org");
+            assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+        }
+        let config = parsed(&[db, (ENV, posture)]);
+        assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+    }
+    for pairs in [vec![db, public], vec![db, (ENV, "mirror"), public]] {
+        let config = parsed(&pairs);
+        assert_eq!(config.events_site_url(), "https://decentraland.org");
+        assert_eq!(config.jump_in_site_url(), "https://decentraland.org/jump");
+    }
+    assert!(
+        show(Posture::Island).contains("JUMP_IN_SITE_URL unset: this node's own <PUBLIC_URL>/jump")
+    );
+}
+
+#[test]
+fn explicit_event_link_bases_win_under_every_posture() {
+    for posture in Posture::ALL {
+        let config = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+            ("PUBLIC_URL", "https://node.example.org"),
+            ("EVENTS_SITE_URL", "https://site.example.org"),
+            ("JUMP_IN_SITE_URL", "/custom-jump"),
+        ]);
+        assert_eq!(config.events_site_url(), "https://site.example.org");
+        assert_eq!(config.jump_in_site_url(), "/custom-jump");
+        let config = parsed_with_flags(
+            &[
+                ("DATABASE_URL", "postgres:///catalyst"),
+                (ENV, posture.name()),
+            ],
+            &[
+                "--events-site-url=",
+                "--jump-in-site-url=https://jump.example.org",
+            ],
+        );
+        assert_eq!(config.events_site_url(), "");
+        assert_eq!(config.jump_in_site_url(), "https://jump.example.org");
+    }
+}
+
+#[test]
 fn translation_requires_explicit_settings_under_every_posture() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
     for pairs in [
@@ -94,6 +158,29 @@ fn worlds_mirror_filters_are_opt_in() {
         "a.dcl.eth,b.dcl.eth"
     );
     assert!(configured.worlds_content_mirror_public_only);
+}
+
+#[test]
+fn a_mirror_can_remove_only_its_worlds_content_source() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let defaults = parsed(&[db, (ENV, "mirror")]);
+    let default_source = &defaults.worlds_content.worlds_content_mirror_source;
+    assert!(!default_source.is_empty());
+
+    let pairs = [
+        db,
+        (ENV, "mirror"),
+        ("WORLDS_CONTENT_MIRROR_ENABLED", "false"),
+        ("WORLDS_CONTENT_MIRROR_SOURCE", ""),
+        ("WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS", "false"),
+    ];
+    let config = parsed(&pairs);
+    let worlds = &config.worlds_content;
+    assert!(worlds.worlds_content_mirror_source.is_empty());
+    assert!(!worlds.worlds_content_mirror_enabled);
+    assert!(!worlds.worlds_read_through_trust_upstream_grants);
+    assert!(config.content.read_through_enabled);
+    assert_eq!(config.content.sync_source, defaults.content.sync_source);
 }
 
 /// The posture expands from the environment before the arguments are
@@ -402,13 +489,11 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
     assert!(!reader.contains("the collections mirror fills"), "{reader}");
     let registry = line(&[(
         "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
-        "https://subgraph.decentraland.org/tpr-matic-mainnet",
+        "https://registry.example",
     )])
     .unwrap();
     assert!(
-        registry.contains(
-            "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL (set explicitly (environment or arguments))"
-        ),
+        !registry.contains("THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL"),
         "{registry}"
     );
     // An explicitly owned network with a replay bound keeps its mirror.
@@ -511,17 +596,27 @@ fn an_explicit_variable_or_its_file_wins_even_empty() {
     assert_eq!(got["EXPLORER_MIRRORS_ENABLED"], "true");
 }
 
-/// A testnet mirror reads the marketplace subgraph lamb2 defaults to; a
-/// mainnet one reads LAND and DCL NAMEs from its own indexes, the subgraph a
-/// settable fallback.
+/// A Sepolia mirror reads Sepolia's marketplace subgraph and an unknown
+/// network mainnet's, as its collections subgraphs; a mainnet one reads LAND
+/// and DCL NAMEs from its own indexes, the subgraph a settable fallback.
 #[test]
-fn a_mirror_reads_the_subgraphs_lamb2_defaults_to() {
-    let testnet = expanded(Posture::Mirror, &[("ETH_NETWORK", "sepolia")]);
+fn a_testnet_mirror_reads_sepolias_marketplace_subgraph() {
+    for network in ["sepolia", "ethereum-sepolia"] {
+        let testnet = expanded(Posture::Mirror, &[("ETH_NETWORK", network)]);
+        assert_eq!(
+            testnet["MARKETPLACE_SUBGRAPH_URL"].as_str(),
+            "https://subgraph.decentraland.org/marketplace-sepolia",
+            "{network}"
+        );
+    }
+    let unknown = expanded(Posture::Mirror, &[("ETH_NETWORK", "goerli")]);
     assert_eq!(
-        testnet["MARKETPLACE_SUBGRAPH_URL"].as_str(),
+        unknown["MARKETPLACE_SUBGRAPH_URL"].as_str(),
         "https://subgraph.decentraland.org/marketplace"
     );
     assert!(!expanded(Posture::Mirror, &[]).contains_key("MARKETPLACE_SUBGRAPH_URL"));
+    let mainnet = expanded(Posture::Mirror, &[("ETH_NETWORK", "mainnet")]);
+    assert!(!mainnet.contains_key("MARKETPLACE_SUBGRAPH_URL"));
     // LAND rights read the land-authz index alone: no posture names the
     // land-manager subgraph (a value left in an environment is no Config
     // variable, so the process never reads it).
@@ -942,7 +1037,11 @@ fn a_world_manifest_copy_without_the_explorer_mirrors_is_warned_about() {
     let mirror = (ENV, "mirror");
     let run = |pairs: &[(&str, &str)]| unmirrored_world_manifest(&parsed(pairs));
 
-    for pairs in [&[db, url][..], &[db, url, off][..], &[db, mirror, off][..]] {
+    for pairs in [
+        &[db, url][..],
+        &[db, url, off][..],
+        &[db, mirror, url, off][..],
+    ] {
         let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
         assert!(
             warning.contains("EXPLORER_MIRRORS_ENABLED") && warning.contains("503"),
@@ -952,6 +1051,7 @@ fn a_world_manifest_copy_without_the_explorer_mirrors_is_warned_about() {
     for pairs in [
         &[db][..],
         &[db, mirror][..],
+        &[db, mirror, off][..],
         &[db, (ENV, "island")][..],
         &[db, (ENV, "journey")][..],
         &[db, url, on][..],
@@ -961,6 +1061,22 @@ fn a_world_manifest_copy_without_the_explorer_mirrors_is_warned_about() {
         &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", " / ")][..],
     ] {
         assert_eq!(run(pairs), None, "{pairs:?}");
+    }
+}
+
+/// Stock mirrors leave both catalogue followers off and name no copy source.
+#[test]
+fn the_mirror_posture_names_no_places_catalogue_or_manifest_source() {
+    let defaults = expanded(Posture::Mirror, &[]);
+    for key in ["PLACES_MIRROR_UPSTREAM", "WORLDS_MIRROR_UPSTREAM"] {
+        assert_eq!(defaults[key], "false", "{key}");
+    }
+    for key in [
+        "PLACES_UPSTREAM_URL",
+        "WORLDS_UPSTREAM_URL",
+        "WORLD_MANIFEST_UPSTREAM_URL",
+    ] {
+        assert!(defaults[key].is_empty(), "{key}");
     }
 }
 
@@ -986,6 +1102,82 @@ fn a_mirror_refuses_a_blank_nft_worker() {
     }
     check_of(&[db, (ENV, "island")]).unwrap();
     check_of(&[db, (ENV, "journey")]).unwrap();
+}
+
+#[test]
+fn a_single_primary_without_a_posture_keeps_its_configured_providers() {
+    for source in [
+        ("MARKETPLACE_NFT_INDEX_ENABLED", "true"),
+        ("MARKETPLACE_SUBGRAPH_URL", "https://example.org/market"),
+    ] {
+        let config = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            source,
+            ("CREDITS_USAGE_INDEX_ENABLED", "true"),
+            ("OPS_WRITES_ENABLED", "false"),
+        ]);
+        assert!(config.node.node_posture.is_none());
+        assert!(config.node.job_leases_enabled && config.node.fleet_jobs_enabled);
+        assert!(config.node.fleet_jobs_require.is_empty());
+        let names = walks_catalogue(&config)
+            || Config::non_empty(&config.market_upstreams.marketplace_subgraph_url).is_some();
+        assert!(names && !config.worlds.allow_ens_domains);
+        assert!(config.shop.credits_usage_index_enabled && !config.ops.ops_writes_enabled);
+        config
+            .node
+            .check_world_owner_sources(names, config.worlds.allow_ens_domains)
+            .unwrap();
+        config
+            .node
+            .check_usage_mode(
+                config.shop.credits_usage_index_enabled,
+                config.ops.ops_writes_enabled,
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn mirror_fleet_defaults_follow_writes_only_on_a_single_primary() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let mirror = (ENV, "mirror");
+    for writes in [false, true] {
+        let mut settings = vec![db, mirror];
+        if writes {
+            settings.push(("OPS_WRITES_ENABLED", "true"));
+        }
+        let config = parsed(&settings);
+        assert!(config.node.job_leases_enabled && config.node.fleet_jobs_enabled);
+        assert!(walks_catalogue(&config) && !config.worlds.allow_ens_domains);
+        assert!(config.shop.credits_usage_index_enabled);
+        assert_eq!(config.ops.ops_writes_enabled, writes);
+        config.node.check_world_owner_sources(true, false).unwrap();
+        config.node.check_usage_mode(true, writes).unwrap();
+        settings.push(("FLEET_JOBS_REQUIRE", "notification-mail"));
+        let required = parsed(&settings);
+        required
+            .node
+            .check_world_owner_sources(true, false)
+            .unwrap();
+        required.node.check_usage_mode(true, writes).unwrap();
+    }
+    for config in [
+        parsed(&[db, mirror, ("FLEET_API_PROCESSES", "2")]),
+        parsed(&[
+            db,
+            mirror,
+            ("FLEET_JOBS_ENABLED", "false"),
+            ("FLEET_JOBS_STANDBY", "true"),
+        ]),
+        parsed(&[
+            db,
+            mirror,
+            ("FLEET_JOBS_REQUIRE", "world-ens,credits-usage-fold"),
+        ]),
+    ] {
+        assert!(config.node.check_world_owner_sources(true, false).is_err());
+        assert!(config.node.check_usage_mode(true, false).is_err());
+    }
 }
 
 /// A mirror walks the chain every 30 s and keeps tracking open MANA
@@ -1047,7 +1239,7 @@ fn a_mirror_indexes_the_third_party_registry_without_a_subgraph() {
 }
 
 #[test]
-fn a_sepolia_mirror_keeps_its_amoy_registry_subgraph_during_index_catch_up() {
+fn a_sepolia_mirror_indexes_the_registry_without_defaulting_to_a_subgraph() {
     const URL: &str = "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL";
     let pairs = [
         ("DATABASE_URL", "postgres:///catalyst"),
@@ -1060,13 +1252,7 @@ fn a_sepolia_mirror_keeps_its_amoy_registry_subgraph_during_index_catch_up() {
             .marketplace
             .marketplace_third_party_registry_index_enabled
     );
-    assert_eq!(
-        config
-            .validator
-            .third_party_registry_l2_subgraph_url
-            .as_deref(),
-        Some("https://subgraph.decentraland.org/tpr-matic-amoy")
-    );
+    assert_eq!(config.validator.third_party_registry_l2_subgraph_url, None);
     let custom = parsed(&[
         pairs[0],
         pairs[1],
@@ -1076,6 +1262,16 @@ fn a_sepolia_mirror_keeps_its_amoy_registry_subgraph_during_index_catch_up() {
     assert_eq!(
         custom
             .validator
+            .third_party_registry_l2_subgraph_url
+            .as_deref(),
+        Some("https://registry.example")
+    );
+    let flag = parsed_with_flags(
+        &pairs,
+        &["--third-party-registry-l2-subgraph-url=https://registry.example"],
+    );
+    assert_eq!(
+        flag.validator
             .third_party_registry_l2_subgraph_url
             .as_deref(),
         Some("https://registry.example")
@@ -1251,6 +1447,8 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         "RPC_UPSTREAM_MAINNET",
         "ABGEN_UPSTREAM_AB_CDN",
         "SATELLITE_MAPS_UPSTREAM_URL",
+        "SATELLITE_MAPS_BASE_SOURCE_URL",
+        "SATELLITE_MAPS_BASE_SOURCE_VERSION",
         "BVIMPOSTERS_UPSTREAM_URL",
         "EXPLORER_REGISTRY_SOURCE_URL",
         "OPENSEA_FALLBACK_URL",
@@ -1262,7 +1460,6 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         "OPENSEA_CRYPTOKITTIES_API",
         "LEASE_AUTHORIZATIONS_URL",
         "WORLDS_CONTENT_MIRROR_SOURCE",
-        "COMMUNITIES_MIRROR_THUMBNAIL_URL",
         "MAP_SATELLITE_BASE_URL",
     ] {
         assert_eq!(got[key], "", "{key}");
@@ -1271,6 +1468,76 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         !got.contains_key("MAP_PARCEL_VIEW_URL"),
         "island leaves the parcel view to the node's own"
     );
+}
+
+#[test]
+fn satellite_maps_use_the_dcl_dev_prefix_in_mirror() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let key = "SATELLITE_MAPS_UPSTREAM_URL";
+    let mirror = (ENV, "mirror");
+    assert_eq!(
+        parsed(&[db, mirror]).ab_cdn.satellite_maps_upstream_url,
+        "https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps"
+    );
+    for pairs in [
+        vec![db],
+        vec![db, (ENV, "island")],
+        vec![db, (ENV, "journey")],
+    ] {
+        assert!(parsed(&pairs).ab_cdn.satellite_maps_upstream_url.is_empty());
+    }
+    for value in ["", "https://assets.example.org/maps"] {
+        assert_eq!(
+            parsed(&[db, mirror, (key, value)])
+                .ab_cdn
+                .satellite_maps_upstream_url,
+            value
+        );
+    }
+}
+
+/// Mirror reads the community repository's base chunks at one commit; island and journey read none.
+#[test]
+fn satellite_base_chunks_are_pinned_to_a_commit_in_mirror() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let mirror = (ENV, "mirror");
+    let (url, version) = (
+        "SATELLITE_MAPS_BASE_SOURCE_URL",
+        "SATELLITE_MAPS_BASE_SOURCE_VERSION",
+    );
+    let c = parsed(&[db, mirror]).ab_cdn;
+    for place in ["{version}", "{col}", "{row}"] {
+        assert!(c.satellite_maps_base_source_url.contains(place), "{place}");
+    }
+    assert!(
+        c.satellite_maps_base_source_url.starts_with(
+            "https://media.githubusercontent.com/media/genesis-city/parcels/{version}/"
+        ),
+        "{}",
+        c.satellite_maps_base_source_url
+    );
+    // a commit, not a branch: nothing the repository gets later reaches a client
+    let commit = &c.satellite_maps_base_source_version;
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{commit}"
+    );
+    for pairs in [
+        vec![db],
+        vec![db, (ENV, "island")],
+        vec![db, (ENV, "journey")],
+    ] {
+        let c = parsed(&pairs).ab_cdn;
+        assert!(c.satellite_maps_base_source_url.is_empty());
+        assert!(c.satellite_maps_base_source_version.is_empty());
+    }
+    // either is the operator's to change, or to blank
+    let c = parsed(&[db, mirror, (url, ""), (version, "")]).ab_cdn;
+    assert!(c.satellite_maps_base_source_url.is_empty());
+    assert!(c.satellite_maps_base_source_version.is_empty());
+    let c = parsed(&[db, mirror, (version, "next")]).ab_cdn;
+    assert_eq!(c.satellite_maps_base_source_version, "next");
+    assert!(!c.satellite_maps_base_source_url.is_empty());
 }
 
 /// The asset-bundle function is invoked only where an operator names it, under every posture.
@@ -1422,7 +1689,13 @@ fn mirror_follows_decentraland_and_derives_the_trade_rpcs() {
     c.derive_trade_rpc_urls();
     assert!(c.node.sync_enabled && !c.node.serve_unsynced);
     assert!(c.content.sync_source.contains("peer.decentraland.org"));
-    assert!(c.explore.explorer_mirrors_enabled && c.social.communities_mirror_upstream);
+    assert!(c.explore.explorer_mirrors_enabled);
+    assert!(!c.social.communities_mirror_upstream);
+    assert!(!c.explore.places_mirror_upstream);
+    assert!(!c.explore.events_mirror_upstream);
+    assert!(c.explore.events_poster_upstream_url.is_empty());
+    assert!(!c.explore.worlds_mirror_upstream);
+    assert!(!c.worlds_content.worlds_content_mirror_enabled);
     assert!(c.marketplace.marketplace_nft_index_enabled && c.land_authz.land_authz_index_enabled);
     assert!(c.marketplace.marketplace_collections_index_enabled);
     assert!(c.shop.credits_usage_index_enabled);
@@ -1580,14 +1853,6 @@ fn startup_refuses_the_contradictions() {
     assert!(err.contains("no peer to sync from"), "{err}");
     let err = refused(&[db, (ENV, "island"), ("SYNC_ENABLED", "true")]);
     assert!(err.contains("syncs from no peer"), "{err}");
-    let err = refused(&[
-        db,
-        (ENV, "journey"),
-        ("WORLDS_FORWARD_UPSTREAM_URL", "https://worlds.example.org"),
-    ]);
-    assert!(err.contains("WORLDS_FORWARD_UPSTREAM_URL"), "{err}");
-
-    // A write switch alone opens its plane; a forward URL is a mirror's choice.
     let ok = |pairs: &[(&str, &str)]| {
         let c = parsed(pairs);
         let map = env(pairs);
@@ -1599,12 +1864,6 @@ fn startup_refuses_the_contradictions() {
         (ENV, "mirror"),
         ("CONTENT_WRITES_ENABLED", "true"),
         ("OPS_WRITES_ENABLED", "true"),
-    ])
-    .unwrap();
-    ok(&[
-        db,
-        (ENV, "mirror"),
-        ("CONTENT_FORWARD_UPSTREAM_URL", "https://peer.example.org"),
     ])
     .unwrap();
 }
@@ -1764,12 +2023,10 @@ fn refusal(pairs: &[(&str, &str)]) -> Option<String> {
 #[test]
 fn island_and_journey_refuse_every_follower_switch() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
-    let mut followers: Vec<&str> = ROWS
-        .iter()
-        .filter(|r| follows(r) && r.key != "SYNC_ENABLED")
-        .map(|r| r.key)
-        .collect();
-    followers.push("MARKETPLACE_MANA_TRANSFERS_INDEX_ENABLED");
+    let followers: Vec<&str> = followers().filter(|key| *key != "SYNC_ENABLED").collect();
+    assert!(followers.contains(&"PLACES_MIRROR_UPSTREAM"));
+    assert!(followers.contains(&"WORLDS_MIRROR_UPSTREAM"));
+    assert!(followers.contains(&"MARKETPLACE_MANA_TRANSFERS_INDEX_ENABLED"));
     assert!(followers.contains(&"MARKETPLACE_COLLECTIONS_INDEX_ENABLED"));
     assert!(followers.contains(&"PRICE_POLL_ENABLED") && followers.len() >= 14);
     for posture in ["island", "journey"] {
@@ -1993,8 +2250,10 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
     for posture in ["island", "journey"] {
         for (secret, api) in [
             ("SENDGRID_API_KEY", "SendGrid"),
+            ("SENDGRID_ACCOUNT_API_KEY", "SendGrid"),
             ("MAGIC_SECRET_KEY", "Magic"),
             ("SLACK_BOT_TOKEN", "Slack"),
+            ("SHOP_SLACK_BOT_TOKEN", "Slack"),
             ("TURNSTILE_SECRET_KEY", "Turnstile"),
             ("STRIPE_SECRET_KEY", "Stripe"),
             ("CREDITS_CAPTCHA_SECRET", "hCaptcha"),
@@ -2003,12 +2262,11 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
             assert!(err.contains(secret) && err.contains(api), "{err}");
             assert!(!err.contains("s3cr3t"), "{err}");
         }
-        let map = env(&[
-            (ENV, posture),
-            ("SENDGRID_API_KEY_FILE", "/run/credentials/sg"),
-        ]);
         let p = Posture::parse(posture).unwrap();
-        assert!(refuse_third_party_secrets(p, &lookup(&map)).is_err());
+        for file in ["SENDGRID_API_KEY_FILE", "SENDGRID_ACCOUNT_API_KEY_FILE"] {
+            let map = env(&[(ENV, posture), (file, "/run/credentials/sg")]);
+            assert!(refuse_third_party_secrets(p, &lookup(&map)).is_err());
+        }
         // A captcha verifier named on loopback is the journey's own fake.
         assert_eq!(
             refusal(&[
@@ -2023,10 +2281,9 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
             None
         );
     }
-    assert_eq!(
-        refusal(&[db, (ENV, "mirror"), ("SENDGRID_API_KEY", "s3cr3t")]),
-        None
-    );
+    for secret in ["SENDGRID_API_KEY", "SENDGRID_ACCOUNT_API_KEY"] {
+        assert_eq!(refusal(&[db, (ENV, "mirror"), (secret, "s3cr3t")]), None);
+    }
 }
 
 #[test]

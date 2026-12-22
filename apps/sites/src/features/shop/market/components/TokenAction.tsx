@@ -49,7 +49,6 @@ export function TokenFrame({ token, title, subtitle, children }: { token: Pick<M
   return (
     <EnsureQueryClient>
       <AssetActionLayout
-        theme="dark"
         title={title}
         subtitle={subtitle}
         onBack={() => (token ? navigate(shopPath("tokenDetail", { contractAddress: token.contractAddress, tokenId: token.tokenId })) : navigate(-1))}
@@ -81,7 +80,8 @@ export function WithRouteToken({ title, children }: { title: string; children: (
         <Loading label="Loading the item…" />
       </TokenFrame>
     );
-  if (query.isError)
+  // A read again that fails keeps the token it had, and what the page shows on it, such as a sale's confirmation.
+  if (query.isError && !query.data)
     return (
       <TokenFrame token={null} title={title}>
         <LoadFailure error={query.error} what="This item" onRetry={() => void query.refetch()} />

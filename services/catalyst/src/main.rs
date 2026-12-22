@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
-use catalyst::config::{Config, StorageConfig};
+use catalyst::config::{Config, FleetTopology, StorageConfig};
 use catalyst::{comms, content, db, explore, http, ops, storage};
 use catalyst_config::posture;
 
@@ -331,6 +331,21 @@ enum ExploreCommand {
     },
 }
 
+/// The same store layout and fleet policy used by the server.
+#[derive(clap::Args)]
+struct OperatorStorage {
+    #[command(flatten)]
+    storage: StorageConfig,
+    #[command(flatten)]
+    fleet: FleetTopology,
+}
+
+impl OperatorStorage {
+    async fn open(&self) -> anyhow::Result<storage::Storage> {
+        catalyst::settings::open_storage(&self.storage, self.fleet).await
+    }
+}
+
 #[derive(Subcommand)]
 enum CameraReelCommand {
     /// Copy camera-reel-service's photos into `camera_reel.images`
@@ -357,7 +372,7 @@ enum CameraReelCommand {
         #[arg(long, env = "CAMERA_REEL_SOURCE_BUCKET_URL", hide_env_values = true)]
         bucket_url: String,
         #[command(flatten)]
-        storage: StorageConfig,
+        storage: OperatorStorage,
         /// Source rows per page.
         #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(i64).range(1..=10_000))]
         batch: i64,
@@ -376,28 +391,18 @@ enum CameraReelCommand {
 
 #[derive(Subcommand)]
 enum CommunitiesCommand {
-    /// One pass of the upstream communities mirror (the `communities-mirror`
-    /// job of `COMMUNITIES_MIRROR_UPSTREAM`, on demand): pages the upstream
-    /// public listing into `social.communities` as read-only mirrored rows
-    /// (no local roles; writes on them answer 403), resuming an interrupted
+    /// Import one snapshot of the public listing into `social.communities`.
+    /// Only an explicit invocation runs this command. Join and
+    /// leave are local; other writes answer 409. It resumes an interrupted
     /// pass, and prints the outcome as JSON. A complete pass deactivates the
     /// mirrored communities not listed for `--grace-secs`. Not behind
     /// SOCIAL_WRITES_ENABLED: a mirror is not local authority.
     Mirror {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
-        #[arg(
-            long,
-            env = "COMMUNITIES_UPSTREAM_URL",
-            default_value = "https://social-api.decentraland.org"
-        )]
+        /// Social API base URL for the public listing. The mirror posture supplies a default.
+        #[arg(long, env = "COMMUNITIES_UPSTREAM_URL")]
         upstream_url: String,
-        #[arg(
-            long,
-            env = "COMMUNITIES_MIRROR_THUMBNAIL_URL",
-            default_value = "https://assets-cdn.decentraland.org"
-        )]
-        thumbnail_url: String,
         #[arg(long, default_value_t = 7200)]
         grace_secs: u64,
     },
@@ -438,7 +443,7 @@ enum ContentCommand {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
         #[command(flatten)]
-        storage: StorageConfig,
+        storage: Box<OperatorStorage>,
         /// The peers asked for a missing render (comma-separated).
         #[arg(long, env = "SYNC_SOURCE")]
         sync_source: String,
@@ -502,7 +507,7 @@ enum StorageCommand {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
         #[command(flatten)]
-        storage: StorageConfig,
+        storage: OperatorStorage,
         #[arg(long, env = "GLOBAL_SCENES_URN")]
         global_scenes_urn: Option<String>,
     },
@@ -520,7 +525,7 @@ enum StorageCommand {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
         #[command(flatten)]
-        storage: StorageConfig,
+        storage: OperatorStorage,
     },
 }
 
@@ -627,6 +632,10 @@ enum SchemaCommand {
     Status {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
+        /// When the layout is current, also run serve's read-only startup
+        /// checks for writable sessions, collation and required data conversions.
+        #[arg(long, conflicts_with = "exit_code_file")]
+        for_serve: bool,
         /// Write the exit code to this file and exit 0 instead, for a
         /// container without a shell whose next step reads the verdict.
         #[arg(long)]
@@ -870,6 +879,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             command:
                 SchemaCommand::Status {
                     database_url,
+                    for_serve,
                     exit_code_file,
                 },
         } => {
@@ -884,6 +894,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             .context("connecting to DATABASE_URL")?;
             let status =
                 catalyst::schema_migrate::status(&pool, db::SCHEMA_SQL, db::MIGRATIONS_SQL).await?;
+            if for_serve && status.exit_code() == 0 {
+                catalyst::serve::check_database(&pool).await?;
+            }
             for line in status.lines() {
                 println!("schema status: {line}");
             }
@@ -1279,7 +1292,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 CommunitiesCommand::Mirror {
                     database_url,
                     upstream_url,
-                    thumbnail_url,
                     grace_secs,
                 },
         } => {
@@ -1288,8 +1300,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let cfg = mirror::MirrorConfig {
                 source: explore::MirrorSource::checked(&upstream_url, &[])
                     .context("COMMUNITIES_UPSTREAM_URL")?,
-                thumbnail_base: explore::MirrorSource::checked(&thumbnail_url, &[])
-                    .context("COMMUNITIES_MIRROR_THUMBNAIL_URL")?,
                 interval: std::time::Duration::from_secs(grace_secs),
             };
             let pool = db::connect_pool(
@@ -1366,7 +1376,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
             .context("connecting to CAMERA_REEL_SOURCE_DATABASE_URL")?;
-            let storage = catalyst::settings::open_storage(&storage_settings).await?;
+            let storage = storage_settings.open().await?;
             let client = http::Outbound::new(
                 http::HttpClientCfg::default().with_total_timeout(import::FETCH_TIMEOUT),
             )
@@ -1452,7 +1462,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
             .context("connecting to DATABASE_URL")?;
-            let storage = catalyst::settings::open_storage(&storage_settings).await?;
+            let storage = storage_settings.open().await?;
             let report =
                 content::profile_snapshots::repair(&pool, &storage, &client, &servers, batch)
                     .await?;
@@ -1481,7 +1491,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
             .context("connecting to DATABASE_URL")?;
-            let storage = catalyst::settings::open_storage(&storage_settings).await?;
+            let storage = storage_settings.open().await?;
             let globals: Vec<String> = global_scenes_urn
                 .map(|r| r.split_whitespace().map(str::to_string).collect())
                 .unwrap_or_default();
@@ -1505,7 +1515,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 },
         } => {
             let pool = operator_pool(&database_url).await?;
-            let storage = catalyst::settings::open_storage(&storage_settings).await?;
+            let storage = storage_settings.open().await?;
             let report = comms::gatekeeper::reports::migrate_all_legacy_evidence(
                 &pool, &storage, limit, !apply,
             )

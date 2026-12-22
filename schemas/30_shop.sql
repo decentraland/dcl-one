@@ -1378,6 +1378,11 @@ CREATE INDEX legacy_order_open_price_idx ON shop.legacy_order (price) WHERE stat
 CREATE INDEX legacy_order_open_price_expiry_idx ON shop.legacy_order (price, expires_at) WHERE status = 'open';
 -- The next expiry in the catalogue's memo key, read on its publication snapshot.
 CREATE INDEX legacy_order_open_expiry_idx ON shop.legacy_order (network, expires_at) WHERE status = 'open';
+-- V2 sale eligibility probes one Polygon item at a time. Match the NFT
+-- fold's high 40 bits and skip expired orders even if status is still open.
+CREATE INDEX legacy_order_polygon_item_expiry_idx ON shop.legacy_order
+    (contract_address, div(token_id, 105312291668557186697918027683670432318895095400549111254310977536::numeric), expires_at)
+    WHERE network = 'matic' AND status = 'open';
 -- Unscoped token ID sorts walk this index in either direction.
 -- PostgreSQL sorts the equal-token ties by order ID.
 CREATE INDEX legacy_order_issued_idx ON shop.legacy_order (token_id);
@@ -17430,6 +17435,13 @@ CREATE TABLE shop.coupon_state (
     CONSTRAINT coupon_state_uses_nonneg CHECK (uses >= 0)
 );
 
+-- The last unsuccessful refresh is scheduling data. A failed chain read
+-- must never advance coupon_state.checked_at or create a synthetic state.
+CREATE TABLE shop.coupon_refresh_failure (
+    coupon_id uuid PRIMARY KEY REFERENCES shop.coupons(id) ON DELETE CASCADE,
+    attempted_at timestamp(3) without time zone NOT NULL
+);
+
 -- The favorite-discount producer (shop::coupons::favorites): when it started
 -- (coupons that took effect earlier are never announced) and each coupon's
 -- announcement state. Workload: one row per coupon, written by the one leased
@@ -17526,7 +17538,9 @@ CREATE TABLE shop.fed_seen_nonces (
     expires_at bigint NOT NULL,
     PRIMARY KEY (signer, nonce)
 );
--- The `market-fed-nonce-sweep` job: DELETE ... WHERE expires_at < $1.
+-- The `market-fed-nonce-sweep` handler uses this index every five minutes to
+-- select expires_at < $1 oldest first, skipping locked rows. Each pass
+-- deletes up to 100 batches of 1,000. The primary key serves replay checks.
 CREATE INDEX fed_seen_nonces_expires_idx ON shop.fed_seen_nonces (expires_at);
 
 -- ── checkout: the settlement ledgers (src/shop/checkout; from `economy`) ────
@@ -17589,6 +17603,10 @@ CREATE UNIQUE INDEX broker_purchases_idempotency_key_uidx
 CREATE UNIQUE INDEX broker_purchases_trade_sig_uidx
     ON shop.broker_purchases (trade_hashed_signature)
     WHERE trade_hashed_signature IS NOT NULL AND status NOT IN ('reverted', 'error');
+-- Recognize a broker executor by the buy transaction before attributing a sale.
+CREATE INDEX broker_activity_released_idx ON shop.broker_purchases USING gin(released_tx_hashes)
+    WHERE released_tx_hashes IS NOT NULL;
+CREATE INDEX broker_activity_buy_idx ON shop.broker_purchases(chain_id,tx_hash) WHERE tx_hash IS NOT NULL;
 -- The reconciler's bounded due set: WHERE status IN (...) ORDER BY id LIMIT 100.
 CREATE INDEX broker_purchases_unsettled_idx
     ON shop.broker_purchases (id) WHERE status IN ('sent', 'bought', 'forwarding');
@@ -17834,11 +17852,11 @@ CREATE UNIQUE INDEX item_notify_outbox_pending_once ON shop.item_notify_outbox (
 -- The worker's due set: WHERE status = 'pending' AND next_attempt_at <= now ORDER BY next_attempt_at, id LIMIT 100 FOR UPDATE SKIP LOCKED.
 CREATE INDEX item_notify_outbox_due_idx ON shop.item_notify_outbox (next_attempt_at, id) WHERE status = 'pending';
 
--- What the availability watcher last saw of an item somebody waits for:
--- `on_sale` is `shop.items` (available > 0 and a store minter and an
--- approved collection) at `observed_at`; NULL until first observed, so the
--- first observation is the baseline and only a later false -> true
--- transition notifies (upstream keyed on the ITEM_PUBLISHED event).
+-- `on_sale` requires stock, a store minter and an approved collection in
+-- `shop.items`. It is NULL until the first observation sets the baseline.
+-- `observed_at` records that baseline or the latest persisted change.
+-- Unchanged polls leave the timestamp alone. Only the false-to-true
+-- transition notifies waitlisted users (the upstream ITEM_PUBLISHED event).
 CREATE TABLE shop.item_availability_watch (
     contract_address varchar(42) NOT NULL,
     item_id text NOT NULL,
@@ -19811,16 +19829,7 @@ CREATE TABLE shop.curation_disagreement (
         REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE
 );
 
--- The curation repair's status, as `/v1/indexes` serves it: one row per
--- network, written by the collections gate (at most every 30 seconds, after
--- its curation stage) from one snapshot of everything it counts, with the
--- walk it counted (`walk_owner`, `walk_epoch`) and when (`computed_at`), so
--- the public route reads one row instead of the candidates' whole history.
--- A row older than five minutes, or of another walk, reads as unknown; a
--- node with no row reads the history itself, within two seconds. `through`
--- is the collections cursor counted to (NULL with no cursor, when every
--- count is NULL too); `reasons` and `recheck` are the gate's check of
--- curations resolved before the strict rule, and `scan` the repair's scan.
+-- Unused summary table with no writer. /v1/indexes reads repair counts directly.
 CREATE TABLE shop.curation_status (
     network text PRIMARY KEY,
     walk_owner bigint NOT NULL,
@@ -19876,7 +19885,7 @@ CREATE TABLE shop.collection_hint (
 -- One finalized address per list index: the refresh counts them and finds
 -- the indexes still to read.
 CREATE UNIQUE INDEX collection_hint_final_idx ON shop.collection_hint (network, factory, idx) WHERE finalized;
--- Keep the raw-height index available to already-running walks during upgrade.
+-- Older RPC fallback readers seek by raw height.
 CREATE INDEX collection_hint_pending_idx ON shop.collection_hint (network, read_block)
     WHERE finalized AND NOT verified;
 
@@ -20398,9 +20407,9 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.note_trade_listing_truncate();
 -- read does. Published by the refresh, with its state: `generation` is the
 -- publication that wrote the row as it stands (a row the refresh stages
 -- unchanged keeps its row and its generation). `map_mana` (v3, version 2):
--- the explorer map prices the offer, received as an ERC-20 of the served
--- Ethereum chain's MANA token; part of the row, so a change to it is a new
--- generation.
+-- the explorer map prices the offer. Version 5 also admits USD-pegged
+-- MANA and records the signed amount's unit in map_usd. Both flags are
+-- part of the row, so changing the unit moves the generation.
 CREATE SEQUENCE shop.land_listing_generation AS bigint;
 CREATE TABLE shop.land_listing (
     kind text NOT NULL,
@@ -20429,6 +20438,7 @@ CREATE TABLE shop.land_listing (
     verdict_block bigint,
     generation bigint NOT NULL,
     map_mana boolean,
+    map_usd boolean,
     -- The token's geography as the live read takes it from
     -- `shop.land_proximity`: a parcel's own cell (-1 and false without one);
     -- an estate's least non-negative distance over its parcels (-1 when none
@@ -20460,6 +20470,7 @@ CREATE INDEX land_listing_map_effective_idx ON shop.land_listing (effective_sinc
 CREATE INDEX land_listing_map_mirrored_idx ON shop.land_listing (mirrored_at)
     WHERE kind = 'v3' AND map_mana AND mirrored_from IS NOT NULL;
 CREATE INDEX land_listing_map_verdict_idx ON shop.land_listing (verdict_block) WHERE kind = 'v3' AND map_mana;
+CREATE INDEX land_listing_map_usd_idx ON shop.land_listing (expires_at) WHERE kind = 'v3' AND map_mana AND map_usd;
 
 -- Each token that lost an offer row (removed or rewritten), with the latest
 -- generation that did. With `shop.land_listing.generation`, every token

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   BackpackUpperBody,
   BlogBanner,
@@ -10,10 +10,14 @@ import {
   CommunityCard,
   EquippedItemCard,
   CopyFeedback,
+  EventBanner,
   EventCard,
   EventCardAction,
   EventCardActionLink,
+  EventCardEmptySlot,
   EventCardHost,
+  EventCardSkeleton,
+  EventDetailPanel,
   GeneralAddToCalendar,
   GeneralDislike,
   GeneralDislikeFilled,
@@ -28,8 +32,10 @@ import {
   GeneralReminderOn,
   JumpInCTA,
   MenusShare,
+  Modal,
   Photo,
   PlaceCard,
+  PlaceDetailPanel,
   ProfilePic,
   ShopCard,
   ShopCardFavorite,
@@ -37,6 +43,10 @@ import {
   ShopCardSkeleton,
   ShopDiscountBadge,
   WearableCard,
+  WearableSlot,
+  EmoteSlot,
+  OutfitSlot,
+  GeneralHidePreview,
   type ShopCardRarity,
   type WearableCardRarity,
   VideoCard
@@ -176,6 +186,125 @@ function EventExample({
 }
 
 const eventWidth = { width: 340, maxWidth: '100%' }
+
+/** The Explorer calendar's banner: a carousel of highlighted events, each live or upcoming. */
+function EventBannerExample({ live }: { live: boolean }) {
+  const [page, setPage] = useState(0)
+  const [reminded, setReminded] = useState(false)
+  return (
+    <div style={{ width: 358, height: 907, maxWidth: '100%' }}>
+      <EventBanner
+        title="Decentraland MVMF 2026"
+        image={covers.festival}
+        onOpen={() => undefined}
+        host="DCL Foundation"
+        time={{ label: 'Mon, Jul 24 · 2:00 PM', dateTime: '2026-07-24T14:00:00Z' }}
+        live={live}
+        players={live ? 24 : undefined}
+        playersLabel={live ? '24 online' : undefined}
+        attendees={live ? { label: 'Friends here', people: attendees } : undefined}
+        reminded={reminded}
+        onRemind={() => setReminded((previous) => !previous)}
+        onAddToCalendar={() => undefined}
+        onJumpIn={() => undefined}
+        onShare={() => undefined}
+        pagination={{
+          count: 3,
+          current: page,
+          onSelect: setPage,
+          pageLabel: (n, total) => `Highlighted event ${n} of ${total}`
+        }}
+      />
+    </div>
+  )
+}
+
+const calendarLink = 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=Media+Nights'
+
+function EventDetailContent({ live = false, onClose }: { live?: boolean; onClose?: () => void }) {
+  const [reminded, setReminded] = useState(false)
+  return (
+    <EventDetailPanel
+      title="Media Nights in DCL"
+      image={covers.festival}
+      live={live}
+      time={live ? 'Started 5 min ago' : 'Mon, JUL 24 @ 02:00pm'}
+      organizer={host.name}
+      description={
+        'Challenge 1: Parkour. Finish the course and share a screenshot to receive a wearable crown.\n\n' +
+        'Challenge 2: Find the keys. Locate three hidden keys within the scene for a Cyber Optic wearable.'
+      }
+      dates={['Aug 30', 'Sep 06', 'Sep 13'].map((day) => ({
+        id: day,
+        label: `Wednesday, ${day} from 04:00pm to 05:00pm (UTC-3)`,
+        addToCalendar: { href: calendarLink }
+      }))}
+      location="Fairyland (37,-4)"
+      reminded={reminded}
+      onRemind={() => setReminded((previous) => !previous)}
+      addToCalendar={{ href: calendarLink }}
+      onShare={() => {}}
+      jumpIn={{ href: '#fairyland' }}
+      onClose={onClose}
+    />
+  )
+}
+
+function EventDetailPreview({ live = false }: { live?: boolean }) {
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>
+        {live ? 'Open live event' : 'Open upcoming event'}
+      </Button>
+      {open && (
+        <div className={layout.eventDetailBackdrop} onClick={() => setOpen(false)}>
+          <EventDetailContent live={live} onClose={() => setOpen(false)} />
+        </div>
+      )}
+    </>
+  )
+}
+
+function PlaceDetailPreview() {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>Open place details</Button>
+      <Modal
+        open={open}
+        layout="detail"
+        title="Genesis Plaza"
+        className={layout.placeDetails}
+        mobileBackLabel="Back to gallery"
+        onClose={() => setOpen(false)}
+        image={
+          <PlaceDetailPanel
+            title="Genesis Plaza"
+            image={covers.plaza}
+            description="Welcome to Genesis Plaza."
+            location="0,0"
+            online={2}
+            parcels={4}
+            categoryIds={['social']}
+            favorites="12"
+            likeRate="98%"
+            visits="813"
+            travel={<JumpInCTA href="#genesis" label="Jump in" />}
+          />
+        }
+      />
+    </>
+  )
+}
 
 const attendees = Object.entries(people).map(([id, person]) => ({
   id,
@@ -354,6 +483,45 @@ const videoLabels = {
   loading: 'Loading video'
 }
 
+function PickedPhotos() {
+  const [picked, setPicked] = useState<ReadonlySet<number>>(() => new Set([1]))
+  const toggle = (n: number, on: boolean): void =>
+    setPicked((cur) => {
+      const next = new Set(cur)
+      if (on) next.add(n)
+      else next.delete(n)
+      return next
+    })
+  return (
+    <div className={layout.row}>
+      {[0, 1].map((n) => (
+        <Photo
+          key={n}
+          appearance="hud"
+          style={{ width: 306, height: 230 }}
+          src={covers.gallery}
+          label="Open gallery photo"
+          onOpen={() => undefined}
+          menu={{ label: 'Photo options', onClick: () => undefined }}
+          pick={{
+            label: `Select photo ${n + 1}`,
+            checked: picked.has(n),
+            shown: picked.size > 0,
+            onChange: (on) => toggle(n, on)
+          }}
+        />
+      ))}
+    </div>
+  )
+}
+
+const outfitLabels = (slot: number) => ({
+  save: `Save outfit in slot ${slot}`,
+  preview: `Outfit ${slot}`,
+  delete: `Delete outfit ${slot}`,
+  busy: `Saving outfit ${slot}`
+})
+
 export const cardEntries: GalleryEntry[] = [
   {
     name: 'CartItem',
@@ -402,7 +570,14 @@ export const cardEntries: GalleryEntry[] = [
     group: 'Cards',
     summary:
       'An event in a list (small), a day column (day) or a recurring event’s artwork alone (web), with its host, attendees and actions. The cover uses the internal CardImage.',
-    components: ['EventCard', 'EventCardHost', 'EventCardAction', 'EventCardActionLink'],
+    components: [
+      'EventCard',
+      'EventCardHost',
+      'EventCardAction',
+      'EventCardActionLink',
+      'EventCardEmptySlot',
+      'EventCardSkeleton'
+    ],
     examples: [
       {
         id: 'small',
@@ -543,7 +718,89 @@ export const cardEntries: GalleryEntry[] = [
             <EventCardHost creator={{ name: people.grace.name }} byLabel="hosted by" />
           </div>
         )
+      },
+      {
+        id: 'explorer',
+        title:
+          'Day, opened by a button (no route), with its community and named faces: upcoming and live',
+        note: 'Hover the community logo or a face for the name.',
+        render: () => (
+          <div className={layout.row}>
+            <div style={eventWidth}>
+              <EventCard
+                variant="day"
+                title="Builders meetup"
+                onOpen={() => undefined}
+                image={covers.plaza}
+                creator={{ name: people.grace.name }}
+                time={{ label: '2:00 PM' }}
+                community={{ name: 'Builders Guild', thumbnail: covers.place }}
+                actions={
+                  <EventCardAction
+                    aria-label="Remind me"
+                    aria-pressed={false}
+                    label="Remind me"
+                    icon={<GeneralReminderOff size={24} aria-hidden="true" />}
+                  />
+                }
+              />
+            </div>
+            <div style={eventWidth}>
+              <EventCard
+                variant="day"
+                title="Music festival main stage"
+                onOpen={() => undefined}
+                image={covers.festival}
+                creator={host}
+                time={{ label: 'Started 5 min ago' }}
+                live
+                players={24}
+                playersLabel="24 online"
+                attendees={{ label: 'Friends here', people: attendees }}
+                attendeeNames
+                community={{ name: 'Festival Crew', thumbnail: covers.place }}
+                actions={
+                  <>
+                    <JumpInCTA size="lg" onClick={() => undefined} />
+                    <EventCardAction
+                      aria-label="Share"
+                      icon={<MenusShare size={24} aria-hidden="true" />}
+                    />
+                  </>
+                }
+              />
+            </div>
+          </div>
+        )
+      },
+      {
+        id: 'slots',
+        title: 'Day slots: empty, create (hover or focus it) and loading',
+        render: () => (
+          <div className={layout.row}>
+            <div style={eventWidth}>
+              <EventCardEmptySlot />
+            </div>
+            <div style={eventWidth}>
+              <EventCardEmptySlot onCreate={() => undefined} />
+            </div>
+            <div style={eventWidth}>
+              <EventCardSkeleton />
+            </div>
+          </div>
+        )
       }
+    ]
+  },
+  {
+    name: 'EventBanner',
+    group: 'Cards',
+    summary:
+      'The highlighted event beside the Explorer calendar, as tall as its container: upcoming (date, REMIND ME, add to calendar, share) or live (scene tag, JUMP IN, share, live bar), with its pagination dots.',
+    components: ['EventBanner'],
+    examples: [
+      { id: 'default', title: 'Upcoming', render: () => <EventBannerExample live={false} /> },
+      { id: 'live', title: 'Live', render: () => <EventBannerExample live /> }
     ]
   },
   {
@@ -633,7 +890,7 @@ export const cardEntries: GalleryEntry[] = [
       {
         id: 'hud',
         title: 'The Explorer HUD tile',
-        note: 'Not in Figma. The photo fills its frame; hover, keyboard focus or an open menu draw the orange outline and show the options trigger.',
+        note: 'The photo fills its frame; hover, keyboard focus or an open menu draw a 3px Cerise outline over its edge and show the options trigger on its darker square.',
         render: () => (
           <div className={layout.row}>
             <Photo
@@ -655,8 +912,41 @@ export const cardEntries: GalleryEntry[] = [
             <Photo appearance="hud" style={{ width: 306, height: 230 }} label="Loading photo" />
           </div>
         )
+      },
+      {
+        id: 'pick',
+        title: 'Picking photos',
+        note: 'With `pick`, hover or keyboard focus shows a checkbox in the top left corner that picks the photo without opening it; a picked photo keeps a solid Ruby outline over a darker plate, and while picking every checkbox stays shown.',
+        render: () => <PickedPhotos />
       }
     ]
+  },
+  {
+    name: 'EventDetailPanel',
+    group: 'Cards',
+    summary: 'An event’s picture, actions, description, dates and place, over a backdrop.',
+    components: ['EventDetailPanel'],
+    examples: [
+      { id: 'upcoming', title: 'Upcoming', render: () => <EventDetailPreview /> },
+      { id: 'live', title: 'Live', render: () => <EventDetailPreview live /> },
+      {
+        id: 'hosted',
+        title: 'In the host’s dialog',
+        note: 'Without onClose the host draws the dialog, its name and its close control.',
+        render: () => (
+          <div className={layout.eventDetailFrame}>
+            <EventDetailContent />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'PlaceDetailPanel',
+    group: 'Cards',
+    summary: 'A place’s live activity, actions and destination.',
+    components: ['PlaceDetailPanel'],
+    examples: [{ id: 'details', title: 'Place details', render: () => <PlaceDetailPreview /> }]
   },
   {
     name: 'PlaceCard',
@@ -918,8 +1208,8 @@ export const cardEntries: GalleryEntry[] = [
       },
       {
         id: 'tile',
-        title: 'Tile: a profile grid, its ribbon, price and actions under the lifted card',
-        note: 'Point at a card, or tab to its actions: one with a price or actions lifts over its neighbours. The last has neither and stays put.',
+        title: 'Tile: a profile grid, the price under the rarity tag and the actions on hover',
+        note: 'Point at a card, or tab to its actions: they take the place of the tag and the price. The last has none and does not answer the pointer.',
         render: () => (
           <div className={layout.shopTiles}>
             <ShopCard
@@ -927,23 +1217,19 @@ export const cardEntries: GalleryEntry[] = [
               name="Swing this way"
               image={covers.emote}
               rarity="epic"
-              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
-              ribbon="On sale"
+              categoryIcon={<BackpackUpperBody size={20} aria-hidden="true" />}
               price={<ShopCardPrice kind="credits" coin amount="13" />}
               headingLevel={3}
               actions={
                 <>
-                  <Button appearance="hud" size="card">
-                    Buy
-                  </Button>
+                  <Button size="sm">Buy</Button>
                   <Button
-                    appearance="hud"
-                    variant="secondary"
-                    size="cardIcon"
+                    variant="secondaryLight"
+                    size="sm"
                     href="#item"
                     aria-label="Open Swing this way on the web"
                   >
-                    <GeneralExternalLink size={20} aria-hidden="true" />
+                    <GeneralExternalLink size={16} aria-hidden="true" />
                   </Button>
                 </>
               }
@@ -953,12 +1239,16 @@ export const cardEntries: GalleryEntry[] = [
               name="Golden gloves"
               image={covers.wearable}
               rarity="legendary"
-              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+              categoryIcon={<BackpackUpperBody size={20} aria-hidden="true" />}
               headingLevel={3}
               actions={
-                <Button appearance="hud" variant="secondary" size="card" href="#item">
+                <Button
+                  variant="secondaryLight"
+                  size="sm"
+                  href="#item"
+                  endIcon={<GeneralExternalLink aria-hidden="true" />}
+                >
                   View
-                  <GeneralExternalLink size={20} aria-hidden="true" />
                 </Button>
               }
             />
@@ -967,7 +1257,7 @@ export const cardEntries: GalleryEntry[] = [
               name="Plain gloves"
               image={covers.wearable}
               rarity="base"
-              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+              categoryIcon={<BackpackUpperBody size={20} aria-hidden="true" />}
               headingLevel={3}
             />
           </div>
@@ -1092,6 +1382,106 @@ export const cardEntries: GalleryEntry[] = [
         title: 'Tiles to pick: a count, the chosen one ringed, and one a note covers',
         note: 'Press a tile to choose it. The covered one takes no press.',
         render: () => <SelectableWearableCards />
+      }
+    ]
+  },
+  {
+    name: 'EmoteSlot',
+    group: 'Cards',
+    summary:
+      "An emote slot of the Explorer HUD backpack: the slot's number, its emote's name and picture, orange while the next equip fills it.",
+    components: ['EmoteSlot'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, holding an emote, and the selected slot',
+        note: 'Point at a slot that holds an emote for its unequip button. A host passes its own deck and rarity tile.',
+        render: () => (
+          <div className={layout.stack}>
+            <EmoteSlot number={1} />
+            <EmoteSlot
+              number={2}
+              name="Wave"
+              thumbnail={covers.emote}
+              rarity="epic"
+              onUnequip={() => undefined}
+            />
+            <EmoteSlot
+              number={3}
+              name="Dance with me"
+              thumbnail={covers.emote}
+              rarity="legendary"
+              selected
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'OutfitSlot',
+    group: 'Cards',
+    summary:
+      'A saved outfit slot of the Explorer HUD backpack: empty, inviting a save, busy, or holding an outfit.',
+    components: ['OutfitSlot'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, inviting a save, busy, and a saved outfit',
+        note: 'Point at the saved outfit for its delete and EQUIP buttons. A host passes its own silhouette and picture.',
+        render: () => (
+          <div className={layout.row}>
+            <OutfitSlot state="empty" labels={outfitLabels(1)} />
+            <OutfitSlot state="empty" invite labels={outfitLabels(2)} />
+            <OutfitSlot state="busy" labels={outfitLabels(3)} />
+            <OutfitSlot state="outfit" equipped labels={outfitLabels(4)} picture={covers.emote} />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'WearableSlot',
+    group: 'Cards',
+    summary:
+      "A category slot of the Explorer HUD backpack: the category's glyph and the equipped item on its rarity, orange while it filters.",
+    components: ['WearableSlot'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, holding an item, selected, and hidden by another item',
+        note: 'Point at a slot that holds an item for its unequip button. A host passes its own rarity tile.',
+        render: () => (
+          <div className={layout.tiles}>
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+            />
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="epic"
+              onUnequip={() => undefined}
+            />
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="legendary"
+              selected
+            />
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="rare"
+              hidden
+              onToggleHidden={() => undefined}
+              hiddenIcon={<GeneralHidePreview size={20} aria-hidden="true" />}
+            />
+          </div>
+        )
       }
     ]
   },

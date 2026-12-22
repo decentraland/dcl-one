@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-import type { PlaceAnalyticsSummary } from '/shared/types/place-analytics';
+import { SortBy, type PlaceAnalyticsSummary } from '/shared/types/place-analytics';
 
 import { flatten } from '/@/modules/store/translation/flatten';
 import { en } from '/@/modules/store/translation/locales';
@@ -21,14 +21,17 @@ const plaza: PlaceAnalyticsSummary = {
   hasNoData: false,
 };
 
-function renderTable() {
+const museum: PlaceAnalyticsSummary = { ...plaza, placeId: 'world:museum.dcl.eth', name: 'Museum' };
+
+function renderTable(sortBy?: SortBy, places = [plaza], pinnedPlaceIds: string[] = []) {
   const onSelectPlace = vi.fn();
   const onTogglePin = vi.fn();
   render(
     <TestProviders>
       <PlacesTable
-        places={[plaza]}
-        pinnedPlaceIds={[]}
+        places={places}
+        sortBy={sortBy}
+        pinnedPlaceIds={pinnedPlaceIds}
         onTogglePin={onTogglePin}
         onSelectPlace={onSelectPlace}
       />
@@ -73,6 +76,39 @@ describe('PlacesTable', () => {
       fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Pin to Watchlist' }), { key });
 
       expect(onSelectPlace).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the list is sorted by the bar', () => {
+    const columnHeader = (name: string) => screen.getByRole('columnheader', { name });
+
+    it('should mark Place ascending, with a chevron, for Name A-Z', () => {
+      renderTable(SortBy.NAME_ASC);
+
+      expect(columnHeader('Place').getAttribute('aria-sort')).toBe('ascending');
+      expect(columnHeader('Place').querySelector('.SortChevron svg')).not.toBeNull();
+      expect(columnHeader('Total Visits').getAttribute('aria-sort')).toBeNull();
+    });
+
+    it('should mark Total Visits descending for Most Visits', () => {
+      renderTable(SortBy.MOST_VISITS);
+
+      expect(columnHeader('Total Visits').getAttribute('aria-sort')).toBe('descending');
+      expect(columnHeader('Place').getAttribute('aria-sort')).toBeNull();
+      expect(columnHeader('Place').querySelector('.SortChevron')).toBeNull();
+    });
+
+    it('should keep the chevron but not announce a sort when pinned places come before the rest', () => {
+      renderTable(SortBy.NAME_ASC, [plaza, museum], [plaza.placeId]);
+
+      expect(columnHeader('Place').getAttribute('aria-sort')).toBeNull();
+      expect(columnHeader('Place').querySelector('.SortChevron svg')).not.toBeNull();
+    });
+
+    it('should announce the sort when every listed place is pinned', () => {
+      renderTable(SortBy.NAME_ASC, [museum, plaza], [plaza.placeId, museum.placeId]);
+
+      expect(columnHeader('Place').getAttribute('aria-sort')).toBe('ascending');
     });
   });
 });

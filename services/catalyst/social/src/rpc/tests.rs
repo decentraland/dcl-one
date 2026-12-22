@@ -551,17 +551,7 @@ async fn connectivity_friend_pages_and_delivery_predicate_revoke_blocks_in_both_
             vec![actor.clone()]
         );
         let ctx = test_ctx(db.clone(), Arc::new(FakeVoiceRooms::new(pool.clone())));
-        let bytes =
-            crate::comms::protocol::pulse::decentraland::kernel::comms::v3::IslandStatusMessage {
-                data: vec![
-                    crate::comms::protocol::pulse::decentraland::kernel::comms::v3::IslandData {
-                        peers: vec![actor.clone()],
-                        ..Default::default()
-                    },
-                ],
-            }
-            .encode_to_vec();
-        ctx.topology().receive(&bytes).unwrap();
+        ctx.topology().set_members_for_tests([actor.as_str()]);
         let generation = ctx.topology().snapshot().generation;
         let mut rx = ctx.pubsub().subscribe(&recipient);
         let queued_guard =
@@ -836,6 +826,42 @@ async fn sweep_releases_expired_pending_calls() {
 }
 
 #[tokio::test]
+async fn private_voice_sweep_rearms_on_cancellation_and_keeps_earlier_starts() {
+    let db = Db::new(closed_pool());
+    let claim = db.claim_private_voice_sweep();
+    assert!(!db.private_voice_sweep_due(1));
+    drop(claim);
+    assert!(db.private_voice_sweep_due(1));
+
+    let claim = db.claim_private_voice_sweep();
+    db.note_private_voice_due(5);
+    claim.finish(30);
+    assert!(!db.private_voice_sweep_due(4));
+    assert!(db.private_voice_sweep_due(5));
+}
+
+#[tokio::test]
+async fn private_voice_sweep_retries_delete_failure_on_the_dispatcher_interval() {
+    let pool = closed_pool();
+    pool.close().await;
+    let db = Db::new(pool.clone());
+    let ctx = test_ctx(db.clone(), Arc::new(FakeVoiceRooms::new(pool)));
+    assert!(
+        ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
+            .await
+            .is_err()
+    );
+    assert!(db.private_voice_sweep_due(chrono::Utc::now().timestamp_millis()));
+    let tick = std::time::Duration::from_secs(1);
+    assert_eq!(super::private_voice_delay(0, 20, true, tick), tick);
+    assert_eq!(
+        super::private_voice_delay(1, 20, true, tick),
+        std::time::Duration::from_millis(10)
+    );
+    assert_eq!(super::private_voice_delay(1, 20, false, tick), tick);
+}
+
+#[tokio::test]
 async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     let Some(pool) = scratch_pool().await else {
         return;
@@ -847,7 +873,8 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
 
     // A fresh process sweeps on its first tick; then the idle cadence arms.
     ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
-        .await;
+        .await
+        .unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     assert!(
         !db.private_voice_sweep_due(now + 1_000),
@@ -874,7 +901,8 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     backdate(&db, id, EXPIRATION_MS + 5_000).await;
     assert_eq!(
         ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
-            .await,
+            .await
+            .unwrap(),
         0,
         "a tick before the noted due instant issues no DELETE"
     );
@@ -883,6 +911,7 @@ async fn sweep_tick_issues_no_delete_until_a_call_is_due() {
     assert!(
         ctx.sweep_private_voice_chats_if_due(EXPIRATION_MS, 20)
             .await
+            .unwrap()
             >= 1
     );
     assert!(!call_exists(&db, id).await);
@@ -1382,12 +1411,7 @@ async fn community_voice_start_join_and_ban_semantics() {
     let cid = community.to_string();
     // the opener, a member and a stranger online: only the member is notified
     ctx.topology()
-        .receive(&pulse_frame(vec![
-            owner.clone(),
-            member.clone(),
-            stranger.clone(),
-        ]))
-        .unwrap();
+        .set_members_for_tests([owner.as_str(), member.as_str(), stranger.as_str()]);
 
     let mut member_rx = ctx.pubsub().subscribe(&member);
     let response = SocialServiceImpl
@@ -1561,11 +1585,14 @@ async fn spawn_server_with(
     settings: Settings,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
 ) -> Server {
-    let pool = pool.unwrap_or_else(closed_pool);
-    let ctx = test_ctx(
-        Db::new(pool.clone()),
-        Arc::new(FakeVoiceRooms::new(pool.clone())),
-    );
+    // Transport-only fixtures have no database for voice membership.
+    let ctx = match pool {
+        Some(pool) => test_ctx(Db::new(pool.clone()), Arc::new(FakeVoiceRooms::new(pool))),
+        None => test_ctx(
+            Db::new(closed_pool()),
+            Arc::new(crate::comms::gatekeeper::voice::rooms::NoVoiceRuntime),
+        ),
+    };
     spawn_server_with_context(settings, ctx, eip1654).await
 }
 
@@ -1578,6 +1605,7 @@ async fn spawn_server_with_context(
     let jobs = Jobs::new();
     state.start_topology(&jobs, Arc::new(crate::comms::topology::Topology::default()));
     state.spawn_jobs(&jobs);
+    jobs.start_expiry_dispatcher();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = super::router(state.clone());
@@ -1897,18 +1925,16 @@ async fn subscribed<T>(
     generator
 }
 
-/// A Pulse island frame naming `wallets` as present.
-fn pulse_frame(wallets: Vec<String>) -> Vec<u8> {
-    use crate::comms::protocol::pulse::decentraland::kernel::comms::v3::{
-        IslandData, IslandStatusMessage,
-    };
-    IslandStatusMessage {
-        data: vec![IslandData {
-            peers: wallets,
-            ..Default::default()
-        }],
-    }
-    .encode_to_vec()
+/// The wallets as an owned list, for `set_members_for_tests`.
+fn pulse_members(wallets: Vec<String>) -> Vec<String> {
+    wallets
+}
+
+/// Adds `wallet` to the population's current members.
+fn add_pulse_member(topology: &crate::comms::topology::Topology, wallet: &str) {
+    let mut members: Vec<String> = topology.snapshot().wallets.iter().cloned().collect();
+    members.push(wallet.to_owned());
+    topology.set_members_for_tests(members.iter().map(String::as_str));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1938,8 +1964,7 @@ async fn two_explorers_exchange_a_friend_request_over_the_socket() {
         .state
         .ctx
         .topology()
-        .receive(&pulse_frame(vec![alice.clone(), bob.clone()]))
-        .unwrap();
+        .set_members_for_tests([alice.as_str(), bob.as_str()]);
     assert!(server.state.ctx.is_online(&alice) && server.state.ctx.is_online(&bob));
 
     // Bob listens; Alice requests; Bob's stream carries the request with Alice's address and message.
@@ -2053,8 +2078,7 @@ async fn two_explorers_exchange_a_friend_request_over_the_socket() {
         .state
         .ctx
         .topology()
-        .receive(&pulse_frame(vec![alice.clone(), bob.clone()]))
-        .unwrap();
+        .set_members_for_tests([alice.as_str(), bob.as_str()]);
     let mut alice_connectivity = alice_social
         .subscribe_to_friend_connectivity_updates()
         .await;
@@ -2071,8 +2095,7 @@ async fn two_explorers_exchange_a_friend_request_over_the_socket() {
         .state
         .ctx
         .topology()
-        .receive(&pulse_frame(vec![alice.clone()]))
-        .unwrap();
+        .set_members_for_tests([alice.as_str()]);
     // A complete Pulse omission, rather than socket closure, fans out OFFLINE.
     let update = loop {
         let update = next_update(&mut alice_connectivity).await;
@@ -2133,17 +2156,7 @@ async fn a_malformed_request_body_is_a_400_remote_error() {
 /// social RPC: whichever of the two is attached first, the communities state reads it.
 #[tokio::test]
 async fn communities_read_the_topology_whichever_is_attached_first() {
-    use crate::comms::protocol::pulse::decentraland::kernel::comms::v3::{
-        IslandData, IslandStatusMessage,
-    };
     const WALLET: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let frame = IslandStatusMessage {
-        data: vec![IslandData {
-            peers: vec![WALLET.into()],
-            ..Default::default()
-        }],
-    }
-    .encode_to_vec();
     let dir = std::env::temp_dir().join(format!("catalyst-topology-wiring-{}", Uuid::new_v4()));
     let storage = Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap());
     let communities = || {
@@ -2172,7 +2185,7 @@ async fn communities_read_the_topology_whichever_is_attached_first() {
     state.ctx.set_communities(attached.clone());
     let topology = Arc::new(crate::comms::topology::Topology::default());
     state.start_topology(&jobs, topology.clone());
-    topology.receive(&frame).unwrap();
+    topology.set_members_for_tests([WALLET]);
     assert_eq!(
         attached.online_wallets().iter().collect::<Vec<_>>(),
         vec![WALLET]
@@ -2183,7 +2196,7 @@ async fn communities_read_the_topology_whichever_is_attached_first() {
     let topology = Arc::new(crate::comms::topology::Topology::default());
     state.start_topology(&jobs, topology.clone());
     state.ctx.set_communities(attached.clone());
-    topology.receive(&frame).unwrap();
+    topology.set_members_for_tests([WALLET]);
     assert_eq!(
         attached.online_wallets().iter().collect::<Vec<_>>(),
         vec![WALLET]

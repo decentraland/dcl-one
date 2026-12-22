@@ -9,6 +9,7 @@
 // (`/shop-api/v1/rentals-listings`, legacy `/signatures-api/v1/...`).
 
 import {
+  DAY_MS,
   daysByPeriod,
   pricePerRent,
   RENTAL_MIN_PRICE_MANA,
@@ -16,18 +17,23 @@ import {
   type RentalStatus,
 } from "@shop/land/rentalTerms";
 import { unwrapRentalResponse } from "@shop/land/rentalListings";
-import { assertReviewLive, type ReviewToken } from "@shop/model/review";
+import { sameAddress } from "@shop/model/address";
+import { mulMana, parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
+import { assertReviewLive, liveWhile, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { parseAbi, parseUnits, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
+import { READ_TIMEOUT_MS } from "@web-core/bounded";
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { type ShopClient } from "@shop/api/shop";
 import { requireChain } from "@shop/checkout/chain/wallet-network";
+import { AllowanceClearedError } from "@shop/market/lib/allowance";
 import { landCategoryOf, landNetwork, RENTALS_DOMAIN } from "@shop/land/contracts";
-import { readEstateFingerprint, ZERO_FINGERPRINT } from "@shop/land/estate";
+import { readEstateAsShown, ZERO_FINGERPRINT } from "@shop/land/estate";
 import {
   encodeCall,
   ensureAllowance,
+  erc721Abi,
   readContract,
   rpcReader,
   sendTransaction,
@@ -37,6 +43,10 @@ import {
   type ChainReader,
 } from "@dcl/one-ui/apps/shop/land/evm";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import type { ChainId } from "@shop/model/chain";
+import type { TxLook } from "../market/components/useTxWatch";
+import { lookAt } from "../market/purchase/lookAtPurchase";
+import { readContract as readMarketContract } from "../market/lib/rpc";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
@@ -44,10 +54,22 @@ export const rentalsAbi = parseAbi([
   "function getAssetIndex(address _contractAddress, uint256 _tokenId, address _signer) view returns (uint256)",
   "function getSignerIndex(address _signer) view returns (uint256)",
   "function getContractIndex() view returns (uint256)",
+  "function getRental(address _contractAddress, uint256 _tokenId) view returns (address lessor, address tenant, uint256 endDate)",
   "function claim(address[] _contractAddresses, uint256[] _tokenIds)",
   "function bumpAssetIndex(address _contractAddress, uint256 _tokenId)",
   "function acceptListing((address signer, address contractAddress, uint256 tokenId, uint256 expiration, uint256[3] indexes, uint256[] pricePerDay, uint256[] maxDays, uint256[] minDays, address target, bytes signature) _listing, address _operator, uint256 _conditionIndex, uint256 _rentalDays, bytes32 _fingerprint)",
 ]);
+
+/**
+ * How a rental sent for `days` went: the Rentals contract has the tenant on that LAND until about then, which an earlier
+ * rental of theirs wouldn't reach.
+ */
+export const lookAtRental = (rental: RentalListing, hash: string, tenant: string, days: number): Promise<TxLook> =>
+  lookAt(rental.chainId as ChainId, hash, async (block) => {
+    const args = [rental.contractAddress as Hex, BigInt(rental.tokenId)];
+    const [, current, end] = (await readMarketContract({ chainId: rental.chainId as ChainId, address: landNetwork(rental.chainId).rentals, abi: rentalsAbi, functionName: "getRental", args, block })) as [string, string, bigint];
+    return sameAddress(current, tenant) && Number(end) * 1000 > Date.now() + (days - 1) * DAY_MS;
+  });
 
 /** Some wallets sign with v = 0/1; the contract wants 27/28. */
 export function generateECDSASignatureWithValidV(signature: string): string {
@@ -153,16 +175,21 @@ export class RentalInputError extends Error {
   override name = "RentalInputError";
 }
 
+/** The LAND can't be rented as it is now, whatever the tenant picks: trying again as it stands ends the same way. */
+export class RentalUnavailableError extends RentalInputError {
+  override name = "RentalUnavailableError";
+}
+
 /** The periods a listing publishes: one fixed-length period per chosen option, all at one price. */
 export function listingPeriods(pricePerDay: string, periods: readonly PeriodOption[]): RentalListingCreation["periods"] {
-  let wei: bigint;
-  try {
-    wei = parseUnits(pricePerDay.trim(), 18);
-  } catch {
-    throw new RentalInputError("Invalid price");
-  }
+  const problem = typedManaProblem(pricePerDay);
+  if (problem) throw new RentalInputError(problem);
+  // Zero is no amount yet: it falls under the minimum.
+  const wei = parseTypedMana(pricePerDay) ?? 0n;
   if (wei < parseUnits(String(RENTAL_MIN_PRICE_MANA), 18)) throw new RentalInputError("The price per day cannot be less than 1 MANA");
   if (periods.length === 0) throw new RentalInputError("Choose at least one rent period");
+  // The tenant pays the days all at once: that total has to fit the contract too.
+  if (mulMana(wei as ManaWei, Math.max(...periods.map((p) => daysByPeriod[p]))) === null) throw new RentalInputError("This amount is too large.");
   return [...periods]
     .sort((a, b) => daysByPeriod[a] - daysByPeriod[b])
     .map((p) => ({ minDays: daysByPeriod[p], maxDays: daysByPeriod[p], pricePerDay: wei.toString() }));
@@ -245,7 +272,9 @@ export class RentalIndexLagError extends Error {
 async function send(input: TxInput, data: Hex): Promise<string> {
   const rentals = landNetwork(input.asset.chainId).rentals;
   input.onStage?.("awaiting-confirmation");
-  const hash = await sendTransaction(input.provider, { chainId: input.asset.chainId, from: input.account, to: rentals, data, review: input.review });
+  // Its chain and account reads are bounded: a wallet that stops answering, such as a sleeping WalletConnect session, ends
+  // the send with nothing asked.
+  const hash = await sendTransaction(input.provider, { chainId: input.asset.chainId, from: input.account, to: rentals, data, review: input.review, readTimeoutMs: input.wait?.readTimeoutMs ?? READ_TIMEOUT_MS });
   input.onSubmitted?.(hash);
   input.onStage?.("confirming", hash);
   await waitForReceipt(input.provider, hash, input.wait);
@@ -279,6 +308,10 @@ export type AcceptRentalInput = TxInput & {
   reader?: ChainReader;
   /** The MANA the buyer agreed to on screen; the rent is refused if the listing asks for more. */
   agreedWei: bigint;
+  /** An Estate's parcels as the page shows them: it is rented only while it holds these. */
+  parcels?: readonly { x: number; y: number }[];
+  /** The clock the listing's expiry is read against; tests set it. */
+  now?: () => number;
 };
 
 /** The tuple `acceptListing` takes, from a listing as the signatures server stores it. */
@@ -297,11 +330,46 @@ export function listingTuple(rental: RentalListing) {
   };
 }
 
+/** What a LAND says that the Rentals contract can't take: its owner never let it, took it back, or isn't the lessor any more. */
+export const NOT_TAKEN = "The Rentals contract can't take this LAND from its owner, so it can't be rented right now.";
+
+/** What a listing that expired before a wallet step says. */
+export const LISTING_EXPIRED = "This listing expired, so it can't be rented any more.";
+
+/** What a listing says once its lessor cancelled it, or the Rentals contract no longer takes its signature. */
+export const LISTING_ENDED = "This listing isn't valid any more, so it can't be rented.";
+
+/** Whether the Rentals contract still takes the listing's signature: the nonces it signed are the ones the contract holds now. */
+async function stillSigned(reader: ChainReader, rental: RentalListing): Promise<boolean> {
+  if (rental.nonces.length !== 3) return false;
+  const held = await readRentalNonces(reader, rental, rental.lessor ?? ZERO_ADDRESS);
+  return held.every((n, i) => BigInt(n) === BigInt(rental.nonces[i]!));
+}
+
+/**
+ * Whether the Rentals contract can take the listing's LAND: it holds it already, or the lessor still owns it and lets the
+ * contract move it. Without that the rental reverts, after the tenant paid for a MANA approval.
+ */
+export async function rentalsCanTake(reader: ChainReader, rental: RentalListing, signal?: AbortSignal): Promise<boolean> {
+  const { rentals } = landNetwork(rental.chainId);
+  const token = BigInt(rental.tokenId);
+  const read = <T>(functionName: string, args: readonly unknown[]) => readContract<T>(reader, rental.contractAddress, erc721Abi, functionName, args, signal);
+  const [owner, approved, every] = await Promise.all([
+    read<string>("ownerOf", [token]),
+    read<string>("getApproved", [token]),
+    read<boolean>("isApprovedForAll", [rental.lessor ?? ZERO_ADDRESS, rentals]),
+  ]);
+  return sameAddress(owner, rentals) || (sameAddress(owner, rental.lessor) && (every || sameAddress(approved, rentals)));
+}
+
 /**
  * ACCEPT_RENTAL_LISTING_REQUEST: rent a LAND or an estate for one of its periods, paying MANA on
  * Ethereum. Asks for a MANA allowance to the Rentals contract only when the current one is short,
- * binds an estate rental to the registry's current fingerprint, and waits for the index to show the
- * rental as executed.
+ * binds an estate rental to the registry's fingerprint of the parcels the page shows, and waits for the
+ * index to show the rental as executed. A listing for another LAND is refused first of all. One its lessor cancelled, one
+ * whose LAND the Rentals contract can't take, or an Estate with other parcels, or none, is refused before the allowance is
+ * asked for, again right before each approval prompt, as the approval may wait behind another one, and again after it, as
+ * it can take minutes. The listing must not have expired at any wallet step either, and then nothing more is asked for.
  */
 export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ txHash: string; rental: RentalListing }> {
   const { provider, asset, rental } = input;
@@ -310,11 +378,42 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
   if (!period) throw new RentalInputError("Select a rental period");
   const cost = pricePerRent(period);
   if (cost > input.agreedWei) throw new RentalInputError("The rental price changed. Review it before renting.");
+  if (parseManaWei(cost) === null) throw new RentalInputError("This LAND can't be rented: its price is too large.");
   const network = landNetwork(asset.chainId);
   const category = landCategoryOf(asset.contractAddress);
   if (!category) throw new RentalInputError("Only LAND and estates can be rented");
+  // The checks below read the asset and the contract rents what the listing says: both have to be the same LAND.
+  if (rental.chainId !== asset.chainId || !sameAddress(rental.contractAddress, asset.contractAddress) || BigInt(rental.tokenId) !== BigInt(asset.tokenId))
+    throw new RentalUnavailableError("This listing is for another LAND. Reload the page to see it as it is now. Nothing was sent.");
   await requireChain(provider, asset.chainId);
-  await ensureAllowance(provider, {
+  const reader = input.reader ?? rpcReader(asset.chainId);
+  const rentable = async (unsent: string): Promise<Hex> => {
+    const [signed, takes] = await Promise.all([stillSigned(reader, rental), rentalsCanTake(reader, rental)]);
+    if (!signed) throw new RentalUnavailableError(`${LISTING_ENDED} ${unsent}`);
+    if (!takes) throw new RentalUnavailableError(`${NOT_TAKEN} ${unsent}`);
+    if (category.category !== "estate") return ZERO_FINGERPRINT;
+    const parcels = input.parcels ?? [];
+    if (parcels.length === 0) throw new RentalUnavailableError(`This Estate has no parcels, so there is no land to rent. ${unsent}`);
+    const held = await readEstateAsShown(reader, asset.contractAddress, asset.tokenId, parcels);
+    if (!held.asShown) throw new RentalUnavailableError(`This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. ${unsent}`);
+    return held.fingerprint;
+  };
+  const now = input.now ?? Date.now;
+  const listed = () => now() < rental.expiration;
+  // Read right before each wallet prompt, as the review is.
+  const review = liveWhile(input.review, listed);
+  // The listing's own expiry, not the tenant closing the review.
+  const lapsed = (e: unknown) => e instanceof ReviewEndedError && input.review.live() && !listed();
+  const expired = (e: unknown, unsent: string) => {
+    if (lapsed(e)) return new RentalUnavailableError(`${LISTING_EXPIRED} ${unsent}`);
+    // An approval that the expiry stopped after its clearing still says so itself; it holds the expiry, not a review's end.
+    if (e instanceof AllowanceClearedError && lapsed(e.cause)) return new AllowanceClearedError(new RentalUnavailableError(`${LISTING_EXPIRED} Nothing was sent.`));
+    return e;
+  };
+  await rentable("Nothing was sent.");
+  // The approval is one decision at a time, but not the spending after it: two rentals at once may both find the allowance
+  // covers them, and the second's acceptListing reverts once the first spent it.
+  const approval = await ensureAllowance(provider, {
     chainId: asset.chainId,
     token: network.mana,
     owner: input.account,
@@ -323,14 +422,20 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     reader: input.reader,
     onStage: input.onStage,
     wait: input.wait,
-    review: input.review,
+    review,
+    beforePrompt: async () => {
+      await rentable("Nothing was sent.");
+    },
+  }).catch((e: unknown) => {
+    // An approval that stopped after clearing an earlier one says so itself (AllowanceClearedError).
+    throw expired(e, "Nothing was sent.");
   });
-  const fingerprint =
-    category.category === "estate"
-      ? await readEstateFingerprint(input.reader ?? rpcReader(asset.chainId), asset.contractAddress, asset.tokenId)
-      : ZERO_FINGERPRINT;
+  const unsent = approval ? "The rental wasn't sent, and your MANA authorization stays." : "The rental wasn't sent.";
+  const fingerprint = await rentable(unsent);
   const data = encodeCall(rentalsAbi, "acceptListing", [listingTuple(rental), input.operator, BigInt(input.periodIndex), BigInt(period.maxDays), fingerprint]);
-  const hash = await send(input, data);
+  const hash = await send({ ...input, review }, data).catch((e: unknown) => {
+    throw expired(e, unsent);
+  });
   input.onStage?.("indexing", hash);
   const updated = await waitUntilRentalChangesStatus(asset.openRentalId, "executed", { client: input.client, ...input.poll });
   return { txHash: hash, rental: updated };

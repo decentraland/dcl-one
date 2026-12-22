@@ -7,11 +7,12 @@
 // old signature on-chain and signing the new one. Rent is priced in MANA per day; nothing here is
 // priced in credits.
 
+import { typedManaProblem } from "@shop/model/money";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useEffect, useMemo, useState, type RefObject } from "react";
 
-import { Button, Modal } from "@dcl/one-ui";
+import { Button, CheckboxLabel, InputWebCreatorTools, Modal } from "@dcl/one-ui";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ShopClient } from "@shop/api/shop";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
@@ -30,6 +31,8 @@ import {
 } from "@shop/land/rentalTerms";
 import { listingPeriods, removeRental, upsertRental } from "./rentals";
 import { txOutcome } from "./txText";
+import { useShopAccountKind } from "../market/components/kit";
+import { reportShopFailure } from "../market/lib/failureReport";
 import "./land.css";
 
 export type RentalListingAsset = { chainId: number; contractAddress: string; tokenId: string; openRentalId: string | null; name: string };
@@ -115,9 +118,9 @@ export default function RentalListingModal({
   }, [account, asset.chainId, asset.contractAddress, provider, reader, listForRentAgain, editing]);
 
   let periodsForListing: ReturnType<typeof listingPeriods> | null = null;
-  let priceError: string | null = null;
+  let priceError: string | null = typedManaProblem(price) ?? null;
   try {
-    periodsForListing = price.trim() ? listingPeriods(price, periods.length ? periods : [PERIOD_OPTIONS[0]!]) : null;
+    periodsForListing = price.trim() && !priceError ? listingPeriods(price, periods.length ? periods : [PERIOD_OPTIONS[0]!]) : null;
   } catch (e) {
     priceError = (e as Error).message;
   }
@@ -133,13 +136,18 @@ export default function RentalListingModal({
 
   // Each step is the owner's confirmation, with a review token of its own (`@shop/model/review`), ended when the modal goes.
   const attempts = useReviewAttempts();
-  const run = async (fn: (review: ReviewToken) => Promise<void>) => {
+  const accountKind = useShopAccountKind();
+  /** `flow`: what a failure is reported as. Taking the earlier listing down is a removal, as from the removal dialog. */
+  const run = async (fn: (review: ReviewToken) => Promise<void>, flow: "list_land_rental" | "remove_land_rental" = "list_land_rental") => {
     setBusy(true);
     setError(null);
     try {
       await fn(attempts.begin());
     } catch (e) {
       const out = txOutcome(e);
+      // A listing that went through while the index lags is not a failure, and nothing here watches one still confirming,
+      // which may yet go through.
+      if (out.kind !== "indexing" && out.kind !== "pending") void reportShopFailure({ flow, error: e, chainId: asset.chainId, account: accountKind });
       setError(out.text);
     } finally {
       setBusy(false);
@@ -188,7 +196,7 @@ export default function RentalListingModal({
         wait: timing?.wait,
       });
       setStepOneDone(true);
-    });
+    }, "remove_land_rental");
 
   const title =
     step === "authorize"
@@ -270,39 +278,36 @@ export default function RentalListingModal({
             }}
           >
             {editing ? <p>Editing the listing requires a new transaction, and you will need to pay its network fee.</p> : null}
-            <label>
-              Price per day (MANA)
-              <input
-                className="shop-land-input"
-                inputMode="decimal"
-                placeholder="1000"
-                value={price}
-                maxLength={20}
-                aria-invalid={!!priceError && price !== ""}
-                onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))}
-              />
-              {price !== "" && priceError ? <small role="alert">{priceError}</small> : <small>2.5% of the price goes to the DAO. The minimum is {RENTAL_MIN_PRICE_MANA} MANA per day.</small>}
-            </label>
+            <InputWebCreatorTools
+              label="Price per day (MANA)"
+              inputMode="decimal"
+              placeholder="1000"
+              value={price}
+              error={price !== "" && priceError ? priceError : undefined}
+              hint={`2.5% of the price goes to the DAO. The minimum is ${RENTAL_MIN_PRICE_MANA} MANA per day.`}
+              onChange={(e) => setPrice(e.target.value)}
+            />
             <fieldset className="shop-land-periods">
               <legend>Rent periods (the days you are willing to rent your LAND for)</legend>
               {PERIOD_OPTIONS.map((p) => (
-                <label key={p}>
-                  <span>{PERIOD_LABEL[p]}</span>
-                  <input
-                    type="checkbox"
-                    checked={periods.includes(p)}
-                    onChange={() =>
-                      setPeriods((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p].sort((a, b) => daysByPeriod[a] - daysByPeriod[b])))
-                    }
-                  />
-                </label>
+                <CheckboxLabel
+                  key={p}
+                  className="shop-land-period"
+                  labelPosition="start"
+                  label={PERIOD_LABEL[p]}
+                  checked={periods.includes(p)}
+                  onCheckedChange={(on) => setPeriods((cur) => (on ? [...cur, p].sort((a, b) => daysByPeriod[a] - daysByPeriod[b]) : cur.filter((x) => x !== p)))}
+                />
               ))}
             </fieldset>
-            <label>
-              Listing expiration date
-              <input className="shop-land-input" type="date" value={expiry} onChange={(e) => setExpiry(e.target.value || dateInput(Date.now() + 30 * DAY_MS))} aria-invalid={expiryInvalid} />
-              {expiryInvalid ? <small role="alert">Invalid date</small> : <small>If no one rents your LAND, the listing is removed on this date.</small>}
-            </label>
+            <InputWebCreatorTools
+              label="Listing expiration date"
+              type="date"
+              value={expiry}
+              error={expiryInvalid ? "Invalid date" : undefined}
+              hint="If no one rents your LAND, the listing is removed on this date."
+              onChange={(e) => setExpiry(e.target.value || dateInput(Date.now() + 30 * DAY_MS))}
+            />
             <div className="shop-land-actions">
               <Button size="md" type="submit" disabled={invalid || !changed}>
                 {listForRentAgain ? "List for Rent Again" : editing ? "Update listing" : "List for rent"}

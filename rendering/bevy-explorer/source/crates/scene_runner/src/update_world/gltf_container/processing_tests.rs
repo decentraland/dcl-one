@@ -6,7 +6,7 @@ use bevy::{
     },
     render::mesh::PrimitiveTopology,
     scene::{scene_spawner_system, InstanceId, ScenePlugin, SceneSpawner},
-    transform::components::TransformTreeChanged,
+    transform::components::{TransformTreeChanged, ZeroScaled},
 };
 use common::structs::AppConfig;
 use dcl_component::{proto_components::sdk::components::PbGltfContainer, SceneEntityId};
@@ -35,6 +35,7 @@ fn app() -> App {
         .register_type::<Transform>()
         .register_type::<GlobalTransform>()
         .register_type::<TransformTreeChanged>()
+        .register_type::<ZeroScaled>()
         .register_type::<Visibility>()
         .register_type::<InheritedVisibility>()
         .register_type::<ViewVisibility>()
@@ -79,6 +80,41 @@ fn give_context(app: &mut App, root: Entity) {
 /// A glTF container in `root` whose model is a node named `nodes[0]` with the other names as
 /// its children, spawned the way `update_gltf` spawns it.
 fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, InstanceId) {
+    let (h_scene, gltf) = model(app, nodes);
+    let world = app.world_mut();
+    let h_gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+
+    let container = world
+        .spawn((
+            scene_entity(root),
+            GltfDefinition(PbGltfContainer::default()),
+            GltfHandle(h_gltf),
+        ))
+        .id();
+    let instance = world
+        .resource_mut::<SceneSpawner>()
+        .spawn_as_child_hidden(h_scene, container);
+    world
+        .entity_mut(container)
+        .insert(GltfLoaded::start(Some(instance)));
+    (container, instance)
+}
+
+/// The scene entity of a glTF container in `root`.
+fn scene_entity(root: Entity) -> SceneEntity {
+    SceneEntity {
+        root,
+        scene_id: SceneId(root),
+        id: SceneEntityId {
+            id: 512,
+            generation: 0,
+        },
+    }
+}
+
+/// A glTF whose scene is a node named `nodes[0]` with the other names as its children, and that
+/// scene.
+fn model(app: &mut App, nodes: &[&str]) -> (Handle<Scene>, Gltf) {
     let world = app.world_mut();
 
     let mut model = World::new();
@@ -98,7 +134,7 @@ fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, Inst
         ));
     }
     let h_scene = world.resource_mut::<Assets<Scene>>().add(Scene::new(model));
-    let h_gltf = world.resource_mut::<Assets<Gltf>>().add(Gltf {
+    let gltf = Gltf {
         scenes: vec![h_scene.clone()],
         named_scenes: HashMap::default(),
         meshes: Vec::new(),
@@ -113,29 +149,8 @@ fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, Inst
         animations: Vec::new(),
         named_animations: HashMap::default(),
         source: None,
-    });
-
-    let container = world
-        .spawn((
-            SceneEntity {
-                root,
-                scene_id: SceneId(root),
-                id: SceneEntityId {
-                    id: 512,
-                    generation: 0,
-                },
-            },
-            GltfDefinition(PbGltfContainer::default()),
-            GltfHandle(h_gltf),
-        ))
-        .id();
-    let instance = world
-        .resource_mut::<SceneSpawner>()
-        .spawn_as_child_hidden(h_scene, container);
-    world
-        .entity_mut(container)
-        .insert(GltfLoaded::start(Some(instance)));
-    (container, instance)
+    };
+    (h_scene, gltf)
 }
 
 /// From now on processing starts past its deadline each frame, so it processes one node.
@@ -316,6 +331,45 @@ fn triangle() -> Mesh {
         Mesh::ATTRIBUTE_POSITION,
         vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
     )
+}
+
+#[test]
+fn collider_triangles_keep_valid_faces_between_invalid_and_incomplete_indices() {
+    for indices in [
+        Indices::U16(vec![0, 1, 3, 0, 1, 2, 0, 1, u16::MAX, 2, 1]),
+        Indices::U32(vec![0, 1, 3, 0, 1, 2, 0, 1, u32::MAX, 2, 1]),
+    ] {
+        let mut mesh = triangle();
+        mesh.insert_indices(indices);
+        let shape = mesh_to_parry_shape(&mesh).unwrap();
+        assert_eq!(shape.as_trimesh().unwrap().num_triangles(), 1);
+    }
+}
+
+#[test]
+fn collider_triangles_ignore_incomplete_nonindexed_faces() {
+    let mut mesh = triangle();
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ],
+    );
+    let shape = mesh_to_parry_shape(&mesh).unwrap();
+    assert_eq!(shape.as_trimesh().unwrap().num_triangles(), 2);
+}
+
+#[test]
+fn collider_triangles_use_the_placeholder_when_every_indexed_face_is_invalid() {
+    let mut mesh = triangle();
+    mesh.insert_indices(Indices::U32(vec![3, 4, 5]));
+    assert!(mesh_to_parry_shape(&mesh).unwrap().as_ball().is_some());
 }
 
 #[test]
@@ -1245,15 +1299,8 @@ fn written_app() -> App {
     app
 }
 
-/// A glTF container as [`spawn_mesh_node`] spawns it, in a scene of [`written_app`].
-fn spawn_written(app: &mut App, name: &str) -> (Entity, Entity) {
-    spawn_written_nodes(app, &[name, PRIMITIVE])
-}
-
-/// A glTF container in a scene of [`written_app`]: under the scene's root, whose definition
-/// `update_gltf` resolves a file in, and holding the value its model was loaded for. Its model
-/// is the node `nodes[0]` with a primitive for each other name.
-fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
+/// A scene root of [`written_app`], whose definition `update_gltf` resolves a file in.
+fn written_root(app: &mut App) -> Entity {
     let root = scene_root(app);
     let definition = app
         .world_mut()
@@ -1265,6 +1312,19 @@ fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
     app.world_mut()
         .entity_mut(root)
         .insert(SceneEntityDefinitionHandle(definition));
+    root
+}
+
+/// A glTF container as [`spawn_mesh_node`] spawns it, in a scene of [`written_app`].
+fn spawn_written(app: &mut App, name: &str) -> (Entity, Entity) {
+    spawn_written_nodes(app, &[name, PRIMITIVE])
+}
+
+/// A glTF container in a scene of [`written_app`]: under the scene's root, whose definition
+/// `update_gltf` resolves a file in, and holding the value its model was loaded for. Its model
+/// is the node `nodes[0]` with a primitive for each other name.
+fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
+    let root = written_root(app);
     let (container, _) = spawn_container(app, root, nodes);
     app.world_mut()
         .entity_mut(container)
@@ -1638,4 +1698,276 @@ fn a_stand_ins_part_does_not_follow_its_masks() {
     write_masks(&mut app, root, container, None, Some(512));
 
     assert_loaded_again(&mut app, root, container, Some((PHYSICS | POINTER, 1)));
+}
+
+/// A model the asset server loads: one node named `name`.
+fn loaded_model(app: &mut App, name: &str) -> Handle<Gltf> {
+    let (_, gltf) = model(app, &[name]);
+    app.world().resource::<AssetServer>().add(gltf)
+}
+
+/// A file nothing serves, once the asset server reports that its load failed.
+fn failed_file(app: &mut App) -> Handle<Gltf> {
+    let file = app.world().resource::<AssetServer>().load("old.glb");
+    for _ in 0..1000 {
+        app.update();
+        let state = app.world().resource::<AssetServer>().load_state(&file);
+        if matches!(state, LoadState::Failed(_)) {
+            return file;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the file is still loading");
+}
+
+fn model_file(src: &str) -> PbGltfContainer {
+    PbGltfContainer {
+        src: src.to_owned(),
+        ..Default::default()
+    }
+}
+
+/// A scene of [`written_app`] that is told of its models, and its root.
+fn told_scene() -> (App, Entity) {
+    let mut app = written_app();
+    let root = written_root(&mut app);
+    give_context(&mut app, root);
+    (app, root)
+}
+
+/// A container in `root` that holds `file` and was loaded for `loaded_for`, its model not
+/// spawned.
+fn spawn_unspawned(
+    app: &mut App,
+    root: Entity,
+    definition: PbGltfContainer,
+    loaded_for: PbGltfContainer,
+    file: Handle<Gltf>,
+) -> Entity {
+    app.world_mut()
+        .spawn((
+            scene_entity(root),
+            GltfDefinition(definition),
+            GltfSource(loaded_for),
+            GltfHandle(file),
+            ChildOf(root),
+        ))
+        .id()
+}
+
+/// The scene writes another src while `old`, the file of the src before, has spawned no model.
+/// The scene is told the new file loads, and the model it gets is that file's.
+fn assert_the_new_src_replaces(mut app: App, root: Entity, old: Handle<Gltf>) {
+    let new = loaded_model(&mut app, "new");
+    app.update();
+
+    let container = spawn_unspawned(
+        &mut app,
+        root,
+        model_file("new.glb"),
+        model_file("old.glb"),
+        old,
+    );
+    app.update();
+
+    assert_eq!(told(&app, root, container), Some(LoadingState::Loading));
+    assert!(!has_node(&mut app, "old"));
+
+    // the new file loads
+    app.world_mut()
+        .entity_mut(container)
+        .insert(GltfHandle(new));
+    app.update();
+
+    assert_eq!(told(&app, root, container), Some(LoadingState::Finished));
+    assert!(has_node(&mut app, "new"));
+    assert!(!has_node(&mut app, "old"));
+}
+
+#[test]
+fn a_src_changed_before_the_loaded_model_spawns_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let old = loaded_model(&mut app, "old");
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
+fn a_src_changed_after_its_file_failed_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let old = failed_file(&mut app);
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
+fn a_src_changed_on_a_file_without_a_scene_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let (_, mut gltf) = model(&mut app, &["old"]);
+    gltf.default_scene = None;
+    let old = app.world().resource::<AssetServer>().add(gltf);
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
+fn a_model_whose_value_is_put_again_every_frame_is_spawned() {
+    let (mut app, root) = told_scene();
+    let model = loaded_model(&mut app, "model");
+    let file = model_file("model.glb");
+    let container = spawn_unspawned(&mut app, root, file.clone(), file.clone(), model);
+
+    for _ in 0..3 {
+        app.world_mut()
+            .entity_mut(container)
+            .insert(GltfDefinition(file.clone()));
+        app.update();
+    }
+
+    assert_eq!(told(&app, root, container), Some(LoadingState::Finished));
+    assert!(has_node(&mut app, "model"));
+}
+
+/// A model whose node `middle` holds `gem`, which holds a mesh node, with a scene entity linked to
+/// `gem` as `GltfNode` links it.
+struct LinkedGem {
+    app: App,
+    container: Entity,
+    root: Entity,
+    middle: Entity,
+    gem: Entity,
+    gem_mesh: Entity,
+    scene_gem: Entity,
+}
+
+impl LinkedGem {
+    fn new(container_scale: f32, middle_scale: f32) -> Self {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin))
+            .add_systems(Update, update_gltf_linked_transforms);
+        let root = scene_root(&mut app);
+        give_context(&mut app, root);
+        let world = app.world_mut();
+        world.entity_mut(root).insert(Transform::default());
+        let scaled = |scale| Transform::from_scale(Vec3::splat(scale));
+        let container = world.spawn((scaled(container_scale), ChildOf(root))).id();
+        let mut node = |transform: Transform, parent| {
+            world
+                .spawn((
+                    transform,
+                    ChildOf(parent),
+                    ContainerEntity {
+                        container,
+                        root,
+                        container_id: SceneEntityId::ROOT,
+                    },
+                ))
+                .id()
+        };
+        let middle = node(scaled(middle_scale), container);
+        let gem = node(Transform::default(), middle);
+        let gem_mesh = node(Transform::default(), gem);
+        let mut this = Self {
+            app,
+            container,
+            root,
+            middle,
+            gem,
+            gem_mesh,
+            scene_gem: Entity::PLACEHOLDER,
+        };
+        this.scene_gem = this.link(gem, 513);
+        this.app.update();
+        this
+    }
+
+    fn link(&mut self, node: Entity, id: u16) -> Entity {
+        let (container, root) = (self.container, self.root);
+        let world = self.app.world_mut();
+        let linked = world
+            .spawn((
+                SceneEntity {
+                    root,
+                    scene_id: SceneId(root),
+                    id: SceneEntityId { id, generation: 0 },
+                },
+                Transform::default(),
+                ChildOf(container),
+                SceneNodeLink {
+                    gltf_entity: node,
+                    gltf_parent: container,
+                    scene_parent: (container, SceneEntityId::ROOT),
+                },
+            ))
+            .id();
+        world.entity_mut(node).insert(RendererNodeLink(linked));
+        linked
+    }
+
+    /// The scene writes `transform` to one of its linked entities.
+    fn write(&mut self, linked: Entity, transform: Transform) {
+        self.app.world_mut().entity_mut(linked).insert(transform);
+        self.app.update();
+    }
+
+    /// Whether `entity` is below a scale of zero, and its size.
+    fn size(&self, entity: Entity) -> (bool, f32) {
+        let entity = self.app.world().entity(entity);
+        (
+            entity.get::<ZeroScaled>().unwrap().get(),
+            entity.get::<GlobalTransform>().unwrap().scale().x,
+        )
+    }
+
+    fn assert_shown(&self, entity: Entity) {
+        let (zero, size) = self.size(entity);
+        assert!(!zero && (size - 1.0).abs() < 1.0e-4, "{zero} {size}");
+    }
+
+    fn assert_hidden(&self, entity: Entity) {
+        let (zero, size) = self.size(entity);
+        assert!(zero && size < 1.0e-6, "{zero} {size}");
+    }
+}
+
+#[test]
+fn a_node_the_scene_moves_takes_no_scale_from_the_nodes_above_it() {
+    let mut model = LinkedGem::new(1.0, 0.001);
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_shown(model.scene_gem);
+    model.assert_shown(model.gem_mesh);
+}
+
+/// As `gltf_node.proto` says: a zero scale between the model's root and a node the scene moves
+/// hides what stays below it in the model, but not the scene's own entity.
+#[test]
+fn a_zero_scale_inside_the_model_hides_the_children_of_a_moved_node() {
+    let mut model = LinkedGem::new(1.0, 0.0);
+    model.assert_hidden(model.scene_gem);
+    model.assert_hidden(model.gem_mesh);
+
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_shown(model.scene_gem);
+    model.assert_hidden(model.gem);
+    model.assert_hidden(model.gem_mesh);
+}
+
+#[test]
+fn linking_the_zero_scaled_node_lets_the_scene_show_the_nodes_below_it() {
+    let mut model = LinkedGem::new(1.0, 0.0);
+    let scene_middle = model.link(model.middle, 514);
+    model.app.update();
+
+    model.write(scene_middle, Transform::default());
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_shown(model.scene_gem);
+    model.assert_shown(model.gem_mesh);
+}
+
+#[test]
+fn a_zero_scale_on_the_model_hides_a_moved_node() {
+    let mut model = LinkedGem::new(0.0, 1.0);
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_hidden(model.scene_gem);
+    model.assert_hidden(model.gem_mesh);
 }

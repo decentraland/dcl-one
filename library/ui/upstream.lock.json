@@ -4501,7 +4501,7 @@
           "deviation": "capture-removed"
         },
         "library/ui/figma/test/workflows.test.ts": {
-          "sha256": "c95c270dc1c3c79f8f924b8836ee57f0e89692c881b7110666012bca75667b91",
+          "sha256": "c97e262cae2d3138ab5b4110b675f142885589b913fc98ee1aca80bade131293",
           "fds": null,
           "deviation": [
             "capture-removed",
@@ -4646,7 +4646,7 @@
         }
       },
       "icon-additions.tsx": {
-        "sha256": "97de865e4ec3c5a30323a1bcac53f3daeffbddf45e76f5e6c3d3e68fc42d5e88",
+        "sha256": "989038834fc93b2d663bf78420722500a02d94a141622d4541bfbde4d91b52d4",
         "origin": {
           "kind": "source",
           "repository": "https://github.com/decentraland/dcl-one"
@@ -4765,7 +4765,7 @@
         }
       },
       "index.ts": {
-        "sha256": "8bce94d8c7aa8c924b77a68738ce3e1aa81b47ba3f50cd22181fd98b8e079bb5",
+        "sha256": "5c3347e043518b826c6c71fad32a586ed1bef28e4ee68821c066ecb6757f7a32",
         "origin": {
           "kind": "source",
           "repository": "https://github.com/decentraland/dcl-one"

@@ -8,7 +8,7 @@ pub use crate::{
     create::CreateConfig,
     explore::{AbCdnConfig, ExploreConfig, ImpostersConfig},
     land_authz::LandAuthzConfig,
-    node::{NodeConfig, WritesConfig},
+    node::{FleetRequirement, FleetTopology, NodeConfig, WritesConfig},
     ops::{AdminConfig, OpsConfig, RpcConfig},
     presence::PresenceConfig,
     price::PriceConfig,
@@ -17,6 +17,39 @@ pub use crate::{
     storage::StorageConfig,
     worlds::{WorldsConfig, WorldsContentConfig, WorldsFedConfig},
 };
+
+// Groups containing secret slots can be formatted independently of Config.
+// Keep their values out of both compact and pretty diagnostics.
+macro_rules! opaque_debug {
+    ($($group:ty),+ $(,)?) => {
+        $(
+            impl std::fmt::Debug for $group {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.debug_struct(stringify!($group)).finish_non_exhaustive()
+                }
+            }
+        )+
+    };
+}
+
+opaque_debug!(
+    AdminConfig,
+    ContentConfig,
+    CreateConfig,
+    EconomyConfig,
+    ExploreConfig,
+    MarketplaceConfig,
+    MarketUpstreamsConfig,
+    NodeConfig,
+    PriceConfig,
+    RoomAuthorityConfig,
+    RpcConfig,
+    ShopConfig,
+    SocialConfig,
+    ValidatorConfig,
+    WorldsConfig,
+    WritesConfig,
+);
 
 /// One 300 s poll, CoinGecko's ~90 s `source_updated_at` lag and one missed
 /// poll (`Config::price_staleness_warning`).
@@ -116,7 +149,102 @@ pub struct Config {
     pub admin: AdminConfig,
 }
 
+/// Inputs contributed by the enabled consumers to one site-wide publication.
+pub struct FlagSource<'a> {
+    pub base: &'a str,
+    pub apps: &'static [&'static str],
+    pub interval: std::time::Duration,
+    pub audience: Option<(&'static str, &'a str)>,
+    pub timeout: Option<std::time::Duration>,
+}
+
+pub struct FlagInputs<'a> {
+    pub site: (&'static str, &'a str),
+    pub sources: [FlagSource<'a>; 3],
+}
+
 impl Config {
+    pub fn events_site_url(&self) -> String {
+        self.event_link_base(
+            self.explore.events_site_url.as_deref(),
+            "",
+            "https://decentraland.org",
+        )
+    }
+
+    pub fn jump_in_site_url(&self) -> String {
+        self.event_link_base(
+            self.explore.jump_in_site_url.as_deref(),
+            "/jump",
+            "https://decentraland.org/jump",
+        )
+    }
+
+    fn event_link_base(&self, configured: Option<&str>, path: &str, legacy: &str) -> String {
+        if let Some(configured) = configured {
+            return configured.to_owned();
+        }
+        if matches!(
+            self.node.node_posture.as_deref().map(str::trim),
+            Some("island" | "journey")
+        ) && let Some(public) = Self::non_empty(&self.node.public_url)
+            && let Ok(base) = url::Url::parse(&public)
+            && matches!(base.scheme(), "http" | "https")
+            && base.has_host()
+            && base.username().is_empty()
+            && base.password().is_none()
+            && base.query().is_none()
+            && base.fragment().is_none()
+        {
+            return format!("{}{path}", base.as_str().trim_end_matches('/'));
+        }
+        legacy.to_owned()
+    }
+
+    pub fn flag_inputs(&self) -> FlagInputs<'_> {
+        use std::time::Duration;
+        let site = if self.shop.shop_feature_flags_origin.trim().is_empty() {
+            ("SHOP_BASE_URL", self.shop.shop_base_url.as_str())
+        } else {
+            (
+                "SHOP_FEATURE_FLAGS_ORIGIN",
+                self.shop.shop_feature_flags_origin.as_str(),
+            )
+        };
+        let social = &self.social;
+        let shop = &self.shop;
+        FlagInputs {
+            site,
+            sources: [
+                FlagSource {
+                    base: &social.social_feature_flags_url,
+                    apps: &["dapps"],
+                    interval: match social.social_feature_flags_refresh_ms {
+                        0 => Duration::from_secs(240),
+                        ms => Duration::from_millis(ms),
+                    },
+                    audience: Some(("SERVICE_BASE_URL", &social.social_service_base_url)),
+                    timeout: (social.social_feature_flags_timeout_ms > 0)
+                        .then(|| Duration::from_millis(social.social_feature_flags_timeout_ms)),
+                },
+                FlagSource {
+                    base: &shop.shop_feature_flags_url,
+                    apps: &["dapps"],
+                    interval: Duration::from_secs(shop.shop_feature_flags_refresh_secs),
+                    audience: None,
+                    timeout: None,
+                },
+                FlagSource {
+                    base: &shop.credits_feature_flags_url,
+                    apps: &["dapps", "explorer"],
+                    interval: Duration::from_secs(shop.credits_feature_flags_refresh_secs),
+                    audience: Some(("CREDITS_SERVER_URL", &shop.credits_server_url)),
+                    timeout: None,
+                },
+            ],
+        }
+    }
+
     fn artwork_base(&self, configured: &str, suffix: &str) -> String {
         let base = configured.trim().trim_end_matches('/');
         let mount = format!(
@@ -160,7 +288,7 @@ impl Config {
     pub fn resolve_secret_files(&mut self) -> anyhow::Result<()> {
         for (name, slot) in self.secret_slots() {
             let from_file = std::env::var_os(format!("{name}_FILE")).is_some_and(|p| !p.is_empty());
-            Self::refuse_plain_signing_key(name, slot.as_deref(), from_file)?;
+            Self::refuse_plain_file_only_secret(name, slot.as_deref(), from_file)?;
             Self::read_secret_file(name, slot)?;
             Self::refuse_short_operator_secret(name, slot.as_deref())?;
         }
@@ -298,7 +426,7 @@ impl Config {
         Ok(())
     }
 
-    fn refuse_plain_signing_key(
+    fn refuse_plain_file_only_secret(
         name: &str,
         value: Option<&str>,
         from_file: bool,
@@ -308,7 +436,7 @@ impl Config {
             && value.is_some_and(|v| !v.trim().is_empty())
         {
             anyhow::bail!(
-                "{name} is a signing key and is read from {name}_FILE alone (a LoadCredential or agenix file), never from the plain {name} environment variable"
+                "{name} is read from {name}_FILE alone (a LoadCredential or agenix file), never from the plain {name} environment variable"
             );
         }
         Ok(())
@@ -334,7 +462,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 94] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 97] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
@@ -342,9 +470,14 @@ impl Config {
                 "CATALYRST_CONTENT_ADMIN_TOKEN",
                 &mut self.writes.catalyrst_content_admin_token,
             ),
+            (
+                "DRIVE_VIDEO_ALLOWED_FILE_IDS",
+                &mut self.social.drive_video_allowed_file_ids,
+            ),
             ("LIVEKIT_API_KEY", &mut self.social.livekit_api_key),
             ("LIVEKIT_API_SECRET", &mut self.social.livekit_api_secret),
             ("SLACK_BOT_TOKEN", &mut self.social.referral_slack_token),
+            ("SHOP_SLACK_BOT_TOKEN", &mut self.shop.shop_slack_bot_token),
             (
                 "ANALYTICS_API_TOKEN",
                 &mut self.social.social_analytics_api_token,
@@ -375,6 +508,10 @@ impl Config {
                 &mut self.social.catalyrst_badges_admin_token,
             ),
             ("SENDGRID_API_KEY", &mut self.social.sendgrid_api_key),
+            (
+                "SENDGRID_ACCOUNT_API_KEY",
+                &mut self.social.sendgrid_account_api_key,
+            ),
             ("SIGNING_KEY", &mut self.social.signing_key),
             ("SLACK_WEBHOOK", &mut self.explore.events_slack_webhook),
             (
@@ -604,14 +741,14 @@ impl Config {
         ]
     }
 
-    /// The signing keys: each signs value on this node's behalf (treasury
-    /// credit claims, the calls a credit pays for, relayed transactions, Wert
-    /// card purchases), so each is
-    /// read from `<NAME>_FILE` alone (a `LoadCredential` or agenix file). A
+    /// The Shop bot token and the keys signing treasury claims, purchases,
+    /// relayed transactions and Wert payments are read from `<NAME>_FILE`
+    /// alone (a `LoadCredential` or agenix file). A
     /// plain environment variable would sit in `/proc/<pid>/environ`,
     /// `systemctl show` and, set through a unit's `environment`, the unit
     /// file in the world-readable nix store.
-    pub const FILE_ONLY_SECRETS: [&'static str; 6] = [
+    pub const FILE_ONLY_SECRETS: [&'static str; 7] = [
+        "SHOP_SLACK_BOT_TOKEN",
         "CREDITS_SIGNER_KEY",
         "CREDITS_REVOKER_KEY",
         "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
@@ -780,21 +917,28 @@ impl Config {
 
     /// A single Serve process may use local messaging if its configured roles allow it.
     pub fn validate_serve_messaging(&self) -> anyhow::Result<()> {
+        self.node.validate_fleet_counts()?;
+        anyhow::ensure!(
+            !self.node.connector_primary()
+                || self.node.fleet_jobs_enabled
+                || self.node.connector_role_leased,
+            "CONNECTOR_ENABLED=true on an API replica requires CONNECTOR_ROLE_LEASED=true"
+        );
+        anyhow::ensure!(
+            !self.node.connector_primary() || self.node.job_leases_enabled,
+            "Every connector candidate requires JOB_LEASES_ENABLED=true. Set CONNECTOR_ENABLED=false to run without job leases."
+        );
         if self.node.connector_role_leased {
             anyhow::ensure!(
-                self.node.fleet_jobs_enabled,
-                "CONNECTOR_ROLE_LEASED is for the primary: it requires FLEET_JOBS_ENABLED=true"
-            );
-            anyhow::ensure!(
-                self.node.job_leases_enabled,
-                "CONNECTOR_ROLE_LEASED requires JOB_LEASES_ENABLED=true"
+                self.node.connector_primary(),
+                "CONNECTOR_ROLE_LEASED requires CONNECTOR_ENABLED=true or the FLEET_JOBS_ENABLED default"
             );
             anyhow::ensure!(
                 Self::non_empty(&self.worlds.nats_url).is_some(),
                 "CONNECTOR_ROLE_LEASED requires NATS_URL"
             );
         }
-        if self.node.fleet_jobs_standby {
+        if self.node.fleet.jobs_standby {
             anyhow::ensure!(
                 !self.node.fleet_jobs_enabled,
                 "FLEET_JOBS_STANDBY is for an API replica: set FLEET_JOBS_ENABLED=false, or unset it on the primary"
@@ -816,8 +960,12 @@ impl Config {
                 "COMMS_CLEANUP_STANDBY requires NATS_URL"
             );
             anyhow::ensure!(
-                !self.node.fleet_jobs_standby,
+                !self.node.fleet.jobs_standby,
                 "FLEET_JOBS_STANDBY requires NATS_URL"
+            );
+            anyhow::ensure!(
+                self.node.peak_api_processes() == 1,
+                "multiple API processes require NATS_URL even with SERVE_STANDALONE=true"
             );
             anyhow::ensure!(
                 self.worlds.serve_standalone,
@@ -992,6 +1140,107 @@ mod tests {
     }
 
     #[test]
+    fn debug_omits_secret_values_from_config_and_its_groups() {
+        let secret = "diagnostic-canary";
+        let mut config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (
+                "ETH_COLLECTIONS_SUBGRAPH_URL",
+                "https://example.org/api/diagnostic-canary/graph",
+            ),
+        ])
+        .unwrap();
+        for (_, slot) in config.secret_slots() {
+            *slot = Some(secret.to_owned());
+        }
+        for group in [
+            &config as &dyn std::fmt::Debug,
+            &config.market_upstreams,
+            &config.node,
+            &config.writes,
+            &config.worlds,
+        ] {
+            assert!(!format!("{group:?}").contains(secret));
+            assert!(!format!("{group:#?}").contains(secret));
+        }
+    }
+
+    #[test]
+    fn a_declared_fleet_requires_shared_messaging_even_during_surge() {
+        for key in ["FLEET_API_PROCESSES", "FLEET_API_SURGE"] {
+            let mut config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("SERVE_STANDALONE", "true"),
+                (key, "2"),
+            ])
+            .unwrap();
+            let error = config.validate_serve_messaging().unwrap_err();
+            assert!(error.to_string().contains("NATS_URL"));
+            config.worlds.nats_url = Some("nats://localhost".into());
+            config.validate_serve_messaging().unwrap();
+        }
+    }
+
+    #[test]
+    fn unleased_worker_in_a_fleet_requires_an_explicit_single_owner() {
+        let mut config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("NATS_URL", "nats://localhost"),
+            ("CONNECTOR_ENABLED", "false"),
+            ("FLEET_API_PROCESSES", "2"),
+            ("JOB_LEASES_ENABLED", "false"),
+        ])
+        .unwrap();
+        for count in [None, Some(2)] {
+            config.node.fleet.jobs_processes = count;
+            assert!(
+                config
+                    .validate_serve_messaging()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("JOB_LEASES_ENABLED")
+            );
+        }
+        config.node.fleet.jobs_processes = Some(1);
+        config.validate_serve_messaging().unwrap();
+        config.node.fleet_jobs_enabled = false;
+        config.node.fleet.jobs_processes = None;
+        config.validate_serve_messaging().unwrap();
+    }
+
+    #[test]
+    fn peak_budget_counts_sync_contenders_and_surge_without_dividing_limits_again() {
+        let mut config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("NATS_URL", "nats://localhost"),
+            ("FLEET_API_PROCESSES", "2"),
+        ])
+        .unwrap();
+        let node = &mut config.node;
+        node.sync_enabled = true;
+        assert_eq!(node.peak_serve_pg_connections(), 162);
+        assert!(node.pg_budget_warning(150).is_some());
+        node.fleet.api_surge = 1;
+        assert_eq!(node.peak_serve_pg_connections(), 243);
+        assert_eq!(node.fleet.api_processes, 2);
+        node.fleet_jobs_enabled = false;
+        assert_eq!(node.peak_serve_pg_connections(), 195);
+        node.fleet.api_surge = 0;
+        assert_eq!(node.peak_serve_pg_connections(), 130);
+        assert!(node.pg_budget_warning(150).is_none());
+        node.fleet.sync_processes = Some(1);
+        assert_eq!(node.peak_serve_pg_connections(), 146);
+        node.validate_fleet_counts().unwrap();
+        node.fleet.jobs_processes = Some(0);
+        assert!(node.validate_fleet_counts().is_err());
+        node.fleet.jobs_processes = Some(2);
+        assert!(node.validate_fleet_counts().is_err());
+        node.fleet_jobs_enabled = true;
+        node.fleet.sync_processes = Some(0);
+        assert!(node.validate_fleet_counts().is_err());
+    }
+
+    #[test]
     fn standalone_requires_an_explicit_boolean_or_the_bare_flag() {
         let database = ("DATABASE_URL", "postgres:///catalyst");
         let with_env = |value| Config::parse_env_for_tests([database, ("SERVE_STANDALONE", value)]);
@@ -1102,12 +1351,15 @@ mod tests {
         "WAREHOUSE_TOKEN",
         "FORUM_API_KEY",
         "EVENTS_FEATURE_FLAGS_USER_ID",
+        "DRIVE_VIDEO_ALLOWED_FILE_IDS",
         "LIVEKIT_API_KEY",
         "LIVEKIT_API_SECRET",
         "SLACK_BOT_TOKEN",
+        "SHOP_SLACK_BOT_TOKEN",
         "ANALYTICS_API_TOKEN",
         "OPEN_AI_API_KEY",
         "SENDGRID_API_KEY",
+        "SENDGRID_ACCOUNT_API_KEY",
         "MAGIC_SECRET_KEY",
         "SIGNING_KEY",
         "SLACK_WEBHOOK",
@@ -1167,6 +1419,26 @@ mod tests {
         "TRANSLATE_LLM_API_KEY",
         "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
     ];
+
+    #[test]
+    fn shop_debug_omits_credentials() {
+        let (mut config, _) =
+            Config::parse_with_matches_for_tests(&["catalyst", "--database-url", "postgres://x/y"])
+                .unwrap();
+        let sentinel = "shop-test-credential";
+        config.shop.shop_slack_bot_token = Some(sentinel.into());
+        config.shop.credits_alerts_slack_webhook =
+            Some(format!("https://example.invalid/{sentinel}"));
+        config.shop.stripe_secret_key = Some(sentinel.into());
+        for output in [
+            format!("{:?}", config.shop),
+            format!("{:#?}", config.shop),
+            format!("{config:?}"),
+            format!("{config:#?}"),
+        ] {
+            assert!(!output.contains(sentinel));
+        }
+    }
 
     /// A new secret slot is classified here: an inbound operator secret is length-checked.
     #[test]
@@ -1307,7 +1579,7 @@ mod tests {
     #[test]
     fn a_signing_key_is_read_from_its_file_alone() {
         for key in Config::FILE_ONLY_SECRETS {
-            let err = Config::refuse_plain_signing_key(key, Some("0xfeedface"), false)
+            let err = Config::refuse_plain_file_only_secret(key, Some("0xfeedface"), false)
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -1315,12 +1587,12 @@ mod tests {
                 "{err}"
             );
             assert!(
-                Config::refuse_plain_signing_key(key, Some("0xfeedface"), true).is_ok(),
+                Config::refuse_plain_file_only_secret(key, Some("0xfeedface"), true).is_ok(),
                 "the file's value"
             );
-            assert!(Config::refuse_plain_signing_key(key, None, false).is_ok());
+            assert!(Config::refuse_plain_file_only_secret(key, None, false).is_ok());
         }
-        assert!(Config::refuse_plain_signing_key("SESSION_SECRET", Some("x"), false).is_ok());
+        assert!(Config::refuse_plain_file_only_secret("SESSION_SECRET", Some("x"), false).is_ok());
     }
 
     #[test]

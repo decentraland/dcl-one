@@ -131,6 +131,8 @@ npx sdk-commands scene-insights logs --execution EXECUTION_ID --from 1d
 
 `executionId` identifies a server run; `entityId` identifies the deployed scene version. A new execution can mean an idle stop/start, a rollout, or a crash. Check surrounding logs before concluding that it crashed.
 
+When lifecycle logging is enabled, use `npx sdk-commands scene-insights logs --source engine --query "[scene controller]"` to find pod starts, stops, redeployments and failures. A restart summary includes the restart count and the latest known cause, such as a memory limit. The first report can include restarts from before logging was enabled. Several restarts can share one summary. A node drain, eviction or manual deletion can remove a pod before the controller sees its final state. Delivery failures and quota limits can also leave gaps.
+
 Add `--json` for machine-readable output. The CLI returns historical logs as one JSON document; its `more: true` field means additional matches exist beyond the returned limit. Narrow the window or increase the limit. Direct API clients receive up to 1,000 rows per page and use a cursor for pagination.
 
 ## Follow Live Logs
@@ -169,24 +171,45 @@ First list metrics that have data, then query a series:
 npx sdk-commands scene-insights metrics --json
 npx sdk-commands scene-insights metrics cpu.percent --from 2h --step 60 --json
 npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json
+npx sdk-commands scene-insights metrics pod.cpu_percent --from 2h --step 60 --json
+npx sdk-commands scene-insights metrics pod.memory_bytes --from 2h --step 60 --json
 ```
 
-`--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.
+`--step` sets the bucket size in seconds. Available metrics depend on the engine version and scene activity. Check `metrics --json` first because some deployments omit `pod.*`. Metric discovery and `executions` default to the last 24 hours. Use `--execution EXECUTION_ID` on a metric series to isolate a run.
+
+A pod is the group of containers that runs your scene's engine and its supervisor together. The supervisor manages the engine and forwards logs and metrics.
 
 | Metric | What it tells you |
 | --- | --- |
 | `cpu.percent` | Execution-thread CPU as a percentage of one core; sustained values near 100% suggest that thread is busy |
 | `cpu.run_ms` | CPU time spent in `onStart`/`onUpdate`, not wall-clock latency |
 | `mem.heap_used`, `mem.heap_limit`, `mem.external_bytes` | JavaScript heap use, heap ceiling, and V8 external memory |
+| `pod.cpu_percent` | Average CPU usage across the pod over the previous two minutes, as a percentage of one core |
+| `pod.memory_bytes` | Estimated active memory across the pod in bytes (the working set), including memory outside the JavaScript heap |
 | `logs.lines`, `logs.bytes` | Console output before rate limits; useful for spotting excessive logging |
 | `fetch.failed`, `storage.failed` | Request-send errors for outbound HTTP or storage calls; correlate with error logs |
 | `fetch.status_4xx`, `fetch.status_5xx` | HTTP error responses; these are not counted as `fetch.failed` |
 | `logs.dropped` | Lines discarded by the engine's per-tick log budget |
 | `comms.msgs_out`, `comms.bytes_out` | Messages and bytes sent to players |
+| `comms.msgs_dropped` | Messages not sent: binary messages over the size limit, and binary messages or topic publishes past the per-tick send budget or with the tick's RPC queue full |
 
-CPU metrics do not measure the entire server, and memory metrics are not the process's total memory or container limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
+Use `cpu.*` for the scene execution thread and `mem.*` for JavaScript memory. Use `pod.*` for total usage across both containers. None of these metrics reports a container's memory limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
 
-Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no stored sample, not zero usage; idle scenes, delays, and collection failures can all cause gaps.
+Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `rate`. A `null` point means no sample was stored. Only a measured zero indicates zero usage. Idle scenes, delays, and collection failures can cause gaps.
+
+### Reading pod metrics
+
+- Use `--step 60` or higher. For a two-hour range, the default step is about 24 seconds. A bucket that short can fall between samples and appear empty.
+- The first CPU point needs two samples and can take a minute or more to appear. Short executions can end before any `pod.*` sample arrives.
+- Even `max` for `pod.cpu_percent` is the highest two-minute average in the bucket. It can hide short spikes and include activity before the selected range.
+
+### How buckets combine samples
+
+Metric queries include samples at the start of the time range and exclude samples exactly at the end. If executions overlap during a deployment, each execution with samples contributes equally to the gauge average. The maximum is the highest sample across those executions.
+
+Each delta reports a whole sampling window at its end. Rates divide the bucket sum by the full step, including at the edges. With `--step 60`, 30 log lines give 0.5 lines per second even if the range covers only 15 seconds of the bucket.
+
+Log and execution searches include records at the end time. An execution seen only at that instant can therefore have an empty metric series. The metric catalog and series omit cumulative sums. A cumulative-only metric returns `type: null` and no points.
 
 ## Retention and Limits
 
@@ -198,11 +221,11 @@ Gauges return `avg` and `max` per bucket. Sums return `sum` and a per-second `ra
 | Metric series | Up to 1,500 buckets; increase `--step` for longer windows |
 | Sustained scene logging | 50 lines/second and 64 KiB/second |
 | Logging burst allowance | 500 lines and 512 KiB |
-| Daily scene log quota | Soft cap of 500,000 lines or 128 MiB per server process; resets at 00:00 UTC |
+| Daily scene log quota | Where enabled, 500,000 lines, 128 MiB of log text and 128 MiB of metadata per scene, resetting at 00:00 UTC |
 
-Daily quota counters are kept in memory. A server-process restart or a scene moving to another replica also resets its counters, so the daily quota is an approximate cap across such changes.
+On deployments with collector quotas, usage follows the scene across restarts and redeployments. Where controller logging is enabled, its records count toward the same daily limits. Reaching any limit can prevent further logs from being stored.
 
-Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Engine warning messages report drops and quota resets. Reaching the daily quota stops additional log persistence until the reset; the scene keeps running. Reduce repeated per-frame logging so useful messages fit within the budget.
+Rate limits and daily quotas drop excess logs; dropped lines cannot be retrieved later. Check the engine logs for `Rate limit: dropped` warnings to see how many lines and bytes the supervisor discarded. The scene keeps running after reaching the daily quota. Reduce repeated per-frame logging so useful messages fit within the budget.
 
 The engine also has a separate per-tick log budget (1,000 lines by default); excess lines are discarded before export and counted in `logs.dropped`.
 

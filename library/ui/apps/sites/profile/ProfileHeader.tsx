@@ -3,9 +3,16 @@ import type { CSSProperties, ReactNode } from 'react'
 import { ProfilePic } from '../../../index'
 import { GeneralVerified, GeneralWallet } from '../../../foundations/icons'
 
+import { readableOnDark } from '../../../components/ProfilePic/nameColor'
+
 import { CopyAddress } from '../CopyAddress'
 
 import styles from './ProfileHeader.module.css'
+import { PROFILE_GRADIENT } from './profileGradient'
+import { useProfileCopy } from './profile-copy'
+
+// The header sits on the lighter end of the profile gradient.
+const NAME_SURFACES = [PROFILE_GRADIENT.start, PROFILE_GRADIENT.middle]
 
 type ProfileHeaderProps = {
   address: string
@@ -30,15 +37,25 @@ export function ProfileHeader({
   avatarUrl,
   actions
 }: ProfileHeaderProps) {
+  const copy = useProfileCopy()
   return (
-    <header className={styles.root} style={{ '--name-color': nameColor } as CSSProperties}>
+    // The member's colour, lifted toward white only as far as the name needs to read on the gradient.
+    <header
+      className={styles.root}
+      style={{ '--name-color': readableOnDark(nameColor, NAME_SURFACES) } as CSSProperties}
+    >
       <div className={styles.identity}>
-        <ProfilePic name={name} src={avatarUrl} size={76} compactOnMobile nameColor={nameColor} />
+        <ProfilePic name={name} src={avatarUrl} size={72} nameColor={nameColor} />
         <div className={styles.nameBlock}>
           <div className={styles.nameRow}>
             <h1 className={styles.name}>{name}</h1>
             {hasClaimedName ? (
-              <span className={styles.verified} role="img" aria-label="Verified" title="Verified">
+              <span
+                className={styles.verified}
+                role="img"
+                aria-label={copy.verified}
+                title={copy.verified}
+              >
                 <GeneralVerified size={20} aria-hidden="true" />
               </span>
             ) : (

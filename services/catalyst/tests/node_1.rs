@@ -10,9 +10,13 @@
 
 #[path = "support/db.rs"]
 mod db;
+#[path = "support/serve.rs"]
+mod serve;
 
 #[path = "builder_conformance.rs"]
 mod builder_conformance;
+#[path = "connector_takeover.rs"]
+mod connector_takeover;
 #[path = "content_live.rs"]
 mod content_live;
 #[path = "explore_mirrors.rs"]
@@ -33,6 +37,8 @@ mod index_process;
 mod node_readiness;
 #[path = "notifier_parity.rs"]
 mod notifier_parity;
+#[path = "schema_rollout.rs"]
+mod schema_rollout;
 #[path = "serve_routes_startup.rs"]
 mod serve_routes_startup;
 #[path = "social_live.rs"]

@@ -71,6 +71,20 @@ describe("who a Marketplace feature is for", () => {
     expect(access(web2, "mana")).toBe("off");
   });
 
+  it("an account that sends on Ethereum counts as a holder on that page, and only as one", () => {
+    const sends = (session: Session, audience: MarketplaceAudience, over: { flag?: boolean | null; resolving?: boolean; offered?: boolean; manaHeld?: boolean | null } = {}) =>
+      marketplaceAccess(over.flag === undefined ? true : over.flag, { session, resolving: over.resolving ?? false, manaHeld: over.manaHeld ?? false, sendsOnEthereum: true }, over.offered ?? true, audience);
+    expect(sends(web2, "mana")).toBe("on");
+    expect(sends(web2, "mana", { manaHeld: null })).toBe("on");
+    // Everything else answers as before: the switch, the node, the session still resolving, and every other audience.
+    expect(sends(web2, "mana", { flag: false })).toBe("off");
+    expect(sends(web2, "mana", { flag: null })).toBe("pending");
+    expect(sends(web2, "mana", { offered: false })).toBe("off");
+    expect(sends(web2, "mana", { resolving: true })).toBe("pending");
+    expect(sends(web2, "web3")).toBe("off");
+    expect(sends(out, "mana")).toBe("off");
+  });
+
   it("`web3` takes a web3 session only, whatever MANA a web2 account holds", () => {
     expect(access(web3, "web3")).toBe("on");
     expect(access(web2, "web3", true)).toBe("off");

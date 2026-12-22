@@ -76,6 +76,11 @@ export * from './components/CommunityCard/CommunityCard'
 export * from './components/CreditsButton/CreditsButton'
 export * from './components/CopyFeedback/CopyFeedback'
 export * from './components/EventCard/EventCard'
+export {
+  EventBanner,
+  type EventBannerPagination,
+  type EventBannerProps
+} from './components/EventBanner/EventBanner'
 export * from './components/ButtonDownload/ButtonDownload'
 export * from './components/JumpInCTA/JumpInCTA'
 export * from './components/NavCreditsBalance/NavCreditsBalance'
@@ -87,6 +92,16 @@ export * from './components/BlogBanner/BlogBanner'
 export * from './components/CampaignBanner/CampaignBanner'
 export * from './components/BlogCard/BlogCard'
 export * from './components/PlaceCard/PlaceCard'
+export {
+  EventDetailPanel,
+  type EventDetailPanelAction,
+  type EventDetailPanelDate,
+  type EventDetailPanelProps
+} from './components/EventDetailPanel/EventDetailPanel'
+export {
+  PlaceDetailPanel,
+  type PlaceDetailPanelProps
+} from './components/PlaceDetailPanel/PlaceDetailPanel'
 export { Photo, type PhotoProps } from './components/Photo/Photo'
 export * from './components/SearchBar/SearchBar'
 export { isComposingKey } from './components/SearchBar/isComposingKey'
@@ -184,7 +199,7 @@ export { ColorPicker } from './components/ColorPicker/ColorPicker'
 export type { ColorPickerProps } from './components/ColorPicker/ColorPicker'
 export { AnchoredMenu, anchoredMenuPosition } from './components/ContextMenu/AnchoredMenu'
 export type { AnchoredMenuProps } from './components/ContextMenu/AnchoredMenu'
-export { ContextMenu, Submenu } from './components/ContextMenu/ContextMenu'
+export { ContextMenu, Submenu, focusMenu } from './components/ContextMenu/ContextMenu'
 export type {
   ContextMenuItem,
   ContextMenuProps,
@@ -220,8 +235,14 @@ export { MaskIcon } from './components/MaskIcon/MaskIcon'
 export type { MaskIconProps } from './components/MaskIcon/MaskIcon'
 export { MenuDivider, MenuList, MenuPanel, MenuRow } from './components/MenuPanel/MenuPanel'
 export type { MenuPanelProps, MenuRowProps } from './components/MenuPanel/MenuPanel'
+export { CalendarDate } from './components/CalendarDate/CalendarDate'
+export type { CalendarDateProps } from './components/CalendarDate/CalendarDate'
 export { OptionMenu } from './components/OptionMenu/OptionMenu'
-export type { OptionMenuProps, OptionSection } from './components/OptionMenu/OptionMenu'
+export type {
+  OptionMenuProps,
+  OptionSection,
+  OptionToggleSection
+} from './components/OptionMenu/OptionMenu'
 export { PagedRail } from './components/PagedRail/PagedRail'
 export type { PagedRailProps } from './components/PagedRail/PagedRail'
 export { Pager } from './components/Pager/Pager'
@@ -238,7 +259,7 @@ export { RailButton } from './components/RailButton/RailButton'
 export type { RailButtonProps } from './components/RailButton/RailButton'
 export { RangeSlider } from './components/RangeSlider/RangeSlider'
 export type { RangeSliderHandle, RangeSliderProps } from './components/RangeSlider/RangeSlider'
-export { ScrollThumb } from './components/ScrollThumb/ScrollThumb'
+export { ScrollThumb, webScrollbarClassName } from './components/ScrollThumb/ScrollThumb'
 export type { ScrollThumbProps } from './components/ScrollThumb/ScrollThumb'
 export { Slider } from './components/Slider/Slider'
 export type { SliderProps } from './components/Slider/Slider'
@@ -286,6 +307,7 @@ export { ResultsBlogEntry } from './components/ResultsBlogEntry/ResultsBlogEntry
 export type { ResultsBlogEntryProps } from './components/ResultsBlogEntry/ResultsBlogEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'
 export type { CloseButtonProps, CloseButtonVariant } from './components/CloseButton/CloseButton'
+export { useMobileDialogMotion } from './components/Modal/useMobileDialogMotion'
 export { Modal } from './components/Modal/Modal'
 export type { ModalProps } from './components/Modal/Modal'
 export * from './components/ModalCard/ModalCard'
@@ -293,6 +315,7 @@ export * from './components/ModalCard/ModalCard'
 export { Toast } from './components/Toast/Toast'
 export type { ToastProps, ToastVariant } from './components/Toast/Toast'
 export { Tooltip } from './components/Tooltip/Tooltip'
+export { useInsideModal } from './components/Tooltip/ModalPortalContext'
 export { OverlayLayer, useOverlayLayer } from './components/Tooltip/ModalPortalContext'
 export type { OverlayLayerValue } from './components/Tooltip/ModalPortalContext'
 export {
@@ -313,6 +336,17 @@ export type {
   WearableCardProps,
   WearableCardRarity
 } from './components/WearableCard/WearableCard'
+export { WearableSlot } from './components/WearableSlot/WearableSlot'
+export type { WearableSlotLabels, WearableSlotProps } from './components/WearableSlot/WearableSlot'
+export { EmoteSlot } from './components/EmoteSlot/EmoteSlot'
+export type { EmoteSlotProps } from './components/EmoteSlot/EmoteSlot'
+export { IconButtonSplit } from './components/IconButtonSplit/IconButtonSplit'
+export type {
+  IconButtonSplitPart,
+  IconButtonSplitProps
+} from './components/IconButtonSplit/IconButtonSplit'
+export { OutfitSlot } from './components/OutfitSlot/OutfitSlot'
+export type { OutfitSlotLabels, OutfitSlotProps } from './components/OutfitSlot/OutfitSlot'
 
 export { ProgressBar } from './components/ProgressBar/ProgressBar'
 export type { ProgressBarProps } from './components/ProgressBar/ProgressBar'

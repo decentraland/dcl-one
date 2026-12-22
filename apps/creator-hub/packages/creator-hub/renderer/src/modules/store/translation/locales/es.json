@@ -117,9 +117,22 @@
       "detached_dock": "Traerlo de vuelta aquí",
       "new_chat": "Nueva conversación",
       "placeholder": "Preguntar al Asistente",
+      "quick_actions": {
+        "title": "Acciones rápidas",
+        "turn_on": "Activa el asistente de IA en Configuración → IA para planificar tu juego o escribir publicaciones para redes sociales.",
+        "plan_game": {
+          "label": "Planificar juego",
+          "prompt": "Ayúdame a planificar mi juego y a escribir su documento de diseño (GDD). No construyas nada todavía. Pregúntame la información que falte, una pregunta a la vez.\n- La idea, con mis propias palabras:\n- Qué hace el jugador la mayor parte del tiempo:\n- Objetivo, y cómo se gana o se pierde:\n- En solitario o con otros:\n- La sensación que busco:\n- Para quién es:\n- Juegos parecidos:"
+        },
+        "social_posts": {
+          "label": "Promocionar juego",
+          "prompt": "Crea publicaciones para redes sociales sobre mi escena usando la skill promote-scene. Escribe primero las publicaciones y pregúntame antes de crear imágenes o video.\n- Para quién es, y dónde pasa el tiempo en internet:\n- Juegos o películas a los que se parece (indica si las publicaciones pueden nombrarlos):\n- ¿Ya publicada o próximamente? (fecha):\n- ¿Evento para promocionar? (día y hora, UTC):\n- Mantener en secreto (final, giro, solución):"
+        }
+      },
       "send": "Enviar",
       "stop": "Detener",
       "thinking": "Pensando…",
+      "open_file_failed": "No se pudo abrir este archivo. Puede que no esté en la escena.",
       "empty": "¡Hola! Estoy aquí para ayudarte. Haz preguntas sobre tu escena, pide ayuda con el scripting o dime qué te gustaría construir o cambiar. Puedo inspeccionar tu escena y escribir el código necesario para dar vida a tus ideas.",
       "billing_title": "Sobre el uso de la IA",
       "billing": "El Asistente IA consume tokens de tu cuenta conectada. Vigila el uso de tu cuenta.",
@@ -661,7 +674,7 @@
       "current": "Actual"
     },
     "app_settings": {
-      "title": "Preferencias de la aplicación",
+      "title": "Configuración",
       "tabs": {
         "scenes": {
           "label": "ESCENAS"
@@ -738,6 +751,10 @@
         "dev_asset_catalog": {
           "toggle": "Usar CDN de activos de desarrollo",
           "help": "Carga los smart items desde el CDN de desarrollo en lugar del de producción, para probar activos subidos desde un pull request antes de publicarlos. Reinicia el editor y vuelve a agregar los items después de cambiar esto. Solo en compilaciones de desarrollo."
+        },
+        "dcl_dev_play": {
+          "toggle": "Usar dcl.dev/play para la vista previa web",
+          "help": "Abre la vista previa Web (Bevy) en dcl.dev/play en lugar de la versión anterior de decentraland.org. Se aplica la próxima vez que presiones Jugar. Si el navegador pide acceder a las aplicaciones de tu dispositivo, permítelo para que la escena pueda cargar. Solo en compilaciones de desarrollo."
         },
         "ai_assistant": {
           "label": "Activar el Asistente IA",
@@ -829,7 +846,7 @@
         "applying": "Aplicando actualizaciones.",
         "dont_close": "Por favor no cierres la aplicación.",
         "auto_restart": "Creator Hub se reiniciará automáticamente después de la actualización.",
-        "downloading": "Descargando... {progress}%",
+        "downloading_title": "Descargando actualizaciones",
         "install": "Instalar ahora",
         "installing": "Instalando…",
         "update": "Actualizar ahora",
@@ -946,6 +963,12 @@
       "updating_sdk_skills": "Instalando las últimas habilidades de IA...",
       "sdk_skills_updated": "Las habilidades de IA están al día",
       "sdk_skills_update_failed": "No se pudieron instalar las habilidades de IA",
+      "updating_smart_items": "Actualizando los smart items...",
+      "smart_items_updated": "{count, plural, one {Se actualizó # smart item} other {Se actualizaron # smart items}}",
+      "smart_items_partly_updated": "{count, plural, one {Se actualizó # smart item} other {Se actualizaron # smart items}} y {failed, plural, one {# no se pudo descargar. Sigue en su versión anterior} other {# no se pudieron descargar. Siguen en su versión anterior}}.",
+      "smart_items_up_to_date": "Los smart items de esta escena ya están actualizados.",
+      "smart_items_update_failed": "No se pudieron actualizar los smart items. Nada cambió en tu escena.",
+      "smart_items_half_updated": "La actualización de los smart items falló a la mitad y algunos de sus archivos pueden haber cambiado. Usa Deshacer, o borra esos items y agrégalos de nuevo.",
       "installing_dependencies": "Instalando dependencias...",
       "installing_dependencies_failed": "Error al instalar dependencias",
       "invalid_scenes_folder": "Carpeta de escenas inválida. Por favor, ingresa una carpeta de escenas válida en la configuración de la aplicación antes de crear una escena.",
@@ -993,6 +1016,12 @@
     },
     "new_dependency_version": {
       "title": "Se detectó una nueva versión de dependencias",
+      "actions": {
+        "update": "Actualizar"
+      }
+    },
+    "outdated_smart_items": {
+      "title": "{count, plural, one {# smart item de esta escena está desactualizado} other {# smart items de esta escena están desactualizados}}.",
       "actions": {
         "update": "Actualizar"
       }
@@ -1825,7 +1854,8 @@
       }
     },
     "terms": {
-      "updated_line": "Última actualización: {date} · Versión {version}",
+      "title": "Términos del Creator Fund",
+      "updated_line": "Última actualización: {date}",
       "region": "Términos del programa",
       "hint": "Desplázate hasta el final para revisar los términos completos.",
       "accept_checkbox": "He leído y acepto los Términos del Programa Creator Fund",

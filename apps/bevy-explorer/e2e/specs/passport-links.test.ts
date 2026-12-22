@@ -1,8 +1,8 @@
 // The QA Automation Suite's PROFILE cases beyond explorer-automation's PassportTests
 // (passport.test.ts: open, overview, rename, bio, equipped items): the passport's links, and the
 // name colour. The links are edited in the Overview card, behind `Edit links`: each link is a chip
-// with a `Remove link <title>` button, and `Add link` (while fewer than five are set) opens the
-// `Add Link` dialog with its `Link title` and `Link URL` fields and its own SAVE
+// with a `Remove link <title>` button, and `Add link` (disabled once five are set) opens the
+// `Add link` dialog with its `Link title` and `Link URL` fields and its own SAVE
 // (ProfileEditForm.tsx, AddLinkModal.tsx); the section's SAVE deploys the profile. The saved links
 // show on the passport under a `Links` heading, each a `link` named by its title
 // (ProfilePassport.tsx).
@@ -20,7 +20,7 @@
 // The colour is deployed as the passport closes (Passport.tsx), so the scenario picks a preset other
 // than the current one, closes, reopens and finds it checked, then picks the original preset back
 // and closes again. It runs only when the name shows a preset, the one colour it can put back: it
-// is skipped for an unclaimed name (`CLAIM NAME` there instead, and no palette) and for a claimed
+// is skipped for an unclaimed name (`Get a NAME` there instead, and no palette) and for a claimed
 // name that shows no preset (the colour derived from the name, or a custom one), which no preset
 // or control of the palette can restore.
 import assert from 'node:assert/strict'
@@ -35,7 +35,7 @@ const EDIT_LINKS: Selector = { name: 'Edit links', role: 'button' }
 const SAVE: Selector = { name: 'SAVE', role: 'button' }
 const CANCEL: Selector = { name: 'CANCEL', role: 'button' }
 const ADD_LINK: Selector = { name: 'Add link', role: 'button' }
-const ADD_LINK_DIALOG: Selector = { name: 'Add Link', role: 'dialog' }
+const ADD_LINK_DIALOG: Selector = { name: 'Add link', role: 'dialog' }
 const LINK_TITLE: Selector = { name: 'Link title', role: 'textbox' }
 const LINK_URL: Selector = { name: 'Link URL', role: 'textbox' }
 // The dialog opens over the links editor, whose SAVE comes first in the document: the dialog's is the second.
@@ -44,7 +44,7 @@ const LINKS_HEADING: Selector = { name: 'Links', role: 'heading' }
 const EQUIPPED_WEARABLES: Selector = { name: 'Equipped Items', role: 'heading' }
 const NAME_COLOR: Selector = { name: 'Name color', role: 'button' }
 const NAME_COLOR_DIALOG: Selector = { name: 'Name color', role: 'dialog' }
-const CLAIM_NAME: Selector = { name: 'CLAIM NAME', role: 'button' }
+const CLAIM_NAME: Selector = { name: 'Get a NAME', role: 'button' }
 const READY_TIMEOUT_MS = 40_000
 const SAVE_TIMEOUT_MS = 15_000
 
@@ -107,7 +107,8 @@ scenario(
     const url = `https://decentraland.org/?e2e=${stamp}`
     await openOwnPassport(explorer)
     await editLinks(explorer)
-    if (!(await explorer.hud.isVisible(ADD_LINK))) {
+    // At five links the button stays, disabled.
+    if ((await explorer.hud.get(ADD_LINK)).disabled) {
       t.skip('the profile already has five links, the most the editor takes')
       await leaveLinks(explorer)
       await closePassport(explorer)

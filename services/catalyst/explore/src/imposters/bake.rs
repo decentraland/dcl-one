@@ -944,8 +944,11 @@ pub async fn run_bake(
         .await
         .context("harvest task")??
     };
-    if let Some(store) = target.store.clone() {
-        let _ = tokio::task::spawn_blocking(move || store.evict_pass()).await;
+    if let Some(store) = &target.store
+        && let Some(pass) = store.spawn_evict_if_over_budget()
+        && let Err(error) = pass.await
+    {
+        tracing::warn!(%error, "imposter eviction task failed");
     }
     if harvested.conflicted > 0 {
         // Usual when a tile already published is baked again.

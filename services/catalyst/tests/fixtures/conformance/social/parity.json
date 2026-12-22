@@ -38,7 +38,7 @@
       "id": "api_auxiliary:GET:/health/live",
       "owner": "auxiliary-http",
       "status": "known_gap",
-      "result": "Not carried: the node serves no /health/live of the social API, at the root or under /social-api; the path answers as an unknown path. Each process answers one health endpoint, and the social service's readiness is the social-rpc check of the node's root /health (services/catalyst/src/serve_health.rs).",
+      "result": "The root /health/live answers alive while the HTTP listener is reachable, including during withdrawal. The Social router has no probe under /social-api.",
       "evidence": [
         {
           "path": "services/catalyst/social/src/communities/tests/social_api_parity.rs",
@@ -55,15 +55,15 @@
         }
       ],
       "gaps": [
-        "Not carried: /health/live under /social-api. A probe of it gets 404; probe the node's root /health, whose social-rpc check is the service's readiness."
+        "/social-api/health/live answers 404."
       ],
-      "remaining_verification": "List the deployment probes and monitors that read this path and move them to the node's root /health."
+      "remaining_verification": "Check deployment monitors for requests to the Social prefix and verify the expected response format before moving to root probes."
     },
     {
       "id": "api_auxiliary:GET:/health/ready",
       "owner": "auxiliary-http",
       "status": "known_gap",
-      "result": "Not carried: the node serves no /health/ready of the social API, at the root or under /social-api; the path answers as an unknown path. Each process answers one health endpoint, and the social service's readiness is the social-rpc check of the node's root /health (services/catalyst/src/serve_health.rs).",
+      "result": "The root /health/ready answers 200 or 503 according to local readiness, including initial social RPC fanout. It returns an empty body. The Social router has no probe under /social-api.",
       "evidence": [
         {
           "path": "services/catalyst/social/src/communities/tests/social_api_parity.rs",
@@ -80,15 +80,15 @@
         }
       ],
       "gaps": [
-        "Not carried: /health/ready under /social-api. A probe of it gets 404; probe the node's root /health, whose social-rpc check is the service's readiness."
+        "/social-api/health/ready answers 404."
       ],
-      "remaining_verification": "List the deployment probes and monitors that read this path and move them to the node's root /health."
+      "remaining_verification": "Check deployment monitors for requests to the Social prefix and verify the expected response format before moving to root probes."
     },
     {
       "id": "api_auxiliary:GET:/health/startup",
       "owner": "auxiliary-http",
       "status": "known_gap",
-      "result": "Not carried: the node serves no /health/startup of the social API, at the root or under /social-api; the path answers as an unknown path. Each process answers one health endpoint, and the social service's readiness is the social-rpc check of the node's root /health (services/catalyst/src/serve_health.rs).",
+      "result": "The root /health/startup remains unavailable. The node reports initial social RPC fanout readiness on /health/ready. The Social router has no probe under /social-api.",
       "evidence": [
         {
           "path": "services/catalyst/social/src/communities/tests/social_api_parity.rs",
@@ -105,9 +105,9 @@
         }
       ],
       "gaps": [
-        "Not carried: /health/startup under /social-api. A probe of it gets 404; probe the node's root /health, whose social-rpc check is the service's readiness."
+        "/social-api/health/startup answers 404."
       ],
-      "remaining_verification": "List the deployment probes and monitors that read this path and move them to the node's root /health."
+      "remaining_verification": "Check deployment monitors for requests to the Social prefix and verify the expected response format before moving to root probes."
     },
     {
       "id": "api_auxiliary:OPTIONS:/*",
@@ -212,8 +212,13 @@
         },
         {
           "path": "services/catalyst/explore/src/api/tests.rs",
-          "test": "dapps_flags_refresh_preserves_the_audience_and_last_good_document",
-          "scope": "Bounded fake HTTP provider, Referer audience, valid snapshot persistence, last-good state after malformed/failing response and process reload."
+          "test": "flag_publisher_shares_four_parallel_requests_and_isolates_failure",
+          "scope": "A local HTTP fixture checks the shared site Referer and concurrent requests. A malformed dapps response preserves the stored document and marks it unhealthy while explorer stays healthy."
+        },
+        {
+          "path": "services/catalyst/src/cross_tests/platform_moderators_tests.rs",
+          "test": "two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_it",
+          "scope": "Two local replicas share one publisher and both load the platform moderator switch from PostgreSQL. The standby can take over after shutdown."
         },
         {
           "path": "services/catalyst/social/src/communities/tests/native_notifications.rs",
@@ -1411,8 +1416,13 @@
         },
         {
           "path": "services/catalyst/explore/src/api/tests.rs",
-          "test": "dapps_flags_refresh_preserves_the_audience_and_last_good_document",
-          "scope": "Bounded fake HTTP provider, Referer audience, valid snapshot persistence, last-good state after malformed/failing response and process reload."
+          "test": "flag_publisher_shares_four_parallel_requests_and_isolates_failure",
+          "scope": "A local HTTP fixture checks the shared site Referer and concurrent requests. A malformed dapps response preserves the stored document and marks it unhealthy while explorer stays healthy."
+        },
+        {
+          "path": "services/catalyst/src/cross_tests/platform_moderators_tests.rs",
+          "test": "two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_it",
+          "scope": "Two local replicas share one publisher and both load the platform moderator switch from PostgreSQL. The standby can take over after shutdown."
         },
         {
           "path": "services/catalyst/social/src/communities/tests/body_limit.rs",
@@ -2148,8 +2158,13 @@
         },
         {
           "path": "services/catalyst/explore/src/api/tests.rs",
-          "test": "dapps_flags_refresh_preserves_the_audience_and_last_good_document",
-          "scope": "Bounded fake HTTP provider, Referer audience, valid snapshot persistence, last-good state after malformed/failing response and process reload."
+          "test": "flag_publisher_shares_four_parallel_requests_and_isolates_failure",
+          "scope": "A local HTTP fixture checks the shared site Referer and concurrent requests. A malformed dapps response preserves the stored document and marks it unhealthy while explorer stays healthy."
+        },
+        {
+          "path": "services/catalyst/src/cross_tests/platform_moderators_tests.rs",
+          "test": "two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_it",
+          "scope": "Two local replicas share one publisher and both load the platform moderator switch from PostgreSQL. The standby can take over after shutdown."
         },
         {
           "path": "services/catalyst/social/src/communities/tests/body_limit.rs",

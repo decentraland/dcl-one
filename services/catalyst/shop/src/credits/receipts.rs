@@ -9,9 +9,9 @@
 //!   row, and a redelivered event, or the other of a purchase's settled
 //!   events, adds none. The address the buyer typed into Checkout rides
 //!   along when the event carries it (a session event).
-//! - [`run_pass`] (the `credits-purchase-receipts` job): claim the due rows
-//!   under a lease, send each after the grant's commit and outside any
-//!   transaction, then [`record`] guarded on the claim. The recipient is the
+//! - The dispatcher calls [`run_pass`] to claim the due rows under a lease.
+//!   It sends each after the grant's commit and outside any transaction.
+//!   [`record`] checks the claim before storing the result. The recipient is the
 //!   row's address, else the Checkout Session's read back from Stripe (a
 //!   `payment_intent.succeeded` that settled first carries none), else the
 //!   account's (`social.subscriptions.email`); none ends the row `skipped`.
@@ -54,7 +54,8 @@ use crate::subscriptions::delivery::{
 use super::metrics;
 use super::stripe::StripeClient;
 
-pub const JOB_NAME: &str = "credits-purchase-receipts";
+pub(crate) const WAKE: &str = crate::shared::notifications::wake::RECEIPTS;
+const LEASE_NAME: &str = "credits-purchase-receipts";
 pub const BATCH: i64 = 50;
 pub const SUBJECT: &str = "Your purchase was successful";
 /// A slow profile read never holds a receipt back: without a name the
@@ -99,7 +100,7 @@ impl Links {
     }
 }
 
-/// What the job and the test route send with.
+/// Sender shared by the dispatcher and the test route.
 pub struct Sender {
     pub mailer: Arc<dyn AvailabilityMailer>,
     /// `None` without the marketplace: every greeting drops the name.
@@ -470,9 +471,9 @@ pub async fn run_pass(
     Ok(summary)
 }
 
-/// The `credits-purchase-receipts` job, on the node that holds the credits
-/// writes (`OPS_WRITES_ENABLED`), as the other credits writers.
-pub fn spawn_job(state: &super::SharedState, interval: Duration, jobs: &Jobs) {
+/// Only nodes allowed to write Credits may drain purchase receipts.
+/// Keep the existing lease name during a rolling deployment.
+pub(super) fn register_delivery(state: &super::SharedState, interval: Duration, jobs: &Jobs) {
     let Some(sender) = state.receipts.get() else {
         return;
     };
@@ -488,9 +489,10 @@ pub fn spawn_job(state: &super::SharedState, interval: Duration, jobs: &Jobs) {
         );
     }
     let state = state.clone();
-    jobs.spawn_periodic_leased(
-        JOB_NAME,
+    jobs.register_delivery(
+        LEASE_NAME,
         PeriodicCfg::every(interval.max(Duration::from_secs(1)))
+            .with_wake(WAKE)
             .with_jitter(Duration::from_secs(5))
             .with_error_backoff(Duration::from_secs(300)),
         move |ctx| {

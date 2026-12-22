@@ -273,5 +273,8 @@ pub async fn insert(pool: &PgPool, events: &[PresenceEvent]) -> Result<u64, sqlx
     .execute(pool)
     .await?
     .rows_affected();
+    if inserted > 0 {
+        crate::jobs::notify(pool, crate::shared::notifications::wake::PRESENCE).await;
+    }
     Ok(inserted)
 }

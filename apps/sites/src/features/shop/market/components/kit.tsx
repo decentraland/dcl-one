@@ -16,8 +16,10 @@ import { formatMana, type ManaWei } from "@shop/model/money";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { dataUnavailable } from "@shop/market/lib/api";
 import { declined, isTxPending, isTxReverted } from "../lib/tx";
+import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
 import "../market.css";
 
 let fallbackClient: QueryClient | null = null;
@@ -41,6 +43,20 @@ export function useShopProvider({ managed = false }: { managed?: boolean } = {})
   const kind = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind;
   const signs = kind === "web3" || (managed && kind === "web2");
   return useMemo(() => (signs ? (wallet.host?.provider?.() ?? null) : null), [signs, wallet.host]);
+}
+
+/** Whether the host signs with the in-app signer (an email account's): nobody is asked to confirm, so no copy says so. */
+export function useSignsInApp(): boolean {
+  return useShopWallet().host?.walletKind === "managed";
+}
+
+/**
+ * Whether the account's writes go through the relay only (`marketplaceSession`'s web2): they never fall back to a
+ * transaction the wallet sends and pays for. A browser wallet the session can't vouch for is one too, and still asks.
+ */
+export function useRelaysOnly(): boolean {
+  const wallet = useShopWallet();
+  return marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind === "web2";
 }
 
 export function ShopPage({ title, actions, children, className }: { title: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
@@ -90,16 +106,11 @@ export function WalletRequired({ what }: { what: string }) {
 }
 
 /**
- * A write signs with the wallet's CURRENT account, so it only proceeds when that is the signed-in account:
- * a web2 session is told to connect a wallet, and a wallet moved to another account is an explicit
- * switch (sign in again as it, or move the wallet back), never a silent signature for someone else.
+ * What stands in for a write's form when it cannot sign for the signed-in account; null when it can. A write signs with the
+ * wallet's CURRENT account, so it only proceeds when that is the signed-in account: a web2 session is told to connect a
+ * wallet, and a wallet moved to another account is an explicit switch (sign in again as it, or move the wallet back), never a
+ * silent signature for someone else.
  */
-export function WalletGate({ what, managed = false, children }: { what: string; managed?: boolean; children: ReactNode }) {
-  const block = useWalletBlock(what, { managed });
-  return <>{block ?? children}</>;
-}
-
-/** What stands in for a write's form when it cannot sign for the signed-in account; null when it can. */
 export function useWalletBlock(what: string, { managed = false }: { managed?: boolean } = {}): ReactNode | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
@@ -121,10 +132,12 @@ export function useWalletBlock(what: string, { managed = false }: { managed?: bo
   return null;
 }
 
-export function ManaAmount({ wei, network = "polygon", className, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; decimals?: number }) {
+/** `valueClassName`: styles the figure alone, such as a price that wraps. */
+export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number }) {
   return (
     <SharedManaAmount
       className={`mk-mana${className ? ` ${className}` : ""}`}
+      valueClassName={valueClassName}
       amount={formatMana(wei as ManaWei, { group: true, decimals })}
       network={network}
       iconSize={14}
@@ -222,15 +235,26 @@ export function WriteStatus({ state }: { state: WriteState }) {
   );
 }
 
-/** A write's lifecycle as one state value, with the owner's click as the only trigger. */
+/**
+ * How the account signs, as a failure report names it, by the wallet kind the Shop's copy follows
+ * (`@shop/checkout/lib/wallet-kind`): a browser wallet that confirms each action (web3), or the in-app signer (web2).
+ */
+export function useShopAccountKind(): ShopAccountKind {
+  const walletKind = useShopWallet().host?.walletKind;
+  return showsWalletConfirmations(walletKind) ? "web3" : walletKind ? "web2" : "unknown";
+}
+
 /**
  * A screen's wallet write. Each `run` is the user's confirmation, with a review token of its own (`@shop/model/review`)
  * that the action hands to every wallet or relay call it makes; it is revoked when the screen goes, so a write the wallet
- * still holds then goes no further.
+ * still holds then goes no further. `ended` revokes it sooner, for a screen that stays but no longer offers the write; it
+ * isn't live again if that is undone. `report` names the action, and its chain when it has one: a failed run is sent with
+ * its category (`failureReport`), and ends the same way whether or not that report works.
  */
-export function useWrite() {
+export function useWrite(ended = false, report?: { flow: ShopFlow; chainId?: number }) {
   const [state, setState] = useState<WriteState>({ kind: "idle" });
-  const attempts = useReviewAttempts();
+  const attempts = useReviewAttempts(ended);
+  const accountKind = useShopAccountKind();
   const run = async (label: string, doneLabel: string, action: (progress: (label: string) => void, review: ReviewToken) => Promise<string | null | void>) => {
     setState({ kind: "working", label });
     try {
@@ -239,6 +263,9 @@ export function useWrite() {
       return true;
     } catch (error) {
       setState({ kind: "failed", error });
+      try {
+        if (report) void reportShopFailure({ ...report, error, account: accountKind });
+      } catch {}
       return false;
     }
   };

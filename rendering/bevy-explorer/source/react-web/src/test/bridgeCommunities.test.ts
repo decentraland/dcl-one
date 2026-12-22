@@ -7,8 +7,10 @@ import type { CommunityDetailMessage, CommunityMembersMessage, CommunityPlaceOpt
 
 let player: { userId: string; isGuest: boolean } | null = null
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => player }))
-const { signed, getCompactProfiles, serviceBase, setCommunityChannels } = vi.hoisted(() => ({
+const { signed, getCompactProfiles, serviceBase, setCommunityChannels, reading } = vi.hoisted(() => ({
   signed: vi.fn(),
+  // the population state the places service's answers carry (its header, read by the real helper in production)
+  reading: { population: null as string | null },
   setCommunityChannels: vi.fn(),
   getCompactProfiles: vi.fn(),
   serviceBase: vi.fn(async (name: string) => `https://${name}.example`)
@@ -16,6 +18,7 @@ const { signed, getCompactProfiles, serviceBase, setCommunityChannels } = vi.hoi
 vi.mock('../../bridge-scene/src/http', () => ({
   serviceBase,
   signed,
+  signedWithState: async (...args: unknown[]) => ({ data: await signed(...args), population: reading.population }),
   getJson: vi.fn(async () => undefined),
   signedForm: vi.fn(),
   dataUrlBytes: vi.fn(),
@@ -172,6 +175,10 @@ describe('bridge community place options', () => {
 })
 
 describe('bridge community card places', () => {
+  beforeEach(() => {
+    reading.population = null
+  })
+
   const cardPlaces = 'https://socialApi.example/v1/communities/c1/places'
 
   it("reads each place from the places service, marks the user's own and names a World", async () => {
@@ -185,6 +192,18 @@ describe('bridge community card places', () => {
   })
 
   // The card's JUMP IN and Place Detail read `world` and `positions`; a row without them still reads right.
+  it('leaves a place count unknown when the places service says the population is unavailable', async () => {
+    serve({ [`GET ${cardPlaces}`]: { results: [{ id: 'land-1' }] }, [`POST ${DESTINATIONS}`]: [{ ...land, user_count: 0 }] })
+    reading.population = 'unavailable'
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+    expect(detail(h.sent)?.places[0]?.detail?.user_count).toBeNull()
+    reading.population = 'fresh'
+    const again = fakeCtx()
+    await again.req({ kind: 'getCommunityDetail', id: 'c1' })
+    expect(detail(again.sent)?.places[0]?.detail?.user_count).toBe(0)
+  })
+
   it('reads a World from its name and the parcels from the base position when the row leaves them out', async () => {
     serve({ [`GET ${cardPlaces}`]: { results: [{ id: 'land-1' }, { id: 'world-1' }] }, [`POST ${DESTINATIONS}`]: [land, world] })
     const h = fakeCtx()
@@ -280,6 +299,32 @@ describe('bridge community card places', () => {
     expect(logged()).toEqual(['[communities] places details failed'])
   })
 
+  // A places read that failed is named, so the card offers to read again instead of showing none.
+  describe('places that could not be read', () => {
+    it('says nothing failed when they were read, none too', async () => {
+      serve({ [`GET ${cardPlaces}`]: { results: [] } })
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+      expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [] })
+    })
+
+    it('answers failed when the places cannot be read', async () => {
+      serve({ [`GET ${cardPlaces}`]: new Error('HTTP 500') })
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+      expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [], failed: true })
+      expect(logged()).toEqual(['[communities] places failed'])
+    })
+
+    it('answers failed when the read fails as a whole', async () => {
+      serviceBase.mockRejectedValueOnce(new Error('no realm'))
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+      expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [], failed: true })
+      expect(logged()).toEqual(['[communities] places failed'])
+    })
+  })
+
   it('deletes a place, then sends the card its places again', async () => {
     serve({ ['DELETE https://socialApi.example/v1/communities/c1/places/land-1']: undefined, [`GET ${cardPlaces}`]: { results: [] } })
     const h = fakeCtx()
@@ -287,6 +332,24 @@ describe('bridge community card places', () => {
     expect(signed).toHaveBeenCalledWith('https://socialApi.example/v1/communities/c1/places/land-1', 'DELETE')
     expect(detail(h.sent)?.id).toBe('c1')
     expect(h.sent.some((s) => s.kind === 'communityActionFailed')).toBe(false)
+  })
+
+  it('names a failed read after a delete, so the card offers to read again', async () => {
+    serve({ ['DELETE https://socialApi.example/v1/communities/c1/places/land-1']: undefined, [`GET ${cardPlaces}`]: new Error('HTTP 500') })
+    const h = fakeCtx()
+    await h.req({ kind: 'removeCommunityPlace', id: 'c1', placeId: 'land-1' })
+    expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [], failed: true })
+    expect(h.sent.some((s) => s.kind === 'communityActionFailed')).toBe(false)
+    expect(logged()).toEqual(['[communities] detail after remove place failed'])
+  })
+
+  it('names a failed read after an update that set the places', async () => {
+    serve({ [`GET ${cardPlaces}`]: new Error('HTTP 500') })
+    const h = fakeCtx()
+    await h.req({ kind: 'updateCommunity', id: 'c1', placeIds: ['land-1'] })
+    expect(h.sent).toContainEqual({ kind: 'communitySaveResult', mode: 'update', id: 'c1' })
+    expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', places: [], failed: true })
+    expect(logged()).toContain('[communities] detail after update failed')
   })
 
   it('says on the card when the delete fails', async () => {

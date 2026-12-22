@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ComponentProps } from "react";
 import { dehydrate, HydrationBoundary, QueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams, useRouteLoaderData } from "react-router";
 
@@ -26,6 +26,9 @@ import type { StoryId } from "@/core/lib/telemetry/story-id";
 import { track } from "@/core/lib/telemetry/track";
 import type { AgentMarkdownHandle } from "@/data/lib/agent/markdown";
 import { useAuth } from "@/data/lib/auth/context";
+import { withDeadline } from "@/data/lib/request-deadline";
+import { fetchPlaceDetail, readPlaceTarget, type PlaceTarget } from "@/data/lib/catalyst/places/events-page";
+import { ttlMemo } from "@/data/lib/ttl-memo";
 import type { Destination } from "@/data/lib/catalyst/places/destinations";
 import {
   browsePlacesQuery,
@@ -44,11 +47,13 @@ import { dappsFlagsAnswer, isUnread } from "@/data/lib/feature-flags.server";
 import { openSignIn } from "@/features/components/auth/signin-store";
 import { detectPlatform, type DetectedPlatform } from "@/features/download/options";
 import { modalPlace, placeCard, placeJumpIn, type CreatorProfiles } from "@/features/places/cards";
+import { usePlaceDetailViewer } from "@/features/places/usePlaceViewer";
 import { PlaceCardActions, type ActionNotice } from "@/features/places/PlaceCardActions";
 import { PLACES_PAGE_VIEW } from "@/features/places/page-view";
-import { useBrowsePlaces, useLiveRail, useMemberPlaces, usePlaceCreators } from "@/features/places/hooks";
+import { useBrowsePlaces, useLiveRail, useMemberPlaces, usePlaceCreators, usePlacesHydrated } from "@/features/places/hooks";
 
-import { PLACES_SECTION, destinationMeta, sectionCard } from "../lib/destination-meta";
+import { includeQuietScenes } from "../lib/live-min-users";
+import { PLACES_SECTION, destinationMeta, parcelCard, sectionCard, worldCard } from "../lib/destination-meta";
 import { absoluteUrl, publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/places";
 
@@ -88,10 +93,7 @@ const BAND_LABELS: ExploreBandLabels = {
 const MODAL_LABELS = {
   close: "Close",
   jumpIn: "Jump in",
-  copyLink: "Copy link",
   copied: "Copied!",
-  by: "By",
-  whatToExpect: "What to expect",
 };
 const COPY = {
   live: "Live Now",
@@ -108,8 +110,13 @@ const COPY = {
   loadMore: "Load more places",
 };
 
-export function meta({ matches }: Route.MetaArgs) {
-  return destinationMeta(sectionCard(PLACES_SECTION), { url: absoluteUrl(publicBase(matches), "/places") });
+export function meta({ loaderData, matches }: Route.MetaArgs) {
+  const share = loaderData && "share" in loaderData && !loaderData.unavailable ? loaderData.share : null;
+  const base = publicBase(matches);
+  return destinationMeta(share?.card ?? sectionCard(PLACES_SECTION), {
+    url: absoluteUrl(base, share?.path ?? "/places"),
+    canonicalUrl: absoluteUrl(base, "/places"),
+  });
 }
 
 export const handle = { agentMarkdown: "placesIndex" } satisfies AgentMarkdownHandle;
@@ -127,6 +134,34 @@ function readView(params: URLSearchParams): View {
 /** Search collapses Live Now; a category or a member section leaves it in place (source, 2026-10-13). */
 function showsLive(view: View): boolean {
   return view.section !== "all" || !view.search;
+}
+
+const SHARE_TIMEOUT_MS = 1000;
+
+// The catalogue read has its own deadline so a departing visitor cannot cancel another visitor's preview.
+const sharePlace = ttlMemo({
+  ttlMs: 60_000,
+  maxEntries: 500,
+  keyOf: (target: PlaceTarget) => "world" in target ? target.world : target.position.join(","),
+  load: (target: PlaceTarget) => withDeadline((signal) => fetchPlaceDetail(target, { signal }), SHARE_TIMEOUT_MS),
+});
+
+async function selectedPlace(request: Request) {
+  const input = new URL(request.url).searchParams;
+  if (input.getAll("position").length + input.getAll("world").length !== 1) return null;
+  const target = readPlaceTarget(input);
+  if (!target) return null;
+  try {
+    const row = await withDeadline(() => sharePlace(target), SHARE_TIMEOUT_MS, request.signal);
+    if (!row) return null;
+    if ("world" in target) return { card: worldCard(target.world, row), path: `/places?world=${target.world}` };
+    const position = target.position.join(",");
+    return { card: parcelCard(position, row), path: `/places?position=${position}` };
+  } catch (error) {
+    if (request.signal.aborted) throw error;
+    console.warn("Places share lookup failed");
+    return null;
+  }
 }
 
 /**
@@ -147,6 +182,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     () => null,
   );
   const reads = Promise.all([
+    selectedPlace(request),
     view.section === "all"
       ? client.fetchInfiniteQuery(browsePlacesQuery(view)).catch(() => {
           // A visitor who left aborted the read: that is not an outage.
@@ -159,15 +195,16 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const cancel = () => void client.cancelQueries();
   if (request.signal.aborted) cancel();
   else request.signal.addEventListener("abort", cancel, { once: true });
+  let share: Awaited<ReturnType<typeof selectedPlace>>;
   try {
-    await reads;
+    [share] = await reads;
   } finally {
     request.signal.removeEventListener("abort", cancel);
   }
   const dehydratedState = dehydrate(client);
   client.clear();
   return wrap(
-    { sid, platform: detectPlatform(request.headers.get("user-agent")), dehydratedState, unavailable, liveMinUsers: await minUsers },
+    { sid, share, platform: detectPlatform(request.headers.get("user-agent")), dehydratedState, unavailable, liveMinUsers: await minUsers },
     { status: unavailable ? 503 : 200 },
   );
 }
@@ -205,7 +242,6 @@ export function resetPlacesFlagsRead(): void {
   flagsRead = null;
 }
 
-const subscribeHydration = () => () => {};
 
 export default function Places({ loaderData }: Route.ComponentProps) {
   const server = loaderData && "dehydratedState" in loaderData ? loaderData : undefined;
@@ -228,16 +264,18 @@ export default function Places({ loaderData }: Route.ComponentProps) {
 
 type ExplorerProps = { loaderSid?: string; loaderPlatform?: DetectedPlatform; unavailable: boolean; liveMinUsers: number };
 
+function CardDetail(props: Pick<ComponentProps<typeof JumpInModal>, "place" | "onClose" | "onJumpIn">) {
+  const { identity, isConnected } = useAuth();
+  const viewer = usePlaceDetailViewer(isConnected ? identity : null, props.place.id);
+  return <JumpInModal {...props} labels={MODAL_LABELS} viewerActions={viewer} />;
+}
+
 function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }: ExplorerProps) {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const view = readView(params);
   const rawSearch = params.get("search") ?? "";
-  const hydrated = useSyncExternalStore(
-    subscribeHydration,
-    () => true,
-    () => false,
-  );
+  const hydrated = usePlacesHydrated();
   const [platform] = useState<DetectedPlatform>(
     () => loaderPlatform ?? (typeof navigator === "undefined" ? { kind: "unknown" } : detectPlatform(navigator.userAgent)),
   );
@@ -264,7 +302,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     if (heldKey !== null && heldKey !== viewKey) setHeldKey(null);
   }, [heldKey, viewKey]);
   const browse = useBrowsePlaces({ category: view.category, search: view.search }, view.section === "all" && !held);
-  const live = useLiveRail(showsLive(view), liveMinUsers);
+  const live = useLiveRail(showsLive(view), includeQuietScenes(params) ? 0 : liveMinUsers);
   const member = useMemberPlaces(view.section, hydrated ? identity : null);
 
   const liveRail = showsLive(view) ? live.rail : [];
@@ -365,7 +403,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     const place = places.get(card.id);
-    const inPlace = opens === "modal" || (opens === "busy-navigates" && (place?.user_count ?? 0) === 0);
+    const inPlace = opens === "modal" || (opens === "busy-navigates" && place?.user_count === 0);
     if (place && inPlace && platform.kind !== "mobile") setModal({ place, card });
     else void navigate(card.href, { state: { fromPlaces: true } });
   };
@@ -436,9 +474,8 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
         {notice?.error && <span key={notice.id}>{notice.message}</span>}
       </Toast>
       {modal ? (
-        <JumpInModal
+        <CardDetail
           place={modalPlace(modal.place, modal.card, window.location.origin)}
-          labels={MODAL_LABELS}
           onClose={() => setModal(null)}
           onJumpIn={(event) => jumpIn(modal.place, event)}
         />

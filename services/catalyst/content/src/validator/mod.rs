@@ -74,6 +74,7 @@ pub use rules::{ContentValidator, ExternalCalls};
 pub use spring_bones::validate_spring_bones_metadata;
 pub use synced::{SyncedContent, validate_synced};
 pub use types::{Deployment, Entity, EntityType};
+pub use urn::parse_urn;
 
 /// The validator's configuration, under the old environment names.
 #[derive(Clone, Default)]
@@ -401,7 +402,7 @@ pub async fn validate(
         synced: false,
         access_passed: false,
     }
-    .validate(&deployment)
+    .validate_with_storage(&deployment, Some(&ctx.sources.storage))
     .await
     .into_result()
 }

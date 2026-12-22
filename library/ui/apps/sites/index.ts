@@ -142,10 +142,12 @@ export {
   type LegalTocEntry
 } from './legal/LegalPageLayout'
 export { ExploreBand, type ExploreBandLabels } from './places/ExploreBand'
+export { PlaceShareMenu } from './places/PlaceShareMenu'
 export { JumpInModal, type JumpInModalPlace } from './places/JumpInModal'
 export { LiveNow as PlacesLiveNow } from './places/LiveNow'
 export {
   PlaceDetail,
+  showsLiveScene,
   type PlaceDetailCreator,
   type PlaceDetailProps,
   type SceneChatView
@@ -165,7 +167,19 @@ export {
 export { AssetCard, NameActions } from './profile/ProfileAssetCard'
 export { ProfileCommunities } from './profile/ProfileCommunities'
 export { ProfileError } from './profile/ProfileError'
-export { ProfileFrame, type ProfileShellTab } from './profile/ProfileFrame'
+export { ProfileFrame, ProfileMenuAction, type ProfileShellTab } from './profile/ProfileFrame'
+export {
+  profileCopy,
+  useProfileCopy,
+  type CollectiblesCopy,
+  type FriendsCopy,
+  type PhotosCopy,
+  type PhotoViewerCopy,
+  type ProfileCopy,
+  type ProfileTabCopy,
+  type ReferralsCopy,
+  type ScreensCopy
+} from './profile/profile-copy'
 export { ProfileHeader } from './profile/ProfileHeader'
 export {
   type MemberActionNotice,
@@ -177,6 +191,7 @@ export {
   ProfileFriendsDialog,
   ProfileInviteButton
 } from './profile/ProfileOwnerActions'
+export { ProfileShareMenu } from './profile/ProfileMoreActions'
 export {
   OWNER_EMPTY_TITLE,
   PlacesOwnerEmpty,
@@ -256,3 +271,5 @@ export { default as weeklyRitualsMobileWednesdayMobileUrl } from './assets/weekl
 export { default as weeklyRitualsMondayUrl } from './assets/weekly-rituals/monday.webp'
 export { default as weeklyRitualsTuesdayUrl } from './assets/weekly-rituals/tuesday.webp'
 export { default as weeklyRitualsWednesdayUrl } from './assets/weekly-rituals/wednesday.webp'
+
+export { CreatorFund } from './creator-hub/CreatorFund'

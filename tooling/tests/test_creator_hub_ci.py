@@ -252,6 +252,20 @@ class PlanTest(unittest.TestCase):
         out = pull_request('services/catalyst/src/main.rs', read_labels=labels_never_read)
         self.assertEqual((out['creator-hub'], out['state']), ('false', 'success'))
 
+    def test_only_a_smart_item_change_runs_the_version_check(self):
+        item = 'apps/creator-hub/packages/asset-packs/packs/smart_items/assets/bell/Bell.ts'
+        for path, runs in ((item, 'true'), ('tooling/smart-item-version-check.py', 'true'),
+                           ('apps/creator-hub/packages/asset-packs/src/types.ts', 'false'),
+                           ('services/catalyst/src/main.rs', 'false')):
+            with self.subTest(path=path):
+                self.assertEqual(pull_request(path)['smart-items'], runs)
+
+    def test_a_push_to_main_runs_the_version_check(self):
+        for event, runs in (('push', 'true'), ('workflow_dispatch', 'false')):
+            with self.subTest(event=event):
+                out = ci.plan(event, '', [], labels_never_read, selection(), ci.e2e_importers())
+                self.assertEqual(out['smart-items'], runs)
+
     def test_labels_the_api_cannot_read_count_as_no_label(self):
         out = pull_request(E2E + 'Transform.spec.ts', action='synchronize', read_labels=unreadable_labels)
         self.assertEqual((out['required'], out['run'], out['state'], out['remove-label']),

@@ -139,7 +139,7 @@ describe('community card photos', () => {
     renderCard('member', { photos: null })
     await openTab('PHOTOS')
     expect(screen.queryByText(NO_PHOTOS)).toBeNull()
-    expect(screen.getByText('Loading…')).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument()
   })
 
   it('says a failed read failed, and reads again on RETRY', async () => {

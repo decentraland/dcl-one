@@ -71,6 +71,34 @@ pub const STORE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// answering 503, as a local content deploy does.
 pub const SHARED_LOCK_WAIT: Duration = Duration::from_secs(5);
 
+/// A transaction that already controls admission (for example a user's photo
+/// quota) must reach the lock statement before the pool's 30 s idle timeout.
+/// Large file deployments verify before starting the transaction instead.
+pub struct RowVerification(Option<tokio::time::Instant>);
+
+impl RowVerification {
+    pub fn start() -> Self {
+        Self(Some(tokio::time::Instant::now() + Duration::from_secs(20)))
+    }
+
+    /// All blobs for one admission share the same deadline.
+    pub async fn run<T>(
+        &self,
+        storage: &Storage,
+        operation: impl Future<Output = Result<T, StorageError>>,
+    ) -> Result<T, StorageError> {
+        if let Some(deadline) = self.0
+            && storage.has_read_views()
+        {
+            tokio::time::timeout_at(deadline, operation)
+                .await
+                .map_err(|_| StorageError::VisibilityTimeout)?
+        } else {
+            operation.await
+        }
+    }
+}
+
 /// Taken by a local content deploy, the peer-sync flush, a world scene deploy, a builder item
 /// upload and every writer that commits a row naming a blob it stored or found stored
 /// ([`store_for_row`]) before they check that the keys they name exist: an unlink batch re-checks
@@ -110,23 +138,110 @@ pub async fn lock_store_shared_within(
     Ok(())
 }
 
-/// Stores `bytes` under `key` for a row the caller then writes and commits on `conn`: takes
-/// [`lock_store_shared`] (at most [`SHARED_LOCK_WAIT`], [`GcError::LockTimeout`] after it) and
-/// stores the bytes unless the key is stored, so an unlink batch either ran before the check or
-/// sees the committed row. Answers whether this call wrote the key. Hash and render before
-/// calling it: the lock holds new unlink batches until the commit.
+/// Store a blob and hold the shared GC lock until the caller commits the row.
+/// Returns whether this call wrote the key. Hash and render before calling.
 pub async fn store_for_row(
     conn: &mut sqlx::PgConnection,
     storage: &Storage,
     key: &str,
     bytes: bytes::Bytes,
 ) -> Result<bool, GcError> {
-    lock_store_shared_within(conn, SHARED_LOCK_WAIT).await?;
-    if storage.exist(key).await? {
-        return Ok(false);
+    let outcome = store_for_rows_outcome(conn, storage, &[(key, bytes)]).await;
+    outcome.result.map(|_| outcome.wrote)
+}
+
+/// For admitted writes, verify every replica before checking out a database
+/// connection. Return the transaction holding the shared GC lock and one
+/// write flag per input. A single-tree write retains lock-before-store order.
+pub async fn begin_for_rows(
+    pool: &PgPool,
+    storage: &Storage,
+    entries: &[(&str, bytes::Bytes)],
+) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, Vec<bool>), GcError> {
+    storage.require_available().await?;
+    if !storage.has_read_views() {
+        let mut tx = pool.begin().await.map_err(GcError::Begin)?;
+        let flags = store_for_rows_outcome(&mut tx, storage, entries)
+            .await
+            .result?;
+        return Ok((tx, flags));
     }
-    storage.store(key, bytes).await?;
-    Ok(true)
+    let mut wrote = false;
+    let (flags, keys) = store_entries(storage, entries, RowVerification(None), &mut wrote).await?;
+    let mut tx = pool.begin().await.map_err(GcError::Begin)?;
+    lock_and_recheck(&mut tx, storage, &keys).await?;
+    Ok((tx, flags))
+}
+
+/// Close the race with GC after verifying immutable content outside the lock.
+pub async fn lock_and_recheck(
+    conn: &mut sqlx::PgConnection,
+    storage: &Storage,
+    keys: &[&str],
+) -> Result<(), GcError> {
+    lock_store_shared_within(conn, SHARED_LOCK_WAIT).await?;
+    let present = storage.present_on_views_multiple(keys).await?;
+    if keys.iter().any(|key| present.get(*key) != Some(&true)) {
+        return Err(StorageError::NotVisible(std::io::ErrorKind::NotFound.into()).into());
+    }
+    storage.require_available().await?;
+    Ok(())
+}
+
+/// A local write can spend a byte budget even when a view is still catching up.
+#[must_use]
+pub struct StoreOutcome {
+    pub wrote: bool,
+    pub result: Result<Vec<bool>, GcError>,
+}
+
+async fn store_entries<'a>(
+    storage: &Storage,
+    entries: &[(&'a str, bytes::Bytes)],
+    checks: RowVerification,
+    wrote: &mut bool,
+) -> Result<(Vec<bool>, Vec<&'a str>), GcError> {
+    let mut flags = Vec::with_capacity(entries.len());
+    let mut verified = HashSet::with_capacity(entries.len());
+    for (key, bytes) in entries {
+        let write = verified.insert(*key) && !checks.run(storage, storage.published(key)).await?;
+        if write {
+            checks
+                .run(storage, storage.store_recording(key, bytes.clone(), wrote))
+                .await?;
+        }
+        flags.push(write);
+    }
+    Ok((flags, verified.into_iter().collect()))
+}
+
+/// For callers whose transaction must already be open for admission. Retain
+/// the local write outcome on failure so quota refunds reflect bytes stored.
+pub async fn store_for_rows_outcome(
+    conn: &mut sqlx::PgConnection,
+    storage: &Storage,
+    entries: &[(&str, bytes::Bytes)],
+) -> StoreOutcome {
+    let mut wrote = false;
+    let result = async {
+        // Reusing existing bytes is also a publication. Check before
+        // taking the shared lock, including when no new file is written.
+        storage.require_available().await?;
+        let views = storage.has_read_views();
+        if !views {
+            lock_store_shared_within(conn, SHARED_LOCK_WAIT).await?;
+        }
+        let (flags, keys) =
+            store_entries(storage, entries, RowVerification::start(), &mut wrote).await?;
+        if views {
+            lock_and_recheck(conn, storage, &keys).await?;
+        } else {
+            storage.require_available().await?;
+        }
+        Ok(flags)
+    }
+    .await;
+    StoreOutcome { wrote, result }
 }
 
 /// The exclusive side of [`lock_store_shared`], held by the returned transaction until it ends.
@@ -283,12 +398,14 @@ pub const CONTENT_SOURCES: &[&str] = &[
     "shop.campaign_images.blob_cid",
 ];
 
-/// The columns that keep the item-files tree's copy alive: the upload record its only writer
-/// (the Builder's item upload and video routes) commits beside the bytes, and a draft's computed
-/// hash. Neither keeps a public copy ([`CONTENT_SOURCES`]).
+/// The columns that keep the item-files tree's copy alive: the upload record its writers
+/// (the Builder's item upload and video routes) commit beside the bytes, a draft's computed
+/// hash, and a picture the validator stored for a review. None keeps a public copy
+/// ([`CONTENT_SOURCES`]).
 pub const ITEM_FILES_SOURCES: &[&str] = &[
     "builder.items.local_content_hash",
     "builder.uploaded_contents.hash",
+    "builder.validation_pictures.hash",
 ];
 
 /// The column that keeps the restricted report-evidence tree's copy alive: an evidence row whose
@@ -448,6 +565,14 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     (
         "explore_api.auth_identity_tombstones.identity_id",
         "an /auth-api identity's random id",
+    ),
+    (
+        "explore_api.auth_relay_recovery.accepted_hash",
+        "a transaction hash returned by the relayer",
+    ),
+    (
+        "explore_api.auth_relay_recovery.signed_hash",
+        "a locally signed transaction hash",
     ),
     (
         "explore_api.auth_request_relays.call_hash",
@@ -614,6 +739,8 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ("shop.fed_actions.signature_hash", "an envelope digest"),
     ("shop.fed_actions.target_hash", "an envelope digest"),
     ("shop.fed_actions.tx_hash", "a transaction hash"),
+    ("economy.relay_recovery.signed_hash", "a transaction hash"),
+    ("economy.relay_recovery.accepted_hash", "a transaction hash"),
     ("economy.transactions.tx_hash", "a transaction hash"),
     ("shop.broker_purchases.tx_hash", "a transaction hash"),
     (
@@ -670,6 +797,26 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "a CreditsManager credit digest",
     ),
     ("credits.revocations.tx_hash", "a transaction hash"),
+    (
+        "credits.shop_activity_progress.seek_hash",
+        "the expected block hash in the Shop activation ancestry walk",
+    ),
+    (
+        "credits.name_routes.call_hash",
+        "a CreditsManager custom external call digest",
+    ),
+    (
+        "credits.name_routes.data_hash",
+        "the keccak256 of a custom external call's data",
+    ),
+    (
+        "credits.name_route_executions.tx_hash",
+        "a transaction hash",
+    ),
+    (
+        "credits.name_route_executions.data_hash",
+        "the keccak256 of a custom external call's data",
+    ),
     ("land_authz.authz_event.tx_hash", "a transaction hash"),
     (
         "credits.studio_budget_entries.request_hash",
@@ -717,7 +864,7 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ),
     (
         "social.community_mirror.thumbnail_url",
-        "a URL (the upstream CDN's thumbnail of a mirrored community)",
+        "a legacy upstream URL retained for rollback",
     ),
     (
         "social.referral_reward_images.reward_image_url",
@@ -773,6 +920,8 @@ pub fn orphan_age_floor(
 
 #[derive(Debug, thiserror::Error)]
 pub enum GcError {
+    #[error("opening the blob row transaction: {0}")]
+    Begin(#[source] sqlx::Error),
     #[error("reading the reference set: {0}")]
     Database(#[from] sqlx::Error),
     #[error("the reference set cannot be read exactly: {0}")]
@@ -787,6 +936,14 @@ pub enum GcError {
     EmptyReferenceSet,
     #[error("publishes kept the store lock busy; retry later")]
     LockTimeout,
+}
+
+impl GcError {
+    /// Transient failures while storing a blob for a row.
+    pub fn retryable_write(&self) -> bool {
+        matches!(self, Self::LockTimeout)
+            || matches!(self, Self::Store(error) if error.retryable_write())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1215,6 +1372,56 @@ pub fn hold_spent(started: Instant, settled: usize) -> bool {
     settled > 0 && (settled >= UNLINK_BATCH || started.elapsed() >= UNLINK_HOLD)
 }
 
+/// One batch admitted before waiting for the exclusive store lock. Obtain a
+/// fresh batch for each hold so a slow probe never blocks waiting writers.
+pub struct UnlinkBatch<'a> {
+    pins: Pins<'a>,
+    failures: Option<u64>,
+}
+
+impl UnlinkBatch<'_> {
+    /// A later failure revokes this hold even if the mount recovers.
+    /// Never start a blocking filesystem probe under the exclusive lock.
+    fn validate(&self) -> Result<(), StorageError> {
+        if !self.storage().batch_valid(self.failures) {
+            return Err(StorageError::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Use this same tree for the authority and metadata checks under the lock.
+    pub fn storage(&self) -> &Storage {
+        self.pins.storage
+    }
+
+    /// Delete a key checked for references under this hold, without probing
+    /// the store again. A missing file counts as success.
+    pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
+        self.validate()?;
+        self.storage().delete_after_probe(key).await
+    }
+
+    /// A single-file eviction may need to re-verify the contents before
+    /// discarding them. Like [`Storage::set_aside`], under this hold.
+    pub async fn set_aside(self, key: &str) -> Result<Option<super::SetAside>, StorageError> {
+        self.validate()?;
+        self.storage().set_aside_after_probe(key).await
+    }
+}
+
+impl<'a> Pins<'a> {
+    pub async fn admit_unlink(self) -> Result<UnlinkBatch<'a>, GcError> {
+        let failures = self.storage.probe_failures();
+        self.storage.require_available().await?;
+        let batch = UnlinkBatch {
+            pins: self,
+            failures,
+        };
+        batch.validate()?;
+        Ok(batch)
+    }
+}
+
 /// [`unlink_orphans_on`]'s answer.
 #[derive(Debug, Default)]
 pub struct Unlinked {
@@ -1235,11 +1442,12 @@ pub struct Unlinked {
 /// stops once [`hold_spent`] (counted from this call), leaving the rest unsettled.
 pub async fn unlink_orphans_on(
     lock: &mut sqlx::PgConnection,
-    pins: Pins<'_>,
+    batch: UnlinkBatch<'_>,
     keys: &[String],
     scan: &SceneScan,
 ) -> Result<Unlinked, GcError> {
     let started = Instant::now();
+    let pins = batch.pins;
     let scenes = catalog(pins.storage.namespace())?.scenes;
     let rest: Vec<String> = keys
         .iter()
@@ -1258,9 +1466,19 @@ pub async fn unlink_orphans_on(
         if referenced.contains(key) {
             continue;
         }
-        if let Err(error) = pins.storage.delete_strict(key).await {
+        if let Err(error) = batch.delete(key).await {
+            if !matches!(error, StorageError::Io(_)) {
+                return Err(error.into());
+            }
+            batch.validate()?;
             tracing::warn!(key, %error, "could not unlink a reclaimed staged blob");
             unlinked.failed.insert(key.clone());
+            // The caller owns the lock. Retain the failed key and hand back
+            // the tail for a new admission instead of probing under the lock.
+            if batch.failures.is_some() {
+                batch.storage().forget_probe_success();
+                break;
+            }
         }
     }
     unlinked.unsettled = held[settled..].iter().chain(beyond).cloned().collect();
@@ -1278,6 +1496,7 @@ pub async fn collect(
     global_scenes_urn: &[String],
     options: GcOptions,
 ) -> Result<GcReport, GcError> {
+    storage.require_available().await?;
     check_json_sources(pool).await?;
     let mut trees = Vec::new();
     for tree in storage.cid_trees() {
@@ -1304,6 +1523,7 @@ pub async fn collect(
             let next = ids.next().await?;
             if let Some(id) = &next {
                 report.scanned += 1;
+                let failures = tree.probe_failures();
                 match aged(tree, id, now, options.min_age).await {
                     Ok(Some(aged)) => {
                         if aged && !fixed.contains(id) {
@@ -1313,8 +1533,8 @@ pub async fn collect(
                         }
                     }
                     Ok(None) => {}
-                    // A file fault is this candidate's: it is kept and counted, the pass goes on.
                     Err(e @ (GcError::Io(..) | GcError::Store(StorageError::Io(_)))) => {
+                        recheck_after_fault(tree, failures).await?;
                         report.failed += 1;
                         tracing::warn!(key = %id, error = %e, "blob store collector: could not read a candidate's age");
                     }
@@ -1378,6 +1598,17 @@ async fn unlink_collected(
     Ok(())
 }
 
+// A per-key fault may be the first symptom of a lost mount. Ask again
+// outside the exclusive lock and reject even a failure followed by recovery.
+async fn recheck_after_fault(storage: &Storage, failures: Option<u64>) -> Result<(), StorageError> {
+    storage.forget_probe_success();
+    storage.require_available().await?;
+    if !storage.batch_valid(failures) {
+        return Err(StorageError::Unavailable);
+    }
+    Ok(())
+}
+
 /// One hold of the exclusive store lock: the re-check of `survivors` and their unlinks, until
 /// `budget` has gone on them. Answers how many of `survivors` it settled, at least one; the rest
 /// are the next hold's.
@@ -1391,10 +1622,12 @@ async fn unlink_held(
     report: &mut GcReport,
 ) -> Result<usize, GcError> {
     let storage = pins.storage;
+    let batch = pins.admit_unlink().await?;
     let mut lock = lock_store_exclusive(pool).await?;
     let started = std::time::Instant::now();
     let referenced_now = referenced_since(&mut lock, pins, survivors, fence).await?;
     let mut settled = 0;
+    let failed_before = report.failed;
     for id in survivors {
         if settled > 0 && started.elapsed() >= budget {
             break;
@@ -1405,15 +1638,20 @@ async fn unlink_held(
         }
         // A blob stored again since the walk is young again: keep it.
         // From an opened descriptor: a stat may answer from a stale attribute cache.
+        batch.validate()?;
         let meta = match storage.stored_metadata(id).await {
             Ok(Some(meta)) => meta,
             Ok(None) => continue,
-            Err(e) => {
+            Err(e @ StorageError::Io(_)) => {
                 // Kept, but counted: a pass during an outage is not a clean run.
                 report.failed += 1;
                 tracing::warn!(key = %id, error = %e, "blob store collector: could not recheck a candidate's age");
+                if batch.failures.is_some() {
+                    break;
+                }
                 continue;
             }
+            Err(e) => return Err(e.into()),
         };
         if !meta
             .modified()
@@ -1425,18 +1663,25 @@ async fn unlink_held(
             continue;
         }
         let size = meta.len();
-        match storage.delete_strict(id).await {
+        match batch.delete(id).await {
             Ok(()) => {
                 report.removed += 1;
                 report.removed_bytes += size;
             }
-            Err(e) => {
+            Err(e @ StorageError::Io(_)) => {
                 report.failed += 1;
                 tracing::warn!(key = %id, error = %e, "blob store collector: could not remove an unreferenced file");
+                if batch.failures.is_some() {
+                    break;
+                }
             }
+            Err(e) => return Err(e.into()),
         }
     }
     lock.commit().await?;
+    if report.failed != failed_before {
+        recheck_after_fault(storage, batch.failures).await?;
+    }
     Ok(settled)
 }
 
@@ -2084,9 +2329,14 @@ mod tests {
                 }
                 let scan = scan_scenes(&pool, &left).await.unwrap();
                 let mut lock = lock_store_exclusive(&pool).await.unwrap();
-                let failed = unlink_orphans_on(&mut lock, Pins::new(tree, &[]), &left, &scan)
-                    .await
-                    .unwrap();
+                let failed = unlink_orphans_on(
+                    &mut lock,
+                    Pins::new(tree, &[]).admit_unlink().await.unwrap(),
+                    &left,
+                    &scan,
+                )
+                .await
+                .unwrap();
                 assert!(failed.failed.is_empty());
                 lock.commit().await.unwrap();
                 left = failed.unsettled;
@@ -2139,7 +2389,7 @@ mod tests {
         assert!(
             unlink_orphans_on(
                 &mut lock,
-                Pins::new(items, &[]),
+                Pins::new(items, &[]).admit_unlink().await.unwrap(),
                 std::slice::from_ref(&item_orphan),
                 &scan
             )
@@ -2211,6 +2461,32 @@ mod tests {
         assert!(try_lock_run(&pool).await.unwrap().is_none());
         run.commit().await.unwrap();
         assert!(try_lock_run(&pool).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_lagging_view_is_checked_before_acquiring_a_row_connection() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("gc-pool-{}", uuid::Uuid::new_v4()));
+        let layout = crate::StorageLayout::legacy(&dir)
+            .with_read_views(vec![dir.join("mirror")], vec![], vec![])
+            .unwrap();
+        let storage = Storage::from_layout(layout).await.unwrap();
+        let bytes = bytes::Bytes::from_static(b"published locally");
+        let key = dcl_auth::hash_bytes_v1(&bytes);
+        let held = pool.acquire().await.unwrap();
+        let entries = [(key.as_str(), bytes)];
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            begin_for_rows(&pool, &storage, &entries),
+        )
+        .await
+        .expect("storage must not wait for the pool");
+        assert!(matches!(result, Err(GcError::Store(error)) if error.is_view_delayed()));
+        assert!(storage.exist(&key).await.unwrap());
+        drop(held);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A row writer waits for an unlink batch, stores again what it removed,

@@ -18,25 +18,39 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--dcl-space-12);
+  gap: var(--dcl-space-16);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+/* 56px slots 16px apart on a phone (Figma 3133:18815), so five fit one row; 72px, then 86px, wider. */
 .slot {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 72px;
-  height: 72px;
+  width: 56px;
+  height: 56px;
   border-radius: var(--dcl-radius-md);
   outline: none;
+}
+
+@media (min-width: 768px) {
+  .slot {
+    width: 72px;
+    height: 72px;
+  }
 }
 
 .slot:focus-visible {
   outline: 2px solid var(--dcl-text-primary);
   outline-offset: 2px;
+}
+
+.badgeSkeleton {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--dcl-radius-md);
 }
 
 .image {
@@ -78,10 +92,10 @@
   opacity: 0.6;
 }
 
-.status,
+/* The design's grey for an empty line (neutrals/gray): the disabled grey reads under 3:1 on the panel. */
 .empty {
   margin: 0;
-  color: var(--dcl-text-disabled);
+  color: var(--dcl-text-secondary-on-brand);
   font-size: var(--dcl-font-size-body-sm);
   line-height: 1.5;
 }

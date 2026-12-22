@@ -17,7 +17,7 @@ export interface PhysicsSystem {
    *
    * @param vector - a single `vector` whose length encodes the strength.
    * or use overload for `direction` with a separate `magnitude` — the direction will be normalized before scaling.
-   * @param options - how the push acts (default: the legacy push rules), see {@link PushOptions}
+   * @param options - Physics version for this push. Defaults to Physics 1. See {@link PushOptions}.
    */
   applyImpulseToPlayer(vector: Vector3Type, options?: PushOptions): void
   applyImpulseToPlayer(direction: Vector3Type, magnitude: number, options?: PushOptions): void
@@ -31,7 +31,7 @@ export interface PhysicsSystem {
    * @param source - Entity key identifying this force source
    * @param vector - single `vector` whose length encodes the strength
    * or use overload for `direction` with a separate `magnitude` — the direction will be normalized before scaling.
-   * @param options - how the push acts (default: the legacy push rules), see {@link PushOptions}
+   * @param options - Physics version for this push. Defaults to Physics 1. See {@link PushOptions}.
    */
   applyForceToPlayer(source: Entity, vector: Vector3Type, options?: PushOptions): void
   applyForceToPlayer(source: Entity, direction: Vector3Type, magnitude: number, options?: PushOptions): void
@@ -73,7 +73,7 @@ export interface PhysicsSystem {
    * @param duration - how long the force lasts, in seconds
    * @param vector - single `vector` whose length encodes the strength
    * or use overload for `direction` with a separate `magnitude` — the direction will be normalized before scaling.
-   * @param options - how the push acts (default: the legacy push rules), see {@link PushOptions}
+   * @param options - Physics version for this push. Defaults to Physics 1. See {@link PushOptions}.
    */
   applyForceToPlayerForDuration(source: Entity, duration: number, vector: Vector3Type, options?: PushOptions): void
   applyForceToPlayerForDuration(
