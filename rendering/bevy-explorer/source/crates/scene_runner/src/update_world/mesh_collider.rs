@@ -11,7 +11,10 @@ use bevy::{
     pbr::{wireframe::Wireframe, NotShadowCaster, NotShadowReceiver},
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::{mesh::VertexAttributeValues, render_asset::RenderAssetUsages},
+    render::{
+        mesh::{morph::MeshMorphWeights, VertexAttributeValues},
+        render_asset::RenderAssetUsages,
+    },
 };
 use bevy_console::ConsoleCommand;
 use rapier3d_f64::{
@@ -2845,6 +2848,12 @@ fn render_debug_colliders<T: ColliderType>(
                     h_mesh
                 }
             };
+            // a mesh with morph targets draws only with the entity's weights; empty weights are
+            // the rest pose
+            let morph_weights = meshes
+                .get(&h_mesh)
+                .is_some_and(Mesh::has_morph_targets)
+                .then(MeshMorphWeights::default);
 
             let debug_ent = if let MeshColliderShape::Shape(..) = &collider.shape {
                 commands
@@ -2867,6 +2876,9 @@ fn render_debug_colliders<T: ColliderType>(
                     ))
                     .id()
             };
+            if let Some(weights) = morph_weights {
+                commands.entity(debug_ent).insert(weights);
+            }
             commands.entity(collider_ent).add_child(debug_ent);
 
             debug_entities.insert(collider_ent, debug_ent);

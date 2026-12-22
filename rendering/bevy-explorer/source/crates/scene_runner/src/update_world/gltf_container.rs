@@ -277,6 +277,10 @@ impl Plugin for GltfDefinitionPlugin {
                 .after(anim_last_system!())
                 .before(TransformSystem::TransformPropagate),
         );
+        app.add_systems(
+            PostUpdate,
+            update_gltf_linked_morph_weights.after(bevy::render::mesh::inherit_weights),
+        );
         app.add_systems(Update, debug_modifiers);
 
         app.add_observer(clear_stale_instance);
@@ -2501,6 +2505,8 @@ fn expose_gltfs(
                     // a mesh with morph targets draws only with the entity's weights
                     if let Some(weights) = maybe_morph_weights {
                         commands.entity(ent).try_insert(weights.clone());
+                    } else {
+                        commands.entity(ent).remove::<MeshMorphWeights>();
                     }
                     // write to scene
                     scene.update_crdt(
@@ -2692,6 +2698,16 @@ fn expose_gltfs(
                 });
             }
         }
+    }
+}
+
+/// The weights an animation gives a linked node's mesh, which the scene entity draws.
+fn update_gltf_linked_morph_weights(
+    mut commands: Commands,
+    nodes: Query<(&RendererNodeLink, &MeshMorphWeights), Changed<MeshMorphWeights>>,
+) {
+    for (link, weights) in &nodes {
+        commands.entity(link.0).try_insert(weights.clone());
     }
 }
 

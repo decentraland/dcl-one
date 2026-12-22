@@ -1658,15 +1658,16 @@ fn a_node_linked_in_the_tick_its_masks_change_is_linked_with_its_new_collider() 
 }
 
 #[test]
-fn a_linked_node_takes_the_nodes_morph_weights_with_its_mesh() {
+fn a_linked_node_keeps_the_nodes_morph_weights() {
     use bevy::render::mesh::morph::MeshMorphWeights;
 
     let mut app = written_app();
-    let (root, container) = spawn_written(&mut app, "door");
+    app.add_systems(PostUpdate, update_gltf_linked_morph_weights);
+    let (root, container) = spawn_written_nodes(&mut app, &["door", "leaf", "frame"]);
     process_loaded(&mut app, root, container);
-    let primitive = node(&mut app, PRIMITIVE);
-    let weights = MeshMorphWeights::new(vec![0.5]).unwrap();
-    app.world_mut().entity_mut(primitive).insert(weights);
+    let leaf = node(&mut app, "leaf");
+    let weights = |values: Vec<f32>| MeshMorphWeights::new(values).unwrap();
+    app.world_mut().entity_mut(leaf).insert(weights(vec![0.5]));
 
     let linked = app
         .world_mut()
@@ -1679,15 +1680,30 @@ fn a_linked_node_takes_the_nodes_morph_weights_with_its_mesh() {
                     generation: 0,
                 },
             },
-            GltfNodeRequest(format!("door/{PRIMITIVE}")),
+            GltfNodeRequest("door/leaf".to_owned()),
             ChildOf(container),
         ))
         .id();
     app.update();
-
+    let linked_weights = |app: &App| {
+        app.world()
+            .get::<MeshMorphWeights>(linked)
+            .map(|weights| weights.weights().to_vec())
+    };
     assert!(app.world().get::<Mesh3d>(linked).is_some());
-    let linked_weights = app.world().get::<MeshMorphWeights>(linked);
-    assert_eq!(linked_weights.map(|w| w.weights()), Some(&[0.5][..]));
+    assert_eq!(linked_weights(&app), Some(vec![0.5]));
+
+    // an animation changes the node's weights
+    app.world_mut().entity_mut(leaf).insert(weights(vec![1.0]));
+    app.update();
+    assert_eq!(linked_weights(&app), Some(vec![1.0]));
+
+    // linked again, to a node without morph targets
+    app.world_mut()
+        .entity_mut(linked)
+        .insert(GltfNodeRequest("door/frame".to_owned()));
+    app.update();
+    assert_eq!(linked_weights(&app), None);
 }
 
 /// The container's masks are written where the model cannot follow them: it is loaded again,

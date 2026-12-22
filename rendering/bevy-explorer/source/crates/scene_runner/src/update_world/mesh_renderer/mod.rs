@@ -3,7 +3,7 @@ use std::{f32::consts::FRAC_PI_2, time::Duration};
 use bevy::{
     platform::collections::HashMap,
     prelude::*,
-    render::mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh, VertexAttributeValues},
+    render::mesh::{skinning::SkinnedMesh, VertexAttributeValues},
 };
 
 use common::{sets::SceneSets, structs::AppConfig};
@@ -275,7 +275,7 @@ pub(crate) fn update_mesh(
     // keeps its place if it was waiting
     for ent in removed_primitives.read() {
         if let Ok(mut e) = commands.get_entity(ent) {
-            e.remove::<(Mesh3d, MeshMorphWeights)>();
+            e.remove::<Mesh3d>();
             if !has_definition.contains(ent) {
                 e.remove::<PendingPrimitive>();
             }
@@ -328,6 +328,15 @@ pub(crate) fn update_mesh(
                 // its joints belong to the node's skin, which a MeshRenderer does not have
                 if skinned_by_node {
                     warn!("mesh {name} of {src} is skinned by a node; a MeshRenderer does not draw it");
+                    commands.entity(ent).remove::<PendingPrimitive>();
+                    continue;
+                }
+                // its morph targets are drawn with the node's weights, which a MeshRenderer does
+                // not have
+                if meshes.get(&h_mesh).is_some_and(Mesh::has_morph_targets) {
+                    warn!(
+                        "mesh {name} of {src} has morph targets; a MeshRenderer does not draw it"
+                    );
                     commands.entity(ent).remove::<PendingPrimitive>();
                     continue;
                 }
@@ -471,15 +480,6 @@ pub(crate) fn update_mesh(
                 mesh.handle().clone()
             }
         };
-        // a mesh with morph targets draws only with the entity's weights; empty weights are the
-        // rest pose
-        if meshes.get(&handle).is_some_and(Mesh::has_morph_targets) {
-            commands
-                .entity(ent)
-                .try_insert_if_new(MeshMorphWeights::default());
-        } else {
-            commands.entity(ent).remove::<MeshMorphWeights>();
-        }
         commands.entity(ent).try_insert(Mesh3d(handle));
 
         if maybe_material.is_none() && maybe_material_loading.is_none() {

@@ -37,8 +37,10 @@ fn spawn_joints(world: &mut World, count: usize) -> Vec<Entity> {
 
 /// The skin matrices compute pipeline and every pipeline that draws a skinned mesh compile on this
 /// machine's adapter, and frames draw with them without a device error, in a renderer with no
-/// window: a skinned cube and a cube that is both morphed and skinned, in front of a camera with
-/// the depth, normal and motion vector prepasses and a shadowing light. A second wave of skins
+/// window: a skinned cube, a cube that is both morphed and skinned, and a morphed cube whose
+/// weights are empty (the rest pose, which gives its entity the morph bind group its pipeline is
+/// built for), in front of a camera with the depth, normal and motion vector prepasses and a
+/// shadowing light. A second wave of skins
 /// then outgrows the skin buffers, so the frames after it bind the new buffers of the current and
 /// the previous frame. Needs a GPU, so `#[ignore]`d:
 ///
@@ -77,10 +79,13 @@ fn skinned_meshes_draw_with_computed_skin_matrices() {
     .unwrap();
     let morph_targets = world.resource_mut::<Assets<Image>>().add(morph_targets.0);
     let mut morphed_skinned = skinned.clone();
-    morphed_skinned.set_morph_targets(morph_targets);
+    morphed_skinned.set_morph_targets(morph_targets.clone());
+    let mut morphed = cube.clone();
+    morphed.set_morph_targets(morph_targets);
 
     let mut meshes = world.resource_mut::<Assets<Mesh>>();
     let (skinned, morphed_skinned) = (meshes.add(skinned), meshes.add(morphed_skinned));
+    let morphed = meshes.add(morphed);
     let material = world
         .resource_mut::<Assets<StandardMaterial>>()
         .add(StandardMaterial::default());
@@ -130,6 +135,12 @@ fn skinned_meshes_draw_with_computed_skin_matrices() {
         },
         MeshMorphWeights::new(vec![0.5]).unwrap(),
         Transform::from_xyz(1.0, 0.0, 0.0),
+    ));
+    world.spawn((
+        Mesh3d(morphed),
+        MeshMaterial3d(material.clone()),
+        MeshMorphWeights::default(),
+        Transform::from_xyz(0.0, -1.0, 0.0),
     ));
 
     // A joint that moves every frame, so the previous frame's matrices differ from the current.
@@ -217,73 +228,4 @@ fn skinned_meshes_draw_with_computed_skin_matrices() {
     ] {
         assert!(compiled_with(defs) >= 1, "no pipeline with {defs:?}");
     }
-}
-
-/// A mesh with morph targets draws without a device error when its entity's weights are empty:
-/// they are the rest pose, and they give the entity the morph bind group the mesh's pipeline is
-/// built for. Scenes draw glTF meshes on their own entities with such weights
-/// (`scene_runner::update_world::mesh_renderer`). Needs a GPU, so `#[ignore]`d:
-///
-/// ```text
-/// cargo test -p visuals a_morph_mesh_draws_with_empty_weights -- --ignored --nocapture
-/// ```
-#[test]
-#[ignore = "needs a GPU; run with --ignored"]
-fn a_morph_mesh_draws_with_empty_weights() {
-    let mut app = headless_app();
-    app.finish();
-    app.cleanup();
-    let errors = gpu_errors(&app);
-
-    let target = render_target(&mut app);
-    let world = app.world_mut();
-
-    let mut cube = Mesh::from(Cuboid::new(0.5, 0.5, 0.5));
-    let vertex_count = cube.count_vertices();
-    let morph_targets = MorphTargetImage::new(
-        [(0..vertex_count).map(|_| MorphAttributes::new(Vec3::Y * 0.1, Vec3::ZERO, Vec3::ZERO))]
-            .into_iter(),
-        vertex_count,
-        RenderAssetUsages::RENDER_WORLD,
-        RenderAssetTransferPriority::default(),
-    )
-    .unwrap();
-    let morph_targets = world.resource_mut::<Assets<Image>>().add(morph_targets.0);
-    cube.set_morph_targets(morph_targets);
-    let cube = world.resource_mut::<Assets<Mesh>>().add(cube);
-    let material = world
-        .resource_mut::<Assets<StandardMaterial>>()
-        .add(StandardMaterial::default());
-
-    world.spawn((
-        Camera3d::default(),
-        Camera {
-            target: RenderTarget::Image(target.into()),
-            ..default()
-        },
-        DepthPrepass,
-        NormalPrepass,
-        MotionVectorPrepass,
-        Transform::from_xyz(0.0, 0.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    world.spawn((
-        DirectionalLight {
-            shadows_enabled: true,
-            ..default()
-        },
-        Transform::from_xyz(1.0, 3.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    world.spawn((
-        Mesh3d(cube),
-        MeshMaterial3d(material),
-        MeshMorphWeights::default(),
-    ));
-
-    compile_pipelines(&mut app);
-    for _ in 0..5 {
-        app.update();
-    }
-
-    let errors = errors.lock().unwrap();
-    assert!(errors.is_empty(), "GPU errors:\n{}", errors.join("\n\n"));
 }
