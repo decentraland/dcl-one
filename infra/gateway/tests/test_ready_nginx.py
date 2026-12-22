@@ -227,9 +227,9 @@ class GatewayFixture(unittest.TestCase):
         finally:
             conn.close()
 
-    def expect_pool(self, path, *names, within=12):
+    def expect_pool(self, path, *names):
         expected = {(200, name) for name in names} or {(503, b"")}
-        deadline = time.monotonic() + within
+        deadline = time.monotonic() + 12
         observed = None
         # A graceful reload briefly overlaps workers with different pools.
         matched = False
@@ -335,8 +335,9 @@ class RollingDeploymentTest(GatewayFixture):
         self.expect_pool("/ping")
         self.expect_pool("/_gateway/ready", ready)
         pods = self.pods.read_text()
-        self.pods.write_text("unresolvable")
-        self.expect_pool("/_gateway/ready", within=20)
+        # A name without addresses withdraws every process at once.
+        self.pods.write_text("")
+        self.expect_pool("/_gateway/ready")
         self.assertEqual(self.request("/_gateway/healthz")[0], 200)
         self.pods.write_text(pods)
         self.expect_pool("/_gateway/ready", ready)
