@@ -10109,6 +10109,10 @@
           "kind": "regular"
         },
         {
+          "name": "collectibles.layout.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "collectibles.locale.test.tsx",
           "kind": "regular"
         },
@@ -22090,11 +22094,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "13ade8dd1f8ff122dc7e6ab2a902e8c6e1fe5a27643b6e63979a04cc4018bad0"
+      "sha256": "7e473ad63d720390aacb10d3b39ae388057e2ea70e83e426fa971a52016329c7"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "5084434c22b0e7e77e37d0de1f2760f10da529d0f0c3dfa59295f9da1b6632ee"
+      "sha256": "058ac4b6b9f4a152c4977f71d2e518670bbb84fb6013614a4844928dfd33da03"
     },
     {
       "path": "library/ui/apps/sites/profile/profile-copy.ts",
