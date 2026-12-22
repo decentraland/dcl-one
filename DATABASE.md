@@ -18232,3 +18232,30 @@ bash tooling/catalyst-test-rollout-base.sh origin/main "$base_dir"
 
 This tests SQL compatibility with the prior layout. Run the two pinned
 application binaries through the rollout preflight before a release.
+
+### What a schema change owes the build already running
+
+A release migrates first and replaces the processes after, so until the
+rollout ends the build already running writes to the new layout. The same CI
+run compares what those writes meet before and after the upgrade
+(`a_schema_change_leaves_the_running_build_its_writes`), on the tables the
+base has:
+
+| Change | Check |
+| --- | --- |
+| A new NOT NULL column with no default and no BEFORE INSERT trigger to fill it | Fails. Keep a default until no process runs the older build |
+| Any other column that lost its default or no longer takes NULL, or that only a trigger fills | Needs a note |
+| A new or changed CHECK, foreign key, exclusion or unique key, and a unique key that is gone (`ON CONFLICT` may name it) | Needs a note |
+| A new or changed trigger, or a function changed under its name | Needs a note |
+
+A note is a comment line in the new step, or beside the object under
+`schemas/` when no step touches it, with the object as the failure names it
+and the reason that build's writes still pass:
+
+```sql
+-- running build: shop.example.example_amount_check every build since the column exists writes a positive amount
+```
+
+A note the base already has settles nothing for a later change. The check
+compares the catalogs; it does not run the older binary, so a note is a claim
+for the reviewer to verify.
