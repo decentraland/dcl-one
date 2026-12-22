@@ -57,7 +57,7 @@ const OFFSET_SNAP: f64 = 100.0;
 /// An offset closes no faster than this many times the sender's recent speed (see
 /// [`closing_cap`]), and path and offset together are drawn no faster than [`DRAWN_CATCH_UP`]
 /// times it ([`drawn_cap`]).
-pub(super) const CLOSING_SHARE: f64 = 0.7;
+const CLOSING_SHARE: f64 = 0.7;
 /// How fast a correction closes, m/s, for a sender that stands: by its packets it moves slower
 /// than [`REST_SPEED`], the speed the buffer reads a sample at rest below, so a multiple of its
 /// speed would never reach it. 5 m/s is a jog, a pace a standing avatar plausibly covers ground
@@ -103,8 +103,8 @@ pub(crate) struct Shaping {
     pub(crate) spring: bool,
     /// Past the newest point the path runs on ([`extrapolate`]); without, it holds there.
     pub(crate) extrapolate: bool,
-    /// How long past the newest point the path runs on, seconds ([`EXTRAPOLATE_REACH_SECS`]):
-    /// the first half at the newest velocity, the second fading it out.
+    /// How long past the newest point the path runs on, seconds ([`EXTRAPOLATE_REACH_SECS`]),
+    /// split into holding the newest velocity and fading it out as [`Self::run_on`] says.
     pub(crate) reach: f64,
     /// A correction past this snaps even in view, m ([`OFFSET_SNAP`]).
     pub(crate) snap: f64,
@@ -192,13 +192,13 @@ pub(crate) enum RunOnMode {
 /// fading that velocity out with `fade` as its time constant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct RunOnSpan {
-    pub(crate) hold: f64,
-    pub(crate) fade: f64,
+    hold: f64,
+    fade: f64,
 }
 
 impl RunOnSpan {
     /// The run-on of `mode` for the `reach`.
-    pub(crate) fn of(reach: f64, mode: RunOnMode) -> Self {
+    fn of(reach: f64, mode: RunOnMode) -> Self {
         let fade = 0.5 * reach;
         let hold = match mode {
             RunOnMode::Decay => fade,
@@ -954,8 +954,8 @@ impl PoseSampler {
 
     /// Draws and corrects the path as `shaping` says from the next frame drawn on. A change of
     /// how the path is drawn (its segments, what it draws past the newest point) moves the path
-    /// under the avatar, which that frame takes as a correction: it closes on the springs, or
-    /// snaps without them.
+    /// under the avatar, which that frame takes as a correction: it closes on the springs, by
+    /// velocity under the acceleration limit, or snaps with the springs off.
     pub(crate) fn tune(&mut self, shaping: Shaping) {
         self.shaping = shaping;
     }
@@ -1196,9 +1196,8 @@ impl PoseSampler {
     /// spring's rate brakes harder near the path) and than closes it within the frame. Path and
     /// offset together are drawn no faster than [`drawn_cap`] and, while the path moves, never back
     /// along its course, in velocity or in the frame's step: an avatar drawn ahead of its path
-    /// slows, down to a halt at most, and waits for the path to reach it. Inertialization (Bollo,
-    /// GDC 2018) and the smoothing of Unreal's character movement close a correction by velocity
-    /// the same way.
+    /// slows, down to a halt at most, and waits for the path to reach it. After Bollo,
+    /// "Inertialization", GDC 2018.
     ///
     /// The limit holds the offset's velocity alone: the path's own velocity, its stops, starts and
     /// turns included, passes as it does on the springs. In a frame that corrects the path, given

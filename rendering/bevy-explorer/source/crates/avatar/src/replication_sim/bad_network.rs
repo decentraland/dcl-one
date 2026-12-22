@@ -34,10 +34,10 @@ const HANG_S: f64 = 0.5;
 /// Above the ground by more than this, the avatar is off it, metres: past the ground clamp's
 /// pelvis drop.
 const OFF_THE_GROUND_M: f32 = 0.15;
-/// How many times the sender's speed the avatar is drawn at most, the speed below which the
-/// sender stands, and how fast a correction closes for a sender that stands, m/s: the playback's
-/// `CATCH_UP`, `REST_SPEED` and `CLOSING_FLOOR`.
-const CATCH_UP: f32 = 1.7;
+/// The share of the sender's speed a correction closes at, the speed below which the sender
+/// stands, and how fast a correction closes for a sender that stands, m/s: the playback's
+/// `CLOSING_SHARE`, `REST_SPEED` and `CLOSING_FLOOR`.
+const CLOSING_SHARE: f32 = 0.7;
 const REST_SPEED: f32 = 0.05;
 const CLOSING_FLOOR: f32 = 5.0;
 /// How far past [`catch_up_bound`] a frame may read, as a share of it. The playback closes a
@@ -91,7 +91,7 @@ fn catch_up_bound(speed: f32) -> f32 {
     if speed < REST_SPEED {
         CLOSING_FLOOR
     } else {
-        CATCH_UP * speed
+        (1.0 + CLOSING_SHARE) * speed
     }
 }
 

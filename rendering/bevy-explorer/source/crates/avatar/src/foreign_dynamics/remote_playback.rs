@@ -6,7 +6,8 @@
 //! every remote avatar on the next frame, without starting any of them over. A new delay moves
 //! each playhead to its new goal as any moved goal does, easing to it; a change of
 //! how the path is drawn (its segments, its extrapolation) is a correction under the drawn avatar,
-//! which closes on the springs.
+//! which closes as any correction does: on the springs, by velocity under `accel-limit`, or at
+//! once with `spring off`.
 
 use std::ops::RangeInclusive;
 
@@ -536,7 +537,7 @@ const INPUTS: &[DebugInput<'static>] = &[
         },
     },
     DebugInput {
-        label: "Acceleration limit of a correction's velocity (m/s², 0: springs)",
+        label: "Acceleration limit of a correction's velocity (m/s², needs the spring on; 0: off)",
         field: "accelLimit",
         command: "/remote_playback accel-limit {value}",
         kind: DebugInputKind::Number {
