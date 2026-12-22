@@ -1405,6 +1405,11 @@ pub async fn create_trade(
         }
     }
     tx.commit().await?;
+    super::land_listing::hint_map_trade(
+        pool,
+        trade.chain_id,
+        trade.sent.iter().map(|a| a.contract_address.as_str()),
+    );
     if pending {
         crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
     }

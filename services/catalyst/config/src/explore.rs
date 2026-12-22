@@ -231,28 +231,20 @@ pub struct ExploreConfig {
     #[arg(long, env = "EXPLORER_FEATURE_FLAGS_SOURCE_URL", default_value = "")]
     pub explorer_feature_flags_source_url: String,
 
-    /// The Registry `/asset-bundle-registry/entities/*`, `/worlds/*/manifest`,
-    /// `/denylist` and `/queues/status` reads go to, without a cache: a loopback
-    /// URL is the local abgen runtime with native Registry state, any other a
-    /// public Registry. Empty answers the entity reads `[]`. Profiles are
-    /// always served from this node's own entities.
+    /// Base URL for entities, queue status and world layouts that cannot be
+    /// served locally. An explicit blank disables metadata forwarding.
+    #[arg(long, env = "EXPLORER_REGISTRY_METADATA_SOURCE_URL")]
+    pub explorer_registry_metadata_source_url: Option<String>,
+
+    /// Registry base URL for GET /denylist. An explicit blank publishes only
+    /// local moderator rows. Only use it when this node owns the whole list.
+    #[arg(long, env = "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL")]
+    pub explorer_registry_denylist_source_url: Option<String>,
+
+    /// Shared Registry base URL for metadata and moderation. Each override
+    /// inherits this value when omitted. Profiles are always served locally.
     #[arg(long, env = "EXPLORER_REGISTRY_SOURCE_URL", default_value = "")]
     pub explorer_registry_source_url: String,
-
-    /// The render directory `/satellite/{z}/{x}/{y}` is painted from
-    /// (`manifest.json`, `<cx>/<cy>.png`, `<cx>/<cy>.t.png`), mirrored into
-    /// the blob store with the explorer mirrors (the old satelliteMirror);
-    /// unset or blank, the satellite mirror does not run.
-    #[arg(long, env = "SATELLITE_MIRROR_UPSTREAM_URL")]
-    pub satellite_mirror_upstream_url: Option<String>,
-
-    #[arg(long, env = "SATELLITE_MIRROR_INTERVAL_SECS", default_value_t = 21_600)]
-    pub satellite_mirror_interval_secs: u64,
-
-    /// The render rig may be a private (tailnet) address: the satellite pass reads that one configured upstream past the SSRF
-    /// guard (the relay's CATALYRST_RPC_ALLOW_PRIVATE_UPSTREAM rule).
-    #[arg(long, env = "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
-    pub satellite_mirror_allow_private_upstream: bool,
 
     /// Decoded region renders held in memory, in MiB (the old map service's budget).
     #[arg(long, env = "SATELLITE_SOURCE_BUDGET_MB", default_value_t = 256)]

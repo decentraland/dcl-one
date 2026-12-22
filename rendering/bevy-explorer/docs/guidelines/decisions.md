@@ -1727,9 +1727,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   in-world Shop reads, so the Shop can show a lower price than the card it was opened from.
   Creations keep the order the catalogue returns: the tab reads the first 100 of each kind, and
   reversing that page, as unity-explorer does, orders a longer list neither way. Equipped Items
-  still lists a wearable that another equipped item hides, since the equipped set carries no
-  item's hides and replaces lists, and it has no placeholder cards, since a profile arrives with
-  its items.
+  leaves out what another equipped item hides, as unity-explorer does, but by the avatar's own
+  priority of categories, so an item is hidden here when it is hidden on the avatar; unity-explorer's
+  passport goes by the order the profile lists the items in, so it can also leave out an item that
+  only a hidden one hides. A second item of a category, and an item with no model for the body shape,
+  hide nothing and stay listed, though the avatar doesn't wear them. The list has no placeholder
+  cards, since a profile arrives with its items.
 - **A profile field holding one of its list's values opens as that list.** unity-explorer shows
   every stored value as typed text and offers the list only for an empty field. Here the list
   stays a list showing the value, so a choice is changed with one pick, and only a value the list

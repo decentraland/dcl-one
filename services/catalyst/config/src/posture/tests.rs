@@ -1471,6 +1471,22 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
 }
 
 #[test]
+fn the_satellite_downloader_has_no_arguments_or_posture_defaults() {
+    let read = Config::env_names_for_tests();
+    assert!(read.iter().all(|key| !key.starts_with("SATELLITE_MIRROR_")));
+    assert!(keys().all(|key| !key.starts_with("SATELLITE_MIRROR_")));
+    for flag in [
+        "--satellite-mirror-upstream-url=https://renders.example.org",
+        "--satellite-mirror-interval-secs=60",
+        "--satellite-mirror-allow-private-upstream=true",
+    ] {
+        let error = Config::parse_for_tests(&["x", "--database-url", "postgres:///catalyst", flag])
+            .expect_err("retired downloader flag");
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+}
+
+#[test]
 fn satellite_maps_use_the_dcl_dev_prefix_in_mirror() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
     let key = "SATELLITE_MAPS_UPSTREAM_URL";
@@ -1720,17 +1736,13 @@ fn mirror_follows_decentraland_and_derives_the_trade_rpcs() {
     );
     assert_eq!(c.map_urls().land_image_base, "http://127.0.0.1:5210/api");
 
-    // The site's own endpoints feed the trade list; a satellite mirror
-    // still advertises genesis.city (its pyramid is another scheme).
+    // The site's own endpoints feed the trade list. The satellite view
+    // advertises the Genesis City map independently of the local PNG pyramid.
     let mut c = parsed(&[
         ("DATABASE_URL", "postgres:///catalyst"),
         (ENV, "mirror"),
         ("ETH_RPC_URL", "https://eth.example.org/key"),
         ("RPC_ENDPOINT_POLYGON", "https://polygon.example.org/key"),
-        (
-            "SATELLITE_MIRROR_UPSTREAM_URL",
-            "https://renders.example.org/sat",
-        ),
         ("CONTENT_WRITES_ENABLED", "true"),
     ]);
     c.derive_trade_rpc_urls();
@@ -2118,6 +2130,67 @@ fn island_and_journey_refuse_a_worlds_federation_peer_file() {
     }
     assert_eq!(refusal(&[db, (ENV, "mirror"), peers]), None);
     assert_eq!(refusal(&[db, peers]), None);
+}
+
+#[test]
+fn isolated_postures_check_explicit_flags_under_their_environment_keys() {
+    let check_flags = |posture: &str, flag: &str| {
+        let (config, args) = Config::parse_with_matches_for_tests(&[
+            "catalyst",
+            "--database-url=postgres://db.example.org/catalyst",
+            "--public-url=https://node.example.org",
+            flag,
+        ])
+        .unwrap();
+        check_argv_hosts(&config, &args, &lookup(&env(&[(ENV, posture)])))
+    };
+    for posture in ["island", "journey"] {
+        for (flag, key) in [
+            (
+                "--explorer-registry-source-url",
+                "EXPLORER_REGISTRY_SOURCE_URL",
+            ),
+            (
+                "--explorer-registry-metadata-source-url",
+                "EXPLORER_REGISTRY_METADATA_SOURCE_URL",
+            ),
+            (
+                "--explorer-registry-denylist-source-url",
+                "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL",
+            ),
+            ("--explorer-lists-source-url", "EXPLORER_LISTS_SOURCE_URL"),
+        ] {
+            let error = check_flags(posture, &format!("{flag}=https://third.example.org/path"))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("{key} names third.example.org")),
+                "{error}"
+            );
+            assert!(!error.contains("/path"), "{error}");
+            check_flags(posture, &format!("{flag}=http://localhost:5147")).unwrap();
+        }
+        assert!(check_flags(posture, "--livekit-host=third.example.org:7880").is_err());
+        // An unescaped `/` in the password leaves no URL to read a host from.
+        for flag in [
+            "--nats-url=nats://user:example/pass@third.example.org",
+            "--explorer-lists-source-url=https://user:example/pass@third.example.org",
+        ] {
+            let error = check_flags(posture, flag).unwrap_err().to_string();
+            assert!(error.contains("names a URL that does not parse"), "{error}");
+            assert!(!error.contains("example"), "{error}");
+        }
+        check_flags(posture, "--content-url=https://node.example.org/content").unwrap();
+        check_flags(posture, "--shop-email-assets-url=https://cdn.example.org").unwrap();
+        check_flags(posture, "--explorer-registry-denylist-source-url=").unwrap();
+    }
+    for posture in ["mirror", ""] {
+        check_flags(
+            posture,
+            "--explorer-lists-source-url=https://third.example.org",
+        )
+        .unwrap();
+    }
 }
 
 /// Every variable the configuration reads is held to loopback and the

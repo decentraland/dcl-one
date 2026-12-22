@@ -1,5 +1,6 @@
 use super::*;
 use crate::pulse::application_relay::state::Delivery;
+use crate::pulse::metrics::traffic::SendFailure;
 use std::collections::{HashSet, VecDeque};
 
 impl PulseServer {
@@ -65,8 +66,9 @@ impl PulseServer {
                     queue.extend(relay.disconnect(peer));
                 }
                 let observers = self.remove_peer_state(peer);
+                self.count_disconnect(peer, DisconnectReason::AuthFailed);
                 let disconnected = transports
-                    .disconnect_now(peer, DisconnectReason::AuthFailed.code())
+                    .disconnect_now(peer, DisconnectReason::AuthFailed)
                     .await;
                 // ENet resets immediately and emits no local Disconnect callback. WT keeps
                 // its slot until its worker emits Disconnect, so retain that reservation.
@@ -96,8 +98,15 @@ impl PulseServer {
                 transports.send_control(delivery.target, packet).await
             };
             let Err(error) = sent else {
+                if let Some(message) = &delivery.message.message {
+                    self.traffic.message_sent(message);
+                }
                 continue;
             };
+            self.traffic.send_failed(
+                Transport::of(transports, delivery.target),
+                SendFailure::Application,
+            );
             if delivery.unreliable {
                 continue;
             }
@@ -495,7 +504,7 @@ mod tests {
 
     async fn admit_avatar_peer(rig: &mut Rig, peer: u32, action: Action, now: u32) {
         rig.server
-            .connect_pending(peer, "127.0.0.1".into(), now)
+            .connect_pending(peer, "127.0.0.1".into(), now, Transport::Enet)
             .unwrap();
         rig.server
             .apply(&mut rig.transports, peer, action, now)
@@ -582,7 +591,7 @@ mod tests {
         rig.server
             .reject_gameplay(closing, DisconnectReason::PacketCorrupted);
         rig.server
-            .connect_pending(pending, "127.0.0.1".into(), 100)
+            .connect_pending(pending, "127.0.0.1".into(), 100, Transport::Enet)
             .unwrap();
         rig.server
             .on_disconnect(&mut rig.transports, pending)
@@ -678,7 +687,7 @@ mod tests {
         rig.server.ip_limiter_options.enabled = true;
         rig.server.ip_limiter_options.max_concurrency = 1;
         rig.server
-            .connect_pending(peer, "192.0.2.1".into(), 0)
+            .connect_pending(peer, "192.0.2.1".into(), 0, Transport::Enet)
             .unwrap();
         rig.server
             .deliver_application(&mut rig.transports, vec![], vec![peer])
@@ -687,12 +696,13 @@ mod tests {
         assert!(!rig.server.peers.contains_key(&peer));
         // ENet disconnect_now does not yield a server Disconnect event. Its ID can be reused.
         assert_eq!(
-            rig.server.connect_pending(peer, "192.0.2.1".into(), 1),
+            rig.server
+                .connect_pending(peer, "192.0.2.1".into(), 1, Transport::Enet),
             Ok(())
         );
         assert!(
             rig.server
-                .connect_pending(peer + 1, "192.0.2.1".into(), 1)
+                .connect_pending(peer + 1, "192.0.2.1".into(), 1, Transport::Enet)
                 .is_err()
         );
     }

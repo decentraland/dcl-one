@@ -1,0 +1,216 @@
+# Pulse metrics
+
+Pulse serves its series at `GET /metrics` on the address in `PULSE_METRICS_BIND` (default
+`127.0.0.1:5005`). Prometheus scrapes it as the `catalyst-pulse` job, one target per Pulse process.
+
+The C# server exported its series with a `dcl_pulse_` prefix. Every series here starts with
+`pulse_`: a query that selected `dcl_pulse_<name>` selects `pulse_<name>`, unless the table below
+says otherwise. Every series renders from process start, a counter or gauge at 0 and a histogram or
+summary with a count of 0, so a rate or a ratio reads `0`, not `no data`, before its first event.
+A gauge reads 0 until its first pass or event sets it, which is also its value while the feature it
+measures (clustering, NATS, scene listeners) is off. The exception is
+`pulse_enet_socket_errors_total{operation,kind}`, whose `kind` is whatever I/O error kind the socket
+reported, so it has no closed set to register: each of its series appears with its first error.
+Every other label comes from a closed set; no series carries a peer, wallet, address, room or
+realm.
+
+## Connections and disconnects
+
+`pulse_disconnects_total{reason}` counts each connection the server chose to end or refuse, once,
+when it first decided to. `reason` is the disconnect code the client receives, one of:
+`graceful`, `auth_timeout`, `auth_failed`, `duplicate_session`, `banned`, `server_full`,
+`pre_auth_ip_limit_exhausted`, `pre_auth_budget_exhausted`, `input_rate_exceeded`,
+`discrete_event_rate_exceeded`, `invalid_input_field`, `invalid_emote_field`,
+`invalid_teleport_field`, `handshake_replay_rejected`, `invalid_handshake_field`,
+`packet_corrupted`, `ip_connection_limit_exceeded`, `scene_listener_ip_limit_exceeded`,
+`invalid_scene_listener_field`, `scene_listener_grant_rejected`.
+
+`graceful` is never counted. The server sends it only in two closes it does not count: a shutdown,
+and a WebTransport session that the WebTransport thread ends because it could not queue an
+application relay frame to the session's reliable stream. That session still counts as closed. A
+connection the client or the transport ended also counts as closed but not as a disconnect. A
+refusal at connect time counts as a disconnect for a connection that was never opened. Several
+reasons can end either kind of connection: the pre-auth, IP limit and `server_full` reasons are also
+used at handshake time, on a connection that was admitted. So closes minus disconnects is only an
+estimate of the connections the server did not choose to end; it is exact for no single reason.
+
+| Series | Type and labels | Notes |
+|---|---|---|
+| `pulse_disconnects_total` | counter `reason` | As above. |
+| `pulse_connections_opened_total` | counter `transport` = `enet`, `webtransport` | A connection admitted to the server. |
+| `pulse_connections_closed_total` | counter `transport` | An admitted connection released. |
+| `pulse_connections` | gauge `transport` | Opened minus closed, set once per base tick. |
+
+## Handshakes and dropped input
+
+`pulse_handshakes_total{protocol,outcome}` counts handshake steps; `protocol` is `legacy`. One
+admission records `player_attempt` or `listener_attempt`. Most attempts then end in one of the
+outcomes below, but not all. A banned wallet, a replay-table duplicate (`handshake_replay_rejected`),
+an invalid initial state, a scene listener over its IP limit, a ban found when a held admission is
+released, and a handshake sent to a peer that is already authenticated or not awaiting
+authentication record no outcome. They appear only in
+`pulse_disconnects_total` or `pulse_messages_ignored_total`. So `attempt - accepted - sum of
+outcomes` is not zero. A repeated identical handshake from an admitted peer is answered again and is
+not a new acceptance.
+
+| Outcome | Meaning |
+|---|---|
+| `player_accepted`, `listener_accepted` | The peer was admitted as a player or as a scene listener. |
+| `verify_failed` | The auth chain did not verify; the peer gets a failure reply and may retry. |
+| `attempts_exceeded` | The peer used its handshake attempts; it is disconnected with `auth_failed`. |
+| `replay_forgotten`, `replay_future_dated` | The signature is older than the replay window, or dated ahead of the server clock; the peer gets a failure reply. |
+| `replay_capacity`, `replay_storage` | The replay table is full, or its journal failed; the peer is disconnected with `server_full`. |
+| `replay_source_quota`, `replay_whitelisted_quota`, `replay_wallet_quota` | A replay-table quota refused the handshake. |
+| `listener_build_failed` | The scene listener's area of interest could not be built. |
+| `listener_not_allowed`, `grant_out_of_scope`, `grant_overlap_over_area`, `grant_malformed`, `grant_signature`, `grant_signer`, `grant_expired`, `grant_session`, `grant_session_expired` | A scene listener was refused or ended on its grant or allow list. |
+| `held_packets_overflow` | A peer sent too much while its handshake awaited the replay journal. The peer is then disconnected with `input_rate_exceeded`. |
+
+`pulse_messages_ignored_total{transport,reason}` counts messages from a connected peer that the
+server dropped without a reply or a disconnect. `reason` is `unauthenticated`, `pending_disconnect`
+(the peer is already being ended), `relay_not_enabled`, `not_pending_auth`, `already_authenticated`,
+`wrong_channel`, `scene_content_rate`, `avatar_not_admitted`, `empty_message` or `input_rate`.
+An input burst over budget counts as `input_rate` for each dropped packet. Sustained overflow
+ends the connection and counts once under `pulse_disconnects_total{reason="input_rate_exceeded"}`.
+
+`pulse_corrupted_packets_total{transport}` counts packets that failed to decode, malformed
+WebTransport input (a stream frame over the message cap but within twice it, or a datagram too short
+for its header) and ENet packets over 4096 bytes, whether or not they ended the connection. All of
+these are charged to the corruption budget except an ENet packet over 8192 bytes, which ends the
+connection at once. A WebTransport stream frame over twice the message cap ends the connection
+without being counted here. With `PULSE_WT_MAX_MESSAGE_BYTES` at its 4096 default, a frame that
+carries an application relay field (join, leave or send; fields 12 to 14) over 4096 bytes is an
+over-cap frame like any other. Only when the cap is raised above 4096 does such a message reach
+the server; it is then counted and ends the connection at once.
+
+`pulse_webtransport_drops_total{kind}` counts what the WebTransport host dropped: `datagram_stale`,
+`datagram_oversize`, `message_oversize`, and `refused_full`, a session refused because the host was
+full, which also counts as `pulse_disconnects_total{reason="server_full"}`. These series are
+recorded once per base tick.
+
+## Transport traffic
+
+`pulse_transport_received_bytes_total{transport}` and `pulse_transport_received_packets_total{transport}`
+count the payload of every packet a transport delivers to the server as a `Receive` event, when it
+arrives: a packet held behind a pending handshake is counted on arrival, not again when it is
+replayed. This includes packets the server then drops or treats as corrupt. WebTransport input that
+never reaches the server as `Receive` is not counted here: short datagrams, stream frames over the
+size cap and stale datagrams (the last are in `pulse_webtransport_drops_total`). `pulse_transport_sent_bytes_total{transport}` and
+`pulse_transport_sent_packets_total{transport}` count the payload of packets handed to a transport.
+For ENet that is a packet ENet accepted into a peer's queue. For WebTransport it is a datagram the
+session accepted, or a reliable frame at the moment its write to the stream completes; a frame
+queued behind a failed write is never written and counts as a failure. A packet that failed to send
+counts as a failure, not as a sent packet.
+
+Bytes are payload: they exclude ENet and QUIC headers and the 4-byte WebTransport stream frame
+header. To estimate wire traffic, use bytes + K x packets, with K = 38 for ENet, 57 for WebTransport
+out and 62 for WebTransport in (the constants the C# server's wire estimate used; they are
+approximate, for example they understate a WebTransport reliable stream packet).
+
+`pulse_transport_send_failures_total{transport,kind}` counts packets the server meant to send and the
+transport could not, except `would_block`, which counts datagrams the socket refused. `kind` is
+`rejected` (ENet refused to queue the packet; a WebTransport session refused it, a reliable write
+failed on the wire, or a reliable frame was queued behind a failed write and dropped), `would_block`
+(the ENet socket had no room for a datagram; ENet may still retry and deliver the packet),
+`unknown_peer` (the WebTransport host had no session for the peer), `host_stopped` (the
+WebTransport thread had stopped) or `application` (an application relay delivery
+could not be queued; counted once there, not again under another kind).
+
+A WebTransport peer that is leaving can add to two kinds. Frames still queued when its session
+closes, and a datagram sent to a session that is closing, are `rejected`. A send that finds no
+session for the peer, because the host has already released it, is `unknown_peer`. ENet counts
+nothing for a player message to a peer that is not connected. A relay delivery to a peer that is
+not connected is counted as `application` on ENet. On WebTransport it is `application` when the
+peer is already unknown at queue time and `unknown_peer` when the thread finds no session.
+
+`pulse_outgoing_drain_cycle_seconds{loop}` is a histogram of the time to drain outgoing messages,
+for non-empty passes only: `server` is one flush of the server's outbox to the transports, and
+`webtransport` is one pass over the WebTransport thread's command queue that drained at least one
+command. Buckets run from 50 microseconds to 100 milliseconds. The WebTransport histogram records at most
+4096 samples per base tick and drops the rest; nothing counts the dropped samples.
+
+All of these are recorded once per base tick.
+
+## Messages and deltas
+
+`pulse_messages_received_total{type}` counts the client messages the server decodes, once each, by
+arm: `handshake`, `input`, `resync`, `profile_announcement`, `emote_start`, `emote_stop`,
+`teleport`, `scene_listener_handshake`, `scene_listener_update`, `application_join`,
+`application_leave`, `application_send` and `scene_content`. A message is counted when it decodes,
+before any check on its sender: messages the server then ignores or rejects are included, and a
+packet that fails to decode is counted only as corrupt. A packet held behind a pending handshake
+is decoded, and so counted, when it is replayed; one dropped while held is never counted.
+
+`pulse_messages_sent_total{type}` counts the server messages a transport took, by arm:
+`handshake`, `player_state_full`, `player_state_delta`, `player_joined`, `player_left`,
+`player_profile_version_announced`, `emote_started`, `emote_stopped`, `teleported`,
+`player_state_delta_batch`, `player_state_delta_batch_baseline`, `application_join_result`,
+`application_peer_joined`, `application_peer_left`, `application_data`, `application_send_failed`
+and `scene_content_key`. ENet takes a message when it queues it to a connected peer and does not
+refuse it, the point at which `pulse_transport_sent_packets_total` counts the packet; a message to a
+peer that is not connected, or that ENet refused, is not counted here (a refusal is a `rejected`
+send failure). WebTransport takes a message when it is queued to the WebTransport thread, before that
+thread sends it, while `pulse_transport_sent_packets_total` counts the packet when its datagram is
+sent or its stream write completes. So a message to a peer whose session ended before the thread
+reached it counts here and also as an `unknown_peer` send failure. These rules hold for the player
+and the application paths alike. A batch is one message.
+
+`pulse_deltas_sent_total{tier}` counts the player state deltas sent, for each area-of-interest tier
+(`0`, `1`, `2`), whether sent alone or inside a batch, including deltas answering a resync. A delta
+is counted when it is queued for an observer, so one that is later lost on a transport is still
+counted.
+
+`pulse_delta_staleness_seconds{tier}` is a histogram of the time from a snapshot being published to
+the delta for it being queued for an observer, for steady-state deltas only: a delta answering a
+resync is not recorded, because its target can be arbitrarily old. The histogram is sampled: in
+each base tick a tier keeps at most 256 samples, one steady-state delta in k, where k is the number
+of the tier's steady-state deltas in the last tick that sent it any, divided by 256 and rounded up.
+So its buckets and quantiles describe staleness, but its `_count` is the number of samples, not of
+deltas: `pulse_deltas_sent_total` counts every delta. Staleness is measured on the simulation
+clock that stamps snapshots, in whole milliseconds. A snapshot stamped after the simulation's
+current time records 0. Buckets run from 1 millisecond to 1.024 seconds.
+
+All of these are recorded once per base tick.
+
+## Legacy series
+
+| Legacy series | dcl-one series | Status | Notes |
+|---|---|---|---|
+| `active_peers` | `pulse_connections` | replaced | Per transport; sum over `transport` for the old total. That sum equals `pulse_admitted_connections`. |
+| `peers_connected_total` | `pulse_connections_opened_total` | replaced | Per transport. |
+| `peers_disconnected_total` | `pulse_connections_closed_total` | replaced | Counts every release, the server's choice or not. |
+| `pre_auth_ip_limit_refused_total` | `pulse_disconnects_total{reason="pre_auth_ip_limit_exhausted"}` | replaced | Wider than the C# counter, which counted only the pre-auth admission check: this reason also counts handshake replay-table quota refusals. |
+| `pre_auth_refused_total` | `pulse_disconnects_total{reason="pre_auth_budget_exhausted"}` | replaced | Wider than the C# counter, for the same reason. |
+| (none) | `pulse_disconnects_total{reason="server_full"}` | new | Admission capacity, and also handshake replay capacity or storage. |
+| `pre_auth_in_flight` | `pulse_pending_auth_connections` | same meaning | |
+| `ip_limit_refused_total{class}` | `pulse_disconnects_total{reason="ip_connection_limit_exceeded"}` and `{reason="scene_listener_ip_limit_exceeded"}` | replaced | One reason for each class. |
+| `banned_refused_total` | `pulse_disconnects_total{reason="banned"}` | replaced | Also counts a connected wallet banned later. |
+| `handshake_replay_rejected_total` | `pulse_disconnects_total{reason="handshake_replay_rejected"}` | replaced | |
+| `input_rate_throttled_total` | `pulse_disconnects_total{reason="input_rate_exceeded"}` | replaced | |
+| `discrete_event_throttled_total` | `pulse_disconnects_total{reason="discrete_event_rate_exceeded"}` | replaced | |
+| `field_validation_failed_total` | `pulse_disconnects_total{reason=~"invalid_.*_field"}` | replaced | Matches the input, emote, teleport, handshake and scene-listener reasons. |
+| `handshake_attempts_exceeded_total` | `pulse_handshakes_total{outcome="attempts_exceeded"}` | replaced | The peer is then disconnected with `auth_failed`; the outcome tells this cause apart from the others. |
+| `corrupted_packet_total` | `pulse_corrupted_packets_total` | replaced | Per transport. Counts every packet charged to the corruption budget (a decode failure, a 4097 to 8192 byte ENet packet, a WebTransport frame that failed to decode) and every ENet packet over the receive limit, whether or not it ends the connection. |
+| `unauth_messages_skipped_total` | `pulse_messages_ignored_total{reason="unauthenticated"}` | replaced | Per transport. The same family counts the other reasons a message is dropped. |
+| `bytes_received_total`, `packets_received_total` | `pulse_transport_received_bytes_total`, `pulse_transport_received_packets_total` | replaced | Per transport, payload only. Wider than the C# counters, which skipped an ENet packet over the receive limit and a packet from an unknown slot; these count every packet the transport delivers as a `Receive` event (WebTransport short datagrams, over-cap frames and stale datagrams never reach it). |
+| `bytes_sent_total`, `packets_sent_total` | `pulse_transport_sent_bytes_total`, `pulse_transport_sent_packets_total` | replaced | Per transport, payload only. The C# counters also counted a packet whose send failed; these count only packets handed to the transport. |
+| `send_failures_total` | `pulse_transport_send_failures_total{kind}` | replaced | Per transport and kind. The C# counter was one number per transport; it counted an ENet send error, an oversized WebTransport message and a WebTransport send that returned false. An oversized message is now `pulse_webtransport_drops_total{kind="message_oversize"}` or `{kind="datagram_oversize"}`, not a send failure. |
+| `incoming_messages_total{type}` | `pulse_messages_received_total{type}` | replaced | Counted when a message decodes, as in C#, before any check on its sender. The `type` values are the Rust message arms, which also include the application relay and `scene_content`. |
+| `outgoing_messages_total{type}` | `pulse_messages_sent_total{type}` and `pulse_deltas_sent_total{tier}` | replaced | C# counted a message when it was enqueued, so a message it counted can be missing here when its peer was gone or ENet refused it. Deltas are batched, so the C# `type="player_state_delta"` count is `pulse_deltas_sent_total` summed over `tier`, not `pulse_messages_sent_total{type="player_state_delta"}`, which counts only deltas sent alone. The `type` values are the Rust message arms, which also include batches and the application relay. |
+| `delta_staleness_ms{tier}` | `pulse_delta_staleness_seconds{tier}` | replaced | Seconds, not milliseconds; buckets from 1 millisecond to 1.024 seconds. Steady-state deltas only, as in C#. C# recorded every such delta; this server keeps at most 256 samples per tier per base tick, so `_count` is not the delta count. |
+| `incoming_queue_depth`, `outgoing_queue_depth` | none | not carried | The server has no message pipe between the transports and the simulation to measure. |
+| `outgoing_drain_cycle_us` | `pulse_outgoing_drain_cycle_seconds{loop}` | replaced | Seconds, not microseconds, with the same non-empty-only rule; one series for the server's outbox flush and one for the WebTransport thread's queue. |
+| `wt_datagrams_dropped_stale_total` | `pulse_webtransport_drops_total{kind="datagram_stale"}` | replaced | |
+| `wt_datagrams_dropped_oversize_total` | `pulse_webtransport_drops_total{kind="datagram_oversize"}` | replaced | |
+| (none) | `pulse_webtransport_drops_total{kind="message_oversize"}` and `{kind="refused_full"}` | new | |
+| `scene_listener_connected`, `scene_listener_forbidden_messages_dropped_total`, `scene_listener_visible_subjects` | `pulse_scene_listener_connected`, `pulse_scene_listener_forbidden_messages_dropped_total`, `pulse_scene_listener_visible_subjects` | same meaning | Same names with the `pulse_` prefix. |
+| `clusters`, `cluster_peers`, `cluster_size`, `cluster_size_max`, `cluster_passes_total`, `cluster_pass_duration_us_total`, `cluster_reassignments_total`, `cluster_takeovers_total` | `pulse_` plus the same name | same meaning | |
+| `cluster_recovery_retained_wallets` | `pulse_recovery_wallets` | replaced | Renamed. |
+| `cluster_recovery_pending_operations` | none | not carried | |
+| `cluster_recovery_capacity_blocked` | none | not carried | `pulse_recovery_refused_total` counts the admissions refused for capacity. |
+| `nats_published_total`, `nats_publish_failed_total`, `nats_dropped_total`, `nats_superseded_total`, `nats_reconnects_total`, `nats_connected` | `pulse_` plus the same name | same meaning | |
+| `nats_assignment_requests_rejected_total` | none | not carried | |
+| `nats_assignment_requests_throttled_total` | none | not carried | |
+| `resync_seq_gap` | `pulse_resync_seq_gap` | same meaning | Same buckets. |
+
+The C# server kept one counter per kind of refusal. Here each is a `reason` of
+`pulse_disconnects_total`, which also counts the reasons the C# server had no counter for.

@@ -203,7 +203,6 @@ async fn pass_body(state: &Shared, ctx: &JobContext) -> anyhow::Result<Counts> {
         last_modified.as_deref(),
         BODY_CAP,
         FETCH_TIMEOUT,
-        mirror::Reach::Public,
     )
     .await?
     {
