@@ -73,6 +73,16 @@ class Review(unittest.TestCase):
             with patch.object(Path, "read_text", mutated), self.assertRaises(ValueError):
                 check()
 
+    def test_idle_guard_rejects_a_changed_undo_threshold(self):
+        path = staged.MARKET / "collections_index.rs"
+        original = Path.read_text
+        def mutated(file):
+            source = original(file)
+            return source.replace("undone == 0", "undone <= 1") if file == path else source
+        staged.idle()
+        with patch.object(Path, "read_text", mutated), self.assertRaises((ValueError, KeyError)):
+            staged.idle()
+
     def test_group_width_resets_are_required(self):
         path = staged.MARKET / "chain_group.rs"
         original = Path.read_text
@@ -143,7 +153,7 @@ echo "test result: ok. $count passed; 0 failed"
                           "nft_index::tests", "committee_index::tests", "sale_fold::settlements::tests",
                           "dispatch::tests::leased_group_", "cancelling_an_acquisition", "cancelling_release_before",
                           "shop::tests::data_plane_defaults_are_the_old_binaries_values_and_writes_are_off",
-                          "chain_jobs"]:
+                          "chain_jobs", "event_index::tests"]:
                 with self.subTest(suite=suite):
                     env = dict(os.environ, RUNNER_TEMP=temp, EMPTY_SUITE=suite, PATH=temp + ":" + os.environ["PATH"])
                     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, capture_output=True)
