@@ -107,12 +107,16 @@ impl World {
     }
 
     fn publish_state(&mut self, id: u32, state: PlayerState) {
+        self.publish_state_at(id, 20, state);
+    }
+
+    fn publish_state_at(&mut self, id: u32, now: u32, state: PlayerState) {
         PeerSnapshotPublisher {
             board: &mut self.board,
             grids: &mut self.grid,
             encoder: &self.encoder,
         }
-        .publish_from_player_state(id, 20, &state, None, None);
+        .publish_from_player_state(id, now, &state, None, None);
     }
 }
 
