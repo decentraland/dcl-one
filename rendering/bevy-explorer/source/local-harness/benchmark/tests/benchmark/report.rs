@@ -559,6 +559,7 @@ fn entry_uses_interval_starts_and_keeps_the_full_report() {
     let detailed = run(true);
     assert!(!ordinary.contains("Entry intervals"));
     assert!(detailed.starts_with(&ordinary));
+    assert!(detailed.contains("Over 100 ms (first 2 s / total) | Full 1% worst | 15–90 s 1% worst"));
     assert!(detailed
         .contains("| Change 7 | 86 | 90000.000 | 41000.000 | 2 / 6 | 41000.00 | 40000.00 |"));
 }

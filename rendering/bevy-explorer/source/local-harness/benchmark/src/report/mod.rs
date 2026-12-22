@@ -101,7 +101,8 @@ struct BuildBenchmarkRun {
 
 /// A build's runs in a section, outliers excluded.
 struct BuildBenchmarkRunsStatistics {
-    entries: Vec<stats::EntryTiming>,
+    /// Each included run's optional diagnostics paired with its full-session CPU 1% worst.
+    entries: Vec<(stats::EntryTiming, f32)>,
     run_count: usize,
     /// The median sample count.
     median_sample_count: u64,
@@ -430,7 +431,7 @@ enum ReleaseExpectation {
     NotMeasured,
 }
 
-/// A section for each laptop, including a note when an expected release has no runs.
+/// Read one folder's section, noting a missing release when `options.release` is set.
 fn read_section(
     folder: &Path,
     label: String,
@@ -747,7 +748,13 @@ fn build_benchmark_runs_statistics(runs: &[BuildBenchmarkRun]) -> BuildBenchmark
         .map(|mib| mib as f32)
         .collect();
     BuildBenchmarkRunsStatistics {
-        entries: runs.iter().filter_map(|run| run.entry.clone()).collect(),
+        entries: runs
+            .iter()
+            .filter_map(|run| {
+                let entry = run.entry.clone()?;
+                Some((entry, run.frame_time_ms[stats::CPU_WORST_ONE_PERCENT]))
+            })
+            .collect(),
         run_count: runs.len(),
         median_sample_count: stats::median_int(runs.iter().map(|run| run.sample_count)),
         frame_time_ms: std::array::from_fn(|m| {

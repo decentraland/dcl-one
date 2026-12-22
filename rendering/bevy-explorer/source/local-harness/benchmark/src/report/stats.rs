@@ -45,6 +45,8 @@ pub const FRAME_TIME_METRICS: [&str; 6] = [
 /// The 0.1% worst metrics average only the worst two or three frames of a run, so one OS blip
 /// moves them by tens of percent: shown for context, never given a verdict.
 const FRAME_TIME_METRIC_HAS_VERDICT: [bool; 6] = [true, true, false, true, true, false];
+/// "CPU 1% worst" in [`FRAME_TIME_METRICS`].
+pub const CPU_WORST_ONE_PERCENT: usize = 1;
 /// "GPU average" in [`FRAME_TIME_METRICS`].
 const GPU_AVERAGE: usize = 3;
 
@@ -62,12 +64,17 @@ pub const LOAD_TIME_METRICS: [&str; 2] = ["Time to world", "First ring ready"];
 /// their run-to-run spread is hundreds of milliseconds.
 pub const MIN_ABSOLUTE_LOAD_TIME_DELTA_MS: f32 = 500.0;
 
+// Only the entry table uses these thresholds. Verdicts use the full session.
+pub const ENTRY_STALL_MS: u64 = 100;
+pub const ENTRY_SECONDS: u64 = 2;
+pub const LATE_START_SECONDS: u64 = 15;
+pub const LATE_END_SECONDS: u64 = 90;
+
 /// Optional diagnostics for an included run. Never render arbitrary CSV or file name text.
 #[derive(Clone)]
 pub struct EntryTiming {
     pub run: Option<u64>,
     pub window: Option<EntryWindow>,
-    pub full_worst_ms: f32,
     pub late_worst_ms: Option<f32>,
 }
 
@@ -79,7 +86,6 @@ impl EntryTiming {
                 .and_then(|name| name.to_str())
                 .and_then(|name| name.rsplit_once('_')?.1.parse().ok()),
             window: Some(EntryWindow::default()),
-            full_worst_ms: 0.0,
             late_worst_ms: None,
         }
     }
@@ -109,12 +115,12 @@ impl EntryWindow {
             self.peak_start = start;
             self.peak_frame = frame;
         }
-        if delta > Duration::from_millis(100) {
+        if delta > Duration::from_millis(ENTRY_STALL_MS) {
             self.stalls += 1;
-            self.early_stalls += usize::from(start < Duration::from_secs(2));
+            self.early_stalls += usize::from(start < Duration::from_secs(ENTRY_SECONDS));
         }
-        self.late.start += usize::from(start < Duration::from_secs(15));
-        self.late.end += usize::from(start < Duration::from_secs(90));
+        self.late.start += usize::from(start < Duration::from_secs(LATE_START_SECONDS));
+        self.late.end += usize::from(start < Duration::from_secs(LATE_END_SECONDS));
         Some(())
     }
 }
@@ -161,9 +167,7 @@ pub fn read_run_frame_times(
     if cpu.is_empty() {
         return Err(format!("{name} contains zero samples"));
     }
-    let full_worst_ms = percent_worst(&cpu, 0.01);
     if let Some(entry) = entry {
-        entry.full_worst_ms = full_worst_ms;
         if let Some(window) = &entry.window {
             let late = &cpu[window.late.clone()];
             entry.late_worst_ms = (!late.is_empty()).then(|| percent_worst(late, 0.01));
@@ -173,7 +177,7 @@ pub fn read_run_frame_times(
         cpu.len() as u64,
         [
             average(&cpu),
-            full_worst_ms,
+            percent_worst(&cpu, 0.01),
             percent_worst(&cpu, 0.001),
             average(&gpu),
             percent_worst(&gpu, 0.01),

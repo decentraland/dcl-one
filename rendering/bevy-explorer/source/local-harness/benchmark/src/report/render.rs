@@ -10,8 +10,9 @@ use super::fleet;
 use super::perf_summary::VARIANT_ENTITY_KINDS;
 use super::stats::{
     self, FrameTimeVerdict, IncidentsPerRunVerdict, MedianAndRange, PeakMemoryVerdict,
-    SessionsNotComparable, CPU_HICCUPS_METRIC, EXCEPTIONS_METRIC, FRAME_TIME_METRICS,
-    LOAD_TIME_METRICS, PEAK_MEMORY_METRIC,
+    SessionsNotComparable, CPU_HICCUPS_METRIC, ENTRY_SECONDS, ENTRY_STALL_MS, EXCEPTIONS_METRIC,
+    FRAME_TIME_METRICS, LATE_END_SECONDS, LATE_START_SECONDS, LOAD_TIME_METRICS,
+    PEAK_MEMORY_METRIC,
 };
 use super::{
     BuildBenchmarkRunsStatistics, MeasuredRuns, ReportOptions, RunnerCaveat, RunnerSection,
@@ -379,8 +380,11 @@ pub fn runner_section(section: &RunnerSection) -> String {
     out.push('\n');
     if !change.entries.is_empty() {
         out += "<details><summary>Entry intervals (ms, diagnostic only)</summary>\n\n";
-        out += "Start is the sum of CPU intervals before the peak (first on ties). The CSV frame can lag the work by several frames. Only the full run counts toward verdicts.\n\n";
-        out += "| Run | Peak frame | Start | Peak | Over 100 ms (first 2 s / total) | Full 1% worst | 15–90 s 1% worst |\n";
+        out += "Start is the sum of CPU intervals before the peak (first on ties). The CPU interval is two to three frames behind the CSV frame ID. Only the full run counts toward verdicts.\n\n";
+        let _ = writeln!(
+            out,
+            "| Run | Peak frame | Start | Peak | Over {ENTRY_STALL_MS} ms (first {ENTRY_SECONDS} s / total) | Full 1% worst | {LATE_START_SECONDS}–{LATE_END_SECONDS} s 1% worst |"
+        );
         out += "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n";
         if let Some(comparison) = &section.baseline_comparison {
             entry_rows(&mut out, "Baseline", &comparison.base);
@@ -395,7 +399,7 @@ pub fn runner_section(section: &RunnerSection) -> String {
 }
 
 fn entry_rows(out: &mut String, build: &str, stats: &BuildBenchmarkRunsStatistics) {
-    for entry in &stats.entries {
+    for (entry, full_worst_ms) in &stats.entries {
         let run = entry.run.map_or_else(|| "?".into(), |i| i.to_string());
         let _ = write!(out, "| {build} {run} |");
         if let Some(window) = &entry.window {
@@ -414,7 +418,7 @@ fn entry_rows(out: &mut String, build: &str, stats: &BuildBenchmarkRunsStatistic
         let late = entry
             .late_worst_ms
             .map_or_else(|| "—".into(), |ms| format!("{ms:.2}"));
-        let _ = writeln!(out, " {:.2} | {late} |", entry.full_worst_ms);
+        let _ = writeln!(out, " {full_worst_ms:.2} | {late} |");
     }
 }
 
