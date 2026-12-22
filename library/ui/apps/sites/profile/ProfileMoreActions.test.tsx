@@ -215,5 +215,7 @@ describe('ProfileShareMenu', () => {
     expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
       'Partager le profil'
     ])
+    await user.click(screen.getByRole('menuitem', { name: 'Partager le profil' }))
+    expect(await screen.findByText('Copié !')).toHaveAttribute('aria-hidden', 'true')
   })
 })

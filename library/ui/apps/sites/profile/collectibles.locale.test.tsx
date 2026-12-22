@@ -16,6 +16,15 @@ import { profileCopy } from './profile-copy'
 
 afterEach(cleanup)
 
+describe('Profile collection retries', () => {
+  it('handles feminine nouns in retry and failure messages', () => {
+    expect(profileCopy.es.screens.readingAgain('creaciones')).toBe('Volviendo a cargar creaciones.')
+    expect(profileCopy.fr.collectibles.moreFailed('photos')).toBe(
+      "Impossible de charger d'autres photos."
+    )
+  })
+})
+
 const NO_OP = () => {}
 
 function Link({ href, ...props }: ComponentProps<'a'>) {
