@@ -34,9 +34,10 @@ sign-in:
   thirdweb session at all. Another account's thirdweb session here doesn't say
   which sign-in is the live one, so it rules Magic out.
 
-When this browser holds the account's thirdweb session, thirdweb signs. Each
-signature asks only the wallet that was picked when it started; if that wallet
-fails, the other one is never tried. Right before the wallet is asked, with
+When this browser holds the account's thirdweb session, thirdweb signs. The
+wallet is picked when the buyer presses to confirm, and the whole purchase or
+offer is held to it: each signature asks only that wallet, and if it fails, the
+other one is never tried. Right before the wallet is asked, with
 nothing awaited in between, the attempt must still be within its time and its
 review still open, and the wallet and sign-in must be the same; otherwise the
 wallet is asked nothing. A change of wallet or sign-in while it signs drops the

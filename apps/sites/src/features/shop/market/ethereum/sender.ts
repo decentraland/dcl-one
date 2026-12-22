@@ -209,6 +209,8 @@ export function createEthereumSender(deps: SenderDeps) {
         stillAllowed();
         throw new SendRefusedError(e instanceof SignInEndedError ? "capability" : "signer");
       }
+      // Read again before the signature is: a wrong one is the wallet's only while the attempt still holds, as in the catch.
+      stillAllowed();
       if (!(await signedExactly(raw, signable, self))) throw new SendRefusedError("signer");
       // From here to the broadcast nothing is waited for.
       stillAllowed();
