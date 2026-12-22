@@ -13,8 +13,9 @@ import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError } from "@shop/checkout/lib/errors";
+import { friendlyError, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
+import { sameAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol, isPolygon } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -42,7 +43,8 @@ import { cancelTrade, TradeNotFoundError, type CancelMode } from "../../market/l
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
-import { fetchOwnOrder, fetchOwnTrade, listingOf, sameListing } from "../../market/purchase/ownListing";
+import { ActiveListings, useSellerListings } from "./ActiveListings";
+import { type RecoveryOrder, type SellerOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderKey, orderRef, sameListing, sameOrder } from "../../market/purchase/ownListing";
 import { patchManageCaches } from "../lib/manage-cache";
 
 /** The token has no such listing any more: somebody bought it, or it was removed elsewhere. */
@@ -57,9 +59,9 @@ type Phase =
   /** The relay sent nothing: the owner may send it and pay the fee. */
   | { kind: "pays" }
   | { kind: "pending"; txHash: string }
-  | { kind: "unknown" }
+  | { kind: "unknown"; wait?: string }
   | { kind: "error"; message: ReactNode; retry: boolean }
-  | { kind: "done"; txHash: string };
+  | { kind: "done"; txHash: string; remaining: SellerOrder[] | null };
 
 /** How a cancellation that threw ended (`guardStep`). Only the relay's word that it sent nothing opens the paid one. */
 function cancelFailure(error: unknown, token: TokenRecord): Phase {
@@ -69,7 +71,9 @@ function cancelFailure(error: unknown, token: TokenRecord): Phase {
     </>
   );
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  const throttle = relayThrottleText(error);
+  if (throttle) return { kind: "error", retry: true, message: throttle };
   if (error instanceof MetaTransactionError) return { kind: "pays" };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
   // What a contract rejects is most often a listing already sold or removed: paying for another try would lose the fee.
@@ -80,19 +84,19 @@ function cancelFailure(error: unknown, token: TokenRecord): Phase {
 }
 
 /** Why this account can't take the token off sale now; null when it can. `changed`: its listing is not the one on screen. */
-function useRemoveBlock(token: TokenRecord, changed: boolean, sendsItself: boolean): Block | null {
+function useRemoveBlock(token: TokenRecord, changed: boolean, sendsItself: boolean, recovering: boolean): Block | null {
   const { account } = useShopWallet();
   const owner = useIsOwner(token);
   const name = <TokenNameText token={token} />;
   const signer = useSignerBlock({ what: "Removing this listing", managed: false, sendsOn: sendsItself ? token.chainId : null });
   if (!account) return signer;
-  if (!token.isOnSale) return { text: <>{name} isn&apos;t for sale.</> };
+  if (!token.isOnSale && !recovering) return { text: <>{name} isn&apos;t for sale.</> };
   if (!owner) return { text: <>You don&apos;t own {name}, so you can&apos;t remove its listing.</> };
   if (changed) return { text: <>The listing of {name} isn&apos;t the one you were looking at. Open it again to see how it is now.</> };
   return signer;
 }
 
-function RemoveListing({ token, keep, onClose, wait }: { token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions }) {
+export function RemoveListing({ token, keep, onClose, wait, recovery }: { recovery?: RecoveryOrder; token: TokenRecord; keep: TokenDialogSlot["keep"]; onClose: () => void; wait?: WaitOptions }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account } = useShopWallet();
@@ -101,11 +105,27 @@ function RemoveListing({ token, keep, onClose, wait }: { token: TokenRecord; kee
   const moved = useKeptScreen(keep, phase.kind !== "review" && phase.kind !== "pays");
   // The listing as it was when the dialog opened: no other one is taken down for it, here or after the fee is asked for.
   const dead = (tradeId: string) => !liveTradeId(qc, tradeId);
-  const [listing] = useState(() => listingOf(token, dead));
-  const changed = !sameListing(listingOf(token, dead), listing);
+  const [initial] = useState(() => listingOf(token, dead));
+  const book = useSellerListings(token, recovery);
+  const [choice, setChoice] = useState<SellerOrder>();
+  // A failed index read cannot authorize a different cancellation. Only the original
+  // signed listing can be checked independently through the trade endpoint.
+  const independent = !recovery && initial?.kind === "trade" ? initial : null;
+  const fallback = book.isError && independent && (!choice || sameListing(orderRef(choice), independent)) ? independent : null;
+  const orders = liveOrders(book.data ?? [], dead);
+  const multiple = orders.length > 1;
+  const selected = choice ?? (!fallback && orders.length === 1 ? orders[0] : undefined);
+  const listing = fallback ?? (selected && orderRef(selected));
+  const changed = !sameListing(listingOf(token, dead), initial) ||
+    (!!choice && book.isSuccess && !orders.some((row) => sameOrder(row, choice))) ||
+    (book.isSuccess && !orders.some((row) => recovery ? sameOrder(row, recovery) : sameListing(orderRef(row), initial)));
   const attempts = useReviewAttempts(moved || changed);
   const relayed = listing?.kind === "trade" && isPolygon(token.chainId);
-  const block = useRemoveBlock(token, changed, !relayed || phase.kind === "pays");
+  const signer = useRemoveBlock(token, changed, (!!listing && !relayed) || phase.kind === "pays", !!recovery);
+  const block = signer ?? (book.isError && !fallback ? {
+    text: "We couldn't verify your active listings.",
+    action: <DialogButton variant="primary" onClick={() => void book.refetch()}>Try again</DialogButton>,
+  } : null);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
   const network = chainLabel(token.chainId);
@@ -118,20 +138,42 @@ function RemoveListing({ token, keep, onClose, wait }: { token: TokenRecord; kee
     const review = attempts.begin();
     const answered = () => setPhase({ kind: "working", answered: true });
     try {
+      if (!sameAddress(account, token.owner)) throw new ListingGoneError();
+      const live = fallback ? null : await fetchOwnListings(shopClient(), token.owner, token, recovery).catch((error: unknown) => {
+        if (!sameListing(listing, independent)) throw error;
+        return null;
+      });
+      const verified = live && liveOrders(live, dead);
+      const order = verified?.find((row) => selected && sameOrder(row, selected));
+      if (verified && !order) throw new ListingGoneError();
+
       let txHash: string;
       if (listing.kind === "trade") {
         const trade = await fetchOwnTrade(listing.id, token.owner, token);
-        if (!trade) throw new ListingGoneError();
+        if (!trade || dead(listing.id) || (selected && !sameAddress(trade.contract, selected.marketplaceAddress))) throw new ListingGoneError();
         txHash = await guardStep(provider, (to) => cancelTrade({ ...to, review, trade, mode, wait }), answered);
         markListingCancelled(qc, listing.id);
       } else {
-        const order = await fetchOwnOrder(shopClient(), listing.id, token.owner, token);
         if (!order) throw new ListingGoneError();
         txHash = await guardStep(provider, (to) => cancelLegacyOrder({ provider: to.provider, review, order, wait }), answered);
       }
-      patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
-      setPhase({ kind: "done", txHash });
+
+      // Show the receipt immediately. A lagging index cannot keep the dialog busy or prove all sales are gone.
+      setPhase({ kind: "done", txHash, remaining: null });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      if (!recovery && verified?.length === 1) {
+        patchManageCaches(qc, { address: token.owner, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
+      }
+      void qc.invalidateQueries({ queryKey: ["my-assets", account] });
+      void qc.invalidateQueries({ queryKey: ["owned-token", token.contractAddress, token.tokenId] });
+      void qc.invalidateQueries({ queryKey: ["secondary-sale-state"] });
+      if (order) {
+        void book.refetch().then((refreshed) => {
+          if (!refreshed.isSuccess) return;
+          const others = liveOrders(refreshed.data, dead).filter((row) => !sameOrder(row, order));
+          if (others.length) setPhase({ kind: "done", txHash, remaining: others });
+        });
+      }
     } catch (error) {
       // Another try starts from the token as it is now.
       if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
@@ -159,10 +201,15 @@ function RemoveListing({ token, keep, onClose, wait }: { token: TokenRecord; kee
     working,
     pending: `${network} hasn't confirmed the cancellation yet.`,
     unknown: "We couldn't tell whether the cancellation went out.",
-    done: `${name} is no longer for sale.`,
+    done: phase.kind === "done" && phase.remaining?.length ? `Listing removed. ${name} is still for sale.` : `Listing removed for ${name}.`,
   };
-  const asset = <TokenAsset token={token} price={token.isOnSale ? listingLabel(token) : null} />;
+  const asset = <TokenAsset token={token} price={token.isOnSale && !multiple && !recovery ? listingLabel(token) : null} />;
   // A listing that went while the dialog was open: what it says then is how this removal ended, not that nothing is for sale.
+  const choices = multiple && !fallback ? (
+    <ActiveListings orders={orders} selected={choice && orderKey(choice)} onSelect={(id) => setChoice(orders.find((row) => orderKey(row) === id))} />
+  ) : null;
+  // A signed Polygon listing can use the relay even if another choice needs a network switch.
+  const canReselect = phase.kind === "review" && !changed && !!provider && sameAddress(account, token.owner) && book.isSuccess;
   const blocked = block !== null && (phase.kind === "review" || phase.kind === "pays") ? block : null;
 
   return (
@@ -177,18 +224,30 @@ function RemoveListing({ token, keep, onClose, wait }: { token: TokenRecord; kee
       phase={phase.kind}
       status={status[phase.kind] ?? ""}
     >
-      {blocked ? <BlockedBody asset={asset} block={blocked} onClose={onClose} testId="shop-remove-blocked" /> : null}
+      {blocked ? <BlockedBody asset={<>{asset}{canReselect ? choices : null}</>} block={blocked} onClose={onClose} testId="shop-remove-blocked" /> : null}
 
-      {phase.kind === "review" && !blocked ? (
+      {phase.kind === "review" && !blocked && book.isPending ? <ProcessingBody text="Checking active listings…" /> : null}
+      {phase.kind === "review" && !blocked && (book.isSuccess || fallback) ? (
         <DialogBody testId="shop-remove-confirm">
           {asset}
-          <DialogNote>{named} stops being for sale. You can list it again anytime.</DialogNote>
-          {relayed ? null : <DialogWarning>Your wallet pays the network fee on {network}.</DialogWarning>}
+          {fallback ? <DialogWarning>We couldn&apos;t check your other listings. You can still remove this one.</DialogWarning> : null}
+          {choices ? (
+            <>
+              {choices}
+              <DialogNote>Only the selected listing will be removed. Other listings will stay active.</DialogNote>
+            </>
+          ) : (
+            <>
+              {recovery ? <ActiveListings orders={orders} /> : null}
+              <DialogNote>Remove this listing for {named}?</DialogNote>
+            </>
+          )}
+          {!listing || relayed ? null : <DialogWarning>Your wallet pays the network fee on {network}.</DialogWarning>}
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={onClose}>
               Cancel
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void remove(relayed ? "gasless-only" : "direct")}>
+            <DialogButton variant="primary" disabled={!listing} onClick={() => void remove(relayed ? "gasless-only" : "direct")}>
               Remove listing
             </DialogButton>
           </DialogCtas>
@@ -231,7 +290,7 @@ function RemoveListing({ token, keep, onClose, wait }: { token: TokenRecord; kee
       ) : null}
 
       {phase.kind === "unknown" ? (
-        <PendingBody testId="shop-remove-unknown" text={<>We couldn&apos;t tell whether the cancellation of {named} went out. Check your wallet&apos;s activity before you try again.</>}>
+        <PendingBody wait={phase.wait} testId="shop-remove-unknown" text={<>We couldn&apos;t tell whether the cancellation of {named} went out. Check your wallet&apos;s activity before you try again.</>}>
           <DialogCtas>
             <DialogButton variant="primary" onClick={onClose}>
               Close
@@ -243,7 +302,11 @@ function RemoveListing({ token, keep, onClose, wait }: { token: TokenRecord; kee
       {phase.kind === "error" ? <ErrorBody headline="The listing wasn't removed." message={phase.message} onClose={onClose} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "done" ? (
-        <TokenDoneBody testId="shop-remove-done" text={<>{named} is no longer for sale. You can list it again anytime.</>}>
+        <TokenDoneBody testId="shop-remove-done" text={
+          phase.remaining?.length ? <>{named} is still for sale.</>
+          : <>Check My items for any other listings of {named} once the marketplace updates.</>
+        }>
+          {phase.remaining?.length ? <ActiveListings orders={phase.remaining} /> : null}
           <DialogCtas stack>
             {viewTransaction}
             <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([token.category]))}>

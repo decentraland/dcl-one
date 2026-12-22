@@ -89,8 +89,6 @@ export class WalletAccountChangedError extends Error {
   }
 }
 
-export { ApprovalBusyError } from "@web-core/approvalQueue";
-
 export function isTxReverted(e: unknown): e is TxRevertedError {
   return (e as { name?: string } | null)?.name === "TxRevertedError";
 }
@@ -104,7 +102,7 @@ export function declined(e: unknown): boolean {
 /** The wallet or the relay was asked and its answer was lost: the write may have gone out. */
 export class OutcomeUnknownError extends Error {
   override name = "OutcomeUnknownError";
-  constructor() {
+  constructor(readonly wait?: string) {
     super("It isn't known whether the transaction went out.");
   }
 }

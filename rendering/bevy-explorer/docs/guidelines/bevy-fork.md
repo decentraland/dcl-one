@@ -5,8 +5,9 @@ upstream commit and one patch file per change in `rendering/bevy-explorer/patche
 Cargo takes the patched source as a commit of this repository (ADRs:
 [patches](../../../../docs/adr/2026-11-14-explorer-sources-as-patches.md),
 [commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Sixteen
-other sources are tracked the same way; this page is only about bevy, because that is where
-behaviour differs from stock and where a reader who knows bevy will otherwise be wrong.
+other sources are tracked the same way; this page is about bevy, because that is where
+behaviour differs from stock and where a reader who knows bevy will otherwise be wrong. The
+collider changes in parry are under [Parry](#parry).
 
 If a change belongs in bevy, make it a patch (see [Changing bevy](#changing-bevy)). Changes marked **throwaway** are 0.16
 adaptations of work that is already upstream in a later bevy and are dropped, not ported,
@@ -181,6 +182,11 @@ across workers:
   The first load sets the policy for that path. Only `Full` keeps the GLB binary
   chunk and copies it when a buffer references it. Other modes move the chunk
   into the temporary buffers.
+- A GLB read through `VecReader` (cache, variant or file realm) is held once while it loads.
+  `VecReader::read_to_end` hands its bytes over to an empty target, without spare capacity, and
+  the binary chunk stays in that allocation. A fresh download comes through `AsyncCursor`, which
+  still copies the file out of its shared bytes. Stock bevy copies the file into the loader, then
+  copies the chunk.
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
 - `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
@@ -213,14 +219,15 @@ across workers:
   bytes reads back from the same path.
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
-- The patched crates' tests (`bevy_image`, `bevy_gltf`, `bevy_animation`, `bevy_transform`,
-  `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
-  dependencies, so `cargo test --all` never runs them. Write the tree with `python3
+- The patched crates' tests (`bevy_asset`, `bevy_image`, `bevy_gltf`, `bevy_animation`,
+  `bevy_transform`, `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy
+  crates"): they are git dependencies, so `cargo test --all` never runs them. Write the tree with `python3
   tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
-  --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p
-  bevy_transform -p bevy_text --lib --features
-  bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
+  --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation
+  -p bevy_transform -p bevy_text --lib --features
+  bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`,
+  and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
@@ -431,6 +438,20 @@ across workers:
 - Fixes with no API surface: unicode asset paths, skin buffer growth, missing cascades panic,
   bad vertices for a frame on second mesh load, sparse index warning, `embedded_asset!` paths
   from a Windows build host (`file!()` backslashes on a non-Windows target such as wasm).
+
+## Parry
+
+- A `TriMesh` computes pseudo-normals only for `ORIENTED` and `FIX_INTERNAL_EDGES` (patch 0004).
+  `FIX_INTERNAL_EDGES` contains the `MERGE_DUPLICATE_VERTICES` bit, so stock parry also computes
+  them for a mesh that only merges vertices, as glTF colliders do. On such a mesh
+  `contains_local_point` and `project_local_point_and_get_feature` take their path without
+  pseudo-normals; the engine calls neither.
+- `TriMesh::scaled` scales its own BVH; stock parry scales a clone (patch 0005).
+- Drop each of the two when the pinned parry release has the same change.
+- Parry's `parry3d-f64` tests run in the explorer's CI on Linux ("Test the patched parry
+  crate"). Run them from `source` after `python3 tooling/patched-sources.py materialise parry`:
+  `cp Cargo.lock ../forks/parry/Cargo.lock`, then `cargo test --manifest-path
+  ../forks/parry/Cargo.toml -p parry3d-f64 --lib`.
 
 ## Changing bevy
 
