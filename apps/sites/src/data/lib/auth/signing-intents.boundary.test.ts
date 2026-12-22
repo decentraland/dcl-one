@@ -11,7 +11,25 @@ import { describe, expect, it } from "vitest";
 const REPO = join(__dirname, "../../../../../..");
 const ROOTS = ["apps/sites/src", "apps/bevy-explorer/src/play", "library"];
 
-/** Each module's code (`code`, see below), and its source as written (`raw`). */
+// An import or a re-export from another module, as a whole statement.
+const FROM_STATEMENT = /^\s*(import|export)\s[^;]*?\sfrom\s+["'][^"']+["'];?/gm;
+
+/**
+ * A module's code, for `users` to read: its code without imports, strings and comments, which sign nothing, followed by the
+ * names its imports and re-exports bind (their module paths left out). A function imported or handed on under another
+ * name (`{ name as other }`) is still named there, so the module still counts as using it.
+ */
+function codeOf(text: string): string {
+  const bindings = (text.match(FROM_STATEMENT) ?? []).map((statement) => statement.replace(/\sfrom\s+["'][^"']+["'];?$/, ""));
+  const code = text
+    .replace(FROM_STATEMENT, "")
+    .replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""')
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/.*$/gm, "");
+  return [code, ...bindings].join("\n");
+}
+
+/** Each module's code (`codeOf`), and its source as written (`raw`). */
 function sources(): { code: Map<string, string>; raw: Map<string, string> } {
   const found = new Map<string, string>();
   const raw = new Map<string, string>();
@@ -22,13 +40,7 @@ function sources(): { code: Map<string, string>; raw: Map<string, string> } {
       if (/(^|\/)(node_modules|test|tests|dist|build)\//.test(path) || /(^|\/)testing\.tsx?$/.test(path)) continue;
       const text = readFileSync(join(REPO, path), "utf8");
       raw.set(path, text);
-      // Code only: imports, strings and comments don't sign anything.
-      const code = text
-        .replace(/^\s*(import|export)\s[^;]*?\sfrom\s+["'][^"']+["'];?/gm, "")
-        .replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""')
-        .replace(/\/\*[\s\S]*?\*\//g, "")
-        .replace(/\/\/.*$/gm, "");
-      found.set(path, code);
+      found.set(path, codeOf(text));
     }
   }
   return { code: found, raw };
@@ -36,7 +48,7 @@ function sources(): { code: Map<string, string>; raw: Map<string, string> } {
 
 const { code: FILES, raw: RAW } = sources();
 
-/** The modules that use `name`, its own modules (where it is defined: two may share a name) left out. */
+/** The modules that use `name` (`codeOf`: renamed or handed on included), its own modules (where it is defined: two may share a name) left out. */
 function users(name: string, definedIn: string | readonly string[]): string[] {
   const own = typeof definedIn === "string" ? [definedIn] : definedIn;
   const word = new RegExp(`\\b${name}\\b`);
@@ -302,6 +314,28 @@ describe("signing intents", () => {
   it.each(SIGNERS)("leave $name to its listed users", ({ name, definedIn, users: expected }) => {
     for (const own of typeof definedIn === "string" ? [definedIn] : definedIn) expect(FILES.get(own), own).toMatch(new RegExp(`\\b${name}\\b`));
     expect(users(name, definedIn)).toEqual([...expected].sort());
+  });
+
+  describe("read a module's uses", () => {
+    const named = (text: string) => /\bcreateManaListing\b/.test(codeOf(text));
+
+    it.each([
+      ["a call", "await createManaListing(args);"],
+      ["a renamed import", 'import { createManaListing as list } from "@shop/market/lib/trades";\nawait list(args);'],
+      ["a renamed import among others, over lines", 'import {\n  ensureApproval,\n  createManaListing as list,\n} from "./trades";\nawait list(args);'],
+      ["a renamed re-export", 'export { createManaListing as list } from "@shop/market/lib/trades";'],
+      ["a re-export by its name", 'export { createManaListing } from "@shop/market/lib/trades";'],
+    ])("count %s", (_, text) => {
+      expect(named(text)).toBe(true);
+    });
+
+    it.each([
+      ["a module path", 'import { listing } from "./createManaListing";\nawait listing(args);'],
+      ["a string", 'const label = "createManaListing";'],
+      ["a comment", "// createManaListing(args)\n/* createManaListing */"],
+    ])("count nothing in %s", (_, text) => {
+      expect(named(text)).toBe(false);
+    });
   });
 
   it("build each purchase intent only at a purchase's confirmation point", () => {
