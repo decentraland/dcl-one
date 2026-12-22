@@ -10,6 +10,7 @@
 use axum::http::HeaderMap;
 use futures::FutureExt;
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 use super::super::partial::{self, PartialUploadLimits};
 use super::*;
@@ -149,7 +150,9 @@ async fn reclaim_until_gone(f: &Fixture, ids: &[&str]) -> u64 {
         if pending == 0 {
             return removed;
         }
-        removed += partial::delete_expired_uploads(&f.state).await.removed;
+        removed += partial::delete_expired_uploads(&f.state, CancellationToken::new())
+            .await
+            .removed;
     }
     panic!("cleanup left an upload of {ids:?} after 50 runs");
 }
@@ -718,7 +721,7 @@ async fn an_unavailable_tree_leaves_expired_uploads_pending_without_waiting_for_
         .unwrap();
     let report = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        partial::delete_expired_uploads(&guarded),
+        partial::delete_expired_uploads(&guarded, CancellationToken::new()),
     )
     .await
     .expect("cleanup must detect the outage before waiting for the writer");
@@ -778,12 +781,15 @@ async fn cleanup_without_old_files_keeps_the_lock_and_rechecks_expiry_during_an_
     catalyst_storage::gc::lock_store_shared(&mut writer)
         .await
         .unwrap();
-    let (report, ()) = tokio::join!(partial::delete_expired_uploads(&guarded), async {
-        trying_exclusive(&f.pool).await;
-        sqlx::query("UPDATE worlds.pending_scenes SET created_at = timezone('UTC', now()) WHERE entity_id = 'renewed'")
+    let (report, ()) = tokio::join!(
+        partial::delete_expired_uploads(&guarded, CancellationToken::new()),
+        async {
+            trying_exclusive(&f.pool).await;
+            sqlx::query("UPDATE worlds.pending_scenes SET created_at = timezone('UTC', now()) WHERE entity_id = 'renewed'")
             .execute(&mut *writer).await.unwrap();
-        writer.commit().await.unwrap();
-    });
+            writer.commit().await.unwrap();
+        }
+    );
     assert_eq!(
         (report.outcome, report.removed, report.failed),
         ("success", 2, 0)
@@ -793,6 +799,63 @@ async fn cleanup_without_old_files_keeps_the_lock_and_rechecks_expiry_during_an_
     assert_eq!(pending_count(&f.pool, "renewed").await, 1);
     assert!(f.storage.exist(&u.files[0].0).await.unwrap());
     assert!(f.storage.exist(&u.entity_id).await.unwrap());
+    std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
+}
+
+/// A run takes as many holds as an upload's files need; a stopped job takes none.
+#[tokio::test]
+async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let f = fixture_on_pool(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    let mut keys = Vec::new();
+    for i in 0..=catalyst_storage::gc::UNLINK_BATCH {
+        let bytes = bytes::Bytes::from(format!("file-{i}"));
+        let key = hash_bytes_v1(&bytes);
+        f.storage.store(&key, bytes).await.unwrap();
+        let path = f.storage.file_path(&key).await.unwrap().unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(old).unwrap();
+        keys.push(key);
+    }
+    sqlx::query(
+        "WITH upload AS (
+             INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at)
+             VALUES ('many-files', 'test', '{}', '{}', 'owner', timezone('UTC', now()) - interval '2 hours')
+             RETURNING entity_id)
+         INSERT INTO worlds.pending_scene_files (entity_id, hash, size, stored, written)
+         SELECT entity_id, hash, 1, true, true FROM upload, unnest($1::text[]) hash",
+    )
+    .bind(&keys)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    let report = partial::delete_expired_uploads(&f.state, stopped).await;
+    assert_eq!((report.outcome, report.removed), ("deferred", 0));
+    assert_eq!(pending_count(&f.pool, "many-files").await, 1);
+    assert!(f.storage.exist(&keys[0]).await.unwrap());
+
+    let report = partial::delete_expired_uploads(&f.state, CancellationToken::new()).await;
+    assert_eq!(
+        (report.outcome, report.removed, report.failed),
+        ("success", 1, 0)
+    );
+    assert_eq!(pending_count(&f.pool, "many-files").await, 0);
+    for key in &keys {
+        assert!(!f.storage.exist(key).await.unwrap(), "{key}");
+    }
     std::fs::remove_dir_all(f.storage.root().parent().unwrap()).unwrap();
 }
 
@@ -809,7 +872,7 @@ async fn cleanup_records_failure_without_advancing_the_last_success() {
         "",
     )
     .await;
-    let first = partial::delete_expired_uploads(&f.state).await;
+    let first = partial::delete_expired_uploads(&f.state, CancellationToken::new()).await;
     assert_eq!(first.outcome, "success");
     let before: (i64, chrono::NaiveDateTime) = sqlx::query_as(
         "SELECT attempt, last_success_at FROM worlds.partial_upload_cleanup WHERE singleton",
@@ -2369,10 +2432,13 @@ async fn an_upload_expiring_while_it_completes_is_reclaimed_by_a_concurrent_clea
     let racer = async {
         blocked_by(&f.pool, holder, "SELECT owner FROM worlds.worlds", 1).await;
         age_upload(&f, &u, std::time::Duration::from_secs(2 * 3600)).await;
-        let (report, ()) = tokio::join!(partial::delete_expired_uploads(&f.state), async {
-            trying_exclusive(&f.pool).await;
-            held.commit().await.unwrap();
-        });
+        let (report, ()) = tokio::join!(
+            partial::delete_expired_uploads(&f.state, CancellationToken::new()),
+            async {
+                trying_exclusive(&f.pool).await;
+                held.commit().await.unwrap();
+            }
+        );
         report
     };
     let ((status, _, body), report) =
@@ -2404,10 +2470,12 @@ async fn the_cleanup_keeps_a_file_a_row_names_once_its_run_began() {
     catalyst_storage::gc::lock_store_shared(&mut held)
         .await
         .unwrap();
-    let (report, ()) = tokio::join!(partial::delete_expired_uploads(&f.state), async {
-        trying_exclusive(&f.pool).await;
-        // A content-tree reference: only those keep this tree's copy.
-        sqlx::query(
+    let (report, ()) = tokio::join!(
+        partial::delete_expired_uploads(&f.state, CancellationToken::new()),
+        async {
+            trying_exclusive(&f.pool).await;
+            // A content-tree reference: only those keep this tree's copy.
+            sqlx::query(
             "INSERT INTO content.snapshots (hash, init_timestamp, end_timestamp, replaced_hashes, \
              number_of_entities, generation_time) \
              VALUES ($1, 'epoch', 'epoch'::timestamp + make_interval(secs => $2), '{}', 0, now())",
@@ -2417,8 +2485,9 @@ async fn the_cleanup_keeps_a_file_a_row_names_once_its_run_began() {
         .execute(&f.pool)
         .await
         .unwrap();
-        held.commit().await.unwrap();
-    });
+            held.commit().await.unwrap();
+        }
+    );
     let removed = report.removed + reclaim_until_gone(&f, &[&u.entity_id]).await;
     assert!(removed >= 1, "{report:?}");
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
