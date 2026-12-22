@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { SitesLocaleContext } from '../chrome/sites-locale'
 import { ProfileMoreActions, ProfileShareMenu } from './ProfileMoreActions'
 
 // The @dcl/one-ui entry re-exports this module, so loading the entry from it would be a circular import.
@@ -200,6 +201,19 @@ describe('ProfileShareMenu', () => {
     await user.click(screen.getByRole('button', { name: 'More actions' }))
     expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
       'Share profile'
+    ])
+  })
+
+  it("names the menu and Share profile in the site's language", async () => {
+    const user = userEvent.setup()
+    render(
+      <SitesLocaleContext.Provider value={{ locale: 'fr', onSelect: () => {} }}>
+        <ProfileShareMenu href="https://example.org/profile/0xabc" />
+      </SitesLocaleContext.Provider>
+    )
+    await user.click(screen.getByRole('button', { name: "Plus d'actions" }))
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'Partager le profil'
     ])
   })
 })

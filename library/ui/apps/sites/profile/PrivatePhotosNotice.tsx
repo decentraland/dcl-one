@@ -1,12 +1,14 @@
 import { Button } from '../../../index'
+import { useProfileCopy } from './profile-copy'
 
 /** The public gallery stays visible if the signed read for private photos fails. */
 export function PrivatePhotosNotice({ onRetry }: { onRetry: () => void }) {
+  const copy = useProfileCopy()
   return (
     <span role="status">
-      Your private photos could not be loaded.{' '}
+      {copy.privatePhotosFailed}{' '}
       <Button variant="text" size="sm" onClick={onRetry}>
-        Try again
+        {copy.tryAgain}
       </Button>
     </span>
   )
