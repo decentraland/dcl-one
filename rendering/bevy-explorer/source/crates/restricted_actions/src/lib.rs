@@ -2844,6 +2844,16 @@ fn reads_local_realm_origin(filename: &str, realm: &CurrentRealm) -> bool {
             .is_some_and(|(target, realm)| target.origin() == realm.origin())
 }
 
+/// True when a readFile target would be fetched as a url rather than read from the scene's
+/// deployment: it is url-shaped, as given or as the loader will see it (`/https://..` becomes a
+/// url there), and the scene's content map has no entry for it. readFile serves deployed files
+/// only; a scene's own requests go through `fetch`, with its permission and address checks.
+fn reads_undeployed_url(filename: &str, content: Option<&ipfs::ContentMap>) -> bool {
+    let path = ipfs::ipfs_path::content_file_path(filename);
+    (filename_looks_like_url(filename) || filename_looks_like_url(&path))
+        && content.is_none_or(|content| content.hash(&path).is_none())
+}
+
 fn handle_read_file(
     mut events: EventReader<RpcCallEvent>,
     mut tasks: Local<
@@ -2869,8 +2879,8 @@ fn handle_read_file(
             // unguarded, redirect-following client, so a scene could
             // readFile("http://169.254.169.254/…") and read cloud metadata / loopback /
             // RFC1918 on the shared task. Refuse any scheme://-shaped filename on the
-            // authoritative server; desktop and web keep their existing behaviour (own
-            // machine / browser sandbox).
+            // authoritative server; desktop and web refuse one the scene did not deploy
+            // (`reads_undeployed_url`, below).
             if server_mode() && filename_looks_like_url(filename) {
                 response.send(Err(format!(
                     "readFile: absolute URLs are not permitted on the authoritative server ({filename})"
@@ -2890,7 +2900,23 @@ fn handle_read_file(
             let ipfs_pathbuf = PathBuf::from(&ipfs_path);
             let ipfs = ipfs.ipfs().clone();
 
+            let scene_hash = scene_hash.clone();
+            let filename = filename.to_owned();
+
             let future = async move {
+                // on a content map miss the loader fetches a url-shaped path as that url
+                if filename_looks_like_url(&filename)
+                    || filename_looks_like_url(&ipfs::ipfs_path::content_file_path(&filename))
+                {
+                    let entity = ipfs.entity_definition(&scene_hash).await;
+                    let content = entity.as_ref().map(|(entity, _)| &entity.collection);
+                    if reads_undeployed_url(&filename, content) {
+                        anyhow::bail!(
+                            "readFile: only files deployed with the scene are readable ({filename})"
+                        );
+                    }
+                }
+
                 let mut reader = ipfs.read(&ipfs_pathbuf).await.map_err(|e| anyhow!(e))?;
                 let mut content = Vec::default();
                 reader.read_to_end(&mut content).await?;
@@ -3627,7 +3653,7 @@ mod portable_urn_tests {
 
 #[cfg(test)]
 mod readfile_url_guard_tests {
-    use super::{filename_looks_like_url, reads_local_realm_origin};
+    use super::{filename_looks_like_url, reads_local_realm_origin, reads_undeployed_url};
     use common::structs::CurrentRealm;
 
     #[test]
@@ -3655,6 +3681,59 @@ mod readfile_url_guard_tests {
             "https://play.example/x.json",
             &realm
         ));
+    }
+
+    #[test]
+    fn a_url_the_scene_did_not_deploy_is_not_readable() {
+        let deployed = ipfs::ContentMap::from_content([
+            ("data/config.json".to_owned(), "bafkreiconfig".to_owned()),
+            (
+                "https://assets.example/level.json".to_owned(),
+                "bafkreilevel".to_owned(),
+            ),
+        ]);
+        for url in [
+            "http://127.0.0.1:8000/x",
+            "http://localhost:8000/x",
+            "http://192.168.1.1/",
+            "http://10.0.0.1/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            // a public url is not vetted here, so neither is where it redirects to
+            "https://redirect.example/to-loopback",
+            // the shapes the loader turns into urls
+            "/http://192.168.1.1/",
+            "\\http://127.0.0.1:8000/x",
+            "c:/http://127.0.0.1:8000/x",
+            " http://169.254.169.254/",
+            "http:127.0.0.1",
+        ] {
+            assert!(reads_undeployed_url(url, Some(&deployed)), "{url}");
+            assert!(reads_undeployed_url(url, None), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_deployed_file_is_readable() {
+        let deployed = ipfs::ContentMap::from_content([
+            ("data/config.json".to_owned(), "bafkreiconfig".to_owned()),
+            (
+                "https://assets.example/level.json".to_owned(),
+                "bafkreilevel".to_owned(),
+            ),
+        ]);
+        for file in [
+            "data/config.json",
+            "/data/config.json",
+            "Data/Config.json",
+            "scene.json",
+            // not deployed and not url-shaped: the loader reports it missing
+            "missing.json",
+            // a deployed file may be named by a url; it resolves to its content hash
+            "https://assets.example/level.json",
+        ] {
+            assert!(!reads_undeployed_url(file, Some(&deployed)), "{file}");
+        }
+        assert!(!reads_undeployed_url("scene.json", None));
     }
 
     #[test]
