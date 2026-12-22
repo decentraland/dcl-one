@@ -164,6 +164,19 @@ describe("the wallet for gifts in the web Explorer", () => {
     expect(window.ethereum?.request).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a string", "yes"],
+    ["a number", 1],
+  ] as const)("rejects a social session whose login answer is %s, not exactly true, before signing", async (_, loggedIn) => {
+    recordSignIn(sender, "managed");
+    markMagicSession();
+    magic.isLoggedIn.mockResolvedValue(loggedIn);
+    magic.request.mockResolvedValue([sender]);
+    await expect(signGift()).rejects.toMatchObject({ code: 4100 });
+    expect(magic.request).not.toHaveBeenCalled();
+    expect(window.ethereum?.request).not.toHaveBeenCalled();
+  });
+
   it("stops if the site signs out while Magic checks its account", async () => {
     recordSignIn(sender, "managed");
     markMagicSession();
