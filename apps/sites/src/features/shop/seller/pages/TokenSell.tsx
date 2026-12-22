@@ -81,7 +81,7 @@ type Phase =
   /** A step before the listing is still confirming: nothing was listed. */
   | { kind: "pending"; step: "cancel" | "approve"; txHash: string }
   /** The wallet, the relay, or the Shop the signed listing was sent to had it, and its answer was lost or says neither. */
-  | { kind: "unknown"; step: Step }
+  | { kind: "unknown"; wait?: string; step: Step }
   | { kind: "changed" }
   | { kind: "error"; message: ReactNode; retry?: boolean }
   | { kind: "done"; wei: ManaWei };
@@ -140,7 +140,11 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   }
   if (step === "publish") return listingRefused(error) ? failed("The Shop didn't accept the listing.") : { kind: "unknown", step };
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown", step };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
+  if (error instanceof MetaTransactionError && error.code === "rate_limited") {
+    const message = relayLimitText(error) ?? "Too many fee-free requests. Try again later.";
+    return failed(message);
+  }
   if (error instanceof MetaTransactionError) return step === "cancel" ? { kind: "pays" } : failed(relayLimitText(error) ?? "The step with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
@@ -518,6 +522,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
 
       {phase.kind === "unknown" ? (
         <PendingBody
+          wait={phase.wait}
           testId="shop-sell-unknown"
           text={
             phase.step === "publish" ? (

@@ -34,15 +34,19 @@ type Phase =
   /** The relay sent nothing: the bidder's wallet may send it and pay the fee. */
   | { kind: "pays" }
   | { kind: "pending"; txHash: string }
-  | { kind: "unknown" }
+  | { kind: "unknown"; wait?: string }
   | { kind: "error"; message: ReactNode; retry: boolean; closeLabel?: string }
   | { kind: "done"; txHash: string };
 
 /** How a cancellation that threw ended. `web3`: the wallet can send it itself. */
 function cancelFailure(error: unknown, bid: Bid, web3: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
   // Paying for a call the network would reject would lose the fee.
+  if (error instanceof MetaTransactionError && error.code === "rate_limited") {
+    const message = relayLimitText(error) ?? "Too many fee-free requests. Try again later.";
+    return { kind: "error", retry: true, message };
+  }
   if (error instanceof MetaTransactionError && relayRejectsCall(error))
     return { kind: "error", retry: false, closeLabel: "Close", message: "The relay rejected the request, so nothing was sent." };
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
@@ -200,6 +204,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
 
       {phase.kind === "unknown" ? (
         <PendingBody
+          wait={phase.wait}
           testId="shop-cancel-offer-unknown"
           text={
             <>

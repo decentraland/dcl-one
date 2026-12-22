@@ -58,7 +58,7 @@ type Phase =
   | { kind: "pays" }
   | { kind: "pending"; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. */
-  | { kind: "unknown" }
+  | { kind: "unknown"; wait?: string }
   | { kind: "error"; message: ReactNode }
   | { kind: "done"; txHash: string };
 
@@ -75,7 +75,7 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
       ),
     };
   if (txHash) return { kind: "pending", txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
   if (error instanceof WalletAccountChangedError)
     return {
       kind: "error",
@@ -95,6 +95,10 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
       ),
     };
   // The relay's own refusal, before any reading of its words: the owner did sign.
+  if (error instanceof MetaTransactionError && error.code === "rate_limited") {
+    const message = relayLimitText(error) ?? "Too many fee-free requests. Try again later.";
+    return { kind: "error", message };
+  }
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
   if (error instanceof MetaTransactionError) return { kind: "error", message: relayLimitText(error) ?? "A transfer with no network fee isn't available right now. Nothing was sent." };
   if (declined(error)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was sent." };
@@ -330,6 +334,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
 
       {phase.kind === "unknown" ? (
         <PendingBody
+          wait={phase.wait}
           testId="shop-transfer-unknown"
           text={
             <>
