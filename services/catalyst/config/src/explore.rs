@@ -157,10 +157,9 @@ pub struct ExploreConfig {
 
     // explore/api: the explorer boot surface (realm provider,
     // local Registry gateway, dcl-lists, denylist, feature flags, atlas map).
-    /// Run the four explorer mirrors (lists, denylist, feature flags, tile
-    /// grid) against the `EXPLORER_*_SOURCE_URL` sources; off, the routes
-    /// serve what the database holds. The local Registry gateway remains available
-    /// independently when its backend is configured.
+    /// Refresh banned names, the denylist and Explorer feature flags from
+    /// configured sources. When off, routes serve the last stored values.
+    /// The local map grid and Genesis City manifest publish independently.
     #[arg(long, env = "EXPLORER_MIRRORS_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub explorer_mirrors_enabled: bool,
 
@@ -246,21 +245,6 @@ pub struct ExploreConfig {
     #[arg(long, env = "EXPLORER_REGISTRY_SOURCE_URL", default_value = "")]
     pub explorer_registry_source_url: String,
 
-    /// The render directory `/satellite/{z}/{x}/{y}` is painted from
-    /// (`manifest.json`, `<cx>/<cy>.png`, `<cx>/<cy>.t.png`), mirrored into
-    /// the blob store with the explorer mirrors (the old satelliteMirror);
-    /// unset or blank, the satellite mirror does not run.
-    #[arg(long, env = "SATELLITE_MIRROR_UPSTREAM_URL")]
-    pub satellite_mirror_upstream_url: Option<String>,
-
-    #[arg(long, env = "SATELLITE_MIRROR_INTERVAL_SECS", default_value_t = 21_600)]
-    pub satellite_mirror_interval_secs: u64,
-
-    /// The render rig may be a private (tailnet) address: the satellite pass reads that one configured upstream past the SSRF
-    /// guard (the relay's CATALYRST_RPC_ALLOW_PRIVATE_UPSTREAM rule).
-    #[arg(long, env = "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
-    pub satellite_mirror_allow_private_upstream: bool,
-
     /// Decoded region renders held in memory, in MiB (the old map service's budget).
     #[arg(long, env = "SATELLITE_SOURCE_BUDGET_MB", default_value_t = 256)]
     pub satellite_source_budget_mb: usize,
@@ -268,20 +252,6 @@ pub struct ExploreConfig {
     /// Encoded satellite tiles held in memory.
     #[arg(long, env = "SATELLITE_OUTPUT_ENTRIES", default_value_t = 4096)]
     pub satellite_output_entries: usize,
-
-    /// Explicit copy source for `/world-manifest.json`, fetched with the
-    /// explorer mirrors. An empty URL selects the manifest computed from this
-    /// node's active scenes. Read through
-    /// [`ExploreConfig::world_manifest_upstream`].
-    #[arg(long, env = "WORLD_MANIFEST_UPSTREAM_URL", default_value = "")]
-    pub world_manifest_upstream_url: String,
-
-    #[arg(
-        long,
-        env = "WORLD_MANIFEST_MIRROR_INTERVAL_SECS",
-        default_value_t = 86_400
-    )]
-    pub world_manifest_mirror_interval_secs: u64,
 
     /// Optional poster bucket for missing historical images. Empty disables read-through.
     #[arg(long, env = "EVENTS_POSTER_UPSTREAM_URL", default_value = "")]
@@ -318,17 +288,6 @@ pub struct ExploreConfig {
     /// The realm document's `bff.publicUrl`.
     #[arg(long, env = "BFF_URL", default_value = "/bff")]
     pub bff_url: String,
-}
-
-impl ExploreConfig {
-    /// `WORLD_MANIFEST_UPSTREAM_URL` trimmed and without trailing slashes,
-    /// so a blank or a bare `/` names no copy. The route's copy mode and the
-    /// startup warning both read this one value, so they cannot disagree.
-    pub fn world_manifest_upstream(&self) -> &str {
-        self.world_manifest_upstream_url
-            .trim()
-            .trim_end_matches('/')
-    }
 }
 
 /// The imposter store and its bakes.

@@ -1,10 +1,13 @@
 use crate::pulse::hardening::DisconnectReason;
 use crate::pulse::transport::Packet;
-use crate::pulse::transport::host::{Event, Host};
+use crate::pulse::transport::host::{Event, Host, HostTraffic};
 use crate::pulse::transport::silence::RelaySilence;
 use crate::pulse::transport::webtransport::{WtHost, WtMetrics};
 
-use std::time::Instant;
+use crate::pulse::metrics::labels::Transport;
+
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub struct Transports {
@@ -46,6 +49,29 @@ impl Transports {
         self.wt.as_ref().map(WtHost::counters)
     }
 
+    /// The depth of the WebTransport queues: events from the transport thread the server has not
+    /// read, and commands for the thread it has not drained. `None` without a WebTransport host.
+    pub(crate) fn wt_queue_depths(&self) -> Option<(usize, usize)> {
+        let wt = self.wt.as_ref()?;
+        let inbound = self.wt_events.as_ref().map_or(0, UnboundedReceiver::len);
+        let outbound = wt.counters().outbound_depth.load(Ordering::Relaxed);
+        Some((inbound, usize::try_from(outbound).unwrap_or(0)))
+    }
+
+    /// Bytes of `transport`'s global data and control send budgets held by queued application
+    /// packets. `None` for WebTransport without a host.
+    pub(crate) fn application_budget_used(&self, transport: Transport) -> Option<(usize, usize)> {
+        match transport {
+            Transport::Enet => Some(self.enet.application_budget_used()),
+            Transport::WebTransport => self.wt.as_ref().map(WtHost::application_budget_used),
+        }
+    }
+
+    /// What the ENet host sent and failed to send since the last call.
+    pub(crate) fn take_enet_traffic(&mut self) -> HostTraffic {
+        self.enet.take_traffic()
+    }
+
     pub(crate) fn owns_wt(&self, peer: u32) -> bool {
         self.wt.is_some() && peer >= self.enet_capacity
     }
@@ -79,12 +105,21 @@ impl Transports {
         }
     }
 
-    pub async fn send(&mut self, peer: u32, packet: Packet) -> std::io::Result<()> {
+    /// The smoothed round-trip time to `peer`: ENet's own, or for WebTransport the latest the
+    /// transport thread refreshed. `None` when the peer has no connection to measure.
+    pub(crate) fn peer_rtt(&mut self, peer: u32) -> Option<Duration> {
         if self.owns_wt(peer) {
-            if let Some(wt) = &self.wt {
-                wt.send(peer, packet);
-            }
-            Ok(())
+            self.wt.as_ref()?.peer_rtt(peer)
+        } else {
+            self.enet.peer_rtt(enet_peer(peer))
+        }
+    }
+
+    /// Queues `packet` for `peer`; the result is whether the transport took it (see
+    /// [`Host::send`] for ENet; for WebTransport, whether its thread accepted it).
+    pub async fn send(&mut self, peer: u32, packet: Packet) -> std::io::Result<bool> {
+        if self.owns_wt(peer) {
+            Ok(self.wt.as_ref().is_some_and(|wt| wt.send(peer, packet)))
         } else {
             self.enet.send(enet_peer(peer), packet).await
         }
