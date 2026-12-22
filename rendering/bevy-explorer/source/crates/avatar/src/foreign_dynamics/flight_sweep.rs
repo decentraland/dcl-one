@@ -247,15 +247,34 @@ pub(super) fn sweep_remote_flights(
             }
             (since, start, drawn_from) = (until, end, end);
         }
-        // One that waited at the end of its leg goes on from there, not in one frame.
+        // One that waited at the end of its leg goes on from there, not in one frame. After several
+        // legs the straight way to where they got to cuts their corners: with something in it, as
+        // after a long frame past the edge of a wall, the last leg is drawn as it was swept.
         if behind && (sweep.leg.until > ahead || sweep.leg.end_of_flight.is_some()) {
-            sweep.leg = Leg {
-                since: ahead,
-                until: ahead + LEG_SECS,
-                start: drawn,
-                clear: false,
-                ..sweep.leg
+            let leg = sweep.leg;
+            let one_leg = leg.start.distance(drawn) < ON_THE_ARC;
+            let straight = one_leg || {
+                let way = fly(
+                    &mut scenes,
+                    origin + drawn.as_dvec3(),
+                    leg.end - drawn,
+                    (acceleration, pull),
+                    &mut sweep.started_in,
+                );
+                for _ in 0..way.sweeps {
+                    budget.0.try_spend(now);
+                }
+                (drawn + way.moved).distance(leg.end) < HOLD_PROBE
             };
+            if straight {
+                sweep.leg = Leg {
+                    since: ahead,
+                    until: ahead + LEG_SECS,
+                    start: drawn,
+                    clear: false,
+                    ..leg
+                };
+            }
         }
         timeline.blocked = sweep.leg.at(ahead, so_far) - so_far;
     }

@@ -13,7 +13,7 @@ use comms::pulse::{EDGE_VELOCITY_CHANGE, REGULAR_SPACING_SECONDS};
 use super::{
     buffer::{Point, REST_SPEED},
     curve::{last_unbroken, sent_secs, velocity_cell, CARRY_PAIR_MIN_SECS},
-    legacy_animation::Announced,
+    legacy_animation::{takes_off, Announced},
 };
 
 /// How long past the newest state a flight goes on, seconds. A body let go at rest falls 11 m in
@@ -186,6 +186,10 @@ impl Accelerations {
     /// one remembered for its scene, move and [`Phase`]. `None` when it does not fly on: on the
     /// ground, at rest, or with neither known.
     ///
+    /// A jump's first state says that the avatar is still on the ground ([`takes_off`]) and already
+    /// carries the speed it leaves at. Past it the avatar flies on as it rose before, when that
+    /// speed goes against the pull.
+    ///
     /// An avatar that came to rest in the air stays: a sender that hovers sends nothing more, and
     /// the braking that brought it there would send it back.
     pub(crate) fn observe(&mut self, points: &[Point], scene: Option<&str>) -> Option<Vec3> {
@@ -196,7 +200,8 @@ impl Accelerations {
             self.moves = Default::default();
         }
         let new = self.newest.replace(last.s) != Some(last.s);
-        if last.grounded {
+        let jumps_off = matches!(points, [.., before, last] if takes_off(before, last));
+        if last.grounded && !jumps_off {
             return None;
         }
         let sustained = sustained(points);
@@ -225,7 +230,10 @@ impl Accelerations {
                 _ => {}
             }
         }
-        let velocity = last.velocity.filter(|v| v.length() >= REST_SPEED)?;
+        // the square of a speed no player has can be infinite, and what is read from it then is not
+        // a number
+        let moves = |v: &Vec3| v.length() >= REST_SPEED && v.length().is_finite();
+        let velocity = last.velocity.filter(moves)?;
         // Across the pull the player steered, and against it a brake ends any moment.
         let remembered = |mean: Mean| {
             let way = pull?.normalize();
@@ -240,6 +248,7 @@ impl Accelerations {
             None if pull.is_some_and(|pull| velocity.dot(pull) < 0.0) => {
                 remembered(seen.slowing).or(remembered(seen.gaining))
             }
+            None if last.grounded => None,
             None => remembered(seen.falling).or(remembered(seen.slowing)),
         }
     }
@@ -276,7 +285,7 @@ fn slot(announced: Announced) -> usize {
 /// So an acceleration larger than any a sender's regular states show ([`SUSTAINED_MOST`]) is
 /// none, and the pair before it is asked:
 /// - within one move, the two are alike, or the avatar turned from the one that slowed it to a
-///   weaker one the same way, as at the top of a jump;
+///   weaker one the same way, as at the top of a jump, in the newest pair or in the one before;
 /// - across a launch in the air or a glide's edge, they point the same way;
 /// - one that speeds the avatar up is always borne out by the pair before it. One that slows it
 ///   down is the rise of a jump, whose first pair has none before it.
@@ -301,8 +310,11 @@ fn sustained(points: &[Point]) -> Option<Vec3> {
         Some(before) if last_unbroken(earlier).is_some() => {
             let alike =
                 newest.distance(before) <= ALIKE_WITHIN * newest.length().max(before.length());
-            let turned = before.dot(a.velocity?) < 0.0
-                && newest.dot(b.velocity?) > 0.0
+            let turned_in = |start: &Point, end: &Point| {
+                let along = |point: &Point| point.velocity.map(|v| v.dot(before));
+                along(start) < Some(0.0) && along(end) > Some(0.0)
+            };
+            let turned = matches!(earlier, [.., z, a] if turned_in(a, b) || turned_in(z, a))
                 && newest.dot(before) > 0.0
                 && newest.length() < before.length();
             alike || turned
@@ -588,6 +600,78 @@ mod tests {
         let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
         let acceleration = take_in(&mut seen, &mut buffer, states, None);
         assert_eq!(acceleration, Some(Vec3::ZERO));
+    }
+
+    /// A jump's first state still says that the avatar is on the ground: past it the avatar flies
+    /// on as it rose before. No flight starts at a state on the ground that starts no jump or does
+    /// not rise.
+    #[test]
+    fn a_jump_s_first_state_on_the_ground_flies_on() {
+        let after = |before: Announced, last: Pose, scene| {
+            let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
+            take_in(
+                &mut seen,
+                &mut buffer,
+                flown(0.0, Vec3::Y * 8.0, PULL, 8),
+                scene,
+            );
+            let count = u32::from(before == Announced::Jump);
+            let ground = Pose {
+                announced: before,
+                jump_count: count,
+                ..moving(Vec3::ZERO, Vec3::X * 8.0, true)
+            };
+            let states = [(1.0, ground), (1.1, last)];
+            take_in(&mut seen, &mut buffer, states, scene)
+        };
+        let on_the_ground = |velocity| Pose {
+            grounded: true,
+            ..jumping(Vec3::new(0.8, 0.14, 0.0), velocity)
+        };
+        let up = Vec3::new(8.0, 8.6, 0.0);
+        assert_near(after(Announced::None, on_the_ground(up), SCENE), PULL);
+        assert_eq!(after(Announced::None, on_the_ground(up), None), None);
+        // uphill, with the count of an earlier jump kept
+        assert_eq!(after(Announced::Jump, on_the_ground(up), SCENE), None);
+        let uphill = moving(Vec3::ZERO, up, true);
+        assert_eq!(after(Announced::None, uphill, SCENE), None);
+        let level = on_the_ground(Vec3::X * 8.0);
+        assert_eq!(after(Announced::None, level, SCENE), None);
+        let down = on_the_ground(Vec3::new(8.0, -2.0, 0.0));
+        assert_eq!(after(Announced::None, down, SCENE), None);
+    }
+
+    /// Whenever the states of a jump that rises at 40 m/s² and falls at 10 fall in it, one that ends
+    /// past its top flies on, with no scene named, and falls at 10 from its first whole pair of the
+    /// fall on.
+    #[test]
+    fn a_jump_cut_past_its_top_falls_wherever_its_states_lie() {
+        for k in 1..20 {
+            // how long before the top the last state of the rise is
+            let left = 0.005 * k as f32;
+            let speed = |t: f32| {
+                if t < left {
+                    40.0 * (left - t)
+                } else {
+                    10.0 * (left - t)
+                }
+            };
+            let velocities: Vec<Vec3> = (-1..4).map(|n| Vec3::Y * speed(0.1 * n as f32)).collect();
+            for count in 4..=5 {
+                let states = steps(0.0, &velocities[..count], Announced::Jump);
+                let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
+                let fall = take_in(&mut seen, &mut buffer, states, None);
+                assert_near(fall, Vec3::NEG_Y * 10.0);
+            }
+        }
+    }
+
+    /// A speed whose square is no number starts no flight.
+    #[test]
+    fn a_speed_past_any_player_s_starts_no_flight() {
+        let states = steps(0.0, &[Vec3::X * 1e30; 3], Announced::None);
+        let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
+        assert_eq!(take_in(&mut seen, &mut buffer, states, SCENE), None);
     }
 
     /// `states` after each other, and whether the avatar flies on past the last.

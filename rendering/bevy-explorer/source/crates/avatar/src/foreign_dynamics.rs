@@ -727,8 +727,14 @@ impl RemoteTimeline {
     /// Reads the path and the movement state at this frame's playhead, `now` being the frame's
     /// local virtual time and `dt` its virtual length, then drops the samples it no longer needs.
     /// `in_view` tells whether an avatar standing at a position is in the camera's view.
+    ///
+    /// An avatar whose flight starts in a jump's first state, which its sender sent from the
+    /// ground, is in the air, and one whose flight landed stands.
     fn sample(&mut self, dt_real: f64, dt: f64, now: f64, in_view: impl Fn(Vec3) -> bool) {
         let Some(step) = self.step else { return };
+        let flies = self
+            .run_on()
+            .is_some_and(|run_on| run_on.acceleration.is_some());
         self.sampler.hold(self.held);
         self.pose = self
             .sampler
@@ -736,14 +742,21 @@ impl RemoteTimeline {
         self.locomotion = self
             .states
             .advance(self.buffer.points(), &step, dt_real.min(dt), now);
-        let reached = self.states.reached();
         if self.landed {
-            self.landed_past = reached;
+            self.landed_past = self.states.reached();
         }
-        if reached.is_some() && self.landed_past == reached {
+        if self.stands() {
             self.locomotion = self.locomotion.map(Locomotion::landed);
+        } else if flies {
+            self.locomotion = self.locomotion.map(Locomotion::airborne);
         }
         self.buffer.prune(step.t_play - PRUNE_MARGIN_SECS);
+    }
+
+    /// Whether the avatar landed past the newest state the playhead reached, and stands there.
+    fn stands(&self) -> bool {
+        let reached = self.states.reached();
+        reached.is_some() && self.landed_past == reached
     }
 }
 
@@ -942,6 +955,11 @@ struct PendingSceneAnim {
     /// portable experience and not the scene on its parcel, and names that scene. `None` while it
     /// plays none.
     moved_by: Option<String>,
+    /// The clip put away when the avatar landed past its newest state ([`Self::to_play`]): what its
+    /// sender last said it plays, of the air it is no longer in.
+    put_away: Option<SceneDrivenAnimationRequest>,
+    /// The avatar stood there last frame.
+    stood: bool,
 }
 
 impl PendingSceneAnim {
@@ -994,6 +1012,44 @@ impl PendingSceneAnim {
         }
         due
     }
+
+    /// The clip to change to this frame, if any: `Some(None)` plays none. `due` is what the updates
+    /// the playhead reached say, `playing` what plays, and `stands` whether the avatar landed past
+    /// its newest state ([`RemoteTimeline::stands`]).
+    ///
+    /// While it stands there the clip is put away, and the avatar's own clip choice shows it on the
+    /// ground, as it shows a sender that plays none. It comes back with the next state, unless
+    /// that brings another: its sender says a clip once. Its sounds and its seek were played.
+    fn to_play(
+        &mut self,
+        due: Option<Option<SceneDrivenAnimationRequest>>,
+        playing: Option<&SceneDrivenAnimationRequest>,
+        stands: bool,
+    ) -> Option<Option<SceneDrivenAnimationRequest>> {
+        let stood = std::mem::replace(&mut self.stood, stands);
+        if !stands {
+            let put_away = self.put_away.take();
+            return due.or(put_away.map(Some));
+        }
+        if due.is_none() && stood {
+            return None;
+        }
+        self.put_away =
+            due.unwrap_or_else(|| playing.cloned())
+                .map(|clip| SceneDrivenAnimationRequest {
+                    seek: None,
+                    sounds: Vec::new(),
+                    ..clip
+                });
+        Some(None)
+    }
+
+    /// The standalone packet's animation, to play now. It is newer than a clip put away.
+    fn fire(&mut self) -> Option<SceneDrivenAnim> {
+        let active = self.pending.take()?;
+        self.put_away = None;
+        Some(SceneDrivenAnim { active })
+    }
 }
 
 fn ingest_remote_samples(
@@ -1010,10 +1066,15 @@ fn ingest_remote_samples(
     real: Res<Time<Real>>,
 ) {
     let frame_dt_real = real.delta_secs_f64();
+    // A state without a receipt comes with the numbers its sender wrote, whatever they are.
+    let is_number = |ev: &&PlayerPositionEvent| {
+        let at = ev.translation.to_bevy_translation();
+        at.is_finite() && ev.velocity.is_finite() && ev.timestamp.is_finite()
+    };
     // Avatars first seen this frame: their timeline is inserted at the end, so every state of the
     // frame reaches it.
     let mut first_seen = EntityHashMap::<(RemoteTimeline, PendingSceneAnim)>::default();
-    for ev in move_events.read() {
+    for ev in move_events.read().filter(is_number) {
         let Ok((timeline, mut pending)) = players.get_mut(ev.player) else {
             continue;
         };
@@ -1063,10 +1124,9 @@ fn ingest_remote_samples(
         if let Some(mut pending) = pending {
             if pending.pending.is_some() {
                 if pending.fire_on_next_movement {
-                    let anim = pending.pending.take().unwrap();
-                    commands
-                        .entity(ev.player)
-                        .try_insert(SceneDrivenAnim { active: anim });
+                    if let Some(anim) = pending.fire() {
+                        commands.entity(ev.player).try_insert(anim);
+                    }
                 } else {
                     pending.fire_on_next_movement = true;
                 }
@@ -1099,10 +1159,8 @@ fn update_foreign_scene_anim(
         // The next movement packet arms the clip and the one after fires it (see `PendingSceneAnim`),
         // delaying the anim by ~one packet interval so it lands in sync with the delayed body.
         if let Ok(mut slot) = players.get_mut(ev.player) {
-            if let Some(anim) = slot.pending.take() {
-                commands
-                    .entity(ev.player)
-                    .try_insert(SceneDrivenAnim { active: anim });
+            if let Some(anim) = slot.fire() {
+                commands.entity(ev.player).try_insert(anim);
             }
             slot.pending = Some(ev.anim.clone());
             slot.received_at = now;
@@ -1140,13 +1198,13 @@ const SWEEPS_PER_FRAME: usize = 5;
 
 /// Moves each remote avatar's run-on past its newest state, but for a flight
 /// ([`flight_sweep::sweep_remote_flights`]), through the scenes' colliders, by the rules the
-/// local player moves by ([`slide_avatar`]): the avatar is drawn where its capsule gets to. A run-on is first swept whole. One that meets nothing is not swept again, so an
-/// avatar costs one sweep for each state it runs past. One that meets something is moved frame
-/// by frame as the local player is: from where its capsule got to, by what the run-on has run
-/// since, once in each frame it has run [`RESWEEP_DISTANCE`] further, so not once it has halted.
-/// What it meets turns that frame's move and not the rest of the run-on. A collider the capsule
-/// starts in is not in its way: a position off the wire can be inside the floor its sender
-/// stands on.
+/// local player moves by ([`slide_avatar`]): the avatar is drawn where its capsule gets to. A
+/// run-on is first swept whole. One that meets nothing is not swept again, so an avatar costs one
+/// sweep for each state it runs past. One that meets something is moved frame by frame as the
+/// local player is: from where its capsule got to, by what the run-on has run since, once in each
+/// frame it has run [`RESWEEP_DISTANCE`] further, so not once it has halted. What it meets turns
+/// that frame's move and not the rest of the run-on. A collider the capsule starts in is not in
+/// its way: a position off the wire can be inside the floor its sender stands on.
 ///
 /// A frame makes [`SWEEPS_PER_FRAME`] sweeps at most, for the run-ons that have run furthest
 /// since their last sweep: all it has run, for one not swept whole yet. A run-on that waits to
@@ -1313,12 +1371,20 @@ fn write_remote_poses(
         &mut AvatarDynamicState,
         &mut RemoteGait,
         Option<&mut PendingSceneAnim>,
+        Option<&SceneDrivenAnim>,
     )>,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (foreign_ent, timeline, mut actual, mut dynamic_state, mut gait, mut maybe_pending) in
-        avatars.iter_mut()
+    for (
+        foreign_ent,
+        timeline,
+        mut actual,
+        mut dynamic_state,
+        mut gait,
+        mut maybe_pending,
+        scene_anim,
+    ) in avatars.iter_mut()
     {
         let (Some(pose), Some(locomotion)) = (timeline.pose, timeline.locomotion) else {
             continue;
@@ -1334,11 +1400,15 @@ fn write_remote_poses(
 
         // The animation updates the playhead has reached land now, the lean with them.
         if let (Some(pending), Some(step)) = (maybe_pending.as_deref_mut(), timeline.step) {
-            if let Some(due) = pending.take_due(step.t_play) {
+            let due = pending.take_due(step.t_play).map(|due| {
                 pending.tilt = avatar_tilt_quat(due.tilt.0, due.tilt.1);
+                due.anim
+            });
+            let playing = scene_anim.and_then(|anim| anim.active.as_ref());
+            if let Some(active) = pending.to_play(due, playing, timeline.stands()) {
                 commands
                     .entity(foreign_ent)
-                    .try_insert(SceneDrivenAnim { active: due.anim });
+                    .try_insert(SceneDrivenAnim { active });
             }
         }
 
@@ -1359,11 +1429,10 @@ fn write_remote_poses(
         // with no trigger, apply it anyway rather than strand it.
         if let Some(mut pending) = maybe_pending {
             let delay = timeline.target_delay();
-            if pending.pending.is_some() && now >= pending.received_at + delay {
-                let anim = pending.pending.take().unwrap();
-                commands
-                    .entity(foreign_ent)
-                    .try_insert(SceneDrivenAnim { active: anim });
+            if now >= pending.received_at + delay {
+                if let Some(anim) = pending.fire() {
+                    commands.entity(foreign_ent).try_insert(anim);
+                }
             }
         }
     }
@@ -2041,6 +2110,123 @@ mod tests {
         assert!(ends_at(None, None) > 0.5);
     }
 
+    /// A jump as the client sends it, on the run at `across` m/s from x `from_x` at server time
+    /// `from`: 0.1 s of ground, then its first state, 0.14 m up at 8.6 m/s and still on the ground,
+    /// then the states in the air, and last the landing, where it stops. It rises at 20 m/s² and
+    /// falls at 10. The clip of `scene` changes with the states, and is said once for each change.
+    fn sent_jump(
+        app: &App,
+        avatar: Entity,
+        (from, from_x): (f64, f32),
+        across: f32,
+        scene: &str,
+    ) -> Vec<(f64, PlayerPositionEvent)> {
+        let (rise, top) = (0.43, 0.14 + 0.5 * 8.6 * 0.43);
+        (0..=12)
+            .map(|k| {
+                let s = from + 0.1 * f64::from(k);
+                let mut ev = event(avatar, s, from_x + across * 0.1 * k as f32, across);
+                let t = 0.1 * (k as f32 - 1.0);
+                let (height, speed) = if t < rise {
+                    (0.14 + 8.6 * t - 10.0 * t * t, 8.6 - 20.0 * t)
+                } else {
+                    let fallen = t - rise;
+                    (top - 5.0 * fallen * fallen, -10.0 * fallen)
+                };
+                if (1..12).contains(&k) {
+                    ev.translation.0[1] = height;
+                    ev.velocity.y = speed;
+                    ev.grounded = Some(k == 1);
+                    announce(&mut ev, Some(MoveKind::Jump));
+                } else if k == 12 {
+                    ev.velocity = Vec3::ZERO;
+                }
+                let clip = match k {
+                    0 => Some("run"),
+                    1 => Some("jump start"),
+                    12 => Some("jump end"),
+                    _ => None,
+                };
+                ev.scene_anim = clip.map(|urn| ForeignSceneAnim {
+                    anim: Some(SceneDrivenAnimationRequest {
+                        urn: urn.to_owned(),
+                        scene_hash: scene.to_owned(),
+                        ..Default::default()
+                    }),
+                    tilt: (0.0, 0.0),
+                });
+                let received = s - SERVER_AHEAD + 0.020;
+                pulse(app, ev, PulseSampleKind::Delta, 0, received)
+            })
+            .collect()
+    }
+
+    /// A jump of which only the first state arrives, the one its sender sends from the ground at
+    /// the speed it leaves at, rises to its top, comes down and stands: in the air on its way, and
+    /// then without the clip it took off with. That clip is back with the next state, until one
+    /// brings another.
+    #[test]
+    fn a_jump_cut_at_its_first_state_lands_and_stands() {
+        for across in [0.0, 8.0] {
+            let (mut app, avatar) = app_among(&[FLOOR]);
+            app.insert_resource(PulseCarriesSceneAnimation(true));
+            put_in_scene(&mut app, "a parcel", true);
+            let movement = "a movement scene";
+            let whole = sent_jump(&app, avatar, (WALKER_FROM, 0.0), across, movement);
+            drawn_through(&mut app, avatar, whole, 0.0, 2.9);
+            assert_eq!(playing(&app, avatar).as_deref(), Some("jump end"));
+
+            let (from, from_x) = (WALKER_FROM + 2.0, 1.2 * across);
+            let mut cut = sent_jump(&app, avatar, (from, from_x), across, movement);
+            cut.truncate(2);
+            let mut states = feed(cut);
+            let mut top = 0.0f32;
+            while real_now(&app) < 5.0 {
+                frame(&mut app, &mut states);
+                let height = app.world().get::<Transform>(avatar).unwrap().translation.y;
+                let state = app.world().get::<AvatarDynamicState>(avatar).unwrap();
+                if height > 0.3 {
+                    assert!(state.ground_height > 0.0, "it stands {height} m up");
+                    assert_eq!(playing(&app, avatar).as_deref(), Some("jump start"));
+                }
+                top = top.max(height);
+            }
+            assert!(
+                (1.8..2.2).contains(&top),
+                "at {across}: its top was {top} m"
+            );
+            let at = app.world().get::<Transform>(avatar).unwrap().translation;
+            assert!(at.y.abs() < 0.01, "at {across}: {at}");
+            let state = app.world().get::<AvatarDynamicState>(avatar).unwrap();
+            assert_eq!((state.ground_height, state.jump_time), (0.0, -1.0));
+            assert_eq!(state.velocity, Vec3::ZERO);
+            assert_eq!(playing(&app, avatar), None);
+
+            // the first state after the outage names no clip, and the second another
+            let mut again: Vec<_> = (0..2)
+                .map(|k| {
+                    let s = WALKER_FROM + 4.2 + 0.4 * f64::from(k);
+                    let ev = event(avatar, s, at.x, 0.0);
+                    let received = s - SERVER_AHEAD + 0.020;
+                    pulse(&app, ev, PulseSampleKind::Delta, 0, received)
+                })
+                .collect();
+            again[1].1.scene_anim = Some(clip("idle"));
+            let seconds: Vec<f64> = again.iter().map(|(_, ev)| ev.timestamp).collect();
+            let mut states = feed(again);
+            while real_now(&app) < 6.5 {
+                frame(&mut app, &mut states);
+                let expected = match t_play(&app, avatar) {
+                    t if t < seconds[0] => None,
+                    t if t < seconds[1] => Some("jump start"),
+                    _ => Some("idle"),
+                };
+                assert_eq!(playing(&app, avatar).as_deref(), expected);
+            }
+            assert_eq!(playing(&app, avatar).as_deref(), Some("idle"));
+        }
+    }
+
     /// The height of a jump that the scene slows at 40 m/s² on its rise and pulls down at 10, as
     /// the default movement scene does a tapped one, and its speed up, `t` seconds after its
     /// take-off. It is 1 m high and lasts [`TAP_JUMP_SECS`].
@@ -2327,6 +2513,64 @@ mod tests {
         let landed = ends_at(&[FLOOR, wall], Vec3::new(8.0, 14.0, 0.0), 0.0);
         assert!(landed.y.abs() < 0.01, "{landed}");
         assert!((11.0..12.6).contains(&landed.x), "{landed}");
+    }
+
+    /// A frame of 0.35 s in a flight over a wall, whenever it comes, does not leave the avatar in
+    /// the wall that its arc clears.
+    #[test]
+    fn a_hitch_does_not_cut_a_flight_s_corner_into_a_wall() {
+        // from 3.3 m up at (8, 8) the arc is 4.9 m up over a wall of 4.8 m
+        let wall = (Vec3::new(5.6, 2.4, 0.0), Vec3::new(0.1, 2.4, 10.0));
+        for waited in 0..16 {
+            let (mut app, avatar) = app_among(&[FLOOR, wall]);
+            let launch = Vec3::new(8.0, 14.0, 0.0);
+            let states = jumper(&app, avatar, (WALKER_FROM, launch, PULL), 3);
+            let last = states[3].1.timestamp;
+            let mut feed = feed(states);
+            until_first_state(&mut app, avatar, &mut feed);
+            while t_play(&app, avatar) < last {
+                frame(&mut app, &mut feed);
+            }
+            for _ in 0..waited {
+                frame(&mut app, &mut feed);
+            }
+            let hitch = Duration::from_millis(350);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(hitch));
+            app.update();
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+            while real_now(&app) < 3.8 {
+                frame(&mut app, &mut feed);
+                let at = app.world().get::<Transform>(avatar).unwrap().translation;
+                let over = (5.5..5.7).contains(&at.x);
+                assert!(
+                    !over || at.y > 4.7,
+                    "{waited} frames in: in the wall at {at}"
+                );
+            }
+            let at = app.world().get::<Transform>(avatar).unwrap().translation;
+            assert!(at.y.abs() < 0.01, "{waited} frames in: {at}");
+        }
+    }
+
+    /// A state with a position, a velocity or a time that is no number is not taken in.
+    #[test]
+    fn a_state_that_is_no_number_is_dropped() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let good = event(avatar, 7.0, 0.0, 1.0);
+        let mut nowhere = good.clone();
+        nowhere.translation.0[1] = f32::NAN;
+        let mut endless = good.clone();
+        endless.velocity.x = f32::INFINITY;
+        let mut never = good.clone();
+        never.timestamp = f64::NAN;
+        for bad in [nowhere, endless, never] {
+            app.world_mut().send_event(bad);
+            app.update();
+            assert!(app.world().get::<RemoteTimeline>(avatar).is_none());
+        }
+        app.world_mut().send_event(good);
+        app.update();
+        assert!(app.world().get::<RemoteTimeline>(avatar).is_some());
     }
 
     /// Twenty-four avatars whose states stop in the air together all land, and none is seen to
