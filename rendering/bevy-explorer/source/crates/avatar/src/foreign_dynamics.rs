@@ -18,6 +18,7 @@
 //! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne.
 //! Where the state carries none, it comes from the path's velocity: its derivative at the
 //! playhead, the speed the body is drawn moving at. The clip's pace always follows that speed.
+//! While the avatar recovers from lost states ([`recovery`]), gait and pace follow the drawn speed.
 //! A scene's clip that came with a Pulse state plays when the playhead reaches that state
 //! ([`PendingSceneAnim`]). One from the standalone packet, which carries no server time, is still
 //! applied from the newest received state, not from the playhead.
@@ -100,6 +101,8 @@ const TILT_BLEND_SECS: f32 = 0.1;
 
 pub(crate) mod playback_probe;
 pub(crate) use playback_probe::PlaybackProbe;
+pub(crate) mod recovery;
+pub(crate) use recovery::RemoteRecovery;
 pub(crate) mod remote_playback;
 pub(crate) use remote_playback::RemotePlayback;
 pub(crate) mod silence_probe;
@@ -421,6 +424,8 @@ pub(crate) struct RemoteTimeline {
     states: StateSampler,
     /// This frame's movement state, from [`sample_remote_poses`].
     locomotion: Option<Locomotion>,
+    /// Whether this frame's pose recovers from lost states, from [`sample_remote_poses`].
+    recovery: recovery::Recovery,
     /// How far off its path this frame's run-on past the newest state is drawn, from
     /// [`slide_remote_run_ons`]: what the avatar's capsule ran into along it moved it there. Zero
     /// with nothing in its way, or off a run-on.
@@ -480,6 +485,7 @@ impl RemoteTimeline {
             pose: None,
             states: StateSampler::default(),
             locomotion: None,
+            recovery: recovery::Recovery::default(),
             blocked: Vec3::ZERO,
             swept: None,
         }
@@ -544,6 +550,7 @@ impl RemoteTimeline {
                 let shaping = *self.sampler.shaping();
                 self.sampler = new_sampler();
                 self.sampler.tune(shaping);
+                self.recovery = recovery::Recovery::default();
             }
         }
         let clock = if sample.clock_epoch == SENDER_CLOCK_EPOCH {
@@ -607,12 +614,25 @@ impl RemoteTimeline {
     /// `in_view` tells whether an avatar standing at a position is in the camera's view.
     fn sample(&mut self, dt_real: f64, dt: f64, now: f64, in_view: impl Fn(Vec3) -> bool) {
         let Some(step) = self.step else { return };
+        let snaps = self.sampler.snaps();
         self.pose = self
             .sampler
             .sample_on(&self.buffer, &step, dt_real, in_view, self.blocked);
         self.locomotion = self
             .states
             .advance(self.buffer.points(), &step, dt_real.min(dt), now);
+        if let Some(pose) = &self.pose {
+            let sent = RemoteGait(self.locomotion.and_then(|state| state.movement_blend));
+            self.recovery.step(recovery::Frame {
+                pose,
+                points: self.buffer.points(),
+                t_play: step.t_play,
+                dt: dt_real,
+                snapped: self.sampler.snaps() != snaps,
+                sent_moving: sent.move_kind() != Some(MoveKind::Idle),
+                steady: self.sampler.shaping().reach / 2.0,
+            });
+        }
         self.buffer.prune(step.t_play - PRUNE_MARGIN_SECS);
     }
 }
@@ -929,6 +949,7 @@ fn ingest_remote_samples(
             timeline,
             AvatarDynamicState::default(),
             RemoteGait::default(),
+            RemoteRecovery::default(),
             pending,
         ));
     }
@@ -1163,13 +1184,21 @@ fn write_remote_poses(
         &mut Transform,
         &mut AvatarDynamicState,
         &mut RemoteGait,
+        &mut RemoteRecovery,
         Option<&mut PendingSceneAnim>,
     )>,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (foreign_ent, timeline, mut actual, mut dynamic_state, mut gait, mut maybe_pending) in
-        avatars.iter_mut()
+    for (
+        foreign_ent,
+        timeline,
+        mut actual,
+        mut dynamic_state,
+        mut gait,
+        mut recovery,
+        mut maybe_pending,
+    ) in avatars.iter_mut()
     {
         let (Some(pose), Some(locomotion)) = (timeline.pose, timeline.locomotion) else {
             continue;
@@ -1178,8 +1207,14 @@ fn write_remote_poses(
         // collider in its way stops there.
         actual.translation = pose.position.with_y(pose.position.y.max(0.0));
         // The path's own velocity, without the correction offset's motion: the gait follows the
-        // movement played, not the corrections.
+        // movement played, not the corrections. A recovery on the ground is the exception: there
+        // the gait follows what is drawn. In the air the state stays as sent.
         dynamic_state.velocity = pose.velocity;
+        let drawn = timeline.drawn_velocity().filter(|_| locomotion.grounded);
+        if let Some(drawn) = drawn {
+            dynamic_state.velocity = drawn.with_y(pose.velocity.y);
+        }
+        *recovery = timeline.recovering();
         apply_locomotion(&mut dynamic_state, &locomotion);
         gait.0 = locomotion.movement_blend;
 
