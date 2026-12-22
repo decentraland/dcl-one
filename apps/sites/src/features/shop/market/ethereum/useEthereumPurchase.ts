@@ -60,8 +60,9 @@ export type EthereumPurchaseView = {
   /**
    * Another purchase of this account is on its way (its transaction, on the block explorer, when this browser has it: not
    * while another tab is about to send it), so this one can't be reviewed or sent until that one ends. `refresh` looks again. Set with no review, or once a send was refused for it.
+   * `earlierTransfer`: it is an earlier transfer of the same token to someone else, which may not end by itself.
    */
-  waitsForAnother: { txUrl: string | null } | null;
+  waitsForAnother: { txUrl: string | null; earlierTransfer: boolean } | null;
   /**
    * A transfer refused, or found gone, because the token isn't the account's anymore: the recipient of another transfer of
    * the account's who has it now. Null when none does: it left the account some other way.
@@ -167,7 +168,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     lost: view.replaceable,
     dismiss: store && view.replaceable ? store.dismiss : null,
     historyBlocked: view.historyBlocked,
-    waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: view.waitsForAnother.hash && explorerTxUrl(chainId, view.waitsForAnother.hash) } : null,
+    waitsForAnother: view.waitsForAnother && chainId !== null ? { txUrl: view.waitsForAnother.hash && explorerTxUrl(chainId, view.waitsForAnother.hash), earlierTransfer: view.waitsForAnother.earlierTransfer } : null,
     wentTo: view.wentTo,
     stillOut: view.stillOut,
     stillHeld: view.stillHeld,

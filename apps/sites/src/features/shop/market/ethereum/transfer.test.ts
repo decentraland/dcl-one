@@ -412,7 +412,55 @@ describe("a transfer on Ethereum", () => {
       await until(() => raws.length === 1);
       const second = store(transfer(BETO));
       await second.refresh();
-      expect(second.snapshot()).toMatchObject({ review: null, waitsForAnother: { hash: keccak256(raws[0]!) } });
+      expect(second.snapshot()).toMatchObject({ review: null, waitsForAnother: { hash: keccak256(raws[0]!), earlierTransfer: true } });
+    });
+  });
+
+  describe("when an earlier transfer to somebody else waits above a step the network lost", () => {
+    const CANCEL = `0x${"ca".repeat(32)}` as Hex;
+    const EARLIER = `0x${"e5".repeat(32)}` as Hex;
+    const ofName = (to: string) => transfer(to, { contractAddress: REGISTRAR, tokenId: "9", item: { name: "pepin.dcl.eth", kind: "NAME" } });
+    const old = () => clock - LOST_AFTER_MS;
+    /** An offer's cancel at 4 that the node lost, and the earlier transfer's step at 5, which it still has. */
+    const stuck = (earlier: Transfer) => {
+      records.write(account, [
+        ...records.read(account),
+        { purchase: `${TEST_CHAIN}:cancel:${MANA}:${CANCEL}`, step: "buy", attempt: "cancel", hash: CANCEL, nonce: 4, maxFee: "1", sentAt: old() },
+        { purchase: purchaseKey(earlier, TEST_CHAIN), step: "buy", attempt: "earlier", hash: EARLIER, nonce: 5, maxFee: "1", sentAt: old() },
+      ]);
+      chain.known.add(EARLIER);
+    };
+
+    it.each([
+      ["NAME", ofName, ["record", "transfer"]],
+      ["LAND", (to: string) => transfer(to), ["transfer"]],
+    ])("should hold a %s for somebody else until the earlier one is settled, and sign nothing", async (kind, of, steps) => {
+      if (kind === "NAME") {
+        // Its record already went to the earlier recipient.
+        records.write(account, [{ purchase: purchaseKey(of(BETO), TEST_CHAIN), step: "approve", attempt: "earlier", hash: `0x${"e4".repeat(32)}`, nonce: 3, maxFee: "1", sentAt: old(), outcome: "success", block: "99", settledAt: old() }]);
+        controller = BETO;
+      }
+      const s = store(of(ANA));
+      await s.refresh();
+      expect(s.snapshot().review?.steps).toEqual(steps);
+      // From another tab, after the review.
+      stuck(of(BETO));
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().waitsForAnother).toEqual({ hash: EARLIER, earlierTransfer: true });
+      expect(signer.signed).toEqual([]);
+      const again = store(of(ANA));
+      await again.refresh();
+      expect(again.snapshot()).toMatchObject({ review: null, waitsForAnother: { hash: EARLIER, earlierTransfer: true } });
+      // The cancel is sent again and goes through, and the earlier transfer is mined right after it.
+      chain.receipts.set(CANCEL, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.receipts.set(EARLIER, { status: 1, gasUsed: 1n, price: 1n, block: chain.block });
+      chain.minedNonce = 6n;
+      chain.pendingNonce = 6;
+      owner = BETO;
+      const after = store(of(ANA));
+      await after.refresh();
+      expect(after.snapshot()).toMatchObject({ waitsForAnother: null, send: { cause: "moved" }, wentTo: BETO });
+      expect(raws).toEqual([]);
     });
   });
 

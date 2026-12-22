@@ -115,7 +115,7 @@ type Plan = {
  * A review's plan, why there is none (`ended`; `done`: nothing to send; `behind` another purchase that is on its way), or
  * `unknown` when something it needs can't be read.
  */
-type Planned = { kind: "plan"; plan: Plan; funds: ShopEthereumFunds } | { kind: "ended"; cause: ShopEthereumRefusal | null; funds: ShopEthereumFunds } | { kind: "behind"; another: Hex; funds: ShopEthereumFunds } | { kind: "done" | "unknown"; funds: ShopEthereumFunds };
+type Planned = { kind: "plan"; plan: Plan; funds: ShopEthereumFunds } | { kind: "ended"; cause: ShopEthereumRefusal | null; funds: ShopEthereumFunds } | { kind: "behind"; another: Hex; earlierTransfer: boolean; funds: ShopEthereumFunds } | { kind: "done" | "unknown"; funds: ShopEthereumFunds };
 
 type Step = { step: SendStep; state: ShopEthereumSentStep["state"]; fee?: bigint; hash?: Hex };
 
@@ -134,9 +134,10 @@ export type PurchaseView = {
   historyBlocked: boolean;
   /**
    * Another purchase of the account is on its way, by its step's `hash` when this browser has it: this one can't be reviewed
-   * or sent until that one ends, as it may spend the MANA, or the allowance, this one counts on.
+   * or sent until that one ends, as it may spend the MANA, or the allowance, this one counts on. `earlierTransfer`: it is an
+   * earlier transfer of the same token to someone else (`nonceFor`), which may not end by itself.
    */
-  waitsForAnother: { hash: Hex | null } | null;
+  waitsForAnother: { hash: Hex | null; earlierTransfer: boolean } | null;
   /** A transfer that didn't go through, or has nothing left to give: who another transfer of this account's took the token to, if one did. */
   wentTo: string | null;
   /**
@@ -302,7 +303,7 @@ export class EthereumPurchaseStore {
     else if (result.kind === "plan") this.set({ funds: result.funds, review: result.plan.review, send: null });
     else if (result.kind === "ended") this.set({ funds: result.funds, review: null, stillOut: this.stillOut(), send: { kind: "failed", reason: "rejected", ...(result.cause ? { cause: result.cause } : {}), steps: [] } });
     else if (result.kind === "done") this.set({ funds: result.funds, review: null, send: null, done: { kind: DONE_KIND[this.purchase.kind] ?? "approved", steps: sent } });
-    else this.set({ funds: result.funds, review: null, waitsForAnother: result.kind === "behind" ? { hash: result.another } : null });
+    else this.set({ funds: result.funds, review: null, waitsForAnother: result.kind === "behind" ? { hash: result.another, earlierTransfer: result.earlierTransfer } : null });
     this.set({ busy: false });
   }
 
@@ -369,7 +370,7 @@ export class EthereumPurchaseStore {
       await turn(account, chainId, run);
     } catch (e) {
       // Refused before anything was sent. Whatever else fails here isn't.
-      if (e instanceof TurnTakenError) this.set({ waitsForAnother: { hash: null } });
+      if (e instanceof TurnTakenError) this.set({ waitsForAnother: { hash: null, earlierTransfer: false } });
       else if (!(e instanceof SendLockUnavailableError)) throw e;
       this.fail("rejected", null);
     }
@@ -461,14 +462,15 @@ export class EthereumPurchaseStore {
   }
 
   /** The step of another purchase that goes before this one's, or that may be reaching the network; null when none does. */
-  private async behindAnother(): Promise<Hex | null> {
+  private async behindAnother(): Promise<{ hash: Hex; earlierTransfer: boolean } | null> {
     const { account, chainId, now, records } = this.deps;
     const another = (of: readonly SendRecord[]) => of.some((r) => unresolved(r) && r.purchase !== this.key);
     if (!another(records.show(account))) return null;
     const all = await this.resolved();
     if (!another(all)) return null;
     const found = await nonceFor(chainId, account, all, this.key, now());
-    return found.kind === "behind" || found.kind === "reaching" ? found.hash : null;
+    if (found.kind === "behind") return { hash: found.hash, earlierTransfer: found.earlierTransfer };
+    return found.kind === "reaching" ? { hash: found.hash, earlierTransfer: false } : null;
   }
 
   /** The account's ETH now, after what its mined steps paid; null when it can't be read. */
@@ -549,7 +551,7 @@ export class EthereumPurchaseStore {
   private async makePlan(purchase: EthereumPurchase): Promise<Planned> {
     const { chainId, account } = this.deps;
     const another = purchase.kind === "cancel" ? null : await this.behindAnother();
-    if (another !== null) return { kind: "behind", another, funds: UNKNOWN_FUNDS };
+    if (another !== null) return { kind: "behind", another: another.hash, earlierTransfer: another.earlierTransfer, funds: UNKNOWN_FUNDS };
     const asked = venueOf(purchase, account, chainId);
     const unknown = (needed: bigint) => ({ kind: "unknown" as const, funds: { mana: { needed, balance: null }, eth: null } });
     if (!asked) return unknown(0n);
@@ -713,7 +715,7 @@ export class EthereumPurchaseStore {
           return moved ? this.feeMoved(intent, moved) : this.fail("rejected", null);
         }
         if (e instanceof SendRefusedError && e.reason === "storage") this.set({ historyBlocked: true });
-        if (e instanceof SendRefusedError && e.reason === "behind") this.set({ waitsForAnother: { hash: e.another } });
+        if (e instanceof SendRefusedError && e.reason === "behind") this.set({ waitsForAnother: { hash: e.another, earlierTransfer: e.earlierTransfer } });
         return this.refused(e instanceof SendRefusedError ? e.cause : null);
       }
       // So that a reload shows the price that was confirmed, whatever it would be quoted at then.

@@ -63,6 +63,8 @@ export class SendRefusedError extends Error {
     readonly cause: ShopEthereumRefusal | null = null,
     /** `behind` only: the other purchase's step. */
     readonly another: Hex | null = null,
+    /** `behind` only: that step is of an earlier transfer of the same token to someone else (`nonceFor`). */
+    readonly earlierTransfer = false,
   ) {
     super(reason === "pending" ? "Your earlier transaction for this purchase is still on its way." : "Nothing was sent.");
   }
@@ -308,7 +310,7 @@ async function nextNonce(account: string, chainId: EthereumChainId, all: readonl
   for (let tries = 1; ; tries++) {
     const found = await nonceFor(chainId, account, all, purchase, deps.now());
     if (found.kind === "free") return found.nonce;
-    if (found.kind === "behind") throw new SendRefusedError("behind", null, found.hash);
+    if (found.kind === "behind") throw new SendRefusedError("behind", null, found.hash, found.earlierTransfer);
     if (found.kind === "taken" || tries >= REACHING_TRIES) throw new SendRefusedError("pending");
     await deps.sleep(REACHING_WAIT_MS);
   }
