@@ -2211,27 +2211,29 @@ async fn realm_discovery_cases(with_core: bool) {
     }
     let cases = if with_core {
         vec![
-            (true, 42, SyncState::Syncing),
-            (true, 0, SyncState::Syncing),
-            (false, 42, SyncState::Syncing),
-            (true, 42, SyncState::Bootstrapping),
+            (true, 42, SyncState::Syncing, "Syncing"),
+            (true, 0, SyncState::Syncing, "Syncing"),
+            (false, 42, SyncState::Syncing, "Syncing"),
+            (true, 42, SyncState::Bootstrapping, "Bootstrapping"),
+            // Partial sync already advertises Syncing on the wire.
             (
                 true,
                 42,
                 SyncState::PartiallySynced {
                     ready_types: vec!["scene".into()],
                 },
+                "Syncing",
             ),
-            (true, 42, SyncState::Failed),
-            (false, 0, SyncState::Failed),
-            (true, 3, SyncState::Syncing),
+            (true, 42, SyncState::Failed, "Failed"),
+            (false, 0, SyncState::Failed, "Failed"),
+            (true, 3, SyncState::Syncing, "Syncing"),
         ]
     } else {
-        vec![(false, 0, SyncState::Syncing)]
+        vec![(false, 0, SyncState::Syncing, "Syncing")]
     };
-    for (core_healthy, count, state) in cases {
+    for (core_healthy, count, state, wire_state) in cases {
         *core.status.lock() = (core_healthy, count);
-        let syncing = matches!(state, SyncState::Syncing);
+        let syncing = wire_state == "Syncing";
         node.state.content.sync.set_state(state);
         for path in [
             "/realm-provider-ea/main/about",
@@ -2244,6 +2246,10 @@ async fn realm_discovery_cases(with_core: bool) {
             assert_eq!(doc["comms"]["healthy"], core_healthy, "{path}");
             assert_eq!(doc["comms"]["usersCount"], count, "{path}");
             assert_eq!(doc["bff"]["userCount"], count, "{path}");
+            assert_eq!(
+                doc["content"]["synchronizationStatus"], wire_state,
+                "{path}"
+            );
             assert_eq!(doc["content"]["healthy"], syncing, "{path}");
             assert_eq!(doc["healthy"], syncing && core_healthy, "{path}");
             assert_eq!(doc["acceptingUsers"], syncing && core_healthy, "{path}");
