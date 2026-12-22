@@ -67,6 +67,7 @@ attempt starts with that check, under the generation share lock. The transaction
 final removal does not repeat it, because a replaced source stays replaced.
 
 Nothing is discarded on that evidence. The predecessor is still removed from its own room. With a
-self-hosted LiveKit the full token quarantine always applies, because a receipt does not name its
-successor's room. Only a confirmed receipt is retired. A removal with an unknown outcome is still
+self-hosted LiveKit the full token quarantine always applies to a removal the replaced Pulse
+left unconfirmed, because a receipt does not name its successor's room. One already confirmed is
+retired without it. Only a confirmed receipt is retired. A removal with an unknown outcome is still
 never repeated.

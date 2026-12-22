@@ -2580,7 +2580,9 @@ until reseeding; absent old wallets can still retire to free bounded capacity.
 16 due receipts of the current Pulse and 16 of replaced ones each second, through
 `island_takeover_receipts_due_idx`; a claim lasts 15 seconds. A receipt belongs to a
 replaced Pulse when its source matches no row of `social.pulse_authority_generation`, a
-table with one row per audience. `/metrics` counts the wallets still held at most once every
+table with one row per audience. After a rename of the control audience the old row still names
+the last Pulse, whose unfinished receipts then stay held and uncounted: once no Pulse runs under
+the old name, delete that row. `/metrics` counts the wallets still held at most once every
 five seconds per serve replica, through that index and
 `island_cleanup_dispatches_active_wallet_idx`. Both tables stay near the number of
 unfinished takeovers, since settled rows are deleted after about two minutes.
