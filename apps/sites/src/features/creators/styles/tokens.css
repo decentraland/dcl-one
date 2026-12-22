@@ -51,7 +51,6 @@
   --color-muted-tint: rgba(160, 155, 168, 0.2);
   --color-violet-tint: rgba(165, 36, 179, 0.3);
 
-  --gradient-cerise: linear-gradient(135deg, #ff2d55 0%, #c640cd 100%);
   --gradient-flare: linear-gradient(157.44deg, #ffbc5b 0%, #ff2d55 50.52%, #c640cd 100%);
   --gradient-ember: linear-gradient(69deg, #ffbc5b 0%, #ff2d55 100%);
   --gradient-coral: linear-gradient(90deg, #ff7439 0%, #ff2d55 100%);

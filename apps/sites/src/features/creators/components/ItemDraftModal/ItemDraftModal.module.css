@@ -1,7 +1,8 @@
 .layout {
   display: flex;
   width: 100%;
-  height: min(750px, 90vh); /* limit height to avoid overflowing the viewport on small screens */
+  /* The dialog is at most 800px tall with its 64px title bar; panes scroll inside, the footer stays. */
+  height: min(736px, calc(100vh - 112px));
   overflow: hidden;
 
   &[data-uploading] {
@@ -22,15 +23,11 @@
   display: flex;
   flex: 1;
   align-items: flex-start;
-  width: 1045px;
+  width: 1053px;
   max-width: 100%;
   gap: 24px;
   overflow-y: auto;
-  padding: 16px 24px 24px 16px;
-
-  [data-flush] & {
-    padding-left: 16px;
-  }
+  padding: 24px;
 
   @media (max-width: 768px) {
     flex-direction: column;
@@ -47,8 +44,8 @@
   max-width: 50%;
   flex-shrink: 0;
   padding: 24px;
-  border-radius: var(--dcl-radius-xl);
-  background: var(--dcl-transparencies-black-20);
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-transparencies-black-40);
 
   @media (max-width: 768px) {
     width: 100%;
@@ -89,7 +86,7 @@
   aspect-ratio: 1;
   padding: 0;
   border: 0;
-  border-radius: var(--dcl-radius-xl);
+  border-radius: var(--dcl-radius-lg);
   overflow: hidden;
   cursor: pointer;
 
@@ -123,47 +120,14 @@
 .metricsRow {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
-
-  & > * {
-    flex: 1;
-  }
-  &[data-compact] > * {
-    gap: 4px;
-    font-size: 12px;
-    color: var(--dcl-neutrals-gray);
-
-    & svg {
-      width: 16px;
-      height: 16px;
-    }
-  }
+  gap: 8px;
 }
 
-/* Same box as a MetricPill, so the row keeps its height when the metrics land. */
+/* Same box as a metric tag, so the row keeps its height when the metrics land. */
 .metricSkeleton {
-  height: 40px;
-  border-radius: var(--dcl-radius-sm);
-}
-
-.metricPill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 8px;
-  border-radius: var(--dcl-radius-sm);
-  background: var(--dcl-transparencies-white-10);
-  color: var(--dcl-neutrals-snow);
-  font-size: 14px;
-  line-height: 1.5;
-  white-space: nowrap;
-
-  & svg {
-    width: 24px;
-    height: 24px;
-    flex-shrink: 0;
-  }
+  width: 96px;
+  height: 24px;
+  border-radius: var(--dcl-radius-xs);
 }
 
 .warningsList {
@@ -195,7 +159,7 @@
 .formPane {
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: 24px;
   flex: 1;
   min-width: 0;
 }
@@ -203,8 +167,8 @@
 .formHeading {
   margin: 0;
   font-size: 24px;
-  font-weight: 500;
-  line-height: 1.334;
+  font-weight: 600;
+  line-height: 1.25;
   color: var(--dcl-neutrals-snow);
 }
 
@@ -214,8 +178,16 @@
   gap: 8px;
   font-size: 14px;
   font-weight: 400;
-  line-height: 1.57;
+  line-height: 20px;
   color: var(--dcl-neutrals-snow);
+
+  /* Text fields and dropdowns carry a body/md-strong title; choice rows keep the body/sm question. */
+  &[data-titled] {
+    gap: 12px;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.5;
+  }
 
   &[data-hinted] {
     gap: 12px;
@@ -246,70 +218,92 @@
 .segmented {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 8px;
 
-  /* Joined variant (Yes/No): one pill, shared inner borders. */
+  /* Yes/No: the two-option segmented switch, a dark track holding a white selected pill. */
   &[data-joined] {
-    gap: 0;
+    align-self: flex-start;
+    gap: 4px;
+    padding: 4px;
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-transparencies-black-40);
 
     & > * {
-      padding: 0 12px;
-      border-radius: 0;
+      justify-content: center;
+      width: 48px;
+      height: 32px;
+      padding: 0;
+      border-radius: var(--dcl-radius-full);
+      background: none;
+      color: var(--dcl-neutrals-silver);
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1.5;
+      text-transform: none;
+      letter-spacing: 0;
     }
-    & > * + * {
-      margin-left: -1px;
-    }
-    & > :first-of-type {
-      border-radius: var(--dcl-radius-xs) 0 0 var(--dcl-radius-xs);
-    }
-    & > :last-of-type {
-      border-radius: 0 var(--dcl-radius-xs) var(--dcl-radius-xs) 0;
+    & > [data-selected] {
+      background: var(--dcl-neutrals-white);
+      color: var(--dcl-neutrals-shadow);
     }
   }
 }
 
+/* The design's toggle-icon-text-button (md, web), drawn here as a radio so the group keeps its arrow keys. */
 .segmentButton {
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 48px;
-  padding: 0 16px 0 12px;
-  border: 1px solid var(--dcl-neutrals-silver);
-  border-radius: var(--dcl-radius-xs);
-  background: none;
-  color: var(--dcl-neutrals-silver);
+  height: 40px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-white-10);
+  color: var(--dcl-neutrals-snow);
   font: inherit;
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 24px;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
   cursor: pointer;
 
-  /* The 2px selected stroke is border + inset shadow so the box never grows. */
   &[data-selected] {
-    z-index: 1;
-    border-color: var(--dcl-neutrals-white);
-    box-shadow: inset 0 0 0 1px var(--dcl-neutrals-white);
-    background: var(--dcl-transparencies-white-10);
-    color: var(--dcl-neutrals-white);
+    background: var(--dcl-neutrals-snow);
+    color: var(--dcl-neutrals-shadow);
   }
 
-  &:hover:not([aria-disabled]) {
-    background: var(--dcl-transparencies-white-10);
+  &:hover:not([aria-disabled], [data-selected]) {
+    background: var(--dcl-transparencies-white-20);
   }
 
   &[aria-disabled] {
     cursor: default;
   }
   &[aria-disabled]:not([data-selected]) {
-    opacity: 0.5;
+    opacity: 0.4;
     cursor: not-allowed;
   }
 
   & svg {
-    width: 24px;
-    height: 24px;
+    width: 20px;
+    height: 20px;
     flex-shrink: 0;
+  }
+}
+
+/* The design's semi-transparent dropdown trigger: 48px, a 1.5px white-40 rule over 5% white. */
+.formPane [role='combobox'][data-variant='default'] {
+  height: 48px;
+  border: 1.5px solid var(--dcl-transparencies-white-40);
+  border-radius: var(--dcl-radius-md);
+  background: color-mix(in srgb, var(--dcl-neutrals-white) 5%, transparent);
+  font-weight: 400;
+
+  &:focus-visible,
+  &[aria-expanded='true'] {
+    border-color: var(--dcl-neutrals-white);
   }
 }
 
@@ -345,10 +339,10 @@
   justify-content: space-between;
   gap: 16px;
   padding-top: 24px;
-  border-top: 1px solid var(--dcl-neutrals-gray);
+  border-top: 1px solid var(--dcl-transparencies-white-20);
 
   [data-flush] & {
-    padding: 24px;
+    padding: 16px 24px;
   }
 
   @media (max-width: 1200px) {
@@ -360,7 +354,7 @@
 
 .footerRight {
   display: flex;
-  gap: 16px;
+  gap: 8px;
 }
 
 .processingPane {
@@ -373,7 +367,7 @@
   font-size: 16px;
   text-align: center;
   flex: 1;
-  width: 1045px;
+  width: 1053px;
   max-width: 100%;
 }
 

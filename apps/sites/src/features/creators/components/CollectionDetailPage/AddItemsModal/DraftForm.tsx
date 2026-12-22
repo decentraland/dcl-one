@@ -108,7 +108,7 @@ export function DraftForm({
         )}
 
         {showItemFields && (
-          <label className={draftModal.field}>
+          <label className={draftModal.field} data-titled>
             {t('add_items_modal.item_name')}
             <div className={styles.textInputBox} data-invalid={nameInvalid || undefined}>
               <input
@@ -249,7 +249,7 @@ export function DraftForm({
 
         {showItemFields && (
           <div className={styles.fieldRow}>
-            <label className={draftModal.field}>
+            <label className={draftModal.field} data-titled>
               {t('add_items_modal.category')}
               <CategorySelect
                 value={draft.category}
@@ -267,7 +267,7 @@ export function DraftForm({
               )}
             </label>
             {!linked && (
-              <label className={draftModal.field}>
+              <label className={draftModal.field} data-titled>
                 <span className={styles.fieldLabelRow}>
                   {t('add_items_modal.rarity')}
                   <InfoTooltip content={t('add_items_modal.rarity_tooltip')} testId="rarity-tooltip" />

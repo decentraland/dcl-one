@@ -1,16 +1,10 @@
 import { useMemo, type ReactNode } from 'react'
 import { ItemThumbnail } from '../ItemThumbnail'
+import { Tag } from '@dcl/one-ui'
 import {
-  ClockIcon,
-  FilmReelIcon,
-  ImageIcon,
   CameraAltIcon as CameraIcon,
-  ChangeHistoryIcon as TriangleIcon,
-  CircleIcon as MaterialIcon,
   ReportProblemOutlinedIcon as WarningIcon,
-  SentimentSatisfiedAltIcon as SmileIcon,
-  TextureIcon,
-  ThirtyFpsSelectIcon as FpsIcon
+  SentimentSatisfiedAltIcon as SmileIcon
 } from '../Icons'
 import { RequiredPermissions } from '../RequiredPermissions'
 import { Tooltip } from '../Tooltip'
@@ -53,6 +47,24 @@ export function DraftPreviewPane({ draft, thumbnailLocked = false, onOpenThumbna
       })),
     [draft.validationIssues, thumbnailValidation]
   )
+
+  const metrics = useMemo(() => {
+    const { metrics } = draft
+    if (!metrics) return null
+    const round = (value = 0) => Math.round(value * 10) / 10
+    return isEmote
+      ? [
+          t('add_items_modal.metrics.sequences', { count: metrics.sequences ?? 0 }),
+          t('add_items_modal.metrics.duration', { count: round(metrics.duration) }),
+          t('add_items_modal.metrics.frames', { count: metrics.frames ?? 0 }),
+          t('add_items_modal.metrics.fps', { count: round(metrics.fps) })
+        ]
+      : [
+          t('add_items_modal.metrics.triangles', { count: metrics.triangles ?? 0 }),
+          t('add_items_modal.metrics.materials', { count: metrics.materials ?? 0 }),
+          t('add_items_modal.metrics.textures', { count: metrics.textures ?? 0 })
+        ]
+  }, [draft, isEmote, t])
 
   return (
     <div className={styles.previewPane} data-testid="draft-preview-pane">
@@ -100,48 +112,17 @@ export function DraftPreviewPane({ draft, thumbnailLocked = false, onOpenThumbna
       <div
         className={styles.metricsRow}
         data-testid="draft-metrics"
-        data-compact={isEmote || undefined}
         aria-busy={!draft.metrics || undefined}
       >
-        {isEmote && draft.metrics ? (
-          <>
-            <span className={styles.metricPill}>
-              <FilmReelIcon />
-              {t('add_items_modal.metrics.sequences', { count: draft.metrics.sequences ?? 0 })}
-            </span>
-            <span className={styles.metricPill}>
-              <ClockIcon />
-              {t('add_items_modal.metrics.duration', { count: Math.round((draft.metrics.duration ?? 0) * 10) / 10 })}
-            </span>
-            <span className={styles.metricPill}>
-              <ImageIcon />
-              {t('add_items_modal.metrics.frames', { count: draft.metrics.frames ?? 0 })}
-            </span>
-            <span className={styles.metricPill}>
-              <FpsIcon />
-              {t('add_items_modal.metrics.fps', { count: Math.round((draft.metrics.fps ?? 0) * 10) / 10 })}
-            </span>
-          </>
-        ) : draft.metrics ? (
-          <>
-            <span className={styles.metricPill}>
-              <TriangleIcon />
-              {t('add_items_modal.metrics.triangles', { count: draft.metrics.triangles ?? 0 })}
-            </span>
-            <span className={styles.metricPill}>
-              <MaterialIcon />
-              {t('add_items_modal.metrics.materials', { count: draft.metrics.materials ?? 0 })}
-            </span>
-            <span className={styles.metricPill}>
-              <TextureIcon />
-              {t('add_items_modal.metrics.textures', { count: draft.metrics.textures ?? 0 })}
-            </span>
-          </>
-        ) : (
+        {metrics?.map(metric => (
+          <Tag key={metric} variant="label" container="dark" emphasis="secondary" size="sm">
+            {metric}
+          </Tag>
+        ))}
+        {!metrics &&
           [0, 1, 2].map(i => (
             <span className={cx(styles.metricSkeleton, 'skeleton')} key={i} data-testid="draft-metrics-loading" />
-          ))
-        )}
+          ))}
       </div>
       {isSmart && <RequiredPermissions permissions={draft.requiredPermissions} testId="draft-permissions" />}
       {children}

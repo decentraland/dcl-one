@@ -64,7 +64,7 @@
   gap: 12px;
   padding: 16px;
   border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-20);
+  background: var(--dcl-transparencies-black-40);
 }
 
 .transferHead {
@@ -120,29 +120,49 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-pill);
-  background: var(--color-glass-line);
+  width: 24px;
+  height: 24px;
+  border-radius: var(--dcl-radius-full);
+  background: var(--dcl-transparencies-black-60);
   font-size: 12px;
-  font-weight: 600;
-  color: var(--dcl-neutrals-white);
+  line-height: 1.5;
+  color: var(--dcl-neutrals-snow);
 }
 
 .recipientActions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0 24px;
-  margin-left: 32px;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--dcl-transparencies-white-20);
+
+  /* The design's small outline button. */
+  & > .linkButton {
+    gap: 6px;
+    min-height: 32px;
+    padding: 0 12px;
+    border: 1.5px solid var(--dcl-transparencies-white-40);
+    border-radius: var(--dcl-radius-sm);
+    font-size: 12px;
+    text-transform: uppercase;
+
+    &:hover {
+      background: var(--dcl-transparencies-white-10);
+      text-decoration: none;
+    }
+  }
 }
 
 .label {
-  font-size: 13px;
-  color: var(--dcl-neutrals-gray);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dcl-neutrals-silver);
 }
 
 .items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -153,18 +173,24 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  padding: 10px 0;
-  border-top: 1px solid var(--color-glass-hover);
+  padding: 4px 0;
 
   &[data-disabled] {
-    opacity: 0.5;
+    color: var(--dcl-neutrals-silver);
+
+    & .thumb {
+      opacity: 0.4;
+    }
+    & .itemName {
+      color: inherit;
+    }
   }
 }
 
 .thumb {
   flex: none;
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
   border-radius: var(--dcl-radius-sm);
   overflow: hidden;
 
@@ -187,54 +213,62 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--dcl-neutrals-white);
+  line-height: 1.5;
+  color: var(--dcl-neutrals-snow);
 }
 
+/* The design's quantity stepper: two 32px square buttons around an outlined count. */
 .stepper {
   display: inline-flex;
-  align-items: stretch;
+  align-items: center;
+  gap: 8px;
   flex: none;
-  height: 36px;
-  border: 1px solid var(--color-glass-line);
-  border-radius: var(--dcl-radius-sm);
-  overflow: hidden;
 
   & > button {
-    width: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
     border: 0;
+    border-radius: var(--dcl-radius-sm);
     background: var(--dcl-transparencies-white-10);
-    color: var(--dcl-neutrals-white);
+    color: var(--dcl-neutrals-snow);
     cursor: pointer;
 
+    &:hover:not(:disabled) {
+      background: var(--dcl-transparencies-white-20);
+    }
     &:disabled {
       opacity: 0.4;
       cursor: default;
     }
     & > svg {
-      font-size: 18px;
-      vertical-align: middle;
+      font-size: 24px;
     }
   }
 
   & > input {
-    width: 44px;
+    width: 48px;
+    height: 32px;
     min-width: 0;
     padding: 0;
-    border: 0;
+    border: 1px solid var(--dcl-transparencies-white-20);
+    border-radius: var(--dcl-radius-sm);
     background: none;
     text-align: center;
     font-size: 14px;
-    font-weight: 600;
-    color: var(--dcl-neutrals-white);
+    color: var(--dcl-neutrals-snow);
 
     &:focus-visible {
       outline: none;
-      background: var(--dcl-transparencies-white-10);
+      border-color: var(--dcl-neutrals-white);
     }
     &:disabled {
-      opacity: 0.4;
+      color: var(--dcl-neutrals-silver);
     }
   }
 }
@@ -243,9 +277,9 @@
   flex: none;
   min-width: 24px;
   text-align: right;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--dcl-neutrals-white);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--dcl-neutrals-snow);
 }
 
 .total {
@@ -264,18 +298,19 @@
 
 .summary {
   border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-20);
+  background: var(--dcl-transparencies-black-40);
 
   & > summary {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    min-height: 52px;
-    padding: 0 16px;
+    min-height: 45px;
+    padding: 12px 16px;
     font-size: 14px;
     font-weight: 600;
-    color: var(--dcl-neutrals-white);
+    line-height: 1.5;
+    color: var(--dcl-neutrals-snow);
     cursor: pointer;
     list-style: none;
 
@@ -294,19 +329,34 @@
 .summaryBody {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 0 16px 16px;
+  gap: 16px;
+  padding: 4px 16px 12px;
 }
 
 .recipientCard {
   display: flex;
   flex-direction: column;
-  padding: 12px;
-  border: 1px solid var(--color-glass-hover);
-  border-radius: var(--dcl-radius-md);
+  gap: 12px;
 
-  & > ul > li:first-child {
-    border-top: 0;
+  & > .items {
+    gap: 12px;
+  }
+  & .itemRow {
+    padding: 0;
+  }
+  /* In the summary a wallet reads as a line of text, not a filled chip. */
+  & > .recipientLine {
+    min-height: 24px;
+    padding: 0;
+    background: none;
+
+    & > b {
+      font-weight: 600;
+    }
+    & > span {
+      font-size: 12px;
+      color: var(--dcl-neutrals-silver);
+    }
   }
 }
 

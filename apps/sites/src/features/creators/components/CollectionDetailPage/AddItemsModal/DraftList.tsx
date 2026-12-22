@@ -46,13 +46,9 @@ export function DraftList({ drafts, selectedId, onSelect, onRemove }: Props) {
               testId={`draft-thumbnail-${draft.id}`}
               loading={draft.status === 'processing' || (draft.status === 'ready' && isThumbnailGenerating(draft))}
             />
-            {draft.status !== 'failed' && (
-              <span
-                className={styles.draftCheck}
-                data-checked={draft.checked || undefined}
-                data-testid={`draft-check-${draft.id}`}
-              >
-                {draft.checked && <CheckIcon />}
+            {draft.status !== 'failed' && draft.checked && (
+              <span className={styles.draftCheck} data-checked data-testid={`draft-check-${draft.id}`}>
+                <CheckIcon />
               </span>
             )}
           </span>

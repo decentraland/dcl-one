@@ -1,7 +1,9 @@
 import { privateKey, privateDomain } from '@/data/lib/creators/queryKeys'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { Button as LibraryButton } from '@dcl/one-ui'
 import { Button } from '../../Button'
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon } from '../../Icons'
 import { Modal } from '../../Modal'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { allCollectionItemsKey, useAllCollectionItems } from '../../../hooks/useCollection'
@@ -479,13 +481,14 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
         }
         onClose={requestClose}
         size="wide"
-        flush={!isSingle}
+        flat
+        flush
         closeDisabled={isUploading}
         testId="add-items-modal"
       >
         <div
           className={draftModal.layout}
-          data-flush={!isSingle || undefined}
+          data-flush
           data-uploading={isUploading || undefined}
           aria-busy={isUploading || undefined}
           inert={isUploading}
@@ -551,20 +554,21 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
               </div>
             )}
             <div className={draftModal.footer}>
-              <Button
-                type="button"
-                variant="secondary"
+              <LibraryButton
+                variant="outline"
+                size="md"
                 data-testid="add-items-cancel"
                 disabled={isUploading}
                 onClick={requestClose}
               >
                 {t('add_items_modal.cancel')}
-              </Button>
+              </LibraryButton>
               <div className={draftModal.footerRight}>
                 {!isSingle && (
-                  <Button
-                    type="button"
-                    variant="secondary"
+                  <LibraryButton
+                    variant="dark"
+                    size="md"
+                    startIcon={<ChevronLeftIcon />}
                     data-testid="add-items-previous"
                     disabled={isUploading || selectedIndex <= 0}
                     onClick={() => {
@@ -573,29 +577,29 @@ export function AddItemsModal({ collection, address, files, prefill, onClose, up
                     }}
                   >
                     {t('add_items_modal.previous')}
-                  </Button>
+                  </LibraryButton>
                 )}
                 {showFinish ? (
-                  <Button
-                    type="button"
-                    variant="primary"
+                  <LibraryButton
+                    size="md"
                     data-testid="add-items-finish"
                     disabled={!isSelectedComplete || !canUpload}
                     loading={isUploading}
+                    endIcon={isSingle ? undefined : <CheckIcon />}
                     onClick={handleFinish}
                   >
                     {isSingle ? t('add_items_modal.save') : t('add_items_modal.finish')}
-                  </Button>
+                  </LibraryButton>
                 ) : (
-                  <Button
-                    type="button"
-                    variant="primary"
+                  <LibraryButton
+                    size="md"
+                    endIcon={<ChevronRightIcon />}
                     data-testid="add-items-save-next"
                     disabled={!isSelectedComplete || isUploading}
                     onClick={() => selected && dispatch({ type: 'draftChecked', id: selected.id })}
                   >
                     {t('add_items_modal.save_next')}
-                  </Button>
+                  </LibraryButton>
                 )}
               </div>
             </div>

@@ -42,66 +42,62 @@
 
 .card {
   display: flex;
-  gap: 20px;
+  align-items: center;
+  gap: 16px;
+  padding: 12px;
   border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-20);
-  overflow: hidden;
+  background: var(--dcl-transparencies-black-40);
 }
 
 .cardThumb {
   flex: none;
-  width: 110px;
-  height: 110px;
+  width: 80px;
+  height: 80px;
 
   & > * {
     width: 100%;
     height: 100%;
-    border-radius: var(--dcl-radius-md);
+    border-radius: var(--dcl-radius-sm);
   }
 }
 
 .cardBody {
   display: flex;
   flex-direction: column;
-  justify-content: center;
   gap: 8px;
   min-width: 0;
-  padding: 12px 12px 12px 0;
 }
 
 .cardName {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
-  line-height: 1.4;
-  color: var(--dcl-neutrals-white);
+  line-height: 1.5;
+  color: var(--dcl-neutrals-snow);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .availability {
-  font-size: 13px;
-  color: var(--dcl-neutrals-gray);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dcl-neutrals-silver);
 }
 
 .badges {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
+/* The design shows category, body shape and kind as bare 16px icons beside the rarity tag. */
 .badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 24px;
-  min-width: 28px;
-  padding: 0 6px;
-  border-radius: var(--radius-chip);
-  background: var(--color-chip-dark);
-  color: var(--dcl-neutrals-white);
+  color: var(--dcl-neutrals-snow);
 
   & > span,
   & > svg {
