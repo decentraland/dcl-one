@@ -47,9 +47,11 @@ export function badgeItems(badges: readonly ProfileBadge[], copy: ProfileCopy = 
 
 /**
  * The collectibles the avatar wears, as the Shop's cards. A visitor gets each card's Buy or View in
- * Shop. An owner's cards offer View, as in My Assets.
+ * Shop. An owner's cards offer View and open the token worn, as in My Assets, so they can sell it; an
+ * item worn without a token id opens its catalogue page.
  */
-function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean }) {
+function WornCollectibles({ profile, own }: { profile: ProfileVM; own: boolean }) {
+  const urns = profile.wornCollectibles;
   const copy = useProfileCopy();
   const query = useWornCollectibles(urns);
   const items = query.data;
@@ -76,7 +78,11 @@ function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean
               showCount: false,
               children: items.map((item) => (
                 <CollectiblesItem key={item.id}>
-                  <CreationCard item={item} actions={own ? "view" : true} />
+                  <CreationCard
+                    item={item}
+                    tokenId={own && item.urn ? profile.wornTokenIds[item.urn] : undefined}
+                    actions={own ? "view" : true}
+                  />
                 </CollectiblesItem>
               )),
             };
@@ -187,7 +193,7 @@ export function ProfileOverviewScreen({ profile, hasProfile, own }: ProfileOverv
       badgesLoading={hasProfile && badges.isPending}
       badgesError={badges.isError && !badges.data}
       editHref={playUrl()}
-      equipped={<WornCollectibles urns={profile.wornCollectibles} own={own} />}
+      equipped={<WornCollectibles profile={profile} own={own} />}
     />
   );
 }
