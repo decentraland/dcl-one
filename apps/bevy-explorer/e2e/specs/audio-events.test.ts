@@ -116,11 +116,22 @@ scenario(
     assert.deepEqual([row.requested, row.playing, row.loadState, row.lastEvent], [false, false, 'Loaded', 'MS_READY'])
 
     // The streams: the served tone plays with no error, the unreachable url fails; each state is
-    // reported when it changes, never again while it holds.
+    // reported when it changes, never again while it holds. On the web a failed source reads
+    // MS_LOADING again while it is reopened, so its outcome is read once it gave up.
     const stream = states(logs, 'stream')
     assert.ok(stream.includes('MS_PLAYING') && !stream.includes('MS_ERROR'), `the stream did not play: ${stream.join(', ')}`)
-    assert.equal(states(logs, 'bad stream').at(-1), 'MS_ERROR')
-    for (const name of ['stream', 'bad stream']) assert.deepEqual(repeats(states(later, name)), [], `${name} repeated a state`)
+    if (web) {
+      await until(() => explorer.mediaState(), (state) => state.players.some((row) => row.type === 'audio' && row.retryGaveUp === true), {
+        timeoutMs: EVENTS_TIMEOUT_MS,
+        what: 'the unreachable stream to give up its reopens'
+      })
+    }
+    const end = await until(() => explorer.sceneLogs(200), (lines) => states(lines, 'bad stream').at(-1) === 'MS_ERROR', {
+      timeoutMs: 10_000,
+      what: 'the unreachable stream to log MS_ERROR last'
+    })
+    t.diagnostic(`bad stream at the end: ${states(end, 'bad stream').join(', ')}`)
+    for (const name of ['stream', 'bad stream']) assert.deepEqual(repeats(states(end, name)), [], `${name} repeated a state`)
   },
   { session: SESSION, closeSession: true, timeoutMs: SCENARIO_TIMEOUT_MS }
 )
