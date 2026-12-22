@@ -322,6 +322,22 @@ describe("a transfer on Ethereum", () => {
       expect(s.snapshot().send).toMatchObject({ cause: "estate-changed" });
     });
 
+    it("should drop the signature when its parcels change while the wallet signs", async () => {
+      const s = store(estate());
+      await s.refresh();
+      const sign = signer.signTransaction;
+      signer.signTransaction = async (tx, guard) => {
+        sameParcels = false;
+        return sign(tx, guard);
+      };
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "estate-changed" });
+      expect(signer.signed).toHaveLength(1);
+      expect(raws).toEqual([]);
+      expect(records.show(account)).toEqual([]);
+      expect(owner).toBe(account);
+    });
+
     it("should make no review without its fingerprint", async () => {
       const s = store(estate({ fingerprint: undefined }));
       await s.refresh();
@@ -816,6 +832,112 @@ describe("a transfer on Ethereum", () => {
       expect(await s.confirmFee()).toBe(true);
       expect(raws.map(isRecord)).toEqual([true, false]);
       expect(owner).toBe(ANA);
+    });
+
+    describe("when the recipient stops taking the NAME after the review", () => {
+      const refuses = () => {
+        chain.estimate = ({ data }) => {
+          if (data.startsWith(toFunctionSelector("reclaim(uint256,address)"))) return RECORD_GAS;
+          throw new RpcError("execution reverted", 3);
+        };
+      };
+      beforeEach(() => void code.set(ANA, "0x6001"));
+
+      it("should hand over no record, and say that the address can't receive it", async () => {
+        const s = store(name());
+        await s.refresh();
+        expect(s.snapshot().review?.steps).toEqual(["record", "transfer"]);
+        refuses();
+        expect(await s.confirm()).toBe(false);
+        expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "cannot-receive" }, stillHeld: null });
+        expect(signer.signed).toEqual([]);
+        expect(raws).toEqual([]);
+        expect([controller, owner]).toEqual([account, account]);
+      });
+
+      it("should drop the record's signature when it stops while the wallet signs", async () => {
+        const s = store(name());
+        await s.refresh();
+        const sign = signer.signTransaction;
+        signer.signTransaction = async (tx, guard) => {
+          refuses();
+          return sign(tx, guard);
+        };
+        expect(await s.confirm()).toBe(false);
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "cannot-receive" });
+        expect(signer.signed).toHaveLength(1);
+        expect(raws).toEqual([]);
+        expect([controller, owner]).toEqual([account, account]);
+      });
+
+      it("should hand over no record when the NAME would take more gas than was confirmed for it", async () => {
+        chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 300_000n);
+        const s = store(name());
+        await s.refresh();
+        chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 400_000n);
+        expect(await s.confirm()).toBe(false);
+        expect(signer.signed).toEqual([]);
+        expect(raws).toEqual([]);
+        expect(controller).toBe(account);
+      });
+    });
+
+    describe("when its record leaves the recipient after it went", () => {
+      it("should not give the NAME, and hand the record over again on a new try", async () => {
+        const s = store(name());
+        await s.refresh();
+        const broadcast = chain.broadcast;
+        chain.broadcast = (raw) => {
+          const hash = broadcast(raw);
+          // Handed on from another device once it went.
+          if (isRecord(raw)) controller = SOMEBODY;
+          return hash;
+        };
+        expect(await s.confirm()).toBe(false);
+        chain.broadcast = broadcast;
+        expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "record-moved", steps: [{ step: "record", state: "confirmed" }, { step: "transfer" }] }, stillHeld: true });
+        expect(raws.map(isRecord)).toEqual([true]);
+        // Nothing was signed for the NAME.
+        expect(signer.signed).toHaveLength(1);
+        expect(owner).toBe(account);
+        await s.refresh();
+        expect(s.snapshot().review?.steps).toEqual(["record", "transfer"]);
+        expect(await s.confirm()).toBe(true);
+        expect([controller, owner]).toEqual([ANA, ANA]);
+      });
+
+      it("should drop the NAME's signature when its record leaves while the wallet signs", async () => {
+        const s = store(name());
+        await s.refresh();
+        const sign = signer.signTransaction;
+        signer.signTransaction = async (tx, guard) => {
+          if (!tx.data.startsWith(toFunctionSelector("reclaim(uint256,address)"))) controller = SOMEBODY;
+          return sign(tx, guard);
+        };
+        expect(await s.confirm()).toBe(false);
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "record-moved" });
+        expect(signer.signed).toHaveLength(2);
+        expect(raws.map(isRecord)).toEqual([true]);
+        expect(owner).toBe(account);
+      });
+    });
+
+    it("should open on nothing once a NAME's transfer sent after its record was dismissed", async () => {
+      await leaveHalfway();
+      fate = "lost";
+      const s = store(name());
+      await s.refresh();
+      expect(s.snapshot().review?.steps).toEqual(["transfer"]);
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "unconfirmed" }, replaceable: true });
+      expect(kept()).toEqual({ to: ANA, others: [], halfway: false });
+      clock += LOST_AFTER_MS;
+      fate = "mined";
+      await s.dismiss();
+      expect(kept()).toBeNull();
+      // A record handed over since is one to go on with again.
+      await leaveHalfway(BETO);
+      expect(kept()).toEqual({ to: BETO, others: [], halfway: true });
     });
   });
 });

@@ -35,7 +35,8 @@ export function keptPurchase(
  * The account's transfer of a token to go on with, from storage alone: who it is for, so its dialog opens on it and not on an
  * empty form. The newest this browser hasn't seen end, with who the `others` are for, the newest first: the network lost
  * those, and any of them can still be the one that arrives; none once the newest was dismissed. Or else one that is
- * `halfway`: a NAME's whose record went to them, and the NAME hasn't. Null when there is neither.
+ * `halfway`: a NAME's whose record went to them, and the NAME hasn't, unless a transfer sent since was dismissed. Null when
+ * there is neither.
  */
 export function keptTransfer(
   account: string,
@@ -50,5 +51,7 @@ export function keptTransfer(
   // Only the last record that went counts: it is who controls it now.
   const given = sent.find(({ record }) => record.step === "approve" && record.outcome === "success");
   if (!given || sent.some(({ record }) => record.step === "buy" && record.outcome === "success" && record.sentAt >= given.record.sentAt)) return null;
+  // A transfer sent since the record, which the account dismissed: it let that go, halfway or not.
+  if (sent.some(({ record }) => record.dismissed && record.sentAt >= given.record.sentAt)) return null;
   return { to: given.to, others: [], halfway: true };
 }

@@ -262,6 +262,15 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).not.toHaveTextContent(/still yours/)
     })
 
+    it.each([
+      [true, 'Control of the NAME changed after it was handed over, so the transfer wasn\'t sent. The NAME is still yours. Trying again hands over control first.'],
+      [null, 'Control of the NAME changed after it was handed over, so the transfer wasn\'t sent. Trying again hands over control first.']
+    ] as const)('should say that a new try hands control over again when it left the recipient (%s)', (stillHeld, text) => {
+      halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, stillHeld)
+      expect(screen.getByRole('status')).toHaveTextContent(text)
+      expect(screen.getByRole('status')).not.toHaveTextContent(/already decides/)
+    })
+
     it('should say it too before the new fee is turned away', () => {
       render(
         <ShopEthereumSend

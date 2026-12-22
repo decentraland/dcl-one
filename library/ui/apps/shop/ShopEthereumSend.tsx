@@ -42,10 +42,10 @@ export type ShopEthereumCompleteSteps =
  * Why a purchase was stopped before it was sent, as the check before sending found it: the item was `sold`, its listing
  * ended (`listing-ended`: cancelled or expired) or the NAME was registered first (`name-taken`). For a cancel, the offer
  * was accepted first (`accepted`). For a transfer: the token isn't the account's anymore (`moved`), the contract at the
- * address can't hold it (`cannot-receive`), or it is an Estate with no parcels (`estate-empty`) or with other ones than
- * were reviewed (`estate-changed`).
+ * address can't hold it (`cannot-receive`), it is an Estate with no parcels (`estate-empty`) or with other ones than
+ * were reviewed (`estate-changed`), or a NAME whose record went to its recipient isn't theirs anymore (`record-moved`).
  */
-export type ShopEthereumRefusal = 'sold' | 'listing-ended' | 'name-taken' | 'accepted' | 'moved' | 'cannot-receive' | 'estate-empty' | 'estate-changed'
+export type ShopEthereumRefusal = 'sold' | 'listing-ended' | 'name-taken' | 'accepted' | 'moved' | 'cannot-receive' | 'estate-empty' | 'estate-changed' | 'record-moved'
 
 export type ShopEthereumSendState =
   | { kind: 'sending'; steps: readonly ShopEthereumSentStep[] }
@@ -223,7 +223,8 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   moved: "This isn't in your account anymore",
   'cannot-receive': "The contract at that address can't receive this",
   'estate-empty': "An Estate with no parcels can't be transferred",
-  'estate-changed': "This Estate's parcels changed since you reviewed it"
+  'estate-changed': "This Estate's parcels changed since you reviewed it",
+  'record-moved': 'Control of the NAME changed after it was handed over'
 }
 
 const TURNED_DOWN_LEAD = {
@@ -261,6 +262,8 @@ function recordLeft(stillHeld: boolean | null): string {
 
 /** Why it stopped, and what that leaves the account's other offers, or a NAME, with. */
 function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose, stillHeld: boolean | null): string {
+  // The record went, and isn't the recipient's anymore: a new try hands it over again.
+  if (state.reason === 'rejected' && state.cause === 'record-moved') return `${whyFailed(state, charged, purpose)} ${stillHeld ? 'The NAME is still yours. ' : ''}Trying again hands over control first.`
   // One refused because it moved has said so already.
   const said = state.reason === 'rejected' && state.cause === 'moved'
   if (!said && state.steps.some(isRecordGiven)) return `${whyFailed(state, charged, purpose)} ${recordLeft(stillHeld)}`
