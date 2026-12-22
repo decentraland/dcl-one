@@ -368,9 +368,11 @@ struct WtSession {
     deduper: DatagramDeduper,
 }
 
-/// Closes the queue, then takes the commands left in it off the outbound depth, so the gauge does
-/// not keep reporting commands that will never run. The receiver goes first: a send after that
-/// fails and `enqueue` rolls its count back, so nothing is queued for good after the count.
+/// Takes the commands left in the queue off the outbound depth and closes the queue, so the gauge
+/// does not keep reporting commands that will never run. A send after the close fails and
+/// `enqueue` rolls its count back. This narrows the race rather than removing it: a send that lands
+/// between the count and the close is discarded without being subtracted, so the gauge can stay
+/// one high after the thread stops.
 fn discard_queued(outbound_rx: StdReceiver<Outbound>, metrics: &WtMetrics) {
     let left = outbound_rx.try_iter().count();
     drop(outbound_rx);

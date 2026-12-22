@@ -79,6 +79,9 @@ not a new acceptance.
 server dropped without a reply or a disconnect. `reason` is `unauthenticated`, `pending_disconnect`
 (the peer is already being ended), `relay_not_enabled`, `not_pending_auth`, `already_authenticated`,
 `wrong_channel`, `scene_content_rate`, `avatar_not_admitted`, `empty_message` or `input_rate`.
+`not_pending_auth` is defensive and is expected to stay at 0: a handshake from a peer that is
+missing or being ended counts as `unauthenticated` or `pending_disconnect`, and no other state
+refuses one.
 An input burst over budget counts as `input_rate` for each dropped packet. Sustained overflow
 ends the connection and counts once under `pulse_disconnects_total{reason="input_rate_exceeded"}`.
 
@@ -182,7 +185,7 @@ of the tier's steady-state deltas in the last tick that sent it any, divided by 
 So its buckets and quantiles describe staleness, but its `_count` is the number of samples, not of
 deltas: `pulse_deltas_sent_total` counts every delta. Staleness is measured on the simulation
 clock that stamps snapshots, in whole milliseconds. A snapshot stamped after the simulation's
-current time records 0. A subject that leaves interest keeps its view for 3 to 4 s. If it comes
+current time records 0. A subject that leaves interest keeps its view for 3 to 4 s at the default 50 ms base tick. If it comes
 back in that time, its delta counts as steady-state and can be a few seconds old, past the top
 bucket. Such deltas are included. Buckets run from 1 millisecond to 1.024 seconds.
 
