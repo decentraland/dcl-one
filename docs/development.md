@@ -114,6 +114,35 @@ the retired source unreachable, verify a held World and the expected missing
 or denied responses on a cold node and after restart. Import wanted data
 manually using the [Worlds migration mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md).
 
+## Satellite regions
+
+`/satellite/{z}/{x}/{y}` and `/api/satellite/{z}/{x}/{y}` render PNGs from
+[stored region images](../DATABASE.md#satellite-render-caches) over the
+parcel grid. A missing region shows the grid, or transparency without a
+grid. Regions and thumbnails are read-only in every posture. No job adds,
+refreshes or prunes them. Adding new PNG regions is unsupported.
+
+Each `explore.satellite_region` row refers to a `blob_cid` object in the
+blob store. Replicas reload the index when its revision changes.
+`/mirrors` reports the local region count as `satelliteRegions`. It counts
+index rows and does not check their blobs. Rendering skips a region whose
+blob is missing or unreadable and logs a warning. That tile can stay
+cached until the next grid update, even once the blob is back. After a
+restore, restart the replicas, then fetch and decode a tile over the
+restored regions from each one. The public and admin mirror reports omit
+the retired `satellite` job.
+See the [PNG compatibility decision](adr/2026-12-21-satellite-region-pngs.md).
+
+`catalyst serve` rejects nonblank values for `SATELLITE_MIRROR_UPSTREAM_URL`,
+`SATELLITE_MIRROR_INTERVAL_SECS`, `SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM`
+and their `_FILE` forms, even an interval alone or an explicit `false`.
+The retired `--satellite-mirror-*` flags fail argument parsing for every
+subcommand.
+
+`SATELLITE_SOURCE_BUDGET_MB` and `SATELLITE_OUTPUT_ENTRIES` still size the
+renderer caches. The HUD and Shop use the separate
+[`/satellite-maps` JPEG service](../infra/containers/README.md#genesis-city-satellite-images).
+
 ## Production APIs in use
 
 dcl-one still reads these Decentraland-operated services. Each row is temporary until its exit criteria are met. Hosts are `*.decentraland.org` unless a row says otherwise, and the repo records no upstream owner for any of them.

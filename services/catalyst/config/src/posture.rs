@@ -980,6 +980,27 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
     })
 }
 
+pub const RETIRED_SATELLITE_SETTINGS: &[&str] = &[
+    "SATELLITE_MIRROR_UPSTREAM_URL",
+    "SATELLITE_MIRROR_INTERVAL_SECS",
+    "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM",
+];
+
+/// Require operators to acknowledge every retired option, even an interval
+/// or private-source setting that could never start a download on its own.
+pub fn refuse_satellite_mirror(env: &Lookup) -> anyhow::Result<()> {
+    for &name in RETIRED_SATELLITE_SETTINGS {
+        for key in [name.to_owned(), format!("{name}_FILE")] {
+            anyhow::ensure!(
+                set(env, &key).is_none(),
+                "remove {key} before starting serve. Satellite region downloads are retired. \
+                 /satellite renders only stored regions and the local parcel grid"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The combinations serve and the indexer refuse to start with. `env` is the
 /// process environment.
 pub fn check(config: &Config, env: &Lookup) -> anyhow::Result<()> {

@@ -691,12 +691,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     api_settings.map_external_base_url = Config::non_empty(&config.ab_cdn.map_external_base_url)
         .map(|u| u.trim_end_matches('/').to_string());
-    api_settings.satellite_upstream =
-        Config::non_empty(&config.explore.satellite_mirror_upstream_url)
-            .map(|u| u.trim_end_matches('/').to_string());
-    api_settings.satellite_interval =
-        Duration::from_secs(config.explore.satellite_mirror_interval_secs.max(60));
-    api_settings.satellite_allow_private = config.explore.satellite_mirror_allow_private_upstream;
     api_settings.satellite_source_budget_bytes =
         config.explore.satellite_source_budget_mb.max(1) << 20;
     api_settings.satellite_output_entries = config.explore.satellite_output_entries.max(1);

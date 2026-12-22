@@ -491,8 +491,7 @@ a read. The `catalyst-jobs` crate is its only writer.
 - `explorer-mirrors` schedules the configured mirrors. Each operation
   retains its own lease, cadence, failure backoff and markers. Check
   the operation generation before committing any marker, banned names,
-  denylist replacement, satellite region change (including restamps and
-  pruning) or copied world manifest. Blob storage and HTTP calls run
+  denylist replacement or copied world manifest. Blob storage and HTTP calls run
   outside the transaction. The denylist keeps the first spelling of
   each normalized wallet and skips unchanged rows. Adding or removing a
   wallet or changing its stored spelling wakes readers after commit.
@@ -2189,8 +2188,10 @@ world's current thumbnail also has its own reference. Once an alias
 expires, the blob is collectable if no other reference keeps it. The
 hash-to-CID mapping remains, and the content denylist can withhold the bytes.
 
-Read-through copies (explore's satellite, manifest and poster mirrors) take
-no lock: a removed blob is fetched again on its next read.
+Explore's manifest and poster copies take no lock. A configured source can
+supply a missing blob on the next manifest pass or poster read. Satellite
+region rows keep their blobs live for the collector. A missing region blob
+requires restoration from local data.
 
 Genesis storage management requires LAND rights at the requested parcel, using
 the published LAND manager index or its configured document source. Without a
@@ -14456,13 +14457,14 @@ builds it from its own indexes.
 
 ## Satellite render caches
 
-`/satellite/{z}/{x}/{y}` (`explore/src/api/satellite.rs`) paints a tile from
-the region renders that the `satellite` mirror pass keeps in
-`explore.satellite_region` and in the blob store. The code of the route reads
-no table: it reads the index that each process loads from that table after a
-pass, the region blobs from storage, and the tile grid in memory. Storage
-asks the moderation tables on each read. The caches of the route are process
-memory. None is stored, and a restart starts them empty.
+`/satellite/{z}/{x}/{y}` and `/api/satellite/{z}/{x}/{y}` paint PNG tiles from
+stored regions and the in-memory parcel grid (`explore/src/api/satellite.rs`).
+`explore.satellite_region` keys a blob ID by region centre and variant.
+Each process loads the index at startup and follows its revision every five
+seconds, even with mirrors disabled. The renderer reads region blobs through
+storage, which checks moderation on each read. A missing or unreadable region
+leaves the grid visible, or a transparent area without a grid. No background
+job or request downloads or prunes regions. The caches start empty on restart.
 
 - **Workload:** a map client asks for the tiles of its viewport, and each
   pan ends requests in flight. The pyramid has 349,525 tiles. A cold tile
@@ -17971,8 +17973,7 @@ has at most one sender. Writes before dispatch share a send. Writes during
 a send request one follow-up at the back of the queue. Up to four sends
 run at once per process. Waiting for a send slot has no deadline. After a
 sender gets a slot, its one-second timeout covers pool acquisition and
-`pg_notify`. A satellite pass also signals on failure or cancellation if
-region writes have already committed.
+`pg_notify`. Satellite region edits rely on the durable revision probe.
 A full notification queue cannot abort a source edit. World mirror writes,
 world rows created by access changes, direct SQL and lost hints rely on
 the durable markers. The listener coalesces repeated signals and checks
