@@ -4,9 +4,13 @@
 // contract=1
 // states=phase
 import figma from 'figma'
+const instance = figma.selectedInstance
+
+// The neutral tone is the grey block of dark surfaces, which pulses where Figma's sweeps a sheen.
+const tone = instance.getEnum('tone', { Purple: '', Neutral: ' tone="neutral"' })
 
 export default {
-  example: figma.tsx`<Skeleton />`,
+  example: figma.tsx`<Skeleton${tone} />`,
   imports: ["import { Skeleton } from '@dcl/one-ui'"],
   id: 'skeleton'
 }

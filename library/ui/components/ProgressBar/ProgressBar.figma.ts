@@ -12,11 +12,13 @@ const completed = instance.getEnum('status', {
   progress: '',
   completed: ' completedLabel="Completed"'
 })
+const size = instance.getEnum('size', { md: '', sm: ' size="sm"' })
+// The track has no outlined look, so `outline` stays unmapped and the resolver reports it.
 const text = instance.getEnum('label', { none: '', end: ' valueLabel={valueText}' })
 
 export default {
   // The bar's name is the caller's text: the design draws none.
-  example: figma.tsx`<ProgressBar aria-label={label} value={${value}}${completed}${text} />`,
+  example: figma.tsx`<ProgressBar aria-label={label} value={${value}}${size}${completed}${text} />`,
   imports: ["import { ProgressBar } from '@dcl/one-ui'"],
   id: 'progress-bar'
 }
