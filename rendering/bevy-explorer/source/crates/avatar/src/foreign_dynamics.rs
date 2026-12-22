@@ -1379,6 +1379,7 @@ mod tests {
         proto_components::{kernel::comms::rfc4::movement::GlideState, pulse},
         transform_and_parent::{DclQuat, DclTranslation},
     };
+    use scene_runner::update_world::mesh_collider::SharedShape;
 
     use super::*;
 
@@ -2236,31 +2237,42 @@ mod tests {
     /// mesh.
     #[test]
     fn a_flight_that_starts_in_a_wall_lands_on_the_floor_of_its_mesh() {
-        // a floor at 3 m, and from x 2 on a step up to 13 m within 0.2 m
+        // a floor at 3 m that ends at a wall at x 2, 10 m high
+        let corners = [
+            [-20.0, 3.0, -20.0],
+            [-20.0, 3.0, 20.0],
+            [2.0, 3.0, -20.0],
+            [2.0, 3.0, 20.0],
+            [2.0, 13.0, -20.0],
+            [2.0, 13.0, 20.0],
+        ];
+        let mesh = SharedShape::trimesh(
+            corners.map(Into::into).to_vec(),
+            vec![[0, 1, 2], [2, 1, 3], [2, 3, 4], [4, 3, 5]],
+        );
         let mut colliders = SceneColliderData::default();
-        let row = |k: usize| if k <= 110 { 3.0 } else { 13.0 };
-        let heights: Vec<f32> = (0..2).flat_map(|_| (0..201).map(row)).collect();
-        colliders.set_ground_heightfield(
+        colliders.set_physics_shape(
             &ColliderId::new(SceneEntityId::ROOT, None, 0),
-            2,
-            201,
-            &heights,
-            Vec2::splat(40.0),
+            mesh.unwrap(),
             Vec3::ZERO,
+            Quat::IDENTITY,
         );
         let (mut app, avatar) = app_with_avatar(FRAME);
         add_collider_sweeps(&mut app);
         spawn_started_scene(&mut app, colliders);
         let mut states = jumper(&app, avatar, (WALKER_FROM, Vec3::NEG_Y, PULL), 3);
         let last = states[3].1.translation.to_bevy_translation();
-        // the wall is at x 2.036 beside the lower end of the capsule, 0.3 m wide
+        // the capsule is 0.3 m wide each way, so 1 cm in the wall
         for (_, ev) in &mut states {
-            let at = ev.translation.to_bevy_translation() - last + Vec3::new(1.746, 4.5, 0.0);
+            let at = ev.translation.to_bevy_translation() - last + Vec3::new(1.71, 4.5, 0.0);
             ev.translation = DclTranslation::from_bevy_translation(at);
         }
         let drawn = drawn_through(&mut app, avatar, states, 3.0, 3.1);
-        assert!((drawn[0].y - 3.0).abs() < 0.05, "{}", drawn[0]);
-        assert!((1.6..1.75).contains(&drawn[0].x), "{}", drawn[0]);
+        assert!(
+            drawn[0].distance(Vec3::new(1.7, 3.0, 0.0)) < 0.01,
+            "{}",
+            drawn[0]
+        );
     }
 
     /// An even flight down, as a glide is, stands on the floor it comes to once a jump showed
