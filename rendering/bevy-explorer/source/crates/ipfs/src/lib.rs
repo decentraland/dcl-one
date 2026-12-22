@@ -1049,6 +1049,7 @@ pub fn change_realm(
             }
 
             let ipfs = ipfs.clone();
+            let waiting_for_main = held_link.is_some() && current_realm.about_url.is_empty();
             let new_realm = map_realm_name(&request.new_realm);
             let content_server_override = request.content_server_override.clone().or_else(|| {
                 held_content_server
@@ -1128,6 +1129,14 @@ pub fn change_realm(
                                 "this World is hosted on another Worlds server"
                             };
                             return Err(RealmChangeError::Refused(reason.to_owned()));
+                        }
+                        // Welcome can release a link before the boot request answers.
+                        // Let main publish first so it cannot overwrite the destination.
+                        if waiting_for_main {
+                            superseded
+                                .while_current(ipfs.connected())
+                                .await?
+                                .map_err(|e| RealmChangeError::Load(e.to_string()))?;
                         }
                         let secret = match &world {
                             Some((world, wallet)) => {
@@ -3083,6 +3092,52 @@ mod tests {
         assert_eq!(content_url(&app), "https://realm.example/content");
         server.join().unwrap();
         elsewhere_server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn welcome_travel_waits_for_the_boot_realm_before_entering_the_link() {
+        use super::*;
+
+        let (realm, server) = scene_list_server(2, |i, _| match i {
+            0 => ok_with_tag(r#"{"configurations":{"map":{"sizes":[]}}}"#),
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_owned(),
+        });
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(WorldHold);
+        hold_boot_world(&mut app, realm.clone(), None);
+        app.update();
+        let ipfs = app.world().resource::<IpfsResource>().clone();
+        let readers = ipfs.realm_config_sender.receiver_count();
+        let (response, mut reply) = RpcResultSender::channel();
+        app.world_mut().send_event(ChangeRealmEvent {
+            new_realm: realm.clone(),
+            content_server_override: None,
+            response,
+            report: false,
+        });
+        let start = std::time::Instant::now();
+        // Wait for the worker to subscribe without assuming how soon it gets scheduled.
+        while ipfs.realm_config_sender.receiver_count() == readers {
+            app.update();
+            assert_eq!(reply.poll_once(), Ok(None), "travel overtook main");
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.world().contains_resource::<WorldHold>());
+        ipfs.set_realm_about(ServerAbout::default());
+        while app.world().contains_resource::<WorldHold>() {
+            app.update();
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(reply.poll_once(), Ok(Some(Ok(()))));
+        assert_eq!(
+            app.world().resource::<CurrentRealm>().about_url,
+            format!("{realm}/about")
+        );
+        server.join().unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

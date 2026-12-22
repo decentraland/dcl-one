@@ -36,9 +36,9 @@ pub struct Superseded {
 }
 
 impl Superseded {
-    // Drop the lookup or validation as soon as another entry takes over. In
+    // Drop the pending operation as soon as another entry takes over. In
     // particular, a late wrong-password answer must not open another prompt.
-    async fn while_current<T>(
+    pub(super) async fn while_current<T>(
         &mut self,
         operation: impl std::future::Future<Output = T>,
     ) -> Result<T, RealmChangeError> {
