@@ -42,6 +42,9 @@ pub struct IpLimiter {
     /// Peers whose player slot went past the cap and that the server has not admitted yet. They
     /// count as a bypass once [`IpLimiter::admitted`] confirms them; a refusal drops them.
     pending_bypasses: HashSet<u32>,
+    /// Peers whose listener reclassification went past the listener cap and that the server has
+    /// not applied as an admitted listener yet. [`IpLimiter::listener_admitted`] counts them.
+    pending_listener_bypasses: HashSet<u32>,
 }
 
 impl IpLimiter {
@@ -90,6 +93,15 @@ impl IpLimiter {
         }
     }
 
+    /// Confirms that the server applied the listener admission of `peer` after
+    /// [`IpLimiter::reclassify_listener`]: a reclassification that went past the listener cap
+    /// counts as a bypass only now, not when a held handshake is refused afterwards.
+    pub fn listener_admitted(&mut self, peer: u32) {
+        if self.pending_listener_bypasses.remove(&peer) {
+            self.bypasses.add(BypassClass::SceneListener.index(), 1);
+        }
+    }
+
     /// Validate the target before changing either counter. Refusal preserves the player slot.
     pub fn reclassify_listener(&mut self, peer: u32, options: &IpLimiterOptions) -> bool {
         let Some(&(ip, class)) = self.reservations.get(&peer) else {
@@ -104,7 +116,7 @@ impl IpLimiter {
             if !options.whitelist.contains(&ip.to_string()) {
                 return false;
             }
-            self.bypasses.add(BypassClass::SceneListener.index(), 1);
+            self.pending_listener_bypasses.insert(peer);
         }
         counts[0] -= 1;
         counts[1] += 1;
@@ -114,6 +126,7 @@ impl IpLimiter {
 
     pub fn release(&mut self, peer: u32) {
         self.pending_bypasses.remove(&peer);
+        self.pending_listener_bypasses.remove(&peer);
         let Some((ip, class)) = self.reservations.remove(&peer) else {
             return;
         };
@@ -157,7 +170,10 @@ mod tests {
         assert_eq!(limiter.take_bypasses(), [0, 0]);
         limiter.admitted(4);
         assert!(limiter.reclassify_listener(2, &options));
-        assert_eq!(limiter.take_bypasses(), [1, 1]);
+        // The listener bypass counts once the server applies the listener admission.
+        assert_eq!(limiter.take_bypasses(), [1, 0]);
+        limiter.listener_admitted(2);
+        assert_eq!(limiter.take_bypasses(), [0, 1]);
         assert_eq!(limiter.take_bypasses(), [0, 0]);
 
         // An address that is not whitelisted is refused and counts nothing.
@@ -169,6 +185,20 @@ mod tests {
         // With enforcement off no cap applies, so nothing is a bypass.
         options.enabled = false;
         assert!(limiter.acquire(8, "192.0.2.1", &options));
+        assert_eq!(limiter.take_bypasses(), [0, 0]);
+    }
+
+    #[test]
+    fn a_listener_bypass_that_is_refused_counts_nothing() {
+        let mut limiter = IpLimiter::default();
+        let mut options = enabled();
+        options.whitelist = IpWhitelist::parse("192.0.2.1").unwrap();
+        assert!(limiter.acquire(1, "192.0.2.1", &options));
+        assert!(limiter.acquire(2, "192.0.2.1", &options));
+        assert!(limiter.reclassify_listener(1, &options));
+        assert!(limiter.reclassify_listener(2, &options));
+        limiter.release(2);
+        limiter.listener_admitted(2);
         assert_eq!(limiter.take_bypasses(), [0, 0]);
     }
 

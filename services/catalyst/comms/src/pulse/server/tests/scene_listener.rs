@@ -240,7 +240,7 @@ async fn only_the_authoritative_wallet_bypasses_the_parcel_budget_on_handshake_a
     }
 }
 
-fn rect(min_x: i32, min_z: i32, max_x: i32, max_z: i32) -> ParcelRect {
+pub(super) fn rect(min_x: i32, min_z: i32, max_x: i32, max_z: i32) -> ParcelRect {
     ParcelRect {
         min_x,
         min_z,
@@ -289,7 +289,7 @@ fn scene_listener_msg(base: &[u8], aoi: Vec<SceneListenerAoi>, features: u32) ->
     ))
 }
 
-fn one_realm_msg(base: &[u8], realm: &str, rects: Vec<ParcelRect>, features: u32) -> Vec<u8> {
+pub(super) fn one_realm_msg(base: &[u8], realm: &str, rects: Vec<ParcelRect>, features: u32) -> Vec<u8> {
     scene_listener_msg(base, vec![aoi(realm, rects)], features)
 }
 

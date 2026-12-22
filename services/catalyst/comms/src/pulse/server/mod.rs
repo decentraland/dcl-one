@@ -1474,6 +1474,7 @@ impl PulseServer {
                     "legacy",
                     lifecycle::HandshakeOutcome::ListenerAccepted,
                 );
+                self.ip_limiter.listener_admitted(peer);
                 if let Some(dup) = duplicate_of {
                     self.pre_auth.release_on_disconnect(dup);
                     self.end_connection(transports, dup, DisconnectReason::DuplicateSession)
