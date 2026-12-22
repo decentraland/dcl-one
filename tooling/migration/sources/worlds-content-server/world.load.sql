@@ -118,6 +118,18 @@ ON CONFLICT (world_name) DO UPDATE SET
     spawn_coordinates = EXCLUDED.spawn_coordinates
 WHERE (l.created_at, l.spawn_coordinates) IS DISTINCT FROM (EXCLUDED.created_at, EXCLUDED.spawn_coordinates);
 
+-- A newer local settings version can skip the whole World. Record a losing
+-- source spawn only if the local entrance changed too. Otherwise the source
+-- edit is still pending and must load when the World next becomes eligible.
+UPDATE dcl_migration.world_spawn_loaded l SET spawn_coordinates = s.spawn_coordinates
+FROM stage s JOIN worlds.worlds w ON w.name = s.name
+WHERE l.world_name = w.name AND l.created_at = w.created_at
+  AND l.created_at = s.created_at AT TIME ZONE 'UTC'
+  AND w.spawn_coordinates IS NOT NULL
+  AND w.spawn_coordinates IS DISTINCT FROM l.spawn_coordinates
+  AND s.spawn_coordinates IS DISTINCT FROM l.spawn_coordinates
+  AND NOT EXISTS (SELECT 1 FROM wcs_world_apply a WHERE a.name = s.name);
+
 -- The allow-list wallets are `access` grants; the row carries the whole list,
 -- so the world's set is replaced (with their parcel rows, by cascade).
 DELETE FROM worlds.world_permissions p

@@ -7,14 +7,22 @@ For each World the `world` step applies, it records the upstream spawn in
 `dcl_migration.world_spawn_loaded`, even when a local edit wins. The next
 replay compares both spawns with that record. A changed, non-null local spawn
 survives when the source spawn is unchanged, including when upstream title or
-access edits advance `settings_version`. If both spawns changed, the later
-`updated_at` wins, with ties going to upstream. A republish or block that only
-changes the local timestamp cannot hide an upstream edit. The other fields
-and access lists still load.
+access edits advance `settings_version`. If only upstream moved the entrance,
+a local republish or block cannot hide that edit. If both spawns changed,
+the later row `updated_at` wins, with ties going to upstream. An unrelated
+write to either row can therefore decide a conflict between two changed spawns.
+The other fields and access lists still load.
+
+When newer local settings cause the step to skip a World entirely, it still
+records a conflicting source spawn if the local entrance changed. Otherwise
+the source edit remains pending for the next applicable import.
 
 Without a record for the same name and creation time, the first applicable
-import takes the upstream spawn. This includes upgrades from older loaders.
-Mirrored rows always take the import.
+import takes the upstream spawn. After an upgrade, an incremental run can
+leave untouched Worlds without records until upstream changes them. Protection
+starts for each World only once the new loader imports it. A full replay can
+overwrite existing spawn-only edits that have no record. Mirrored rows
+always take the import.
 
 The `world_scene` step can later shrink the World. It does not recheck
 the retained spawn against the new scene bounds. Check that the entrance is

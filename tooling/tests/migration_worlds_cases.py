@@ -256,6 +256,26 @@ class WorldsMigrationCases:
         self.sql(db, load)
         self.assertEqual(self.sql(db, read).strip(), '5,0')
 
+    def test_skipped_worlds_remember_a_conflict_only_if_the_local_spawn_changed(self):
+        db = self.world_fixture('worlds_skipped_spawn')
+        load = self.world_stage() + self.migration_sql('worlds-content-server', 'world', 'load')
+        self.sql(db, """INSERT INTO public.worlds (name, spawn_coordinates, settings_version, created_at, updated_at)
+            VALUES ('edited.dcl.eth', '1,0', 7, '2026-01-01', '2026-01-02'),
+                   ('untouched.dcl.eth', '1,0', 7, '2026-01-01', '2026-01-02');""")
+        self.sql(db, load)
+        self.sql(db, """UPDATE public.worlds SET title = 'upstream', spawn_coordinates = '5,0',
+                settings_version = 8, updated_at = '2026-01-04';
+            UPDATE worlds.worlds SET title = 'local', settings_version = 9, updated_at = '2026-01-10';
+            UPDATE worlds.worlds SET spawn_coordinates = '3,0' WHERE name = 'edited.dcl.eth';""")
+        read = 'SELECT title, spawn_coordinates FROM worlds.worlds ORDER BY name;'
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).splitlines(), ['local\t3,0', 'local\t1,0'])
+
+        # The title catches up. Only the entrance that never changed locally takes the deferred spawn.
+        self.sql(db, """UPDATE public.worlds SET title = 'later', settings_version = 9, updated_at = '2026-01-12';""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).splitlines(), ['later\t3,0', 'later\t5,0'])
+
     def test_world_import_access_changes_advance_host_revision_only_for_access(self):
         db = self.world_fixture('worlds_host_access_revision')
         load = self.migration_sql('worlds-content-server', 'world', 'load')
