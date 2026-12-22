@@ -9,12 +9,12 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
-import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, deployedOffChainMarketplaces, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
-import { createManaListing, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
+import { createManaListing, resetPendingPermissionsForTests, tradeTypedData, type Trade } from "@/features/shop/market/lib/trades";
 import { fakeChain, fakeWallet, type FakeRoute, type FakeWallet } from "@/features/shop/market/testing";
 import { webShopResale } from "@/features/shop/seller/lib/resaleAuthority";
 import { mountShop, type Mounted } from "./market-test-harness";
@@ -24,6 +24,10 @@ vi.mock("@/data/lib/creators/chain/collectionFactories", () => ({ isDecentraland
 
 const FLAG = "dapps-shop-email-trading";
 const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
+const OLDER = deployedOffChainMarketplaces(CHAIN.POLYGON).find((m) => m.address !== MARKET)!;
+const DAY = 86_400_000;
+/** When the jacket's listing ends, as its row shows it and as it was signed. */
+const LISTED_UNTIL = Date.now() + 60 * DAY;
 const ERC721_APPROVAL = toFunctionSelector("setApprovalForAll(address,bool)");
 const COLLECTION_META_TX = toFunctionSelector("executeMetaTransaction(address,bytes,bytes32,bytes32,uint8)");
 const originalFetch = globalThis.fetch;
@@ -43,12 +47,21 @@ const relayedCalls = () =>
     return inner.startsWith(ERC721_APPROVAL) ? "setApprovalForAll" : decodeFunctionData({ abi: MARKETPLACE_ABI, data: inner }).functionName;
   });
 
+/** The signature of the trade that the one relayed cancellation takes down. */
+const cancelledSignature = () => {
+  const inner = decodeFunctionData({ abi: MARKETPLACE_ABI, data: relayed[0]! }).args![1] as Hex;
+  return (decodeFunctionData({ abi: MARKETPLACE_ABI, data: inner }).args![0] as unknown as { signature: Hex }[])[0]!.signature;
+};
+/** Runs as the marketplace is asked for the account's nonce, right before it signs a cancellation. */
+let onNonce: () => void = () => undefined;
+
 beforeEach(() => {
   resetPendingPermissionsForTests();
   resetApprovalQueueForTests();
   relayOk = true;
   relayed = [];
   onRelay = () => undefined;
+  onNonce = () => undefined;
   approved = true;
   factory.isDecentralandCollection.mockResolvedValue(true);
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -64,7 +77,8 @@ beforeEach(() => {
   }) as typeof fetch;
   restoreChain = fakeChain({
     contracts: {
-      [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      [MARKET]: { abi: MARKETPLACE_ABI, answer: (fn) => (fn === "getNonce" && onNonce(), 0n) },
+      [OLDER.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
       [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
     },
@@ -96,14 +110,23 @@ const book = (row?: ReturnType<typeof nftRow>): FakeRoute => ({
   path: /^\/v1\/orders$/,
   reply: () => ({ body: { data: row?.order ? [{ ...row.order, marketplaceAddress: MARKET }] : [], total: row?.order ? 1 : 0 } }),
 });
-const jacket = (wallet: FakeWallet, onSale = true) =>
-  nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address, ...(onSale ? { onSale: { price: MANA(1), tradeId: "old-1" } } : {}) });
-/** The jacket's listing at 1 MANA, signed by `wallet` for itself. */
-const oldTrade = async (wallet: FakeWallet, over: object = {}): Promise<FakeRoute> => {
-  const old = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, priceWei: 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
-  wallet.signed.length = 0;
-  return { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: MARKET, ...over } } }) };
+const jacket = (wallet: FakeWallet, onSale = true) => {
+  const row = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address, ...(onSale ? { onSale: { price: MANA(1), tradeId: "old-1" } } : {}) });
+  if (row.order) row.order.expiresAt = LISTED_UNTIL;
+  return row;
 };
+/** The jacket's listing at 1 MANA, signed by `wallet` for itself: another salt, so another signature, each time. */
+const signedListing = async (wallet: FakeWallet, over: object = {}): Promise<Trade> => {
+  const old = await createManaListing({ review: reviewAttempt(), provider: wallet, nft: { contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON }, priceWei: 10n ** 18n, expiresAtMs: LISTED_UNTIL });
+  wallet.signed.length = 0;
+  return { ...old, id: "old-1", contract: MARKET, ...over };
+};
+/** Answers the listing's reads in turn, the last one from then on. */
+const tradeReads = (...reads: Trade[]): FakeRoute & { count: () => number } => {
+  let n = 0;
+  return { method: "GET", path: /^\/v1\/trades\/old-1$/, count: () => n, reply: () => ({ body: { ok: true, data: reads[Math.min(n++, reads.length - 1)] } }) };
+};
+const oldTrade = async (wallet: FakeWallet, over: object = {}): Promise<FakeRoute> => tradeReads(await signedListing(wallet, over));
 const publish = (posted: unknown[] = []): FakeRoute => ({ method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (posted.push(body), { status: 201, body: { ok: true, data: { ...(body as object), id: "list-1", contract: MARKET } } }) });
 const signatures = (wallet: FakeWallet) => wallet.signed.map((data) => (data as { primaryType: string }).primaryType);
 
@@ -167,6 +190,164 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect(posted).toHaveLength(1);
   });
 
+  it("should let it press only once its listing is read and matched, and read it again when the read failed", async () => {
+    const { wallet, host } = emailAccount();
+    const old = await signedListing(wallet);
+    let fails = true;
+    const route: FakeRoute = { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => (fails ? { status: 500, body: { ok: false, message: "down" } } : { body: { ok: true, data: old } }) };
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), route, publish()] });
+    const blocked = await screen.findByTestId("shop-sell-blocked");
+    expect(blocked).toHaveTextContent("We couldn't verify your active listings.");
+    fails = false;
+    fireEvent.click(within(blocked).getByRole("button", { name: "Try again" }));
+    press(await review("3"));
+    expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+    expect(cancelledSignature()).toBe(old.signature);
+  });
+
+  it("should cancel a listing on an older Marketplace there, exactly as it was read", async () => {
+    const { wallet, host } = emailAccount();
+    const unsigned = await signedListing(wallet, { contract: OLDER.address });
+    const typed = tradeTypedData(unsigned, OLDER);
+    const signature = (await wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, JSON.stringify(typed, (_k, v) => (typeof v === "bigint" ? v.toString() : v))] })) as string;
+    wallet.signed.length = 0;
+    const row = jacket(wallet);
+    const older: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [{ ...row.order, marketplaceAddress: OLDER.address }], total: 1 } }) };
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), older, tradeReads({ ...unsigned, signature }), publish()] });
+    press(await review("3"));
+    expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+    expect([relayedCalls(), cancelledSignature()]).toEqual([["cancelSignature"], signature]);
+    expect((wallet.signed[0] as { domain: { verifyingContract: string } }).domain.verifyingContract.toLowerCase()).toBe(OLDER.address.toLowerCase());
+  });
+
+  it("should change nothing when its list shows another date than the one signed", async () => {
+    const { wallet, host } = emailAccount();
+    const row = jacket(wallet);
+    row.order!.expiresAt += 1000;
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), book(row), await oldTrade(wallet), publish()] });
+    expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+    expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
+  it.each([
+    ["another signed listing on the same terms, the permission held", true, {}],
+    ["another signed listing on the same terms, the permission missing", false, {}],
+    ["a listing it didn't sign, the permission missing", false, { signature: `0x${"11".repeat(65)}` }],
+  ])("should ask for nothing when what it reviewed is replaced after the press by %s", async (_, held, over) => {
+    approved = held;
+    const { wallet, host } = emailAccount();
+    const posted: unknown[] = [];
+    const reads = tradeReads(await signedListing(wallet), await signedListing(wallet, over));
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), reads, publish(posted)] });
+    press(await review("3"));
+    expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+    expect(reads.count()).toBe(2);
+    expect([relayed.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0]);
+  });
+
+  it("should take nothing down when its listing is replaced while the permission confirms", async () => {
+    approved = false;
+    const { wallet, host } = emailAccount();
+    const posted: unknown[] = [];
+    const first = await signedListing(wallet);
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), tradeReads(first, first, await signedListing(wallet)), publish(posted)] });
+    press(await review("3"));
+    expect(await screen.findByTestId("shop-sell-changed")).toBeInTheDocument();
+    expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["setApprovalForAll"], ["MetaTransaction"], 0]);
+  });
+
+  it("should read its listing again under a new sign-in, and go on only on a later press", async () => {
+    const { wallet, host } = emailAccount();
+    const reads = tradeReads(await signedListing(wallet));
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), reads, publish()] });
+    const confirm = await review("3");
+    setThirdwebSession({ token: "example-session-2", address: wallet.address });
+    press(confirm);
+    await waitFor(() => expect(reads.count()).toBe(2));
+    await waitFor(() => expect(within(screen.getByTestId("shop-sell-confirm")).getByRole("button", { name: /^Sell for/ })).toBeEnabled());
+    expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+    press(screen.getByTestId("shop-sell-confirm"));
+    expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+  });
+
+  describe("and the new listing's date passes while it goes on", () => {
+    let clock: ReturnType<typeof vi.spyOn>;
+    /** Past the date the form offers (30 days), before the old listing's. */
+    const pass = () => void clock.mockReturnValue(LISTED_UNTIL - 20 * DAY);
+    beforeEach(() => void (clock = vi.spyOn(Date, "now")));
+    afterEach(() => clock.mockRestore());
+
+    const start = async () => {
+      const { wallet, host } = emailAccount();
+      const posted: unknown[] = [];
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
+      return { wallet, posted, confirm: await review("3") };
+    };
+    /** Signs as before, and the date passes as the `n`th signature comes back. */
+    const passAtSignature = (wallet: FakeWallet, n: number) => {
+      const request = wallet.request.bind(wallet);
+      let signed = 0;
+      wallet.request = async (asked) => {
+        const answer = await request(asked);
+        if (asked.method === "eth_signTypedData_v4" && ++signed === n) pass();
+        return answer;
+      };
+    };
+    const backOnForm = async () => {
+      expect(await dialog().findByText("Choose a date after today.")).toBeInTheDocument();
+    };
+
+    it("should sign no cancellation when it passes right before", async () => {
+      const { wallet, posted, confirm } = await start();
+      onNonce = pass;
+      press(confirm);
+      await backOnForm();
+      expect([relayed.length, wallet.signed.length, posted.length]).toEqual([0, 0, 0]);
+      expect(screen.getByTestId("shop-sell")).not.toHaveTextContent("The earlier listing was removed.");
+    });
+
+    it("should relay no cancellation when it passes as it is signed", async () => {
+      const { wallet, posted, confirm } = await start();
+      passAtSignature(wallet, 1);
+      press(confirm);
+      await backOnForm();
+      expect([relayed.length, signatures(wallet), posted.length]).toEqual([0, ["MetaTransaction"], 0]);
+    });
+
+    it("should say the earlier listing is down when it passes after the relay had it, and only list on the next try", async () => {
+      const { wallet, posted, confirm } = await start();
+      onRelay = pass;
+      press(confirm);
+      await backOnForm();
+      expect(dialog().getByText(/The earlier listing was removed\. Check My items for any other listings\./)).toBeInTheDocument();
+      expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["cancelSignature"], ["MetaTransaction"], 0]);
+      fireEvent.change(dialog().getByLabelText("Expiration date"), { target: { value: new Date(LISTED_UNTIL).toISOString().slice(0, 10) } });
+      press(await review("3"));
+      expect(await screen.findByTestId("shop-sell-done")).toBeInTheDocument();
+      expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["cancelSignature"], ["MetaTransaction", "Trade"], 1]);
+    });
+
+    it("should publish nothing when it passes as the listing is signed", async () => {
+      const { wallet, posted, confirm } = await start();
+      passAtSignature(wallet, 2);
+      press(confirm);
+      await backOnForm();
+      expect(dialog().getByText(/The earlier listing was removed\./)).toBeInTheDocument();
+      expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["cancelSignature"], ["MetaTransaction", "Trade"], 0]);
+    });
+
+    it("should keep saying it can't tell whether the listing came down when the relay's answer was lost as it passed", async () => {
+      const { posted, confirm } = await start();
+      onRelay = () => {
+        pass();
+        throw new TypeError("Failed to fetch");
+      };
+      press(confirm);
+      expect(await screen.findByTestId("shop-sell-unknown")).toHaveTextContent("We couldn't tell whether the current listing of Neon Jacket was taken down");
+      expect(posted).toHaveLength(0);
+    });
+  });
+
   it("should offer no fee to pay when the relay sends nothing of the cancellation, and leave the listing on sale", async () => {
     const { wallet, host } = emailAccount();
     const posted: unknown[] = [];
@@ -196,7 +377,6 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const someone = fakeWallet({ key: `0x${"22".repeat(32)}` });
     const forged = await oldTrade(someone, { signer: wallet.address });
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), forged, publish()] });
-    press(await review("3"));
     expect(await screen.findByTestId("shop-sell-changed")).toHaveTextContent("The listing of Neon Jacket isn't the one you were editing.");
     expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
   });
@@ -355,6 +535,22 @@ describe("when an email account takes its listing down on the web Shop", () => {
     const row = jacket(wallet);
     const listed = { ...row, order: { ...row.order!, price: MANA(2) } };
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), book(listed as typeof row), await oldTrade(wallet)] });
+    expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("The listing of Neon Jacket isn't the one you were looking at. Open it again to see how it is now.");
+    expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
+  it("should cancel nothing when its list shows another date than the one signed", async () => {
+    const { wallet, host } = emailAccount();
+    const row = jacket(wallet);
+    row.order!.expiresAt -= 1000;
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), book(row), await oldTrade(wallet)] });
+    expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("The listing of Neon Jacket isn't the one you were looking at.");
+    expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
+  it("should cancel nothing when another signed listing on the same terms takes its place after the press", async () => {
+    const { wallet, host } = emailAccount();
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), tradeReads(await signedListing(wallet), await signedListing(wallet))] });
     await remove();
     expect(await dialog().findByRole("alert")).toHaveTextContent("This listing isn't the one shown here. Open it again to see how it is now.");
     expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);

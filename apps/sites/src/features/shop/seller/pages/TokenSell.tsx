@@ -24,7 +24,7 @@ import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import type { SigningIntent } from "@shop/market/lib/signingIntent";
 import { sameAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
-import { formatMana, type ManaWei } from "@shop/model/money";
+import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
 import { assertReviewLive, liveWhile, ReviewEndedError } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -63,9 +63,10 @@ import { RemoveListing } from "../components/RemoveListingModal";
 import { ActiveListings, useSellerListings } from "../components/ActiveListings";
 import { recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
 import { type CancelledOrder, cancelledOrderConflict, legacyConflict, postListingWithRetry } from "../lib/import";
-import { reviewedListing } from "../lib/emailResale";
+import { matchListing, sameSignedListing, type PreparedListing } from "../lib/emailResale";
 import { patchManageCaches } from "../lib/manage-cache";
-import { emailTradingNow, forResale, resaleHolds, reviewResale, type ReviewedListing } from "../lib/resaleAuthority";
+import { dateAhead, forResale, resaleEnded, resaleHolds, reviewResale } from "../lib/resaleAuthority";
+import { usePreparedListing } from "../lib/usePreparedListing";
 import styles from "./TokenSell.module.css";
 
 const DAY = 86_400_000;
@@ -116,11 +117,6 @@ class ListingDatePassedError extends Error {
 /** The web Shop doesn't let this email account sell now (`reviewResale`): nothing was confirmed or signed. */
 class EmailTradingOffError extends Error {
   override name = "EmailTradingOffError";
-}
-
-/** The same listing, read again, on the same terms as reviewed. */
-function sameReviewed(read: ReviewedListing | null, reviewed: ReviewedListing): boolean {
-  return read !== null && read.venue === reviewed.venue && read.priceWei === reviewed.priceWei && read.expiration === reviewed.expiration;
 }
 
 /**
@@ -269,7 +265,17 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   /** Whether `live` has another listing than the one on screen. A list that still shows the one taken down here isn't another. */
   const isAnother = (live: ListingRef | null, down: boolean) => !sameListing(live, current) && !(down && live === null);
   const editing = phase.kind === "form" || phase.kind === "review" || phase.kind === "pays";
-  const changed = phase.kind === "changed" || (editing && isAnother(listingOf(token, dead), removed));
+  const book = useSellerListings(token);
+  const active = liveOrders(book.data ?? [], dead, removed ? current : null);
+  const multiple = active.length > 1;
+  // An email account's in-app wallet asks nobody, so the listing it replaces is read and matched to its list before the
+  // press: what the account confirms is that one signed listing.
+  const replacesSigned = managed && replaces && current.kind === "trade" && current.price !== null && book.isSuccess && !multiple;
+  const row = replacesSigned ? active[0] : undefined;
+  const { prepared, again } = usePreparedListing(row ?? null, token, account);
+  const notShown = replacesSigned && (!row || parseManaWei(row.price) !== current.price || prepared.kind === "changed");
+  const preparing = replacesSigned && !notShown && (prepared.kind === "off" || prepared.kind === "reading");
+  const changed = phase.kind === "changed" || (editing && (notShown || isAnother(listingOf(token, dead), removed)));
   const moved = useKeptScreen(keep, !editing);
   const attempts = useReviewAttempts(changed || moved);
   const chainId = token.chainId as ChainId;
@@ -279,7 +285,6 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const pays = !relaysOnly && (!isPolygon(chainId) || classic || phase.kind === "pays");
   // An Estate is listed bound to the parcels its page shows: the Marketplace sells it only with their fingerprint.
   const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId, tokenId: token.tokenId }, true, "sell");
-  const book = useSellerListings(token);
   const signer = useSellBlock(token, pays, managed, emailTradingStopped(relaysOnly, trading, token));
   // An email account replaces only a signed listing in MANA, which the relay takes down with no fee.
   const emailBlock: Block | null = !relaysOnly || !replaces ? null : classic ? {
@@ -301,11 +306,9 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const [needed, setNeeded] = useState(false);
   // Held, the review says nothing of it. Missing, it says it will be asked for. Unread, or a read that failed, that it may.
   const notice = !managed ? null : needed ? "asks" : approval.isError ? "may" : approval.data === false ? "asks" : approval.data === true ? null : "may";
-  const active = liveOrders(book.data ?? [], dead, removed ? current : null);
-  const multiple = active.length > 1;
-  const bookBlock: Block | null = book.isError ? {
+  const bookBlock: Block | null = book.isError || (replacesSigned && prepared.kind === "unread") ? {
     text: "We couldn't verify your active listings.",
-    action: <DialogButton variant="primary" onClick={() => void book.refetch()}>Try again</DialogButton>,
+    action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : again())}>Try again</DialogButton>,
   } : multiple ? {
     text: "Remove the extra listings before changing the price.",
     action: <DialogButton variant="primary" onClick={() => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>Manage listings</DialogButton>,
@@ -316,8 +319,10 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const named = <TokenNameText token={token} />;
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
-  const invalidDate = !Number.isFinite(expiresAtMs) || expiresAtMs <= now();
-  const ready = book.isSuccess && amount !== null && !invalidDate && !block && !changed && estate.ready;
+  /** Whether the listing's date is still ahead, in the whole seconds the Marketplace holds. */
+  const dateOpen = () => dateAhead(expiresAtMs, now());
+  const invalidDate = !Number.isFinite(expiresAtMs) || !dateOpen();
+  const ready = book.isSuccess && !preparing && amount !== null && !invalidDate && !block && !changed && estate.ready;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
 
@@ -325,14 +330,18 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   async function list({ paid = false }: { paid?: boolean } = {}) {
     if (!provider || !account || !ready || amount === null || busy) return;
     // The date was checked as the form drew: a dialog left open past it lists nothing.
-    if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
+    if (!dateOpen()) return setPhase({ kind: "form" });
+    // The listing an email account replaces, as prepared. Signed in anew since it was read, even as the same account: it is
+    // read again under this sign-in, and only a later press, once that read is done, goes on.
+    const replaced = replacesSigned && prepared.kind === "ready" ? prepared : null;
+    if (replacesSigned && !replaced) return;
+    if (replaced && !replaced.signedIn()) return again();
+    const reviewed: PreparedListing | null = replaced?.listing ?? null;
     // The confirmation, under the sign-in it was given with: another one since signs and relays nothing of it.
-    const confirmedAs = liveWhile(attempts.begin(), signedInAs(account));
+    const confirmedAs = liveWhile(attempts.begin(), replaced?.signedIn ?? signedInAs(account));
     let review = confirmedAs;
     /** An email account's operation as reviewed on this press (`reviewResale`), every step of which is bound to it. */
     let resale: object | null = null;
-    /** The listing it replaces, as read and matched before anything was asked. */
-    let reviewedTrade: { id: string; listing: ReviewedListing } | null = null;
     const bound = <I extends SigningIntent>(intent: I) => {
       const confirmed = confirmIntent(intent);
       return resale ? forResale(confirmed, resale) : confirmed;
@@ -365,30 +374,22 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       if (current.kind === "order") return { kind: "order", order } as const;
       const trade = await fetchOwnTrade(current.id, account, token);
       if (!trade || !sameAddress(trade.contract, order.marketplaceAddress)) throw new ListingChangedError();
-      return { kind: "trade", trade } as const;
+      return { kind: "trade", trade, order } as const;
     };
     try {
       go("approve");
-      await checkToken();
       if (managed) {
-        // Read and matched before anything is asked: the listing this replaces, signed by this account on a deployed
-        // marketplace, at the price on screen. What is reviewed is that listing, this price and this date, and whether the
-        // permission was shown.
-        if (!(expiresAtMs > now())) throw new ListingDatePassedError();
-        const first = await readCurrent();
-        if (first && (first.kind !== "trade" || current?.price == null)) throw new ListingChangedError();
-        const listing = first ? await reviewedListing(first.trade, token, account, current!.price!) : null;
-        if (first && !listing) throw new ListingChangedError();
-        if (first && listing) reviewedTrade = { id: first.trade.id, listing };
+        // What is reviewed, fixed on the press: the listing this replaces as prepared, this price and this date, and
+        // whether the permission was shown.
         resale = reviewResale(
           {
-            op: listing ? "editPrice" : "sell",
+            op: reviewed ? "editPrice" : "sell",
             account,
             chainId,
             contract: token.contractAddress,
             tokenId: BigInt(token.tokenId),
             disclosed: notice !== null,
-            current: listing,
+            current: reviewed?.reviewed ?? null,
             next: { priceWei: amount, expiresAtMs },
           },
           () => confirmedAs.live(),
@@ -397,17 +398,25 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         const held = resale;
         review = liveWhile(confirmedAs, () => resaleHolds(held));
       }
+      await checkToken();
       // Another permission for this collection can hold the queue. The catalogue can still
       // show the same token when another order has appeared in the meantime.
       const recheck = async () => {
-        if (!(expiresAtMs > now())) throw new ListingDatePassedError();
+        if (!dateOpen()) throw new ListingDatePassedError();
         await checkToken();
-        return readCurrent();
+        const old = await readCurrent();
+        // An email account goes on only over the listing it reviewed: another one, or another signature under its id, is a
+        // listing that changed. This read only confirms it; what is cancelled is the reviewed one.
+        if (resale && old) {
+          const read = old.kind === "trade" ? await matchListing(old.trade, old.order, token, account) : null;
+          if (!read || !reviewed || !sameSignedListing(read, reviewed)) throw new ListingChangedError();
+        }
+        return old;
       };
       const beforeAsk = async () => {
         await recheck();
         await estate.fingerprint();
-        if (!(expiresAtMs > now())) throw new ListingDatePassedError();
+        if (!dateOpen()) throw new ListingDatePassedError();
       };
       // The permission as confirmed here: this collection, to the marketplace a new listing is signed on, by this seller.
       const permission = bound({ kind: "operatorGrant", account, chainId, registry: token.contractAddress.toLowerCase(), operator: latestOffChainMarketplace(chainId).address });
@@ -417,18 +426,13 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // A permission granted while queued skips beforeAsk. Recheck even in that case
       // before cancelling any listing or signing a new one.
       const old = await recheck();
-      // An email account takes down only the listing it reviewed, as it was then: another one, or the same one changed,
-      // is a listing that changed.
-      if (resale && (old ? !reviewedTrade || old.kind !== "trade" || old.trade.id !== reviewedTrade.id || !sameReviewed(await reviewedListing(old.trade, token, account, reviewedTrade.listing.priceWei), reviewedTrade.listing) : reviewedTrade !== null)) {
-        throw new ListingChangedError();
-      }
       if (old) {
         await estate.fingerprint();
         // The date once more, right before the listing on sale goes down: a replacement past it couldn't be listed.
-        if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
+        if (!dateOpen()) throw new ListingDatePassedError();
         go("cancel");
         if (old.kind === "trade") {
-          const trade = old.trade;
+          const trade = reviewed?.trade ?? old.trade;
           if (resale) {
             // What the account confirmed: this one trade, on the marketplace it was signed for, by its signer.
             const venue = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
@@ -454,7 +458,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // Read again after the wallet's steps: what is signed is the Estate as it is now, still the one the page shows.
       // A read that fails here may follow a paid cancellation: it is tried again before the attempt ends.
       const fingerprint = await estate.fingerprint({ tries: 3 });
-      if (!(expiresAtMs > now())) throw new ListingDatePassedError();
+      if (!dateOpen()) throw new ListingDatePassedError();
       // The listing as confirmed here: this token, this price to this account, until this date.
       const confirmed = bound({
         kind: "listing",
@@ -485,7 +489,10 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // Taken down in this attempt, or rejected by the network (most often a listing already sold or removed): the pages read
       // the token again.
       if (down || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-      if (error instanceof ListingDatePassedError) return setPhase({ kind: "form" });
+      // An email account's operation that ended before a step was handed over: the in-app wallet or the page refused it, and
+      // nothing more went out. A step that went out, or may have, still says so.
+      const refused = error instanceof ReviewEndedError || error instanceof RangeError || (error as { code?: unknown } | null)?.code === 4100;
+      const end = resale !== null && refused ? resaleEnded(resale) : null;
       // What the permission covers is said before it is asked for: the review shows it, and another press goes on.
       if (error instanceof ApprovalNotShownError) {
         qc.setQueryData(approvalKey, false);
@@ -497,10 +504,10 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         setNeeded(false);
         void qc.invalidateQueries({ queryKey: approvalKey });
       }
-      // The web Shop stopped letting this account sell while it went on, and the in-app wallet signed nothing more for it:
-      // that is what it says. A step that went out, or may have, still says so.
-      const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
-      const ended = resale !== null && refused && !emailTradingNow() ? new EmailTradingOffError() : error;
+      // The form says that the date passed, and that the earlier listing is down when it is.
+      if (error instanceof ListingDatePassedError || end === "date") return setPhase({ kind: "form" });
+      // The web Shop stopped letting this account sell while it went on: that is what it says.
+      const ended = end === "off" ? new EmailTradingOffError() : error;
       setPhase(sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly, current !== null && !down));
     }
   }
@@ -560,12 +567,12 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         <BlockedBody asset={<><TokenAsset token={token} />{multiple && !signer ? <ActiveListings orders={active} /> : null}</>} block={block} onClose={onClose} testId="shop-sell-blocked" />
       ) : null}
 
-      {phase.kind === "form" && !block && !changed && book.isPending ? <ProcessingBody text="Checking active listings…" /> : null}
-      {phase.kind === "form" && !block && !changed && book.isSuccess ? (
+      {phase.kind === "form" && !block && !changed && (book.isPending || preparing) ? <ProcessingBody text="Checking active listings…" /> : null}
+      {phase.kind === "form" && !block && !changed && book.isSuccess && !preparing ? (
         <DialogBody>
           <p className={styles.lead}>{current ? "Set a new price for your item and choose an expiration date." : "Set a price for your item and choose an expiration date."}</p>
           {asset}
-          {gone ? <DialogNote>{gone}</DialogNote> : null}
+          {gone && managed ? <DialogWarning alert>{gone}</DialogWarning> : gone ? <DialogNote>{gone}</DialogNote> : null}
           {estate.retry ? (
             <Alert
               tone="error"

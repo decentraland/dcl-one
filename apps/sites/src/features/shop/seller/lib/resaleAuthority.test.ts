@@ -13,7 +13,7 @@ import { recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 
 import { onChainTrade, tradeTypedData, type Trade } from "../../market/lib/trades";
-import { forResale, resaleHolds, reviewResale, webShopResale, type ResaleReview } from "./resaleAuthority";
+import { forResale, resaleEnded, resaleHolds, reviewResale, webShopResale, type ResaleReview } from "./resaleAuthority";
 
 const magic = vi.hoisted(() => ({ isLoggedIn: vi.fn(), request: vi.fn() }));
 vi.mock("magic-sdk", () => ({
@@ -49,13 +49,13 @@ function fakeLocalStorage() {
 }
 
 /** The listing on sale, signed by `signer` on `venue`. */
-async function listing(venue: ContractData = MARKET, signer = owner, tokenId = "42"): Promise<Trade> {
+async function listing(venue: ContractData = MARKET, signer = owner, tokenId = "42", salt = "5a"): Promise<Trade> {
   const trade = {
     signer: ACCOUNT,
     network: "MATIC",
     chainId: CHAIN_ID,
     type: "public_nft_order",
-    checks: { uses: 1, expiration: LATER, effective: NOW - DAY, salt: `0x${"5a".repeat(32)}`, contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+    checks: { uses: 1, expiration: LATER, effective: NOW - DAY, salt: `0x${salt.repeat(32)}`, contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
     sent: [{ assetType: 3, contractAddress: COLLECTION, tokenId, extra: "" }],
     received: [{ assetType: 1, contractAddress: MANA, amount: PRICE.toString(), extra: "", beneficiary: ACCOUNT }],
   } as const;
@@ -122,6 +122,14 @@ const listOf = (o: { venue?: ContractData; price?: bigint; uses?: number; tokenI
   };
 };
 
+/** `old` as its screen read it before the press. */
+const reviewedOf = (old: Trade) => ({
+  venue: old.contract,
+  priceWei: PRICE,
+  expiration: onChainTrade(old, ACCOUNT).checks.expiration,
+  cancellation: encodeFunctionData({ abi: MARKETPLACE_ABI, functionName: "cancelSignature", args: [[onChainTrade(old, ACCOUNT)]] }),
+});
+
 /** The review an edit of the price shows: the listing it replaces, the new terms, the permission disclosed. */
 const editReview = (old: Trade, over: Partial<ResaleReview> = {}): ResaleReview => ({
   op: "editPrice",
@@ -130,7 +138,7 @@ const editReview = (old: Trade, over: Partial<ResaleReview> = {}): ResaleReview 
   contract: COLLECTION,
   tokenId: 42n,
   disclosed: true,
-  current: { venue: old.contract, priceWei: PRICE, expiration: onChainTrade(old, ACCOUNT).checks.expiration },
+  current: reviewedOf(old),
   next: { priceWei: NEW_PRICE, expiresAtMs: LATER },
   ...over,
 });
@@ -294,8 +302,51 @@ describe.each(WALLETS)("when an email account signed in with %s re-prices its li
     const key = reviewResale(editReview(forged), () => true)!;
     await expect(ask(webShop(), bound(cancelOf(forged).intent, key), cancelOf(forged).typed)).rejects.toMatchObject({ code: 4100 });
     const old = await listing();
-    const cheaper = reviewResale(editReview(old, { current: { venue: old.contract, priceWei: PRICE - 1n, expiration: onChainTrade(old, ACCOUNT).checks.expiration } }), () => true)!;
+    const cheaper = reviewResale(editReview(old, { current: { ...reviewedOf(old), priceWei: PRICE - 1n } }), () => true)!;
     await expect(ask(webShop(), bound(cancelOf(old).intent, cheaper), cancelOf(old).typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+  });
+
+  it("should cancel no other listing on the same terms: another salt, or the same trade under another signature", async () => {
+    const signer = signIn(wallet);
+    const old = await listing();
+    const other = await listing(MARKET, owner, "42", "5b");
+    for (const op of [{}, { op: "removeListing", next: null }] as const) {
+      const key = reviewResale(editReview(old, op), () => true)!;
+      await expect(ask(webShop(), bound(cancelOf(other).intent, key), cancelOf(other).typed)).rejects.toMatchObject({ code: 4100 });
+    }
+    // Recovers to the same signer, in other bytes: `v` as 0 or 1.
+    const v = Number.parseInt(old.signature.slice(-2), 16) - 27;
+    const resigned = { ...old, signature: `${old.signature.slice(0, -2)}0${v}` };
+    const key = reviewResale(editReview(old), () => true)!;
+    await expect(ask(webShop(), bound(cancelOf(resigned).intent, key), cancelOf(resigned).typed)).rejects.toMatchObject({ code: 4100 });
+    expect(signer.signed()).toBe(0);
+    await expect(ask(webShop(), bound(cancelOf(old).intent, key), cancelOf(old).typed)).resolves.toBe("0x1234");
+  });
+
+  it("should sign no step once the new listing's second has come, and take a listing down whatever the time", async () => {
+    const signer = signIn(wallet);
+    const old = await listing();
+    const removal = reviewResale(editReview(old, { op: "removeListing", next: null }), () => true)!;
+    for (const step of [grantOf(), cancelOf(old), listOf()]) {
+      vi.setSystemTime(NOW);
+      const key = reviewResale(editReview(old), () => true)!;
+      vi.setSystemTime(LATER);
+      await expect(ask(webShop(), bound(step.intent, key), step.typed)).rejects.toMatchObject({ code: 4100, message: "The listing's date has passed. Nothing was signed." });
+      // For good, even if the clock goes back.
+      vi.setSystemTime(NOW);
+      expect([resaleHolds(key), resaleEnded(key)]).toEqual([false, "date"]);
+    }
+    expect(signer.signed()).toBe(0);
+    vi.setSystemTime(LATER + DAY);
+    await expect(ask(webShop(), bound(cancelOf(old).intent, removal), cancelOf(old).typed)).resolves.toBe("0x1234");
+  });
+
+  it("should ask for no signature when the new listing's date passes while the contract check reads", async () => {
+    const signer = signIn(wallet);
+    const old = await listing();
+    const key = reviewResale(editReview(old), () => true)!;
+    await expect(ask(webShop(async () => void vi.setSystemTime(LATER)), bound(cancelOf(old).intent, key), cancelOf(old).typed)).rejects.toMatchObject({ name: "ReviewEndedError" });
     expect(signer.signed()).toBe(0);
   });
 

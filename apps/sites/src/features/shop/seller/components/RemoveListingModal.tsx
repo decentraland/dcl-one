@@ -20,11 +20,9 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { OnChainTrade } from "@shop/market/lib/sendIntent";
 import { sameAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
-import { parseManaWei } from "@shop/model/money";
 import { liveWhile, ReviewEndedError } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { signedInAs } from "@/data/lib/auth/typed-data";
 import {
   DialogBody,
   DialogButton,
@@ -52,18 +50,14 @@ import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { ActiveListings, useSellerListings } from "./ActiveListings";
 import { type RecoveryOrder, type SellerOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderKey, orderRef, sameListing, sameOrder } from "../../market/purchase/ownListing";
-import { reviewedListing } from "../lib/emailResale";
+import { ListingNotShownError, matchListing, sameSignedListing } from "../lib/emailResale";
 import { patchManageCaches } from "../lib/manage-cache";
-import { emailTradingNow, forResale, resaleHolds, reviewResale } from "../lib/resaleAuthority";
+import { forResale, resaleEnded, resaleHolds, reviewResale } from "../lib/resaleAuthority";
+import { usePreparedListing } from "../lib/usePreparedListing";
 
 /** The token has no such listing any more: somebody bought it, or it was removed elsewhere. */
 class ListingGoneError extends Error {
   override name = "ListingGoneError";
-}
-
-/** An email account's listing isn't exactly the one on screen (`reviewedListing`): nothing was confirmed or signed. */
-class ListingNotShownError extends Error {
-  override name = "ListingNotShownError";
 }
 
 /** The web Shop doesn't let this email account take listings down now (`reviewResale`): nothing was signed. */
@@ -161,9 +155,17 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   const emailBlock: Block | null = relaysOnly && listing && !relayed ? {
     text: <>{<TokenNameText token={token} />} is on sale with an older kind of listing, so it can&apos;t be removed from this account.</>,
   } : null;
-  const block = signer ?? emailBlock ?? (book.isError && !fallback ? {
+  // An email account's in-app wallet asks nobody, so the listing is read and matched to its list before the press: what the
+  // account confirms is that one signed listing.
+  const prepares = managed && relayed && !!selected && book.isSuccess;
+  const { prepared, again } = usePreparedListing(prepares ? selected : null, token, account);
+  const preparing = prepares && (prepared.kind === "off" || prepared.kind === "reading");
+  const preparedBlock: Block | null = prepares && prepared.kind === "changed" ? {
+    text: <>The listing of {<TokenNameText token={token} />} isn&apos;t the one you were looking at. Open it again to see how it is now.</>,
+  } : null;
+  const block = signer ?? emailBlock ?? preparedBlock ?? ((book.isError && !fallback) || (prepares && prepared.kind === "unread") ? {
     text: "We couldn't verify your active listings.",
-    action: <DialogButton variant="primary" onClick={() => void book.refetch()}>Try again</DialogButton>,
+    action: <DialogButton variant="primary" onClick={() => (book.isError ? void book.refetch() : again())}>Try again</DialogButton>,
   } : null);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
@@ -173,14 +175,27 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
 
   async function remove(mode: CancelMode) {
     if (!provider || !listing || block || busy) return;
+    // An email account takes down the listing it reviewed, and only once it is prepared, under the sign-in it was read with.
+    // Signed in anew since, even as the same account: it is read again, and only a later press goes on.
+    const reviewed = managed && prepared.kind === "ready" ? prepared : null;
+    if (managed && !reviewed) return;
+    if (reviewed && !reviewed.signedIn()) return again();
     setPhase({ kind: "working", answered: false });
-    // An email account's removal is confirmed under the sign-in it was pressed with, and bound to what it reviewed.
-    const pressedAs = managed && account ? liveWhile(attempts.begin(), signedInAs(account)) : null;
+    const pressedAs = reviewed && liveWhile(attempts.begin(), reviewed.signedIn);
     let review = pressedAs ?? attempts.begin();
     let resale: object | null = null;
     const answered = () => setPhase({ kind: "working", answered: true });
     try {
       if (!sameAddress(account, token.owner)) throw new ListingGoneError();
+      if (reviewed && pressedAs && account) {
+        resale = reviewResale(
+          { op: "removeListing", account, chainId: token.chainId as ChainId, contract: token.contractAddress, tokenId: BigInt(token.tokenId), disclosed: false, current: reviewed.listing.reviewed, next: null },
+          () => pressedAs.live(),
+        );
+        if (!resale) throw new EmailTradingOffError();
+        const held = resale;
+        review = liveWhile(pressedAs, () => resaleHolds(held));
+      }
       const live = fallback ? null : await fetchOwnListings(shopClient(), token.owner, token, recovery).catch((error: unknown) => {
         if (!sameListing(listing, independent)) throw error;
         return null;
@@ -193,24 +208,16 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       if (listing.kind === "trade") {
         const trade = await fetchOwnTrade(listing.id, token.owner, token);
         if (!trade || dead(listing.id) || (selected && !sameAddress(trade.contract, selected.marketplaceAddress))) throw new ListingGoneError();
-        if (pressedAs && account) {
-          // Read and matched on the press: this account's listing of this token, signed on a deployed marketplace, at the
-          // price its list shows. What is reviewed is that listing, and the in-app wallet cancels nothing else.
-          const price = order ? parseManaWei(order.price) : null;
-          const shown = price === null ? null : await reviewedListing(trade, token, account, price);
-          const venue = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
-          if (!shown || !venue) throw new ListingNotShownError();
-          resale = reviewResale(
-            { op: "removeListing", account, chainId: token.chainId as ChainId, contract: token.contractAddress, tokenId: BigInt(token.tokenId), disclosed: false, current: shown, next: null },
-            () => pressedAs.live(),
-          );
-          if (!resale) throw new EmailTradingOffError();
-          const held = resale;
-          review = liveWhile(pressedAs, () => resaleHolds(held));
+        if (reviewed && resale && account) {
+          // Read again only to confirm it is still the listing reviewed: that one, as prepared, is what is cancelled.
+          const read = order ? await matchListing(trade, order, token, account) : null;
+          const venue = marketplaceForTrade({ contract: reviewed.listing.trade.contract, chainId: reviewed.listing.trade.chainId });
+          if (!read || !venue || !sameSignedListing(read, reviewed.listing)) throw new ListingNotShownError();
+          const cancelled = reviewed.listing.trade;
           const signer = account.toLowerCase();
-          const cancellation = forResale(confirmIntent({ kind: "tradeCancel", account: signer, chainId: token.chainId as ChainId, venue: venue.address, trade: onChainTrade(trade, signer) as unknown as OnChainTrade }), resale);
+          const cancellation = forResale(confirmIntent({ kind: "tradeCancel", account: signer, chainId: token.chainId as ChainId, venue: venue.address, trade: onChainTrade(cancelled, signer) as unknown as OnChainTrade }), resale);
           const confirmed = review;
-          txHash = await guardStep(intentProvider(provider, cancellation, () => confirmed.live()), (to) => cancelTrade({ ...to, review: confirmed, trade, mode: "gasless-only", wait }), answered);
+          txHash = await guardStep(intentProvider(provider, cancellation, () => confirmed.live()), (to) => cancelTrade({ ...to, review: confirmed, trade: cancelled, mode: "gasless-only", wait }), answered);
         } else {
           txHash = await guardStep(provider, (to) => cancelTrade({ ...to, review, trade, mode, wait }), answered);
         }
@@ -242,7 +249,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       // The web Shop stopped letting this account take listings down, and the in-app wallet signed nothing for it: that is
       // what it says. A cancellation that went out, or may have, still says so.
       const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
-      const ended = resale !== null && refused && !emailTradingNow() ? new EmailTradingOffError() : error;
+      const ended = resale !== null && refused && resaleEnded(resale) === "off" ? new EmailTradingOffError() : error;
       setPhase(cancelFailure(ended, token, relaysOnly));
     }
   }
@@ -293,8 +300,8 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     >
       {blocked ? <BlockedBody asset={<>{asset}{canReselect ? choices : null}</>} block={blocked} onClose={onClose} testId="shop-remove-blocked" /> : null}
 
-      {phase.kind === "review" && !blocked && book.isPending ? <ProcessingBody text="Checking active listings…" /> : null}
-      {phase.kind === "review" && !blocked && (book.isSuccess || fallback) ? (
+      {phase.kind === "review" && !blocked && (book.isPending || (preparing && !multiple)) ? <ProcessingBody text="Checking active listings…" /> : null}
+      {phase.kind === "review" && !blocked && (book.isSuccess || fallback) && !(preparing && !multiple) ? (
         <DialogBody testId="shop-remove-confirm">
           {asset}
           {fallback ? <DialogWarning>We couldn&apos;t check your other listings. You can still remove this one.</DialogWarning> : null}
@@ -314,7 +321,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
             <DialogButton variant="secondary" onClick={onClose}>
               Cancel
             </DialogButton>
-            <DialogButton variant="primary" disabled={!listing} onClick={() => void remove(relayed ? "gasless-only" : "direct")}>
+            <DialogButton variant="primary" disabled={!listing || preparing} onClick={() => void remove(relayed ? "gasless-only" : "direct")}>
               Remove listing
             </DialogButton>
           </DialogCtas>

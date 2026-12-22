@@ -98,7 +98,6 @@ export type ResaleAuthority = (
   intent: ConfirmedIntent,
   typedData: unknown,
   step: Extract<IntentClass, { kind: "resale" }>,
-  now?: number,
 ) => Promise<() => boolean>;
 
 // Unless the host hands it one, the in-app wallet signs no resale step: only the web Shop's host does (routes/shop/host.tsx),

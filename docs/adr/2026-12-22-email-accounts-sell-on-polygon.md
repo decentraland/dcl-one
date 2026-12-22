@@ -38,7 +38,8 @@ authorizes a meta-transaction by its signature alone. The node can't tell an
 email account's write from a browser wallet's, so its routes keep one rule for
 everyone. Listing creation (`POST /v1/trades`) and the relay
 (`POST /v1/transactions`) decide the same with `walletKind` absent, `web2` or
-`web3`, and tests pin it.
+`web3`, and tests pin it. For the relay, "absent" is a request with no signed
+headers at all: the meta-transaction in its body is still signed.
 
 This is an exception to `AGENTS.md`'s rule to enforce eligibility in the backend
 and in settlement. For these three operations the switch holds where the account
@@ -48,15 +49,36 @@ It signs a resale step (the permission, the cancellation of a token's listing, a
 token's listing) only when all of these hold:
 
 - the web Shop's own pages hand it the authority;
-- the step belongs to the one operation the account's screen reviewed on the
-  press: its token, its listing as read before the press, its new price and date,
-  and whether the screen showed what the permission covers;
+- the step belongs to the one operation the account's screen reviewed: its
+  token, its listing on sale, its new price and date, and whether the screen
+  showed what the permission covers;
+- a cancellation is, byte for byte, that of the listing reviewed;
+- the new listing's date is still ahead, in whole seconds. A removal has none;
 - the switch is on, as this page last read it;
 - the account is under the same sign-in.
 
-It reads them again before it signs and before it hands a signature back.
-Otherwise it signs nothing. The screens also hide the buttons, but the signer is
-the gate.
+The screens also hide the buttons, but the signer is the gate.
+
+## When each thing is read
+
+1. **As the dialog opens**, before its button can be pressed, the screen reads
+   the signed listing and matches it to the account's list: the id, the
+   Marketplace, the token, the price, who is paid, the date to the second, and
+   the signature. The whole signed trade is kept. A new sign-in reads it again.
+2. **On the press**, the operation is fixed: that trade, the new price and the
+   new date.
+3. **Before the permission is asked for, and again after its wait**, the screen
+   reads the listing again. The read can only confirm that it is still the same
+   signed trade. Another one under the same id, even on the same terms, ends the
+   operation, and a new dialog reviews it.
+4. **Before each signature is asked for**, after the signer's own waits, the
+   conditions above are read again. When one fails, no signature is requested.
+5. **When a signature comes back, and right before each hand-over** to the relay
+   or to the Shop, they are read once more. When one fails here, the signature
+   was already made: it is discarded and never leaves the page.
+
+A step already handed over isn't taken back by any of these. Its outcome is
+reported as it is, unknown included.
 
 ## What the switch can't do
 
@@ -79,9 +101,9 @@ bid sends MANA, and a creator's listing sends an item.
 
 ## When it goes off during an operation
 
-Each step reads the switch before it is signed and before it is handed to the
-relay. Once it is off, nothing more is signed for that operation. The screen
-says what happened:
+Once the page reads the switch as off, no more signatures are requested for that
+operation, and one that comes back late is discarded. The screen says what
+happened:
 
 - Nothing sent yet: nothing was listed. A price change says the item is still
   for sale at its current price.
@@ -90,6 +112,9 @@ says what happened:
   screen points to My items for any other listings.
 - A step's outcome is unknown: the screen says so and points to My items.
   Nothing is sent again by itself.
+
+When the new listing's date passes instead, the form comes back asking for
+another date, and says so when the old listing is already down.
 
 Once the switch is on again, the seller lists from the token's page. After a
 take-down, another try only lists.
