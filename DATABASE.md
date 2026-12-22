@@ -18244,8 +18244,10 @@ base has:
 | Change | Check |
 | --- | --- |
 | A new NOT NULL column with no default and no BEFORE INSERT trigger to fill it | Fails. Keep a default until no process runs the older build |
-| Any other column that lost its default or no longer takes NULL, or that only a trigger fills | Needs a note |
+| Any other column, nullable or not, that lost its default, or that no longer takes NULL or only a trigger fills | Needs a note |
+| A new or changed generated column (every write runs its expression), or one no longer generated | Needs a note |
 | A new or changed CHECK, foreign key, exclusion or unique key, and a unique key that is gone (`ON CONFLICT` may name it) | Needs a note |
+| A new or changed foreign key of any table, a new one too, that points to one of them with no action on delete (`NO ACTION` or `RESTRICT`), since it can refuse that build's deletes | Needs a note |
 | A new or changed trigger, or a function changed under its name | Needs a note |
 
 A note is a comment line in the new step, or beside the object under
