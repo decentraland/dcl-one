@@ -118,7 +118,14 @@ pub fn render_once() -> io::Result<()> {
             if count == 0 {
                 return send(out, Header::Invalid, &[], &[]);
             }
-            let Ok((frame, videos)) = doc.render(index) else {
+            // An unwinding decoder panic rejects only this slide. Move the
+            // document into the closure so no decoder state can be reused.
+            let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                #[cfg(test)]
+                assert!(std::env::var_os("CAST_TEST_RENDER_PANIC").is_none());
+                doc.render(index)
+            }));
+            let Ok(Ok((frame, videos))) = rendered else {
                 return send(out, Header::Failed, &[], &[]);
             };
             let png = if picture {
@@ -395,6 +402,7 @@ fn limits() -> io::Result<()> {
 pub(super) enum TestChild {
     Hang(oneshot::Sender<()>),
     Exit,
+    RenderPanic,
 }
 
 #[cfg(test)]
@@ -402,24 +410,20 @@ pub(super) async fn test_run(
     permit: OwnedSemaphorePermit,
     timeout: Duration,
     mode: TestChild,
+    request: Request,
+    file: Bytes,
 ) -> Result<Reply, RenderError> {
     let mut command = command().map_err(failed)?;
     match &mode {
         TestChild::Hang(_) => command.env("CAST_TEST_HANG", "1"),
         TestChild::Exit => command.env("CAST_TEST_EXIT", "1"),
+        TestChild::RenderPanic => command.env("CAST_TEST_RENDER_PANIC", "1"),
     };
     let child = command.spawn().map_err(failed)?;
     if let TestChild::Hang(started) = mode {
         let _ = started.send(());
     }
-    supervise(
-        child,
-        permit,
-        timeout,
-        Request::Clip(String::new()),
-        Bytes::new(),
-    )
-    .await
+    supervise(child, permit, timeout, request, file).await
 }
 
 #[cfg(test)]
@@ -448,7 +452,14 @@ mod tests {
 
     async fn stuck(pool: &Arc<Semaphore>, timeout: Duration) -> Result<Reply, RenderError> {
         let permit = pool.clone().acquire_owned().await.unwrap();
-        test_run(permit, timeout, TestChild::Hang(oneshot::channel().0)).await
+        test_run(
+            permit,
+            timeout,
+            TestChild::Hang(oneshot::channel().0),
+            Request::Clip(String::new()),
+            Bytes::new(),
+        )
+        .await
     }
 
     #[test]

@@ -431,7 +431,8 @@ impl RenderPool {
         {
             let child = self.next_child.lock().take();
             if let Some(child) = child {
-                return worker::test_run(permit, RENDER_TIMEOUT, child).await;
+                return worker::test_run(permit, RENDER_TIMEOUT, child, request, file.clone())
+                    .await;
             }
         }
         worker::run(permit, RENDER_TIMEOUT, request, file.clone()).await

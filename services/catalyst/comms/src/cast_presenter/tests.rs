@@ -2235,6 +2235,34 @@ async fn stop_drops_the_navigation_waiter_before_it_updates_the_scene() {
 }
 
 #[tokio::test]
+async fn a_slide_decoder_panic_keeps_the_previous_slide_and_allows_skipping_ahead() {
+    let (presenter, launcher, _) = presenting(3).await;
+    let (bot, room) = launcher.last();
+    presenter.next_child(super::worker::TestChild::RenderPanic);
+    let before = data_messages(&bot).len();
+    for slide in [1, 2] {
+        room.data(
+            PRESENTER,
+            command_packet(
+                json!({
+                    "type":"presentation:navigate", "action":"goto", "slideIndex":slide
+                }),
+                "scene",
+            ),
+        )
+        .await;
+    }
+    settle_until(|| {
+        data_messages(&bot).len() >= before + 2 || bot.sent.lock().contains(&Sent::Shutdown)
+    })
+    .await;
+    assert_eq!(presenter.active_sessions(), 1);
+    let messages = data_messages(&bot);
+    assert_eq!(messages[before].0["currentSlide"], 0);
+    assert_eq!(messages[before + 1].0["currentSlide"], 2);
+}
+
+#[tokio::test]
 async fn losing_a_navigation_worker_stops_the_session_before_a_queued_retry() {
     let (presenter, launcher, rooms, _) = presenting_pptx().await;
     let (bot, room) = launcher.last();
