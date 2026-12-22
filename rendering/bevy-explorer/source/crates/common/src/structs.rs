@@ -26,8 +26,8 @@ pub use platform::{
     GRADING_MIDTONES_RANGE, GRADING_SHADOWS_WEIGHT,
 };
 use serde::{Deserialize, Serialize};
-use system_api_types::SatelliteView;
 pub use system_api_types::{PermissionLevel, PermissionType, PermissionValue, PointerTargetType};
+use system_api_types::{RealmKind, SatelliteView};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::inputs::{Action, InputIdentifier, InputMapSerialized, SystemAction};
@@ -3269,7 +3269,8 @@ pub struct AudioEmitter {
     pub volume: f32,
     pub global: bool,
     pub seek_time: Option<f32>,
-    /// This write asks a clip that is playing to jump to `seek_time`.
+    /// This write asks for the clip to play again from `seek_time`, replacing a play that has
+    /// started.
     pub seek: bool,
     pub ty: AudioType,
     /// How the sound fades with its distance to the listener, unless `global`.
@@ -3830,6 +3831,29 @@ impl CurrentRealm {
             .local_scene_parcels
             .as_ref()
             .is_some_and(|parcels| !parcels.is_empty())
+    }
+
+    /// The kind this realm's `about` makes it: a project being developed is local, a realm that
+    /// lists no scenes is a city, any other is a world. The one place the rule is written. It
+    /// looks at the configuration only, so it answers before a realm has been set; see `kind`.
+    pub fn classify(&self) -> RealmKind {
+        if self.is_local() {
+            RealmKind::Local
+        } else if self.config.lists_scenes() {
+            RealmKind::World
+        } else {
+            RealmKind::GenesisCity
+        }
+    }
+
+    /// Whether this is a city: it lists no scenes, so they are resolved around the player.
+    pub fn is_city(&self) -> bool {
+        self.classify() == RealmKind::GenesisCity
+    }
+
+    /// [`classify`](Self::classify), or `None` until a realm has been set.
+    pub fn kind(&self) -> Option<RealmKind> {
+        (!self.address.is_empty()).then(|| self.classify())
     }
 }
 
@@ -5504,6 +5528,45 @@ mod tests {
         assert!(config(r#"{"scenesUrn":["urn:decentraland:entity:a"]}"#).lists_scenes());
         assert!(!config(r#"{"scenesUrn":[]}"#).lists_scenes());
         assert!(!config(r#"{"realmName":"main"}"#).lists_scenes());
+    }
+
+    #[test]
+    fn a_realm_is_a_city_a_world_or_local_as_its_about_says() {
+        let realm = |address: &str, config: &str| CurrentRealm {
+            address: address.to_owned(),
+            config: serde_json::from_str(config).unwrap(),
+            ..Default::default()
+        };
+        // no scenes listed: a city, whether or not it advertises a satellite map
+        let city = r#"{"realmName":"dcl-one-poc","scenesUrn":[],"map":{"sizes":[]}}"#;
+        assert_eq!(
+            realm("https://dcl.dev", city).kind(),
+            Some(RealmKind::GenesisCity)
+        );
+        assert_eq!(
+            realm("https://realm.example", r#"{"realmName":"main"}"#).kind(),
+            Some(RealmKind::GenesisCity)
+        );
+        // scenes listed up front: a world
+        let world = r#"{"realmName":"boedo.dcl.eth","scenesUrn":["urn:decentraland:entity:a"]}"#;
+        assert_eq!(
+            realm("https://worlds.example/world/boedo.dcl.eth", world).kind(),
+            Some(RealmKind::World)
+        );
+        // a project being developed lists its parcels, and its scenes too: local first
+        let project = r#"{"scenesUrn":["urn:decentraland:entity:a"],"localSceneParcels":["0,0"]}"#;
+        assert_eq!(
+            realm("http://localhost:8000", project).kind(),
+            Some(RealmKind::Local)
+        );
+        // before any realm is set nothing is known, not a city
+        assert_eq!(realm("", "{}").kind(), None);
+        // the rule itself looks at the configuration alone, which scene bounds rely on
+        assert_eq!(realm("", "{}").classify(), RealmKind::GenesisCity);
+        assert!(realm("", "{}").is_city());
+        assert!(realm("https://dcl.dev", city).is_city());
+        assert!(!realm("https://worlds.example/world/boedo.dcl.eth", world).is_city());
+        assert!(!realm("http://localhost:8000", project).is_city());
     }
 
     #[test]

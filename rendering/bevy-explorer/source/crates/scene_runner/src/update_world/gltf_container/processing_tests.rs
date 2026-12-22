@@ -26,6 +26,7 @@ fn app() -> App {
         .init_asset::<AnimationGraph>()
         .init_asset::<AnimationClip>()
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_resource::<AppConfig>()
         .init_resource::<GltfNameCache>()
         .init_resource::<SharedMeshes>()
@@ -80,6 +81,41 @@ fn give_context(app: &mut App, root: Entity) {
 /// A glTF container in `root` whose model is a node named `nodes[0]` with the other names as
 /// its children, spawned the way `update_gltf` spawns it.
 fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, InstanceId) {
+    let (h_scene, gltf) = model(app, nodes);
+    let world = app.world_mut();
+    let h_gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+
+    let container = world
+        .spawn((
+            scene_entity(root),
+            GltfDefinition(PbGltfContainer::default()),
+            GltfHandle(h_gltf),
+        ))
+        .id();
+    let instance = world
+        .resource_mut::<SceneSpawner>()
+        .spawn_as_child_hidden(h_scene, container);
+    world
+        .entity_mut(container)
+        .insert(GltfLoaded::start(Some(instance)));
+    (container, instance)
+}
+
+/// The scene entity of a glTF container in `root`.
+fn scene_entity(root: Entity) -> SceneEntity {
+    SceneEntity {
+        root,
+        scene_id: SceneId(root),
+        id: SceneEntityId {
+            id: 512,
+            generation: 0,
+        },
+    }
+}
+
+/// A glTF whose scene is a node named `nodes[0]` with the other names as its children, and that
+/// scene.
+fn model(app: &mut App, nodes: &[&str]) -> (Handle<Scene>, Gltf) {
     let world = app.world_mut();
 
     let mut model = World::new();
@@ -99,7 +135,7 @@ fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, Inst
         ));
     }
     let h_scene = world.resource_mut::<Assets<Scene>>().add(Scene::new(model));
-    let h_gltf = world.resource_mut::<Assets<Gltf>>().add(Gltf {
+    let gltf = Gltf {
         scenes: vec![h_scene.clone()],
         named_scenes: HashMap::default(),
         meshes: Vec::new(),
@@ -114,29 +150,8 @@ fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, Inst
         animations: Vec::new(),
         named_animations: HashMap::default(),
         source: None,
-    });
-
-    let container = world
-        .spawn((
-            SceneEntity {
-                root,
-                scene_id: SceneId(root),
-                id: SceneEntityId {
-                    id: 512,
-                    generation: 0,
-                },
-            },
-            GltfDefinition(PbGltfContainer::default()),
-            GltfHandle(h_gltf),
-        ))
-        .id();
-    let instance = world
-        .resource_mut::<SceneSpawner>()
-        .spawn_as_child_hidden(h_scene, container);
-    world
-        .entity_mut(container)
-        .insert(GltfLoaded::start(Some(instance)));
-    (container, instance)
+    };
+    (h_scene, gltf)
 }
 
 /// From now on processing starts past its deadline each frame, so it processes one node.
@@ -1265,7 +1280,6 @@ fn written_app() -> App {
 
     let mut app = app();
     app.init_asset::<EntityDefinition>()
-        .init_asset::<Image>()
         .init_resource::<ScenePointers>()
         .init_resource::<LiveScenes>()
         .init_resource::<PortableScenes>()
@@ -1285,15 +1299,8 @@ fn written_app() -> App {
     app
 }
 
-/// A glTF container as [`spawn_mesh_node`] spawns it, in a scene of [`written_app`].
-fn spawn_written(app: &mut App, name: &str) -> (Entity, Entity) {
-    spawn_written_nodes(app, &[name, PRIMITIVE])
-}
-
-/// A glTF container in a scene of [`written_app`]: under the scene's root, whose definition
-/// `update_gltf` resolves a file in, and holding the value its model was loaded for. Its model
-/// is the node `nodes[0]` with a primitive for each other name.
-fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
+/// A scene root of [`written_app`], whose definition `update_gltf` resolves a file in.
+fn written_root(app: &mut App) -> Entity {
     let root = scene_root(app);
     let definition = app
         .world_mut()
@@ -1305,6 +1312,19 @@ fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
     app.world_mut()
         .entity_mut(root)
         .insert(SceneEntityDefinitionHandle(definition));
+    root
+}
+
+/// A glTF container as [`spawn_mesh_node`] spawns it, in a scene of [`written_app`].
+fn spawn_written(app: &mut App, name: &str) -> (Entity, Entity) {
+    spawn_written_nodes(app, &[name, PRIMITIVE])
+}
+
+/// A glTF container in a scene of [`written_app`]: under the scene's root, whose definition
+/// `update_gltf` resolves a file in, and holding the value its model was loaded for. Its model
+/// is the node `nodes[0]` with a primitive for each other name.
+fn spawn_written_nodes(app: &mut App, nodes: &[&str]) -> (Entity, Entity) {
+    let root = written_root(app);
     let (container, _) = spawn_container(app, root, nodes);
     app.world_mut()
         .entity_mut(container)
@@ -1678,6 +1698,218 @@ fn a_stand_ins_part_does_not_follow_its_masks() {
     write_masks(&mut app, root, container, None, Some(512));
 
     assert_loaded_again(&mut app, root, container, Some((PHYSICS | POINTER, 1)));
+}
+
+#[test]
+fn a_scene_material_leaves_out_a_base_colour_texture_it_cannot_filter() {
+    use bevy::{
+        asset::RenderAssetUsages,
+        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    };
+
+    let image = |format| {
+        Image::new_fill(
+            Extent3d::default(),
+            TextureDimension::D2,
+            &[0; 16][..format_bytes(format)],
+            format,
+            RenderAssetUsages::default(),
+        )
+    };
+    fn format_bytes(format: TextureFormat) -> usize {
+        format.block_copy_size(None).unwrap() as usize
+    }
+    let mut images = Assets::<Image>::default();
+    let mut base_materials = Assets::<StandardMaterial>::default();
+    let mut materials = Assets::<SceneMaterial>::default();
+    let mut lookup = SceneResourceLookup::default();
+    let bounds = SceneBounds::default();
+    let mut texture_of = |format| {
+        let texture = images.add(image(format));
+        let material = base_materials.add(StandardMaterial {
+            base_color_texture: Some(texture),
+            ..Default::default()
+        });
+        let (made, _) = scene_gltf_material(
+            &mut lookup,
+            &base_materials,
+            &images,
+            &mut materials,
+            &material,
+            &bounds,
+            0.0,
+        )
+        .unwrap();
+        materials
+            .get(&made)
+            .unwrap()
+            .base
+            .base_color_texture
+            .clone()
+    };
+    assert!(texture_of(TextureFormat::Rgba8UnormSrgb).is_some());
+    assert!(texture_of(TextureFormat::R32Float).is_none());
+}
+
+/// A scene `Material` that takes a glTF material as its base and sets no texture of its own
+/// falls back on the base's texture through the same check as the model's own materials.
+#[test]
+fn a_gltf_base_for_a_scene_material_gives_no_texture_it_cannot_filter() {
+    use bevy::{
+        asset::RenderAssetUsages,
+        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    };
+
+    let mut images = Assets::<Image>::default();
+    let mut base_of = |format: TextureFormat| StandardMaterial {
+        base_color_texture: Some(images.add(Image::new_fill(
+            Extent3d::default(),
+            TextureDimension::D2,
+            &[0; 16][..format.block_copy_size(None).unwrap() as usize],
+            format,
+            RenderAssetUsages::default(),
+        ))),
+        ..Default::default()
+    };
+    let filterable = base_of(TextureFormat::Rgba8UnormSrgb);
+    let unfilterable = base_of(TextureFormat::R32Float);
+    assert_eq!(
+        filterable_base_color(&images, &filterable),
+        filterable.base_color_texture
+    );
+    assert_eq!(filterable_base_color(&images, &unfilterable), None);
+    assert_eq!(
+        filterable_base_color(&images, &StandardMaterial::default()),
+        None
+    );
+}
+
+/// A model the asset server loads: one node named `name`.
+fn loaded_model(app: &mut App, name: &str) -> Handle<Gltf> {
+    let (_, gltf) = model(app, &[name]);
+    app.world().resource::<AssetServer>().add(gltf)
+}
+
+/// A file nothing serves, once the asset server reports that its load failed.
+fn failed_file(app: &mut App) -> Handle<Gltf> {
+    let file = app.world().resource::<AssetServer>().load("old.glb");
+    for _ in 0..1000 {
+        app.update();
+        let state = app.world().resource::<AssetServer>().load_state(&file);
+        if matches!(state, LoadState::Failed(_)) {
+            return file;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the file is still loading");
+}
+
+fn model_file(src: &str) -> PbGltfContainer {
+    PbGltfContainer {
+        src: src.to_owned(),
+        ..Default::default()
+    }
+}
+
+/// A scene of [`written_app`] that is told of its models, and its root.
+fn told_scene() -> (App, Entity) {
+    let mut app = written_app();
+    let root = written_root(&mut app);
+    give_context(&mut app, root);
+    (app, root)
+}
+
+/// A container in `root` that holds `file` and was loaded for `loaded_for`, its model not
+/// spawned.
+fn spawn_unspawned(
+    app: &mut App,
+    root: Entity,
+    definition: PbGltfContainer,
+    loaded_for: PbGltfContainer,
+    file: Handle<Gltf>,
+) -> Entity {
+    app.world_mut()
+        .spawn((
+            scene_entity(root),
+            GltfDefinition(definition),
+            GltfSource(loaded_for),
+            GltfHandle(file),
+            ChildOf(root),
+        ))
+        .id()
+}
+
+/// The scene writes another src while `old`, the file of the src before, has spawned no model.
+/// The scene is told the new file loads, and the model it gets is that file's.
+fn assert_the_new_src_replaces(mut app: App, root: Entity, old: Handle<Gltf>) {
+    let new = loaded_model(&mut app, "new");
+    app.update();
+
+    let container = spawn_unspawned(
+        &mut app,
+        root,
+        model_file("new.glb"),
+        model_file("old.glb"),
+        old,
+    );
+    app.update();
+
+    assert_eq!(told(&app, root, container), Some(LoadingState::Loading));
+    assert!(!has_node(&mut app, "old"));
+
+    // the new file loads
+    app.world_mut()
+        .entity_mut(container)
+        .insert(GltfHandle(new));
+    app.update();
+
+    assert_eq!(told(&app, root, container), Some(LoadingState::Finished));
+    assert!(has_node(&mut app, "new"));
+    assert!(!has_node(&mut app, "old"));
+}
+
+#[test]
+fn a_src_changed_before_the_loaded_model_spawns_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let old = loaded_model(&mut app, "old");
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
+fn a_src_changed_after_its_file_failed_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let old = failed_file(&mut app);
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
+fn a_src_changed_on_a_file_without_a_scene_gives_the_new_model() {
+    let (mut app, root) = told_scene();
+    let (_, mut gltf) = model(&mut app, &["old"]);
+    gltf.default_scene = None;
+    let old = app.world().resource::<AssetServer>().add(gltf);
+
+    assert_the_new_src_replaces(app, root, old);
+}
+
+#[test]
+fn a_model_whose_value_is_put_again_every_frame_is_spawned() {
+    let (mut app, root) = told_scene();
+    let model = loaded_model(&mut app, "model");
+    let file = model_file("model.glb");
+    let container = spawn_unspawned(&mut app, root, file.clone(), file.clone(), model);
+
+    for _ in 0..3 {
+        app.world_mut()
+            .entity_mut(container)
+            .insert(GltfDefinition(file.clone()));
+        app.update();
+    }
+
+    assert_eq!(told(&app, root, container), Some(LoadingState::Finished));
+    assert!(has_node(&mut app, "model"));
 }
 
 /// A model whose node `middle` holds `gem`, which holds a mesh node, with a scene entity linked to

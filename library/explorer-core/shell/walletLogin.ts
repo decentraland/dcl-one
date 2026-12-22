@@ -1,16 +1,14 @@
 // A wallet sign-in made by the shell page itself, for an origin with no sign-in page beside it: a
 // build served from the package CDN (a pull request's preview), where `/auth/login` is a 404 and
 // the identity the sign-in page keeps belongs to another origin. The browser wallet signs the same
-// delegation the sign-in page asks it for, and the shell keeps the identity for its own tab
-// (src/shell/main.ts in the host, features/auth/sso.ts storeTabLogin).
+// delegation the sign-in page asks it for, and the shell keeps the identity in memory for this page.
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import { newEphemeralDelegation, signedIdentity } from '../features/auth/guest'
 import type { AuthIdentity, LoginMethod } from '../features/auth/sso'
 import { DECENTRALAND_DOMAINS } from '../lib/gateway'
 import { personalSigner } from './sign'
 
-/** A sign-in made here lasts a day: its origin is shared with pages that are not the Explorer's, so
- *  the key is kept for one tab and a short while. The sign-in page's own lasts 30 days. */
+/** The delegation expires after one day even if the shell stays open. */
 export const WALLET_IDENTITY_LIFETIME_MS = 24 * 3600 * 1000
 
 /** How long the wallet has to answer. A locked or dismissed extension can leave a request open for

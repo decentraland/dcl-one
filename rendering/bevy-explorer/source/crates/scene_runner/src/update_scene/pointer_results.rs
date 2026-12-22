@@ -1474,13 +1474,16 @@ fn write_pointer_result(
     );
 }
 
+/// The id the scenes know the target by: `None` for a foreign player without a scene slot,
+/// whom no scene sees.
 fn resolve_scene_entity_id(
     maybe_scene_entity: Option<&SceneEntity>,
     maybe_foreign_player: Option<&ForeignPlayer>,
-) -> SceneEntityId {
-    maybe_scene_entity
-        .map(|se| se.id)
-        .unwrap_or_else(|| maybe_foreign_player.unwrap().scene_id)
+) -> Option<SceneEntityId> {
+    match maybe_scene_entity {
+        Some(se) => Some(se.id),
+        None => maybe_foreign_player.unwrap().scene_id,
+    }
 }
 
 /// Walks all pointer-event entries on the target. Returns the first in-range
@@ -1518,6 +1521,11 @@ fn send_hover_event(
             continue;
         }
 
+        let Some(scene_entity_id) =
+            resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player)
+        else {
+            continue;
+        };
         let Ok((mut context, scene_transform)) = scenes.get_mut(scene) else {
             continue;
         };
@@ -1526,7 +1534,7 @@ fn send_hover_event(
             &mut context,
             scene_transform,
             info,
-            resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player),
+            scene_entity_id,
             InputAction::IaPointer,
             ev_type,
             None,
@@ -1568,7 +1576,7 @@ fn send_action_event(
     potential_entries.peek()?;
 
     let mut consumer = None;
-    let scene_entity_id = resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player);
+    let scene_entity_id = resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player)?;
     for (scene, ev) in potential_entries {
         if !info.in_scene {
             continue;

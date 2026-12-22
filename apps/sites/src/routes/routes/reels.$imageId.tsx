@@ -1,3 +1,4 @@
+import { profileCopy } from "@dcl/one-ui";
 import { ReelScreen } from "@/pages/reels/ReelScreen";
 
 import { REELS_TITLE } from "../lib/reels-route";
@@ -27,7 +28,7 @@ export function meta({
   const base = publicBase(matches);
   const author = oneLine(photo.author.name);
   return socialMeta({
-    title: `${photoLabel(photo)} | ${REELS_TITLE}`,
+    title: `${photoLabel(photo, profileCopy.en.photos)} | ${REELS_TITLE}`,
     description: author ? `A photo taken by ${author} in Decentraland.` : "A photo taken in Decentraland.",
     image: absoluteImage(base, photo.thumbnailUrl),
     url: absoluteUrl(base, reelHref(photo.id)),

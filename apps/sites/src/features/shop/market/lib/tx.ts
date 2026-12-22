@@ -89,14 +89,6 @@ export class WalletAccountChangedError extends Error {
   }
 }
 
-/** An earlier MANA approval decision for the same account and spender has not ended (a wallet prompt, or its receipt). */
-export class ApprovalBusyError extends Error {
-  override name = "ApprovalBusyError";
-  constructor() {
-    super("Another MANA approval for this account is still in progress. Try again after it finishes. This attempt sent nothing.");
-  }
-}
-
 export function isTxReverted(e: unknown): e is TxRevertedError {
   return (e as { name?: string } | null)?.name === "TxRevertedError";
 }
@@ -105,6 +97,25 @@ export function isTxReverted(e: unknown): e is TxRevertedError {
 export function declined(e: unknown): boolean {
   if (isUserRejection(e)) return true;
   return /user (rejected|denied)/i.test((e as { message?: string } | null)?.message ?? "");
+}
+
+/** The wallet or the relay was asked and its answer was lost: the write may have gone out. */
+export class OutcomeUnknownError extends Error {
+  override name = "OutcomeUnknownError";
+  constructor() {
+    super("It isn't known whether the transaction went out.");
+  }
+}
+
+export const noFundsForFee = (e: unknown): boolean => /insufficient funds/i.test((e as { message?: string } | null)?.message ?? "");
+
+/**
+ * A wallet's answer to a send that says nothing went out: the owner's no, a request or an account it doesn't take (EIP-1193's
+ * 4100 and 4200), no funds for the fee. Not a wallet that disconnected meanwhile (4900, 4901), which may have sent it.
+ */
+export function walletRefused(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return declined(e) || code === 4100 || code === 4200 || noFundsForFee(e);
 }
 
 /**
@@ -176,6 +187,10 @@ export async function sendCall(provider: Eip1193Provider, call: WriteCall): Prom
 
 type Receipt = { status?: string; transactionHash?: string; blockNumber?: string } | null;
 
+/** The block a receipt says its transaction mined in, or null when it names none that can be read. */
+export const minedBlock = (receipt: { blockNumber?: unknown }): bigint | null =>
+  typeof receipt.blockNumber === "string" && /^0x[0-9a-f]+$/i.test(receipt.blockNumber) ? BigInt(receipt.blockNumber) : null;
+
 export type WaitOptions = {
   timeoutMs?: number;
   pollMs?: number;
@@ -189,6 +204,11 @@ const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(reso
 
 /** Polls the target chain for the receipt. Resolves on success; TxRevertedError on a revert; TxPendingError on timeout. */
 export async function waitForReceipt(chainId: ChainId, txHash: string, what = "The transaction", opts: WaitOptions = {}): Promise<string> {
+  return (await waitForMined(chainId, txHash, what, opts)).hash;
+}
+
+/** `waitForReceipt`, also with the block the receipt says it mined in (null when it says none that can be read). */
+export async function waitForMined(chainId: ChainId, txHash: string, what = "The transaction", opts: WaitOptions = {}): Promise<{ hash: string; block: bigint | null }> {
   const timeoutMs = opts.timeoutMs ?? 180_000;
   const pollMs = opts.pollMs ?? 3_000;
   const sleep = opts.sleep ?? realSleep;
@@ -201,7 +221,7 @@ export async function waitForReceipt(chainId: ChainId, txHash: string, what = "T
     } catch {
       // A failed (or unanswered) read is not a revert: keep waiting until the deadline.
     }
-    if (receipt?.status === "0x1") return txHash;
+    if (receipt?.status === "0x1") return { hash: txHash, block: minedBlock(receipt) };
     if (receipt?.status === "0x0") throw new TxRevertedError(txHash);
     void learnNonce((method, params) => rpc(chainId, method, params), txHash);
     if (now() - started >= timeoutMs) throw new TxPendingError(txHash, what);

@@ -494,9 +494,7 @@ async fn import_one(
 
     let image_hash = crate::auth::hash_bytes_v1(&image);
     let thumbnail_hash = crate::auth::hash_bytes_v1(&thumbnail);
-    // The blobs land in the row's transaction, under the store lock's shared
-    // side, before the row: a row never names a blob the store lacks, and an
-    // unlink batch either ran before the existence check or sees the row.
+    // Both files must still be present under the shared lock at publication.
     let blobs = [
         (image_hash.as_str(), image),
         (thumbnail_hash.as_str(), thumbnail),
@@ -531,9 +529,15 @@ enum InsertError {
     Row(anyhow::Error),
 }
 
-/// The blobs (`gc::store_for_row`), the row and its provenance in one
-/// transaction; `fresh` is `false` when the id is already taken (another run
-/// inserted it first).
+fn classify_store_error(error: crate::storage::gc::GcError) -> InsertError {
+    match error {
+        crate::storage::gc::GcError::Begin(error) => InsertError::Row(error.into()),
+        other => InsertError::Store(other),
+    }
+}
+
+/// Writes the blobs through `gc::begin_for_rows` and commits the row with
+/// its provenance. A concurrent insert of the same id returns `fresh = false`.
 async fn insert(
     target: &PgPool,
     storage: &Storage,
@@ -542,17 +546,15 @@ async fn insert(
     blobs: [(&str, Bytes); 2],
 ) -> Result<Inserted, InsertError> {
     let row_failed = |e: sqlx::Error| InsertError::Row(e.into());
-    let mut tx = target.begin().await.map_err(row_failed)?;
-    let mut stored = 0;
-    for (hash, bytes) in blobs.iter().cloned() {
-        let len = bytes.len() as u64;
-        if crate::storage::gc::store_for_row(&mut tx, storage, hash, bytes)
-            .await
-            .map_err(InsertError::Store)?
-        {
-            stored += len;
-        }
-    }
+    let (mut tx, wrote) = crate::storage::gc::begin_for_rows(target, storage, &blobs)
+        .await
+        .map_err(classify_store_error)?;
+    let stored = blobs
+        .iter()
+        .zip(wrote)
+        .filter(|(_, wrote)| *wrote)
+        .map(|((_, bytes), _)| bytes.len() as u64)
+        .sum();
     let [(image_hash, _), (thumbnail_hash, _)] = &blobs;
     let inserted = sqlx::query(
         "INSERT INTO camera_reel.images \
@@ -708,6 +710,19 @@ async fn prune(target: &PgPool, seen: &HashSet<Uuid>, dry_run: bool) -> anyhow::
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_begin_failure_aborts_the_import_before_row_insertion() {
+        use crate::storage::gc::GcError;
+        assert!(matches!(
+            super::classify_store_error(GcError::Begin(sqlx::Error::PoolClosed)),
+            super::InsertError::Row(_)
+        ));
+        assert!(matches!(
+            super::classify_store_error(GcError::Database(sqlx::Error::PoolClosed)),
+            super::InsertError::Store(_)
+        ));
+    }
+
     use super::*;
 
     #[test]

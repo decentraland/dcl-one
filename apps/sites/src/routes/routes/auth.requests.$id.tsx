@@ -98,6 +98,7 @@ import {
   TOO_LARGE_FOR_PAGE,
   WalletConnectPanel,
 } from "../lib/auth-request-views";
+import { deploymentShopConfig } from "@web-core/shop-chain-env";
 import { isDecentralandCollection, relayChainFor, trustedRpc } from "../lib/auth-relay-contracts";
 import { relayReviewedCall, RELAY_IN_FLIGHT, REQUEST_ANSWERED } from "../lib/auth-request-relay";
 import type { SubmissionOwner } from "../lib/auth-relayed-owner";
@@ -412,6 +413,8 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   const authApi = useMemo(() => authApiClient(loaded.authApiUrl), [loaded.authApiUrl]);
   const rpc = useMemo(() => trustedRpc(), []);
   const relayChainId = relayChainFor(loaded.host);
+  // A deployed Shop can settle Credits on a different chain from the gift and tip relay.
+  const purchaseChain = Number(deploymentShopConfig()?.shopChainId ?? relayChainId);
   const { disconnect } = useAuth();
   // Whether the page signs this request for the site's own email or social account: read again on each tick of the
   // request's countdown, so a session that ends while the card is open stops saying so.
@@ -488,7 +491,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           ),
         // A typed-data request aimed at the Credits contract is signed only when it is exactly a purchase's.
         checkSignature: (method, params) => {
-          checkCreditsMetaTransaction(params[1], String(params[0]), relayChainId, method);
+          checkCreditsMetaTransaction(params[1], String(params[0]), purchaseChain, method);
         },
         route: (params) =>
           routeTransaction(params, {
@@ -509,7 +512,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
               : null;
           const purchase =
             outcome.route === null
-              ? await creditsReview(outcome.request.method, outcome.request.params, outcome.request.sender ?? null, relayChainId, {
+              ? await creditsReview(outcome.request.method, outcome.request.params, outcome.request.sender ?? null, purchaseChain, {
                   identity: buyerSession(outcome.request.sender ?? outcome.request.params[0]),
                   isCollection: (address, chainId) => isDecentralandCollection(address, chainId, rpc),
                   isWithoutCode: async (address, chainId) => (await rpc(chainId, "eth_getCode", [address, "latest"])) === "0x",
@@ -574,7 +577,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return () => {
       cancelled = true;
     };
-  }, [framed, loaded.id, loaded.valid, authApi, rpc, relayChainId, attempt, followSubmission, followRelay]);
+  }, [framed, loaded.id, loaded.valid, authApi, rpc, relayChainId, purchaseChain, attempt, followSubmission, followRelay]);
 
   useEffect(() => {
     if (!request) return;

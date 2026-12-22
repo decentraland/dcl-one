@@ -188,6 +188,7 @@ fn market_snapshot(m: shop::market::land_map::LandMarket) -> explore::api::map::
     let land_map::LandMarket {
         orders,
         trades,
+        price_mark: _,
         rentals,
         data,
     } = m;
@@ -355,6 +356,7 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             } = generation;
             Ok(build::LandMarketRead {
                 complete,
+                price_mark: Some(rows.price_mark.clone()),
                 rows: market_snapshot(rows),
                 generation: Some(build::MarketGeneration {
                     rewrites,
@@ -372,6 +374,7 @@ impl explore::api::map::LandMarket for ShopLandMarket {
         land: &'a str,
         estate: &'a str,
         now: chrono::DateTime<chrono::Utc>,
+        snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<
         'a,
         Result<explore::api::map::build::Marks, explore::api::map::LandMarketError>,
@@ -379,11 +382,26 @@ impl explore::api::map::LandMarket for ShopLandMarket {
         use explore::api::map::build;
         use shop::market::land_map;
         Box::pin(async move {
-            let land_map::LandMarketMarks { ready, marks } =
-                land_map::land_market_marks(&self.0, conn, chain_id, land, estate, now)
-                    .await
-                    .map_err(land_market_error)?;
-            Ok(build::Marks { ready, marks })
+            let land_map::LandMarketMarks {
+                ready,
+                marks,
+                can_idle,
+            } = land_map::land_market_marks(
+                &self.0,
+                conn,
+                chain_id,
+                land,
+                estate,
+                now,
+                snapshot_price,
+            )
+            .await
+            .map_err(land_market_error)?;
+            Ok(build::Marks {
+                ready,
+                marks,
+                can_idle,
+            })
         })
     }
 

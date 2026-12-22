@@ -5,7 +5,7 @@ use crate::metrics::declarations;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use super::subscriber::GatewayError;
+use super::subscriber::{ClusterGateway, GatewayError};
 use crate::protocol::pulse::decentraland::pulse::PendingTakeover;
 
 const CAPACITY: i64 = 10_000;
@@ -349,6 +349,18 @@ impl SafetyStore {
         operation: &PendingTakeover,
         pulse_floor: u64,
     ) -> Result<Option<Dispatch>, GatewayError> {
+        self.begin_takeover_through(None, wallet, source, operation, pulse_floor)
+            .await
+    }
+
+    pub(super) async fn begin_takeover_through(
+        &self,
+        gateway: Option<&dyn ClusterGateway>,
+        wallet: &str,
+        source: &str,
+        operation: &PendingTakeover,
+        pulse_floor: u64,
+    ) -> Result<Option<Dispatch>, GatewayError> {
         let mut lease = self.lock(wallet).await?;
         let row=sqlx::query("SELECT latest_dispatch,predecessor_session,predecessor_cluster,predecessor_realm,acknowledged,retired_by_source FROM social.island_takeover_receipts WHERE wallet=$1 AND source_incarnation=$2 AND takeover_id=$3")
             .bind(wallet).bind(source).bind(&operation.takeover_id).fetch_optional(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?.ok_or(GatewayError::Unknown)?;
@@ -370,6 +382,9 @@ impl SafetyStore {
                 lease.commit().await?;
                 return Ok(Some(current));
             }
+        }
+        if let Some(gateway) = gateway {
+            gateway.check_removal_dispatch(&mut lease.tx).await?;
         }
         let room = crate::rooms::island_room_name(&operation.displaced_cluster_id);
         let result = self
@@ -651,6 +666,14 @@ impl SafetyStore {
         &self,
         id: Uuid,
     ) -> Result<Option<Dispatch>, GatewayError> {
+        self.begin_quarantine_final_through(id, None).await
+    }
+
+    pub(super) async fn begin_quarantine_final_through(
+        &self,
+        id: Uuid,
+        gateway: Option<&dyn ClusterGateway>,
+    ) -> Result<Option<Dispatch>, GatewayError> {
         let wallet: Option<String> = sqlx::query_scalar(
             "SELECT wallet FROM social.island_cleanup_dispatches WHERE dispatch_id=$1",
         )
@@ -709,6 +732,9 @@ impl SafetyStore {
             return Err(GatewayError::Unknown);
         }
         let cutoff_param = i64::try_from(cutoff).map_err(|_| GatewayError::Unknown)?;
+        if let Some(gateway) = gateway {
+            gateway.check_removal_dispatch(&mut lease.tx).await?;
+        }
         let changed=sqlx::query("UPDATE social.island_cleanup_dispatches SET state='superseded',quarantine_until=NULL WHERE dispatch_id=$1 AND wallet=$2 AND state='quarantine' AND settled_at IS NOT NULL")
             .bind(id).bind(&wallet).execute(&mut *lease.tx).await.map_err(|_|GatewayError::Unknown)?.rows_affected();
         if changed != 1 {

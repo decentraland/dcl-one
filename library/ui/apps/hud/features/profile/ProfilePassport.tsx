@@ -49,6 +49,8 @@ import { nativeProfileImage } from '@hud-host'
 import { useRetriedPicture } from '../../design/Avatar'
 import { CategoryIcon } from '../backpack/categoryIcons'
 import { catalystThumbUrl, shortWallet, splitName, userColor } from '@explorer-core/lib/identity'
+import { hiddenBy } from '@explorer-core/engine/avatarHides'
+import { isCompatible } from '@explorer-core/engine/bodyShape'
 import type { Badge, BadgeTextures3d, Emote, PassportBackground, Profile, ProfileEdit, Wearable } from '@explorer-core/engine/protocol'
 import { PROFILE_FIELDS, fieldText, isValidLinkUrl } from '@explorer-core/features/profile/profileFields'
 import { pressedWith, type PressedWith } from '../../lib/pressedWith'
@@ -711,6 +713,7 @@ export function ProfilePassport({
   onDirtyChange,
   photoActions,
   initialTab = 'overview',
+  initialBadge,
   avatar,
   avatarPending = false,
   onPlayEmote,
@@ -759,6 +762,8 @@ export function ProfilePassport({
   photoActions?: PassportPhotoActions
   /** The tab the passport opens on. */
   initialTab?: PassportTab
+  /** The badge the Badges tab opens on (a badge notification's); the first card when it is not listed. */
+  initialBadge?: string
   /** The engine's live avatar for the left column, on every tab but Badges. Without it the column shows the
    *  profile's picture. */
   avatar?: (slot: PassportAvatarSlot) => React.ReactNode
@@ -790,7 +795,7 @@ export function ProfilePassport({
   }
   // The Badges tab's selection: a badge id and, for tiered badges, a tier id. Both fall back —
   // to the first card on screen, and to the badge's latest reached tier — so the panel is never empty.
-  const [picked, setPicked] = useState<{ badge?: string; tier?: string }>({})
+  const [picked, setPicked] = useState<{ badge?: string; tier?: string }>({ badge: initialBadge })
   const badges = profile.badges ?? []
   const badgeGroups = groupBadges(badges)
   // The category shown alone; none is the All filter, every category under its heading.
@@ -968,10 +973,14 @@ export function ProfilePassport({
   }, [editing])
   // (Escape is handled centrally by the popup stack — see popups.tsx.)
   const fields = PROFILE_FIELDS.filter(({ key }) => profile.info?.[key])
-  // The body shape isn't a collectible you can shop for — Unity skips it before filling the grid
-  // (EquippedItems_PassportModuleController.SetGridElements). It skips hidden categories too, but
-  // that needs each item's hides/replaces metadata, which the equipped set doesn't carry.
-  const wearables = (profile.equippedWearables ?? []).filter((w) => w.category !== 'body_shape')
+  // The body shape isn't a collectible you can shop for, and what another equipped item hides doesn't show on
+  // the avatar beside the list.
+  const equipped = profile.equippedWearables ?? []
+  // The avatar wears the first item of each category that has a model for its body shape; no other hides anything.
+  const worn = new Map<string, Wearable>()
+  for (const w of equipped) if (!worn.has(w.category) && isCompatible(w, profile.look?.bodyShape)) worn.set(w.category, w)
+  const hidden = hiddenBy([...worn.values()], profile.look?.forceRender ?? [])
+  const wearables = equipped.filter((w) => w.category !== 'body_shape' && !hidden.has(w.category))
   const hasWearables = wearables.length > 0
   const hasEmotes = (profile.equippedEmotes?.length ?? 0) > 0
   const hasEquipped = hasWearables || hasEmotes

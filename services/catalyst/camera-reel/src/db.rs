@@ -322,6 +322,14 @@ impl Database {
         self.photo_receipt = Some(receipt);
     }
 
+    /// Trial publication has already recorded a terminal receipt. Other uploads
+    /// can prompt a pass after commit. Lost hints are covered by the scan.
+    pub(crate) fn wake_photo_goals(&self) {
+        if self.photo_receipt.is_none() {
+            crate::jobs::hint(&self.pool, crate::shared::notifications::wake::PHOTO_GOALS);
+        }
+    }
+
     pub fn pool(&self) -> &PgPool {
         &self.pool
     }

@@ -225,8 +225,9 @@ pub async fn flush_cache(session: AdminSession, State(state): State<SharedState>
         Ok(epoch) => {
             state.content.cache_epoch.observe(epoch);
             state.content.deployments_cache.clear();
+            crate::jobs::hint(&state.content.pool, "content-cache-epoch");
             AdminEnvelope::success(json!({ "cleared": true, "entries": entries,
-                "entriesScope": "local", "epoch": epoch, "scope": "fleet-background-refresh", "propagationTargetSecs": 5 }))
+                "entriesScope": "local", "epoch": epoch, "scope": "fleet-background-refresh", "propagationTargetSecs": 11 }))
         }
         Err(error) => control_error("cache-control-unavailable", error, "/admin/api/jobs"),
     }
@@ -415,7 +416,7 @@ pub async fn mirrors(_session: AdminSession, State(state): State<SharedState>) -
     let outcome: Result<Response, sqlx::Error> = async {
         Ok(AdminEnvelope::success(json!({
             "explore": rows_json(pool, "SELECT to_jsonb(t) FROM explore.mirror_state t ORDER BY mirror").await?,
-            "explorerApi": rows_json(pool, "SELECT to_jsonb(t) FROM explore_api.mirror_passes t ORDER BY mirror").await?,
+            "explorerApi": crate::explore::api::mirror::admin_rows(pool).await?,
             "worlds": rows_json(pool, "SELECT to_jsonb(t) FROM worlds.mirror_passes t ORDER BY mirror").await?,
             "marketplace": rows_json(pool, "SELECT to_jsonb(t) FROM shop.mirror_state t ORDER BY mirror, network").await?,
             "landAuthz": rows_json(pool, "SELECT to_jsonb(t) FROM land_authz.index_cursor t ORDER BY network").await?,

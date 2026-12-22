@@ -62,6 +62,8 @@ def main():
                     json.loads(docker('image', 'inspect', args.apis).stdout)[0]['Config']['Env'])
     assert 'CAST_BOT_BIN' in apis_env, 'The APIs image must name its cast-bot'
     docker('run', '--rm', '--read-only', '--network', 'none', '--entrypoint', apis_env['CAST_BOT_BIN'], args.apis)
+    assert 'CAST_RELAY_BIN' in apis_env, 'The APIs image must name its cast-relay'
+    docker('run', '--rm', '--read-only', '--network', 'none', '--entrypoint', apis_env['CAST_RELAY_BIN'], args.apis)
     # The message router, run as its own container from the APIs image, loads: its help exits 0.
     docker('run', '--rm', '--read-only', '--network', 'none', '--entrypoint', '/bin/catalyst-message-router',
            args.apis, '--help')
@@ -153,6 +155,11 @@ def main():
             page = get(sites_url + '/', body='text')
             assert page and f'"commitHash":"{args.revision}"' in page['body'], 'Sites must hand the page its build revision'
         assert get(sites_url + '/docs/index.md'), 'Docs Markdown must ship in the image'
+        for filename in ('whitepaper.pdf', 'whitepaper2.pdf'):
+            paper = get(sites_url + '/' + filename)
+            expected = (ROOT / 'apps/sites/public' / filename).read_bytes()
+            assert expected.startswith(b'%PDF-'), filename
+            assert paper and paper['sha256'] == hashlib.sha256(expected).hexdigest(), filename
         media = json.loads((ROOT / 'apps/sites/content/docs/_media.json').read_text())
         path, entry = next(iter(media.items()))
         body = get(sites_url + urllib.parse.quote(path, safe='/'))
