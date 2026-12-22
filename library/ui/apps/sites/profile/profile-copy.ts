@@ -1,6 +1,7 @@
 import { useContext } from 'react'
 import type { PlaceDetailPanelLabels } from '../../../components/PlaceDetailPanel/PlaceDetailPanel'
 import type { FriendCTALabels } from '../../../components/FriendCTA/FriendCTA'
+import type { CopyAddressLabels } from '../CopyAddress'
 import { SitesLocaleContext, type SitesLocale } from '../chrome/sites-locale'
 
 /** A count as a community card shows it: 1343 is "1.3K" in English. */
@@ -63,6 +64,7 @@ export type ProfileCopy = {
   shareProfile: string
   profileLinkCopied: string
   linkCopyFailed: string
+  addressLabels: CopyAddressLabels
   verified: string
   avatarAlt: (name: string) => string
   equippedItems: string
@@ -117,6 +119,7 @@ export type ProfileCopy = {
 
 /** The Sites tabs' own text: filters, counts, list states and the route's error screen. */
 export type ScreensCopy = {
+  photosAll: string
   all: string
   wearables: string
   emotes: string
@@ -205,6 +208,7 @@ export type PhotoViewerCopy = {
   takenByBefore: string
   takenByAfter: string
   collectibleWearables: string
+  jumpLabel: string
   jumpIn: (place: string) => string
   close: string
 }
@@ -231,6 +235,7 @@ export type CollectiblesCopy = {
 export type FriendsCopy = {
   dialogTitle: (mutual: boolean, total: number) => string
   back: (mutual: boolean) => string
+  clearSearch: string
   search: string
   loading: (mutual: boolean) => string
   unavailable: (mutual: boolean) => string
@@ -388,6 +393,11 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     shareProfile: 'Share profile',
     profileLinkCopied: 'Profile link copied',
     linkCopyFailed: "Couldn't copy the link",
+    addressLabels: {
+      copy: 'Copy address',
+      copied: 'Address copied!',
+      failed: "Couldn't copy the address"
+    },
     verified: 'Verified',
     avatarAlt: (name) => `${name}'s avatar`,
     equippedItems: 'Equipped items',
@@ -489,6 +499,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     friends: {
       dialogTitle: (mutual, total) => `${mutual ? 'Mutual friends' : 'Friends'} (${total})`,
       back: (mutual) => (mutual ? 'Back to mutual friends' : 'Back to friends'),
+      clearSearch: 'Clear search',
       search: 'Search friends',
       loading: (mutual) => (mutual ? 'Loading mutual friends' : 'Loading friends'),
       unavailable: (mutual) =>
@@ -594,10 +605,12 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       takenByBefore: 'Photo taken by ',
       takenByAfter: '',
       collectibleWearables: 'Collectible wearables',
+      jumpLabel: 'Jump in',
       jumpIn: (place) => `Jump in to ${place}`,
       close: 'Close'
     },
     screens: {
+      photosAll: 'All',
       all: 'All',
       wearables: 'Wearables',
       emotes: 'Emotes',
@@ -751,6 +764,11 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     shareProfile: 'Compartir perfil',
     profileLinkCopied: 'Enlace del perfil copiado',
     linkCopyFailed: 'No se pudo copiar el enlace',
+    addressLabels: {
+      copy: 'Copiar dirección',
+      copied: '¡Dirección copiada!',
+      failed: 'No se pudo copiar la dirección'
+    },
     verified: 'Verificado',
     avatarAlt: (name) => `Avatar de ${name}`,
     equippedItems: 'Objetos equipados',
@@ -855,6 +873,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     friends: {
       dialogTitle: (mutual, total) => `${mutual ? 'Amigos en común' : 'Amigos'} (${total})`,
       back: (mutual) => (mutual ? 'Volver a amigos en común' : 'Volver a amigos'),
+      clearSearch: 'Borrar búsqueda',
       search: 'Buscar amigos',
       loading: (mutual) => (mutual ? 'Cargando amigos en común' : 'Cargando amigos'),
       unavailable: (mutual) =>
@@ -963,10 +982,12 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       takenByBefore: 'Foto tomada por ',
       takenByAfter: '',
       collectibleWearables: 'Wearables coleccionables',
+      jumpLabel: 'Entrar',
       jumpIn: (place) => `Entrar a ${place}`,
       close: 'Cerrar'
     },
     screens: {
+      photosAll: 'Todas',
       all: 'Todos',
       wearables: 'Wearables',
       emotes: 'Emotes',
@@ -995,7 +1016,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       ownCreationsEmpty: 'Los objetos que crees aparecerán aquí.',
       memberCreationsEmpty: 'Esta cuenta todavía no creó nada.',
       loadingList: (noun) => `Cargando ${noun}`,
-      readingAgain: (noun) => `Leyendo los ${noun} de nuevo.`,
+      readingAgain: (noun) => `Volviendo a cargar ${noun}.`,
       retryFailed: (unreadable) => `${unreadable} El reintento falló.`,
       photosShown: 'Fotos mostradas',
       photosPublic: 'Públicas',
@@ -1122,6 +1143,11 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     shareProfile: 'Partager le profil',
     profileLinkCopied: 'Lien du profil copié',
     linkCopyFailed: 'Impossible de copier le lien',
+    addressLabels: {
+      copy: 'Copier l’adresse',
+      copied: 'Adresse copiée !',
+      failed: 'Impossible de copier l’adresse'
+    },
     verified: 'Vérifié',
     avatarAlt: (name) => `Avatar de ${name}`,
     equippedItems: 'Objets équipés',
@@ -1227,6 +1253,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     friends: {
       dialogTitle: (mutual, total) => `${mutual ? 'Amis en commun' : 'Amis'} (${total})`,
       back: (mutual) => (mutual ? 'Retour aux amis en commun' : 'Retour aux amis'),
+      clearSearch: 'Effacer la recherche',
       search: 'Rechercher des amis',
       loading: (mutual) => (mutual ? 'Chargement des amis en commun' : 'Chargement des amis'),
       unavailable: (mutual) =>
@@ -1288,7 +1315,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     },
     collectibles: {
       loadingMore: (noun) => `Chargement d'autres ${noun}`,
-      moreFailed: (noun) => `D'autres ${noun} n'ont pas pu être chargés.`,
+      moreFailed: (noun) => `Impossible de charger d'autres ${noun}.`,
       loadMore: 'Charger plus',
       unisex: 'Unisexe',
       forMale: 'Pour corps masculin',
@@ -1336,10 +1363,12 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       takenByBefore: 'Photo prise par ',
       takenByAfter: '',
       collectibleWearables: 'Wearables à collectionner',
+      jumpLabel: 'Entrer',
       jumpIn: (place) => `Entrer dans ${place}`,
       close: 'Fermer'
     },
     screens: {
+      photosAll: 'Toutes',
       all: 'Tous',
       wearables: 'Wearables',
       emotes: 'Emotes',
@@ -1494,6 +1523,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     shareProfile: '分享个人资料',
     profileLinkCopied: '已复制个人资料链接',
     linkCopyFailed: '无法复制链接',
+    addressLabels: { copy: '复制地址', copied: '地址已复制！', failed: '无法复制地址' },
     verified: '已认证',
     avatarAlt: (name) => `${name} 的头像`,
     equippedItems: '已装备的物品',
@@ -1591,6 +1621,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     friends: {
       dialogTitle: (mutual, total) => `${mutual ? '共同好友' : '好友'} (${total})`,
       back: (mutual) => (mutual ? '返回共同好友' : '返回好友'),
+      clearSearch: '清除搜索',
       search: '搜索好友',
       loading: (mutual) => (mutual ? '正在加载共同好友' : '正在加载好友'),
       unavailable: (mutual) => (mutual ? '共同好友暂时无法显示。' : '好友暂时无法显示。'),
@@ -1692,10 +1723,12 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       takenByBefore: '拍摄者：',
       takenByAfter: '',
       collectibleWearables: '收藏级穿戴物品',
+      jumpLabel: '进入',
       jumpIn: (place) => `进入 ${place}`,
       close: '关闭'
     },
     screens: {
+      photosAll: '全部',
       all: '全部',
       wearables: '穿戴物品',
       emotes: '表情动作',
@@ -1842,6 +1875,11 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     shareProfile: '프로필 공유',
     profileLinkCopied: '프로필 링크를 복사했습니다',
     linkCopyFailed: '링크를 복사할 수 없습니다',
+    addressLabels: {
+      copy: '주소 복사',
+      copied: '주소가 복사되었습니다!',
+      failed: '주소를 복사할 수 없습니다'
+    },
     verified: '인증됨',
     avatarAlt: (name) => `${name}의 아바타`,
     equippedItems: '착용한 아이템',
@@ -1940,6 +1978,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     friends: {
       dialogTitle: (mutual, total) => `${mutual ? '함께 아는 친구' : '친구'} (${total})`,
       back: (mutual) => (mutual ? '함께 아는 친구로 돌아가기' : '친구 목록으로 돌아가기'),
+      clearSearch: '검색 지우기',
       search: '친구 검색',
       loading: (mutual) => (mutual ? '함께 아는 친구를 불러오는 중' : '친구를 불러오는 중'),
       unavailable: (mutual) =>
@@ -2042,10 +2081,12 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       takenByBefore: '촬영: ',
       takenByAfter: '',
       collectibleWearables: '수집용 웨어러블',
+      jumpLabel: '입장',
       jumpIn: (place) => `${place}에 입장`,
       close: '닫기'
     },
     screens: {
+      photosAll: '전체',
       all: '전체',
       wearables: '웨어러블',
       emotes: '이모트',
@@ -2194,6 +2235,11 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     shareProfile: 'プロフィールを共有',
     profileLinkCopied: 'プロフィールのリンクをコピーしました',
     linkCopyFailed: 'リンクをコピーできませんでした',
+    addressLabels: {
+      copy: 'アドレスをコピー',
+      copied: 'アドレスをコピーしました！',
+      failed: 'アドレスをコピーできませんでした'
+    },
     verified: '認証済み',
     avatarAlt: (name) => `${name}のアバター`,
     equippedItems: '装備中のアイテム',
@@ -2292,6 +2338,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     friends: {
       dialogTitle: (mutual, total) => `${mutual ? '共通の友だち' : '友だち'} (${total})`,
       back: (mutual) => (mutual ? '共通の友だちに戻る' : '友だちに戻る'),
+      clearSearch: '検索をクリア',
       search: '友だちを検索',
       loading: (mutual) => (mutual ? '共通の友だちを読み込み中' : '友だちを読み込み中'),
       unavailable: (mutual) =>
@@ -2332,12 +2379,12 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         unblock: 'ブロック解除'
       },
       notices: {
-        requestSent: 'フレンドリクエストを送信しました。',
-        requestCancelled: 'フレンドリクエストを取り消しました。',
-        nowFriends: (name) => `${name} さんとフレンドになりました。`,
-        requestRejected: 'フレンドリクエストを拒否しました。',
-        removed: (name) => `${name} さんはフレンドではなくなりました。`,
-        friendshipFailed: 'フレンド関係を更新できませんでした。もう一度お試しください。',
+        requestSent: '友だちリクエストを送信しました。',
+        requestCancelled: '友だちリクエストを取り消しました。',
+        nowFriends: (name) => `${name} さんと友だちになりました。`,
+        requestRejected: '友だちリクエストを拒否しました。',
+        removed: (name) => `${name} さんは友だちではなくなりました。`,
+        friendshipFailed: '友だちの情報を更新できませんでした。もう一度お試しください。',
         blocked: (name) => `${name} さんをブロックしました。`,
         unblocked: (name) => `${name} さんのブロックを解除しました。`,
         blockFailed: (name) => `${name} さんをブロックできませんでした。もう一度お試しください。`,
@@ -2395,10 +2442,12 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       takenByBefore: '',
       takenByAfter: 'が撮影',
       collectibleWearables: 'コレクタブルウェアラブル',
+      jumpLabel: '入る',
       jumpIn: (place) => `${place}に入る`,
       close: '閉じる'
     },
     screens: {
+      photosAll: 'すべて',
       all: 'すべて',
       wearables: 'ウェアラブル',
       emotes: 'エモート',
