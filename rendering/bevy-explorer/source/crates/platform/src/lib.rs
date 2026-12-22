@@ -231,8 +231,14 @@ fn is_windows_device_name(segment: &str) -> bool {
         stem.as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
     ) || ["COM", "LPT"].iter().any(|prefix| {
-        stem.strip_prefix(prefix)
-            .is_some_and(|digit| digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit())
+        stem.strip_prefix(prefix).is_some_and(|digit| {
+            // Windows also reserves the superscripts `¹`, `²` and `³`
+            let mut chars = digit.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('0'..='9' | '¹' | '²' | '³'), None)
+            )
+        })
     })
 }
 
@@ -296,6 +302,8 @@ mod tests {
             "assets/CONIN$",
             "conout$.log",
             "assets/prn",
+            "assets/COM¹.glb",
+            "assets/lpt³",
         ] {
             assert_eq!(check_scene_path(path), Err(device), "{path}");
         }
@@ -306,6 +314,8 @@ mod tests {
             "assets/lpt",
             "assets/a.con",
             "assets/nullable.glb",
+            "assets/com⁴.glb",
+            "assets/com¹¹",
         ] {
             assert_eq!(check_scene_path(path), Ok(()), "{path}");
         }
