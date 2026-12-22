@@ -124,12 +124,13 @@ Both schedule-write encodings accept moderators or an explicitly trusted
 
 A successful periodic pass does not prove occurrence discovery completed: scan
 timeouts deliberately preserve the normal delivery cadence. Configure the
-deployment's log alerting to match error-level events from
-`catalyst_social::notifications::events` with
-`operation="event_occurrence_scan"` and `reason="database_timeout"` or
-`reason="budget_exhausted"`. The corresponding messages are
-`event occurrence scan deferred; retaining normal delivery cadence` or
+deployment's log alerting to match error-level events by message text:
+`event occurrence scan deferred; retaining normal delivery cadence` for a
+database timeout, or
 `event occurrence scan exceeded budget; retaining normal delivery cadence`.
+Log lines omit the module path, and color codes split each `field=value`
+pair unless `NO_COLOR=1` is set. Set it before filtering on
+`operation="event_occurrence_scan"` or `reason`, or parsing `kind`.
 Group by occurrence `kind`. Alert when each of three consecutive one-minute
 windows contains at least one deferral for that kind. A burst of deferrals
 within one minute counts once. Monitor `event intent cleanup deferred` and
