@@ -969,8 +969,8 @@ export function ProfilePassport({
   }, [editing])
   // (Escape is handled centrally by the popup stack — see popups.tsx.)
   const fields = PROFILE_FIELDS.filter(({ key }) => profile.info?.[key])
-  // As unity-explorer's grid (EquippedItemsPassportModuleController.SetGridElements), leaves out the body
-  // shape, which isn't a collectible you can shop for, and what another equipped item hides on the avatar.
+  // The body shape isn't a collectible you can shop for, and what another equipped item hides doesn't show on
+  // the avatar beside the list.
   const equipped = profile.equippedWearables ?? []
   const hidden = hiddenBy(equipped, profile.look?.forceRender ?? [])
   const wearables = equipped.filter((w) => w.category !== 'body_shape' && !hidden.has(w.category))
