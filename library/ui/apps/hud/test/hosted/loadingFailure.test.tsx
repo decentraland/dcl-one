@@ -55,6 +55,24 @@ describe('loading failure', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
+  it.each([false, true])('waits for a World password before timing out loading (native %s)', (native) => {
+    host.native = native
+    vi.useFakeTimers()
+    const view = (waitingForPassword: boolean) => (
+      <><PopupHost /><LoadingFailure advances={0} loading waitingForPassword={waitingForPassword} state={idle} /></>
+    )
+    const { rerender } = render(view(false))
+    act(() => { vi.advanceTimersByTime(LOADING_TIMEOUT_MS - 1) })
+    rerender(view(true))
+    act(() => { vi.advanceTimersByTime(2 * LOADING_TIMEOUT_MS) })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    rerender(view(false))
+    act(() => { vi.advanceTimersByTime(LOADING_TIMEOUT_MS - 1) })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(screen.getByRole('alertdialog', { name: 'Connection Error' })).toBeVisible()
+  })
+
   it('on the desktop Connection Error only exits', () => {
     host.native = true
     vi.useFakeTimers()

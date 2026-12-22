@@ -645,7 +645,12 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       <ToastHost />
       <FriendOnlineToastHost />
       <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} sceneBanned={session.minimap.sceneBan != null} />
-      <LoadingFailure loading={loadingShown} advances={session.loadingAdvances} state={session.connectivity.state} />
+      <LoadingFailure
+        loading={loadingShown}
+        waitingForPassword={worldPasswordPrompt != null}
+        advances={session.loadingAdvances}
+        state={session.connectivity.state}
+      />
       <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} />
       <VoiceChatToasts />
       <NearbyVoiceRefusals />

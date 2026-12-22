@@ -10,23 +10,30 @@ import type { ConnectivityState } from '../session/useConnectivity'
 import { openErrorPopup } from './ErrorPopup'
 
 /** `advances` counts each step the loading moves forward: the limit is 2 minutes without one. */
-export function LoadingFailure({ loading, advances, state }: { loading: boolean; advances: number; state: ConnectivityState | null }) {
+export function LoadingFailure({ loading, waitingForPassword = false, advances, state }: {
+  loading: boolean
+  waitingForPassword?: boolean
+  advances: number
+  state: ConnectivityState | null
+}) {
+  // The engine waits for the player's answer. Give the next request its full timeout.
+  const timingLoad = loading && !waitingForPassword
   const [timedOut, setTimedOut] = useState(false)
   // Once shown, Session Ended stays for the session: the engine can stop reporting it (a phase
   // without connectivity, a realm change), but the session it ended does not come back.
   const [ended, setEnded] = useState(false)
   if (state?.sessionEnded === true && !ended) setEnded(true)
   useEffect(() => {
-    if (!loading) return
+    if (!timingLoad) return
     const timer = setTimeout(() => setTimedOut(true), LOADING_TIMEOUT_MS)
     return () => {
       clearTimeout(timer)
       setTimedOut(false)
     }
-  }, [loading, advances])
+  }, [timingLoad, advances])
   const failure = loadingFailure({
     sessionEnded: ended,
-    loadingTimedOut: loading && timedOut
+    loadingTimedOut: timingLoad && timedOut
   })
   useEffect(() => {
     if (failure === 'sessionEnded') return openErrorPopup({ ...SESSION_ENDED, exit: exitApplication, stayOnExit: true })
