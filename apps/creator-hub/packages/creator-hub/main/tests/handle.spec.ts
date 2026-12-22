@@ -38,6 +38,16 @@ describe('formatArgs', () => {
     });
   });
 
+  describe('when an argument holds binary data', () => {
+    it('should log its size instead of its bytes', () => {
+      const textures = [{ data: new Uint8Array(2048), width: 512, height: 512 }];
+
+      expect(formatArgs([textures])).toBe(
+        'args[0]=[{"data":"[2048 bytes]","width":512,"height":512}]',
+      );
+    });
+  });
+
   describe('when an argument carries credentials', () => {
     /** The shape `metrics.request` puts on the wire. */
     const request = {

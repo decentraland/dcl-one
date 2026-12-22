@@ -4,7 +4,6 @@
 // markers show is the full map's Layers panel's.
 
 import { MaskIcon } from '@dcl/one-ui'
-import { useLayoutEffect, useRef } from 'react'
 import { ContextMenu, type ContextMenuItem } from '../../design'
 import reloadIcon from '../../assets/minimap/reload.png'
 import type { MinimapRotation, MinimapStyle } from '@explorer-core/engine/protocol'
@@ -49,21 +48,16 @@ export function MinimapSettings({
   /** Opened from the keyboard: the menu's first row takes the focus. */
   focusFirst?: boolean
 }): React.JSX.Element {
-  const root = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    // The menu's Tab stop is its first enabled row. The host mounts the menu as it opens, so this runs then.
-    if (focusFirst) root.current?.querySelector<HTMLElement>('[role="menu"] [tabindex="0"]')?.focus({ preventScroll: true })
-  }, [focusFirst])
   // A choice persists at once and leaves the list open, as the menu has no confirm step.
   const settings: ContextMenuItem[] = [
-    { kind: 'title', label: 'Rotation mode' },
+    { kind: 'title', groupOptions: true, label: 'Rotation mode' },
     ...ROTATION_LABELS.map(
       (o): ContextMenuItem => ({ kind: 'option', label: o.label, checked: rotation === o.value, onClick: () => onRotation(o.value) })
     ),
     ...(hideStyle
       ? []
       : [
-          { kind: 'title', label: 'Visualization style' } as const,
+          { kind: 'title', groupOptions: true, label: 'Visualization style' } as const,
           ...STYLE_LABELS.map(
             (o): ContextMenuItem => ({ kind: 'option', label: o.label, checked: style === o.value, onClick: () => onStyle(o.value) })
           )
@@ -83,8 +77,8 @@ export function MinimapSettings({
   ]
 
   return (
-    <div ref={root} className={styles.menu}>
-      <ContextMenu items={items} aria-label="Minimap settings" />
+    <div className={styles.menu}>
+      <ContextMenu focusFirst={focusFirst} items={items} aria-label="Minimap settings" />
     </div>
   )
 }

@@ -954,6 +954,7 @@ pub struct PassCounts {
     pub not_modified: usize,
     pub resumed_skips: usize,
     pub missing_thumbs: usize,
+    pub removed_thumbs: usize,
     pub retained_thumbs: usize,
     pub denied_absent: usize,
     pub denied_expired: usize,
@@ -1058,6 +1059,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext, now: NaiveDateTime) -> a
             not_modified = counts.not_modified,
             resumed_skips = counts.resumed_skips,
             thumbs_absent = counts.missing_thumbs,
+            thumbs_removed = counts.removed_thumbs,
             thumbs_retained = counts.retained_thumbs,
             denied_absent = counts.denied_absent,
             denied_expired = counts.denied_expired,
@@ -1067,8 +1069,8 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext, now: NaiveDateTime) -> a
             "satellite regions mirrored"
         );
         ctx.progress(format!(
-            "{MIRROR}: {} regions listed, {} fetched, {} unchanged, {} resumed, {} thumbs absent, {} denied thumbs retained, {} pruned",
-            counts.listed, counts.fetched, counts.not_modified, counts.resumed_skips, counts.missing_thumbs, counts.retained_thumbs, counts.pruned
+            "{MIRROR}: {} regions listed, {} fetched, {} unchanged, {} resumed, {} thumbs absent, {} thumbs removed, {} denied thumbs retained, {} pruned",
+            counts.listed, counts.fetched, counts.not_modified, counts.resumed_skips, counts.missing_thumbs, counts.removed_thumbs, counts.retained_thumbs, counts.pruned
         ));
         Ok(mirror::PassOutcome { items: casts::len_i64(counts.listed), cursor: None })
     })
@@ -1084,6 +1086,29 @@ pub async fn pass_body(
     now: NaiveDateTime,
     manifest: Vec<(i32, i32)>,
 ) -> anyhow::Result<PassCounts> {
+    let mut counts = PassCounts {
+        listed: manifest.len(),
+        ..Default::default()
+    };
+    let result = mirror_regions(state, ctx, started_at, now, &manifest, &mut counts).await;
+    // Regions commit independently. Even a cancelled or incomplete pass can
+    // leave a new revision that the other replicas should observe promptly.
+    if counts.fetched > 0 || counts.removed_thumbs > 0 || counts.pruned > 0 {
+        crate::jobs::notify(&state.pool, "explorer-satellite-reload").await;
+    }
+    result?;
+    state.satellite.load(&state.pool).await?;
+    Ok(counts)
+}
+
+async fn mirror_regions(
+    state: &Shared,
+    ctx: &JobContext,
+    started_at: NaiveDateTime,
+    now: NaiveDateTime,
+    manifest: &[(i32, i32)],
+    counts: &mut PassCounts,
+) -> anyhow::Result<()> {
     let base = upstream_base(state)?;
     anyhow::ensure!(
         !manifest.is_empty(),
@@ -1111,10 +1136,6 @@ pub async fn pass_body(
         }
     }
 
-    let mut counts = PassCounts {
-        listed: manifest.len(),
-        ..Default::default()
-    };
     // Use this attempt's clock even when the pass resumes an older start.
     let denial_grace = state
         .settings
@@ -1122,7 +1143,7 @@ pub async fn pass_body(
         .max(Duration::from_secs(60))
         .saturating_mul(4);
     let mut last_error: Option<String> = None;
-    for &(cx, cy) in &manifest {
+    for &(cx, cy) in manifest {
         for variant in Variant::ALL {
             anyhow::ensure!(
                 !ctx.is_cancelled(),
@@ -1136,11 +1157,14 @@ pub async fn pass_body(
             }
             let within_grace = current
                 .is_some_and(|h| (now - h.checked_at).to_std().unwrap_or_default() < denial_grace);
-            match mirror_region(state, &base, cx, cy, variant, current, within_grace).await {
+            match mirror_region(state, ctx, &base, (cx, cy), variant, current, within_grace).await {
                 Ok(RegionOutcome::Fetched) => counts.fetched += 1,
                 Ok(RegionOutcome::NotModified) => counts.not_modified += 1,
                 Ok(RegionOutcome::ThumbRetained) => counts.retained_thumbs += 1,
-                Ok(RegionOutcome::ThumbAbsent) => counts.missing_thumbs += 1,
+                Ok(RegionOutcome::ThumbAbsent { removed }) => {
+                    counts.missing_thumbs += 1;
+                    counts.removed_thumbs += usize::from(removed);
+                }
                 Ok(RegionOutcome::ThumbDeniedAbsent) => {
                     counts.missing_thumbs += 1;
                     counts.denied_absent += 1;
@@ -1148,11 +1172,14 @@ pub async fn pass_body(
                 Ok(RegionOutcome::ThumbExpired) => {
                     counts.missing_thumbs += 1;
                     counts.denied_expired += 1;
+                    counts.removed_thumbs += 1;
                 }
                 Ok(RegionOutcome::ThumbBlobLost) => {
                     counts.missing_thumbs += 1;
                     counts.denied_missing_blob += 1;
+                    counts.removed_thumbs += 1;
                 }
+                Err(e) if crate::mirror_state::fenced(&e) => return Err(e),
                 Err(e) => {
                     counts.failed += 1;
                     let message = format!("{cx},{cy} {}: {e:#}", variant.as_str());
@@ -1211,26 +1238,28 @@ pub async fn pass_body(
             );
         } else {
             let (xs, ys): (Vec<i32>, Vec<i32>) = manifest.iter().copied().unzip();
-            counts.pruned = sqlx::query(
+            let mut tx = state.pool.begin().await?;
+            let pruned = sqlx::query(
                 "DELETE FROM explore.satellite_region r
                  WHERE NOT EXISTS (SELECT 1 FROM unnest($1::int[], $2::int[]) AS m(cx, cy) WHERE m.cx = r.cx AND m.cy = r.cy)",
             )
             .bind(&xs)
             .bind(&ys)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await
             .context("pruning the regions the manifest no longer lists")?
             .rows_affected();
+            mirror::commit(tx, ctx).await?;
+            counts.pruned = pruned;
         }
     }
-    state.satellite.load(&state.pool).await?;
-    Ok(counts)
+    Ok(())
 }
 
 enum RegionOutcome {
     Fetched,
     NotModified,
-    ThumbAbsent,
+    ThumbAbsent { removed: bool },
     ThumbRetained,
     ThumbDeniedAbsent,
     ThumbExpired,
@@ -1239,9 +1268,9 @@ enum RegionOutcome {
 
 async fn mirror_region(
     state: &Shared,
+    ctx: &JobContext,
     base: &str,
-    cx: i32,
-    cy: i32,
+    (cx, cy): (i32, i32),
     variant: Variant,
     current: Option<&HeldRegion>,
     within_grace: bool,
@@ -1280,7 +1309,7 @@ async fn mirror_region(
     .await?
     {
         Conditional::NotModified => {
-            touch_region(&state.pool, cx, cy, variant).await?;
+            touch_region(&state.pool, ctx, cx, cy, variant).await?;
             Ok(RegionOutcome::NotModified)
         }
         Conditional::Missing(status) if variant == Variant::Thumb => {
@@ -1294,6 +1323,7 @@ async fn mirror_region(
                     return Ok(RegionOutcome::ThumbRetained);
                 }
                 // A concurrent fetch may have refreshed or replaced this copy.
+                let mut tx = state.pool.begin().await?;
                 let dropped = sqlx::query(
                     "DELETE FROM explore.satellite_region
                       WHERE cx = $1 AND cy = $2 AND variant = 'thumb'
@@ -1303,9 +1333,10 @@ async fn mirror_region(
                 .bind(cy)
                 .bind(&row.blob_cid)
                 .bind(row.checked_at)
-                .execute(&state.pool)
+                .execute(&mut *tx)
                 .await
                 .context("dropping a denied thumbnail")?;
+                mirror::commit(tx, ctx).await?;
                 return Ok(if dropped.rows_affected() == 0 {
                     RegionOutcome::ThumbRetained
                 } else if usable {
@@ -1314,16 +1345,20 @@ async fn mirror_region(
                     RegionOutcome::ThumbBlobLost
                 });
             }
-            sqlx::query(
+            let mut tx = state.pool.begin().await?;
+            let dropped = sqlx::query(
                 "DELETE FROM explore.satellite_region WHERE cx = $1 AND cy = $2 AND variant = 'thumb'",
             )
             .bind(cx)
             .bind(cy)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await
             .context("dropping an absent thumbnail")?;
+            mirror::commit(tx, ctx).await?;
             tracing::debug!(cx, cy, %status, "no thumbnail upstream");
-            Ok(RegionOutcome::ThumbAbsent)
+            Ok(RegionOutcome::ThumbAbsent {
+                removed: dropped.rows_affected() > 0,
+            })
         }
         Conditional::Missing(status) => anyhow::bail!("{} answered {status}", mirror::shown(&url)),
         Conditional::Fetched {
@@ -1354,7 +1389,7 @@ async fn mirror_region(
             if !state
                 .content
                 .storage
-                .exist(&cid)
+                .published(&cid)
                 .await
                 .context("probing the region blob")?
             {
@@ -1365,6 +1400,7 @@ async fn mirror_region(
                     .await
                     .context("storing the region blob")?;
             }
+            let mut tx = state.pool.begin().await?;
             sqlx::query(
                 "INSERT INTO explore.satellite_region
                      (cx, cy, variant, blob_cid, byte_size, width, height, last_modified, etag, fetched_at, checked_at)
@@ -1383,22 +1419,31 @@ async fn mirror_region(
             .bind(height)
             .bind(last_modified)
             .bind(etag)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await
             .context("recording the region")?;
+            mirror::commit(tx, ctx).await?;
             Ok(RegionOutcome::Fetched)
         }
     }
 }
 
-async fn touch_region(pool: &PgPool, cx: i32, cy: i32, variant: Variant) -> anyhow::Result<()> {
+async fn touch_region(
+    pool: &PgPool,
+    ctx: &JobContext,
+    cx: i32,
+    cy: i32,
+    variant: Variant,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query("UPDATE explore.satellite_region SET checked_at = timezone('UTC', now()) WHERE cx = $1 AND cy = $2 AND variant = $3")
         .bind(cx)
         .bind(cy)
         .bind(variant.as_str())
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .context("restamping the region")?;
+    mirror::commit(tx, ctx).await?;
     Ok(())
 }
 

@@ -373,9 +373,8 @@
   text-align: center;
 }
 
-/* Figma pdp-activity and pdp-sales-table: black-20 boxes with radius/lg and 24px in. */
+/* Figma pdp-activity: black-20 boxes with radius/lg and 24px in. */
 .shop-landpdp__activity,
-.shop-landpdp .shop-landtoken__table,
 .shop-landpdp .shop-landtoken__parcels {
   margin: 0;
   display: flex;
@@ -398,6 +397,13 @@
 .shop-landpdp__activity {
   height: 547px;
 }
+/* A phone's rows are taller cards: the block grows with them, so its pager stays in view. */
+@media (max-width: 767.98px) {
+  .shop-landpdp__activity {
+    height: auto;
+    min-height: 547px;
+  }
+}
 .shop-landpdp__activity-panel {
   display: flex;
   flex: 1;
@@ -411,59 +417,6 @@
 /* The parcel chips: the coordinates centred in their 110px box. */
 .shop-landpdp .shop-landtoken__coordinates .shop-landtoken__badge {
   justify-content: center;
-}
-.shop-landpdp__activity-panel .shop-landtoken__table {
-  padding: 0;
-  background: none;
-}
-
-/* The tables as Figma sales-row cards: label/xs-caps headers, rows on black-40 with radius/md, 12px apart. */
-.shop-landpdp .shop-landtoken__table-tabs {
-  height: auto;
-  padding: 0;
-  border: 0;
-}
-.shop-landpdp .shop-landtoken__table-title {
-  height: auto;
-  margin: 0;
-  border: 0;
-  font-size: var(--dcl-font-size-heading-4);
-  font-weight: 600;
-  line-height: 1.25;
-  text-transform: none;
-}
-.shop-landpdp .shop-landtoken__table-grid {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0 var(--dcl-space-12);
-  margin: calc(-1 * var(--dcl-space-12)) 0;
-}
-.shop-landpdp .shop-landtoken__table-grid th {
-  padding: 0 var(--dcl-space-16);
-  border: 0;
-  color: var(--dcl-text-secondary);
-  font-size: var(--dcl-font-size-label-xs-caps);
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-align: left;
-  text-transform: uppercase;
-}
-.shop-landpdp .shop-landtoken__table-grid td {
-  height: 60px;
-  border: 0;
-  padding: var(--dcl-space-12) var(--dcl-space-16);
-  background: var(--dcl-transparencies-black-40);
-  font-size: var(--dcl-font-size-body-sm);
-  font-weight: 600;
-}
-.shop-landpdp .shop-landtoken__table-grid td:first-child {
-  border-radius: var(--dcl-radius-md) 0 0 var(--dcl-radius-md);
-}
-.shop-landpdp .shop-landtoken__table-grid td:last-child {
-  border-radius: 0 var(--dcl-radius-md) var(--dcl-radius-md) 0;
-}
-.shop-landpdp .shop-landtoken__table-grid td a {
-  color: var(--dcl-system-blue-light-1);
 }
 
 @media (max-width: 1024px) {

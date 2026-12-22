@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { DEFAULT_REALM } from '@hud-host'
 import { Minimap } from '../../features/minimap/Minimap'
@@ -288,6 +288,46 @@ describe('minimap menu, closing', () => {
     })
     expect(screen.queryByRole('menu', { name: 'Minimap settings' })).toBeNull()
     expect(document.activeElement).toBe(button)
+  })
+
+  it('a pointer choice leaves no focus and the flyout closes on pointer exit', async () => {
+    const session = fakeSession()
+    await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Minimap settings' }), { detail: 1 })
+    const trigger = screen.getByRole('menuitem', { name: 'Minimap settings' })
+    fireEvent.mouseEnter(trigger)
+    const option = screen.getByRole('menuitemradio', { name: 'Fixed north' })
+    expect(fireEvent.mouseDown(option, { detail: 1 })).toBe(false)
+    fireEvent.click(option, { detail: 1 })
+    expect(option).not.toHaveFocus()
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    // Even a host that moves focus to the clicked option must still dismiss on exit.
+    act(() => option.focus())
+    fireEvent.mouseLeave(trigger.parentElement!)
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('keeps a keyboard-opened submenu open while its row has focus, and groups each radio set', async () => {
+    const session = fakeSession()
+    await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
+    const button = screen.getByRole('button', { name: 'Minimap settings' })
+    fireEvent.click(button, { detail: 0 })
+    const submenu = screen.getByRole('menuitem', { name: 'Minimap settings' })
+    fireEvent.keyDown(submenu, { key: 'ArrowRight' })
+    const rotationGroup = screen.getByRole('group', { name: 'Rotation mode' })
+    const styleGroup = screen.getByRole('group', { name: 'Visualization style' })
+    expect(within(rotationGroup).getAllByRole('menuitemradio')).toHaveLength(2)
+    expect(within(styleGroup).getAllByRole('menuitemradio')).toHaveLength(3)
+    const choice = within(rotationGroup).getByRole('menuitemradio', { name: 'Rotate with camera' })
+    expect(document.activeElement).toBe(choice)
+    fireEvent.mouseLeave(choice.closest('[role="menu"]')!)
+    expect(screen.getByRole('menuitemradio', { name: 'Rotate with camera' })).toBeInTheDocument()
+    expect(document.activeElement).toBe(choice)
+    fireEvent.keyDown(choice, { key: 'ArrowDown' })
+    const north = within(rotationGroup).getByRole('menuitemradio', { name: 'Fixed north' })
+    expect(north).toHaveFocus()
+    fireEvent.keyDown(north, { key: 'ArrowDown' })
+    expect(within(styleGroup).getByRole('menuitemradio', { name: 'Parcel atlas' })).toHaveFocus()
   })
 
   it('closes as the focus leaves its button and menu, and stays open as it moves between them', async () => {

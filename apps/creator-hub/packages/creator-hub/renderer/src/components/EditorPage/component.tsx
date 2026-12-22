@@ -73,6 +73,7 @@ import { SaveStatus } from './SaveStatus';
 import { PreviewOptions, PublishOptions } from './MenuOptions';
 import { getPublishButtonText, getPublishOptions } from './utils';
 import { buildInspectorUrl } from './inspectorUrl';
+import { getPreviewStartOptions } from './previewStartOptions';
 
 import type { ModalType, ModalState } from './DeployModal';
 import type { PreviewOptionsProps } from './MenuOptions';
@@ -602,6 +603,11 @@ export function EditorPage() {
 
   const isReady =
     !!project && inspectorPort > 0 && !rendererPending && (!useBevy || bevyRealm !== null);
+  // The renderer the editor can be used under now: the inspector loaded under it has reported ready
+  // and no reload covers it. Unset in between, so the e2e suite can tell a finished switch from one
+  // that has not begun.
+  const usable = isReady && inspectorReadyNonce > 0 && !isReloadingInspector;
+  const readyRenderer = usable ? (useBevy ? RENDERER.BEVY : RENDERER.BABYLON) : undefined;
 
   // A load timeout backstop: even if the realm "starts", a broken scene can leave
   // the editor never becoming ready. After a grace period on the loader, offer the
@@ -623,13 +629,13 @@ export function EditorPage() {
 
   const handleOpenPreviewWithErrorHandling = useCallback(async () => {
     try {
-      await openPreview(settings.previewOptions);
+      await openPreview(getPreviewStartOptions(settings));
     } catch (error: any) {
       if (isClientNotInstalledError(error)) {
         setModalState({ type: 'install-client' });
       }
     }
-  }, [openPreview, settings.previewOptions]);
+  }, [openPreview, settings]);
 
   // The "code elements may only become visible once running" warning describes a
   // Babylon limitation: it renders only the composite, so code-created entities are
@@ -801,6 +807,8 @@ export function EditorPage() {
     userId,
     // Dev/QA only: never honor the dev-CDN toggle in a production release.
     useDevAssetCatalog: IS_NON_PRODUCTION_BUILD && !!settings.useDevAssetCatalog,
+    experimentalTools:
+      IS_NON_PRODUCTION_BUILD && settings.experimentalTerrain ? ['dcl.terrain'] : [],
   });
 
   // Drag the divider on the AI panel's left edge to resize it. A transparent overlay covers
@@ -914,6 +922,7 @@ export function EditorPage() {
     <main
       className="Editor"
       data-testid="editor-page"
+      data-ready-renderer={readyRenderer}
     >
       {!isReady ? (
         renderLoading()

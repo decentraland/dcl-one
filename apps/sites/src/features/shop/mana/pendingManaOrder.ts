@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
-import { TRANSAK_FOLLOW_MS, TRANSAK_MAX_BACKOFF_POLLS, isTransakOrderId, type TransakCurrency, type TransakNetwork } from "@shop/checkout/lib/transak";
+import { TRANSAK_MAX_BACKOFF_POLLS, isTransakOrderId, type TransakCurrency, type TransakNetwork } from "@shop/checkout/lib/transak";
 
 import type { TransakFollowHint } from "./followTransakOrder";
 
@@ -36,9 +36,14 @@ export const pendingManaOrderKey = (account: string, currency: TransakCurrency =
 const currencyOfKey = (key: string): TransakCurrency | null =>
   key.startsWith(PENDING_PREFIX.MANA) ? "MANA" : key.startsWith(PENDING_PREFIX.ETH) ? "ETH" : null;
 
-/** Whether `record`'s follow window is still open at `now`. */
-export const isPendingManaOrderLive = (record: PendingManaOrder, now = Date.now(), followMs = TRANSAK_FOLLOW_MS) =>
-  now < record.startedAt + followMs;
+/** How long a record is kept past its follow window: a slow card payment can still deliver, or fail, in that time. */
+export const PENDING_KEEP_MS = 24 * 60 * 60_000;
+
+/** How often an order past its follow window is read: it was paid, and it is only slow. */
+export const SLOW_POLL_MS = 60_000;
+
+/** Whether `record` still says something at `now`: past its follow window it is only read less often. */
+export const isPendingManaOrderKept = (record: PendingManaOrder, now = Date.now()) => now < record.startedAt + PENDING_KEEP_MS;
 
 function storage(): Storage | null {
   try {
@@ -100,7 +105,7 @@ export function readPendingManaOrder(account: string, currency: TransakCurrency 
 
 /**
  * Keeps `record` as `account`'s order on its way, replacing any earlier one of that currency. Other records, of either
- * currency, whose window has passed (or that aren't well-formed) are swept on the way, and so are lapsed leases on reading an order (a tab closed
+ * currency, kept for a day already (or that aren't well-formed) are swept on the way, and so are lapsed leases on reading an order (a tab closed
  * while it held one), so a wallet never signed into again leaves nothing behind. A browser that refuses storage keeps
  * nothing: the follow then lasts as long as the dialog.
  */
@@ -122,7 +127,7 @@ export function writePendingManaOrder(account: string, record: PendingManaOrder,
       const kind = currencyOfKey(other);
       if (other === key || kind === null) continue;
       const kept = parsePendingManaOrder(store.getItem(other), now, kind);
-      if (!kept || !isPendingManaOrderLive(kept, now)) store.removeItem(other);
+      if (!kept || !isPendingManaOrderKept(kept, now)) store.removeItem(other);
     }
     if (store.getItem(key) === raw) return;
     store.setItem(key, raw);

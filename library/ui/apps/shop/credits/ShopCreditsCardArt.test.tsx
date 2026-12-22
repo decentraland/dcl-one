@@ -25,4 +25,11 @@ describe('ShopCreditsCardArt', () => {
     expect(picture()).toBeNull()
     expect(art().querySelector(`.${styles.frame}`)).not.toBeNull()
   })
+
+  it('is plain where asked', () => {
+    const { rerender } = render(<ShopCreditsCardArt image="/pack-chest.webp" />)
+    expect(art()).not.toHaveAttribute('data-plain')
+    rerender(<ShopCreditsCardArt image="/pack-chest.webp" plain />)
+    expect(art()).toHaveAttribute('data-plain', 'true')
+  })
 })

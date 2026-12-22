@@ -17,7 +17,7 @@ import {
 import type { AvatarAttributes } from './avatar'
 import { getContentsStorageUrl } from './builder'
 import { isImageFile, isModelFile } from './itemFiles'
-import { ItemType, type Item } from './items'
+import { isPrivateDraft, ItemType, type Item } from './items'
 
 function findMainFile(contents: Record<string, Blob>): string {
   const model = Object.keys(contents).find(isModelFile)
@@ -29,7 +29,13 @@ function findMainFile(contents: Record<string, Blob>): string {
 
 // WearablePreview diffs its options with deep-equal, which sees every Blob as equal to any other, so a
 // reused iframe only notices a new model when the wrapper carries a distinct `id`.
-export function toWearableWithBlobs(contents: Record<string, Blob>, id = 'preview-item'): WearableWithBlobs {
+export function toWearableWithBlobs(
+  contents: Record<string, Blob>,
+  id = 'preview-item',
+  { useVertexColor = false }: { useVertexColor?: boolean } = {}
+): WearableWithBlobs {
+  // Spread in below: this @dcl/schemas type has no `useVertexColor`.
+  const flags = { blockVrmExport: false, outlineCompatible: true, useVertexColor }
   return {
     id,
     name: '',
@@ -52,8 +58,7 @@ export function toWearableWithBlobs(contents: Record<string, Blob>, id = 'previe
           overrideReplaces: []
         }
       ],
-      blockVrmExport: false,
-      outlineCompatible: true
+      ...flags
     }
   }
 }
@@ -244,14 +249,6 @@ const MAX_ZOOM = 2.8
 export function getPreviewZoom(emote: PreviewEmote | undefined): number {
   const multiplier = emote === PreviewEmote.JUMP ? JUMP_ZOOM : BASE_ZOOM
   return ((multiplier - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100
-}
-
-/**
- * Whether the preview iframe can't load an item's files from their storage URLs: it reads them unsigned, and the
- * node keeps a draft's files private until it is published.
- */
-export function isPrivateDraft(item: Pick<Item, 'isPublished'>): boolean {
-  return !item.isPublished
 }
 
 /**

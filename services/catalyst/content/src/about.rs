@@ -257,6 +257,7 @@ fn accepting_users(healthy: bool, resource_check: bool, overloaded: impl FnOnce(
 }
 
 pub async fn get_about(State(state): State<SharedState>) -> impl IntoResponse {
+    state.sync.refresh().await;
     let sync_state = state.sync.state_name().to_string();
     let content_healthy = content_is_healthy(&sync_state);
     let settings = &state.settings;

@@ -59,6 +59,10 @@ rustls-pki-types.workspace = true
 async-nats.workspace = true
 dcl-metrics.workspace = true
 hayro.workspace = true
+zip.workspace = true
+image.workspace = true
+ab_glyph.workspace = true
+roxmltree.workspace = true
 tiny-skia.workspace = true
 regex.workspace = true
 urlencoding.workspace = true
@@ -75,6 +79,7 @@ ts = ["dep:ts-rs", "catalyst-shared/ts", "catalyst-config/ts", "catalyst-chain-i
 test-support = ["dep:rustls-native-certs", "catalyst-shared/test-support", "catalyst-config/test-support", "catalyst-chain-index/test-support", "catalyst-content/test-support"]
 
 [dev-dependencies]
+catalyst-jobs = { path = "../jobs", features = ["test-support"] }
 catalyst-shared = { path = "../shared", features = ["test-support"] }
 catalyst-config = { path = "../config", features = ["test-support"] }
 catalyst-chain-index = { path = "../chain-index", features = ["test-support"] }

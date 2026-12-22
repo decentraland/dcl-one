@@ -47,8 +47,8 @@ jobs:
         with:
           lfs: false
           persist-credentials: false
-      # The site's images and fonts; the docs media comes from dcl.dev.
-      - run: git lfs pull --include 'library/ui/apps/sites/assets/**,library/ui/assets/**,library/ui/foundations/typography/fonts/**'
+      # The site's whitepapers, images and fonts, while the docs media comes from dcl.dev.
+      - run: git lfs pull --include 'apps/sites/public/whitepaper*.pdf,library/ui/apps/sites/assets/**,library/ui/assets/**,library/ui/foundations/typography/fonts/**'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -153,7 +153,7 @@ jobs:
           [assets]
           directory = "client"
           binding = "ASSETS"
-          run_worker_first = true
+          run_worker_first = ["/errors/*", "/assets/avatar-preview/*"]
 
           [previews]
           EOF

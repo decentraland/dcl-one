@@ -3,7 +3,7 @@
 //! the morning after it closed, through the credits alerts outbox
 //! (`alerts.rs`).
 //!
-//! The leased `credits-daily-summary` job runs every [`INTERVAL`] where
+//! The leased `credits-daily-summary` handler runs every [`INTERVAL`] where
 //! `OPS_WRITES_ENABLED` is on. Before `CREDITS_DAILY_SUMMARY_HOUR_UTC` (9) it
 //! does nothing. From that hour it reports yesterday:
 //! - an indexed `EXISTS` on the day's `credits.alerts` row ends the pass when
@@ -804,16 +804,16 @@ fn float_lines(payload: &Value, lines: &mut Vec<String>, warnings: &mut Vec<Stri
     lines.push(format!(":shield: *Coverage*  {}", coverage.join(" · ")));
 }
 
-/// The `credits-daily-summary` job: a pass every [`INTERVAL`]. It queues a
+/// The `credits-daily-summary` handler runs every [`INTERVAL`]. It queues a
 /// row the ledger node delivers, so it stands down while
 /// `OPS_WRITES_ENABLED` is off.
 pub fn spawn(jobs: &Jobs, credits: Credits, summary: DailySummary, writes_enabled: bool) {
     if !writes_enabled {
-        tracing::info!("OPS_WRITES_ENABLED=false: the credits daily summary job is not running");
+        tracing::info!("OPS_WRITES_ENABLED=false: the credits daily summary handler is disabled");
         return;
     }
     let gate = Arc::new(PassGate::new(JOB_NAME));
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         JOB_NAME,
         PeriodicCfg::every(INTERVAL)
             .with_jitter(Duration::from_secs(30))
@@ -827,9 +827,9 @@ pub fn spawn(jobs: &Jobs, credits: Credits, summary: DailySummary, writes_enable
                     ctx.progress(WRITES_DISABLED_MESSAGE);
                     return Ok(());
                 }
-                let outcome = summary
-                    .run_pass_on(&credits, now)
-                    .await
+                let outcome = ctx
+                    .interruptible(summary.run_pass_on(&credits, now))
+                    .await?
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 if let PassOutcome::Queued(day) = outcome {
                     ctx.progress(format!("queued the summary of {day}"));

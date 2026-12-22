@@ -256,6 +256,7 @@ describe("the send records", () => {
     useStorage(working(data));
     expect(() => localRecordStore(() => now).write(ACCOUNT, [{ ...fresh, attempt: "" }])).toThrow(RecordsUnreadableError);
     expect(() => localRecordStore(() => now).write(ACCOUNT, [{ ...fresh, token: 7 as never }])).toThrow(RecordsUnreadableError);
+    expect(() => localRecordStore(() => now).write(ACCOUNT, [{ ...fresh, dismissed: "yes" as never }])).toThrow(RecordsUnreadableError);
     expect(data.size).toBe(0);
   });
 
@@ -267,6 +268,7 @@ describe("the send records", () => {
     ["a dropped step", `{"purchase":"1:name:juanito","step":"reset","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"dropped","settledAt":1800000012000}`],
     ["a success with the price its review showed", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"price":"100000000000000000000","outcome":"success","settledAt":1800000012000,"block":"26635278"}`],
     ["a trade with its token", `{"purchase":"1:trade:0x0f11e2b1d5b4a0ad3ba0a0a0a0a0a0a0a0a041cd:0xaa","token":"0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d:7","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000}`],
+    ["a lost step that was dismissed", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"dismissed":true}`],
     ["a refused step", `{"purchase":"1:name:juanito","step":"buy","attempt":"0f","hash":"${HASH}","nonce":4,"maxFee":"1","sentAt":1800000000000,"outcome":"refused"}`],
   ])("should still read a v1 record of %s", (_name, kept) => {
     useStorage(working(new Map([[KEY, `[${kept}]`]])));

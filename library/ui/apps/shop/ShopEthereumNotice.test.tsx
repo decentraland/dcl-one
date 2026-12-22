@@ -7,6 +7,7 @@ describe('ShopEthereumNotice', () => {
     ['history', 'Allow site data for this page'],
     ['listing-unread', 'It may have been sold or cancelled.'],
     ['estate-unread', "We couldn't read this Estate's parcels"],
+    ['estate-changed', "isn't the one this page shows"],
     ['not-in-mana', "isn't priced in MANA"],
     ['unsupported', "can't be bought with an email account"],
     ['off', "isn't available right now"]
@@ -17,6 +18,16 @@ describe('ShopEthereumNotice', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('should name the other purchase it waits for, and look for it again', () => {
+    const onRetry = vi.fn()
+    render(<ShopEthereumNotice reason="waits" onRetry={onRetry} txUrl="https://etherscan.io/tx/0xa" onClose={() => undefined} />)
+    expect(screen.getByRole('dialog', { name: 'Another purchase is on its way' })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('You can buy this one once it ends.')
+    expect(screen.getByRole('link', { name: 'View on Etherscan' })).toHaveAttribute('href', 'https://etherscan.io/tx/0xa')
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onRetry).toHaveBeenCalledOnce()
   })
 
   it('should offer to try again when it can be read again', () => {

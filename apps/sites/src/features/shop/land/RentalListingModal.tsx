@@ -7,6 +7,7 @@
 // old signature on-chain and signing the new one. Rent is priced in MANA per day; nothing here is
 // priced in credits.
 
+import { typedManaProblem } from "@shop/model/money";
 import type { ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useEffect, useMemo, useState, type RefObject } from "react";
@@ -30,6 +31,8 @@ import {
 } from "@shop/land/rentalTerms";
 import { listingPeriods, removeRental, upsertRental } from "./rentals";
 import { txOutcome } from "./txText";
+import { useShopAccountKind } from "../market/components/kit";
+import { reportShopFailure } from "../market/lib/failureReport";
 import "./land.css";
 
 export type RentalListingAsset = { chainId: number; contractAddress: string; tokenId: string; openRentalId: string | null; name: string };
@@ -115,9 +118,9 @@ export default function RentalListingModal({
   }, [account, asset.chainId, asset.contractAddress, provider, reader, listForRentAgain, editing]);
 
   let periodsForListing: ReturnType<typeof listingPeriods> | null = null;
-  let priceError: string | null = null;
+  let priceError: string | null = typedManaProblem(price) ?? null;
   try {
-    periodsForListing = price.trim() ? listingPeriods(price, periods.length ? periods : [PERIOD_OPTIONS[0]!]) : null;
+    periodsForListing = price.trim() && !priceError ? listingPeriods(price, periods.length ? periods : [PERIOD_OPTIONS[0]!]) : null;
   } catch (e) {
     priceError = (e as Error).message;
   }
@@ -133,13 +136,18 @@ export default function RentalListingModal({
 
   // Each step is the owner's confirmation, with a review token of its own (`@shop/model/review`), ended when the modal goes.
   const attempts = useReviewAttempts();
-  const run = async (fn: (review: ReviewToken) => Promise<void>) => {
+  const accountKind = useShopAccountKind();
+  /** `flow`: what a failure is reported as. Taking the earlier listing down is a removal, as from the removal dialog. */
+  const run = async (fn: (review: ReviewToken) => Promise<void>, flow: "list_land_rental" | "remove_land_rental" = "list_land_rental") => {
     setBusy(true);
     setError(null);
     try {
       await fn(attempts.begin());
     } catch (e) {
       const out = txOutcome(e);
+      // A listing that went through while the index lags is not a failure, and nothing here watches one still confirming,
+      // which may yet go through.
+      if (out.kind !== "indexing" && out.kind !== "pending") void reportShopFailure({ flow, error: e, chainId: asset.chainId, account: accountKind });
       setError(out.text);
     } finally {
       setBusy(false);
@@ -188,7 +196,7 @@ export default function RentalListingModal({
         wait: timing?.wait,
       });
       setStepOneDone(true);
-    });
+    }, "remove_land_rental");
 
   const title =
     step === "authorize"
@@ -275,10 +283,9 @@ export default function RentalListingModal({
               inputMode="decimal"
               placeholder="1000"
               value={price}
-              maxLength={20}
               error={price !== "" && priceError ? priceError : undefined}
               hint={`2.5% of the price goes to the DAO. The minimum is ${RENTAL_MIN_PRICE_MANA} MANA per day.`}
-              onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))}
+              onChange={(e) => setPrice(e.target.value)}
             />
             <fieldset className="shop-land-periods">
               <legend>Rent periods (the days you are willing to rent your LAND for)</legend>

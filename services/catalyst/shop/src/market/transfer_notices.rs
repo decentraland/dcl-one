@@ -28,7 +28,7 @@ use super::notice_cursor;
 use crate::evm::contracts_addrs::DclContracts;
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::identity::Address;
-use crate::shared::notifications::{NewNotification, insert_notifications_without_wake};
+use crate::shared::notifications::{NewNotification, queue_shop_notifications};
 
 pub const KIND: &str = "transfer_received";
 const PRODUCER: &str = notice_cursor::TRANSFER_RECEIVED;
@@ -106,7 +106,8 @@ async fn start(pool: &PgPool, chain_id: i64) -> anyhow::Result<Option<&'static s
     let now = Utc::now();
     // Gifts are told from sales by matching the two indexes at the same
     // heights: both must read the same chain, and the nft walk reads
-    // Polygon mainnet only.
+    // Polygon mainnet only. Recheck the registration guard here so a direct
+    // invocation cannot match gifts against sales on another chain.
     if chain_id != ChainNet::Matic.chain_id() {
         return Ok(Some(
             "transfer notices need both indexes on Polygon mainnet; the nft index reads no other chain",
@@ -217,7 +218,8 @@ async fn pages(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
                 })
             })
             .collect();
-        emitted += insert_notifications_without_wake(&mut *txn, &batch).await?;
+        let (added, _) = queue_shop_notifications(&mut *txn, &batch).await?;
+        emitted += added;
         notice_cursor::advance(&mut txn, PRODUCER, None, last_block, last_log).await?;
         txn.commit().await?;
         if rows.len() < crate::market::casts::page(PAGE_SIZE) {
@@ -228,6 +230,17 @@ async fn pages(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
 }
 
 pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
+    // A separate indexer can publish to this database. Only an incompatible
+    // chain rules out a match for the lifetime of this process.
+    if !state
+        .settings
+        .market
+        .indexes
+        .serves_mainnet(ChainNet::Matic)
+    {
+        tracing::warn!("Skipping transfer-received-notifications, which requires Polygon mainnet");
+        return;
+    }
     let pool = state.pool.clone();
     let chain_id = state.settings.market.indexes.chain_id(ChainNet::Matic);
     if !state.settings.market.indexes.nft_enabled
@@ -268,6 +281,33 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
 pub(crate) mod tests {
     use super::*;
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+    #[tokio::test]
+    async fn gift_notices_require_polygon_but_allow_remote_indexers() {
+        let polygon = ChainNet::Matic;
+        for (chain, expected) in [
+            (polygon.testnet_chain_id(), false),
+            (polygon.chain_id(), true),
+        ] {
+            let mut settings = crate::market::Settings::for_tests();
+            settings.market.indexes.chain_id_matic = chain;
+            settings.market.indexes.nft_enabled = false;
+            settings.market.indexes.trade_events_enabled = false;
+            let state = Arc::new(MarketplaceState::new(
+                PgPoolOptions::new().connect_lazy_with(Default::default()),
+                crate::http::Outbound::for_tests(),
+                settings,
+            ));
+            let jobs = Jobs::new();
+            spawn(&state, &jobs);
+            let names = jobs.delivery_names();
+            if expected {
+                assert_eq!(names, ["transfer-received-notifications"]);
+            } else {
+                assert!(names.is_empty());
+            }
+        }
+    }
 
     /// A database of its own: the chain cursors and producer cursors are global.
     pub(crate) struct PrivateDb {

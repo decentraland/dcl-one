@@ -119,6 +119,27 @@ describe('optimizer tools', () => {
       expect((await getToolsInfo()).status).toBe('ready');
     });
 
+    it('should run one install for two callers that ask at once, and tell both its progress', async () => {
+      const first: string[] = [];
+      const second: string[] = [];
+
+      await Promise.all([
+        installTools(message => first.push(message)),
+        installTools(message => second.push(message)),
+      ]);
+
+      expect(mocks.run).toHaveBeenCalledTimes(1);
+      expect(first).toContain('Optimizer tools ready.');
+      expect(second).toContain('Optimizer tools ready.');
+    });
+
+    it('should install again when asked after the last install ended', async () => {
+      await installTools(() => {});
+      await installTools(() => {});
+
+      expect(mocks.run).toHaveBeenCalledTimes(2);
+    });
+
     it('should give up on an install that never finishes, and kill it', async () => {
       // A registry stall left the modal on "Downloading…" with nothing to cancel it.
       vi.useFakeTimers();

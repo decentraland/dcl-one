@@ -72,6 +72,8 @@ export type FollowTransakOrderOptions = {
   until: number;
   /** The wait between two reads that answered. */
   pollMs: number;
+  /** A longer wait from `after` (epoch ms) on: an order that is only slow is read less often. */
+  slow?: { after: number; pollMs: number };
   /** The widget's hint for this order, read at each answer. */
   hint: () => TransakFollowHint;
   /** Each read that answered, with what it means. The follow ends after a read whose outcome isn't `pending`. */
@@ -109,7 +111,8 @@ export type FollowTransakOrderOptions = {
 export function followTransakOrder({
   orderId,
   until,
-  pollMs,
+  pollMs: usualPollMs,
+  slow,
   hint,
   onRead,
   onStop,
@@ -119,6 +122,7 @@ export function followTransakOrder({
   keep = () => {},
   holds = () => true,
 }: FollowTransakOrderOptions): () => void {
+  const pollEvery = () => (slow && Date.now() >= slow.after ? slow.pollMs : usualPollMs);
   let stopped = false;
   // This follow's read that answered pending (or failed) with no read left before `until`, left to the window that took
   // the lease. Kept per follow, not in the carried backoff: a restart (a hidden tab shown again) still makes its read past
@@ -129,7 +133,7 @@ export function followTransakOrder({
     timer = setTimeout(() => void next(), ms);
   };
   const next = async () => {
-    if (!mayRead()) return yieldFor(pollMs);
+    if (!mayRead()) return yieldFor(pollEvery());
     // Taking the lease back after leaving the window's last read ends the follow with no further read. Two followers
     // whose reads outlast their leases would otherwise hand the lease back and forth past the window, each turn one
     // more read and no end.
@@ -137,7 +141,7 @@ export function followTransakOrder({
       onStop("window");
       return;
     }
-    let delay = pollMs;
+    let delay = pollEvery();
     try {
       const order = await read(orderId);
       if (stopped) return;
@@ -145,16 +149,16 @@ export function followTransakOrder({
       backoff.failures = 0;
       backoff.retryAt = 0;
       const outcome = followOutcome(order.status, hint());
-      if (outcome !== "pending" && !holds()) return yieldFor(pollMs);
+      if (outcome !== "pending" && !holds()) return yieldFor(pollEvery());
       onRead(order, outcome);
       if (outcome !== "pending") return;
     } catch (error) {
       if (stopped) return;
       backoff.lastReadAt = Date.now();
       backoff.failures += 1;
-      const retry = transakOrderReadRetry(isShopApiError(error) ? error.status : null, backoff.failures, pollMs);
+      const retry = transakOrderReadRetry(isShopApiError(error) ? error.status : null, backoff.failures, usualPollMs);
       if (retry.kind === "stop") {
-        if (!holds()) return yieldFor(pollMs);
+        if (!holds()) return yieldFor(pollEvery());
         onStop("refused");
         return;
       }
@@ -167,15 +171,15 @@ export function followTransakOrder({
       // end to that window, so only one of them announces it.
       if (!holds()) {
         leftPastWindow = true;
-        return yieldFor(pollMs);
+        return yieldFor(pollEvery());
       }
       onStop("window");
       return;
     }
-    keep(delay + pollMs);
+    keep(delay + usualPollMs);
     timer = setTimeout(() => void next(), delay);
   };
-  const wait = Math.max(backoff.retryAt, backoff.lastReadAt + pollMs) - Date.now();
+  const wait = Math.max(backoff.retryAt, backoff.lastReadAt + usualPollMs) - Date.now();
   if (wait > 0) timer = setTimeout(() => void next(), wait);
   else void next();
   return () => {

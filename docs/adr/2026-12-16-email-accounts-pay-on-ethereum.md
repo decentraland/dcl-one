@@ -10,14 +10,38 @@ from its address, behind `dapps-shop-ethereum-by-email`.
 
 ## Where it is offered
 
-The page of one token on sale on Ethereum offers it, and only there. The cart,
-the catalogue, offers, rentals, selling and the in-world Shop keep asking for a
-web3 wallet. The page counts such an account as one that holds MANA
+The page of one token on Ethereum offers it, and only there: its purchase when
+it is on sale, and an offer on it. The cart, rentals, selling and the in-world
+Shop keep asking for a web3 wallet.
+The page counts such an account as one that holds MANA
 (`sendsOnEthereum` in [`access-rule.ts`](../../library/shop/market/access-rule.ts)),
 by the token's own row. It then shows what a holder of Polygon MANA sees there.
 
-The account qualifies while the switch is on and this browser holds its in-app
-session. Accounts whose wallet cannot send here never qualify.
+The lists lead to those pages. Such an account browses LAND, as everyone does.
+An item on Ethereum, which the catalogue's search finds for everyone, shows it
+the copies on sale. Resales on Polygon stay for who holds MANA there.
+
+Used NAMEs stay with web3 wallets for now, offers on them included. Their new
+owner has to reclaim the NAME's ENS record in another transaction. The Shop
+doesn't send it yet, and an email account sends only what the Shop's screens
+confirm.
+
+The account qualifies while the switch is on and this browser holds its
+sign-in:
+- its thirdweb in-app session;
+- or its Magic sign-in (Google, Apple, Discord, X), with
+  `dapps-shop-ethereum-by-magic` on too, and only while this browser holds no
+  thirdweb session at all. Another account's thirdweb session here doesn't say
+  which sign-in is the live one, so it rules Magic out.
+
+When this browser holds the account's thirdweb session, thirdweb signs. Each
+signature asks only the wallet that was picked when it started; if that wallet
+fails, the other one is never tried. Right before the wallet is asked, with
+nothing awaited in between, the attempt must still be within its time and its
+review still open, and the wallet and sign-in must be the same; otherwise the
+wallet is asked nothing. A change of wallet or sign-in while it signs drops the
+signature. Accounts whose wallet cannot send here never
+qualify.
 
 ## Why no server rule changes
 
@@ -39,6 +63,28 @@ order is bound to that fingerprint, and a trade to the one its seller signed. A
 wallet's purchase of an Estate checks the same. A price that differs from the page's has to be accepted. A listing
 that changes while the dialog is open can't be confirmed, nor can an order made
 again at the same price.
+
+## Offers
+
+An offer takes no transaction of its own. The seller's acceptance takes the MANA
+out of what the bidder authorized, and one authorization serves all the bidder's
+open offers. It is set, not added to, so a new one covers the open offers and
+the new one together. The account signs the offer only after the chain says that
+this much is authorized, for exactly the terms on screen. One offer or purchase
+of an account goes out at a time.
+
+- An offer lasts 7 days unless the bidder picks another date, since ending one
+  sooner is a transaction with a network fee. The form says both.
+- A purchase through the same marketplace uses that authorization. Its review
+  says so, and My items offers to authorize the open offers again.
+- An Estate's offer is for the parcels its page showed when the dialog opened.
+  They are compared with the chain before anything is sent or signed. A wallet's
+  offer does the same: the registry takes one only with the Estate's
+  fingerprint.
+- A cancelled offer is known from the chain at once, and the node's list learns
+  it a little later. The page treats it as cancelled meanwhile.
+- When the node's answer to a signed offer is lost, the offer may be out. The
+  dialog says so and sends only the same signed offer again.
 
 ## Where its state lives
 
@@ -64,3 +110,15 @@ it sends nothing.
 - The in-app wallet comes from `thirdweb`, pinned to one exact version. No bot
   updates it. A person bumps it by hand and checks it against its
   [pin test](../../apps/sites/src/features/shop/market/ethereum/thirdweb.pin.test.ts).
+- A Magic account signs through `magic-sdk`, at the version Sites signs in with:
+  - A client of its own is made per chain, as decentraland.org does, through
+    Decentraland's RPC for Magic. Magic's frame refuses RPCs it doesn't allow.
+  - Before each signature, Magic must still be logged in as the account, on
+    that chain.
+  - It is asked only to sign (`eth_signTransaction`), and the Shop broadcasts
+    what it signed, as with thirdweb. With the Magic account settings it was
+    tested with, it opened no window of its own for that. Whether it does
+    depends on those settings, not on the Shop's code.
+  - The Shop checks the bytes Magic signs, as it checks thirdweb's.
+  - Magic's own switch stays off until a purchase and an offer have gone
+    through with a Magic account.

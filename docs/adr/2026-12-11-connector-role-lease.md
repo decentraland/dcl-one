@@ -4,30 +4,61 @@ Status: Accepted
 
 Date: 2026-12-11
 
-One `catalyst serve`, the primary, holds every Archipelago connector socket and runs the island subscriber that mints for them. Which process that is comes from configuration (`FLEET_JOBS_ENABLED=true`), and the operator keeps it to one: "stop the primary before its successor starts". Nothing in the running system says which process holds the role, so no second process can take it over, and a primary that lost its database session keeps serving sockets as before.
+Updated: 2026-12-21
 
-This decision makes the role something a process holds, as a first step towards a successor that takes it automatically. It does not add a second candidate.
+## Context
+
+A rolling deployment can run a fleet primary and an API replica at the same time. If the primary serves sockets without taking a lease, the replica can acquire the lease while the primary is still admitting players. Both processes would run island subscribers.
 
 ## Decision
 
-With `CONNECTOR_ROLE_LEASED=true` the primary holds the role under the job lease `comms-connector-primary`, with the lease and fence mechanism of the fleet jobs.
+Every connector candidate takes the `comms-connector-primary` job lease, including the default primary in a single-process deployment. All candidates share a database and lease namespace. Only the holder admits players and runs the island subscriber.
 
 - A term is a span in which the process holds the lease. While a term is open the process admits `/ws` and `/ws/v4` upgrades and runs the island subscriber.
 - Between terms an upgrade is answered `503` with `Retry-After: 5`, the answer a draining connector already gives.
 - When the process loses the lease, or shuts down, the term ends: every socket closes with 1012, then the subscriber stops. The process stands by for the lease and opens the next term when it has it.
 - A term opens only after the sockets of the previous one are gone, so a socket never outlives its term.
+- With NATS configured, a candidate checks broker readiness before each lease attempt. After acquisition it registers the island subscription and waits for a broker round trip before opening admission.
+- Loss of broker readiness immediately rejects new upgrades. Once the loss exceeds `CLUSTER_BROKER_GRACE_MS`, an unhealthy holder closes sockets with 1012, stops the subscriber and releases the connector lease. A brokerless standalone primary skips these checks.
+- A healthy sample pauses the handoff. Only consecutive healthy samples spanning half the grace period reset the outage clock. Sample every quarter of that recovery window or every 500 ms, whichever is shorter. At the default grace of ten seconds, a link that is down for eight seconds and recovers for only three seconds yields when the next outage is observed.
+- A candidate that sees a healthy broker before a lease attempt can contend immediately unless it just yielded. Any candidate that sees its broker unavailable, even before its first term, waits for the full recovery window. A voluntary yield requires the same stable recovery after the normal standby wait.
 - `/health` does not depend on the role. Its `server` check fails only on shutdown.
 
-The setting defaults to false. Off, the primary admits sockets from startup to shutdown, as before. `serve` refuses the setting without `FLEET_JOBS_ENABLED=true`, `JOB_LEASES_ENABLED=true` and `NATS_URL`.
+`CONNECTOR_ENABLED` defaults to `FLEET_JOBS_ENABLED`. Every candidate requires `JOB_LEASES_ENABLED=true`. API candidates also require `CONNECTOR_ROLE_LEASED=true` and `NATS_URL`. Leaving `CONNECTOR_ROLE_LEASED` unset on the primary still requires it to acquire the lease.
+
+Probes and upgrades share a short-lived generation check. Registration and token signing verify ownership in their transactions. The subscriber checks ownership before committing a new removal dispatch. A committed dispatch can finish and record its outcome across a handoff.
+
+### Planned rollout
+
+If the next holder belongs to the departing ReplicaSet, players can reconnect to it only to lose their sockets again as the rollout continues. Set `CONNECTOR_ROLLOUT_COHORT` on each candidate to give a ready peer from another cohort first chance. Candidates compare cohorts only for equality. This works in either rollout direction. A new candidate cannot displace a healthy holder.
+
+Use the Kubernetes `pod-template-hash` label only when all candidates share one Deployment. Across Deployments, a different template can make another retiring pod look like a successor. In that case, use a common value for all candidates retiring together and a different one for their replacements, or leave the setting unset.
+
+On planned shutdown the holder closes admission, drains the open term and stops the subscriber before marking its cohort and releasing the lease. A peer from that cohort that wins the advisory lock while the marker is present gives the lock back without claiming a generation. Other candidates contend normally. A configured candidate waits for its HTTP listener to bind before competing. The existing broker readiness checks still apply before contention and before admission.
+
+The [PostgreSQL marker](../../DATABASE.md#fleet-job-leases) normally lasts five seconds, covering a 3 s poll with 25% jitter. A configured candidate warns at startup if its poll including jitter can exceed five seconds. The default 15 s poll can miss the handoff. The marker never extends the HTTP drain. With a short or zero `SERVE_DRAIN_DELAY_MS`, the process may exit and release its marker before even the first 3 s poll.
+
+While the marker matches, a peer reports the deferral and checks the marker every 250–500 ms without taking the lease lock. With a 3 s poll and only same-cohort candidates, allow about 5.5 seconds for the five-second preference and the next retry, plus scheduling, database and broker delays. A new generation invalidates the marker immediately. An occupied lease returns peers to ordinary polling.
+
+A crash, lease loss or broker yield publishes no marker. Missing or blank metadata disables the preference on that process. A busy pool or an unavailable marker leaves normal contention in place. These cases, mixed versions and an interrupted rollout can still cost a second reconnect.
 
 ## Consequences
 
-With the setting on, a fault of the lease session disconnects every player's signalling socket: a PostgreSQL restart or failover, or a keepalive that takes longer than its bound. Clients redial; the process admits them once it has the lease again, up to `JOB_LEASE_POLL_MS` plus a quarter later. Players stay in their LiveKit rooms meanwhile and receive no island change. Off, the same fault does not touch the sockets. That cost buys nothing while there is one candidate, which is why the setting is off by default: it exists so the mechanism can be exercised before a second candidate depends on it.
+We accept a signalling reconnect even on a single primary to prevent overlapping ownership when another candidate starts. A PostgreSQL restart, failover or keepalive timeout that loses the lease closes every signalling socket on the holder with code 1012. Players can remain in their LiveKit rooms but receive no island changes until they reconnect. The process also loses its other fleet leases on that session.
 
-The lease session is one per process. A primary that loses it loses the role together with every fleet job lease it held.
+Upgrades receive 503 until a candidate acquires the lease. After the database recovers, the standby poll can add up to `JOB_LEASE_POLL_MS` plus 25% jitter. Discovery and client retries add further delay. The polling interval alone cannot bound recovery time.
+
+An isolated NATS outage can leave PostgreSQL reachable. Voluntary release lets another candidate serve those players while other leases on the original session continue. A short interruption can recover with existing sockets. Sustained loss also closes sockets in a single-primary deployment with a configured broker.
+
+During a shared broker outage all candidates can enter the recovery wait. If every recovery is shorter than half the grace period, the connector can remain unowned and upgrades receive 503 until a link stabilizes. This avoids repeated socket restarts during short-lived recoveries. Increasing the grace period also lengthens the recovery wait.
+
+The supported range is 3,000 to 300,000 ms. Registering the island subscription temporarily invalidates broker readiness. The minimum grace allows the two-second broker deadline and another readiness sample before a new holder can yield.
+
+The grace period defaults to 10,000 ms and starts at the first observed readiness loss. On a quiet link the [bus supervisor](../../services/catalyst/comms/src/gatekeeper/bus/broker.rs) checks a request and reply on its own inbox every five seconds, with a two-second deadline. A silent partition just after a successful check can therefore add about seven seconds before the connector observes a failure. Scheduling, active broker work, sampling and drain time can add further delay. The SDK ping interval does not control these checks.
+
+Before enabling takeover, stop any older unleased owner and deploy the [gateway routing change](https://github.com/decentraland/dcl-one/pull/5110). Keep Cast on a designated presenter and drain its presentations separately. See the [rolling deployment steps](../../infra/containers/README.md#rolling-a-catalyst-api).
 
 ## Not decided here
 
-- A second candidate. The rule that one process is configured as primary, and is stopped before its successor starts, still holds. Before it can change: the gateway must route the connector paths to the holder, a holder must check the role's fence before it registers a socket, and the Cast presenter, whose sessions and bots live in the primary's memory, must end them with the term.
 - The per-wallet realm rows of a deployment audience. A new holder can only borrow a fresh row, so a changed island waits for the row to lapse.
 - A shorter poll for this lease than for the fleet jobs.

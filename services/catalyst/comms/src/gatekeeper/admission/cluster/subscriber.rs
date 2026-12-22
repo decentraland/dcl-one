@@ -112,6 +112,13 @@ pub trait ClusterGateway: Send + Sync {
     fn safety_store(&self) -> Option<super::safety::SafetyStore> {
         None
     }
+    /// Check ownership in the transaction that publishes a fresh removal dispatch.
+    async fn check_removal_dispatch(
+        &self,
+        _connection: &mut sqlx::PgConnection,
+    ) -> Result<(), GatewayError> {
+        Ok(())
+    }
     async fn ensure_recovery_room(&self, _room: &str) -> Result<(), GatewayError> {
         Err(GatewayError::Unknown)
     }
@@ -351,6 +358,19 @@ impl ClusterSubscriber {
 
     pub fn is_ready(&self) -> bool {
         self.bus.is_enabled() && self.bus.is_ready()
+    }
+
+    /// Start the link before checking eligibility. A brokerless standalone
+    /// connector can own a term without a feed.
+    pub(super) fn connect_candidate(&self) -> (bool, super::BrokerTiming) {
+        let enabled = self.bus.is_enabled();
+        if enabled {
+            self.bus.connect();
+        }
+        (
+            enabled,
+            super::BrokerTiming::new(self.config.broker_grace_ms),
+        )
     }
 
     /// Registers the one subscription on Pulse's cluster feed and kicks off the connection; from
@@ -1741,7 +1761,8 @@ impl ClusterSubscriber {
                 }
                 let _scope = guard.map(RecoveryGuard::enter);
                 let Ok(Some(mut dispatch)) = store
-                    .begin_takeover(
+                    .begin_takeover_through(
+                        Some(self.gateway.as_ref()),
                         &expected.wallet,
                         &expected.source_incarnation,
                         operation,
@@ -1752,8 +1773,12 @@ impl ClusterSubscriber {
                     return false;
                 };
                 if dispatch.state == DispatchState::Quarantine {
-                    let Ok(Some(final_dispatch)) =
-                        store.begin_quarantine_final(dispatch.dispatch_id).await
+                    let Ok(Some(final_dispatch)) = store
+                        .begin_quarantine_final_through(
+                            dispatch.dispatch_id,
+                            Some(self.gateway.as_ref()),
+                        )
+                        .await
                     else {
                         return false;
                     };

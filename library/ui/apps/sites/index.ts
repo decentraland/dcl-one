@@ -167,7 +167,19 @@ export {
 export { AssetCard, NameActions } from './profile/ProfileAssetCard'
 export { ProfileCommunities } from './profile/ProfileCommunities'
 export { ProfileError } from './profile/ProfileError'
-export { ProfileFrame, type ProfileShellTab } from './profile/ProfileFrame'
+export { ProfileFrame, ProfileMenuAction, type ProfileShellTab } from './profile/ProfileFrame'
+export {
+  profileCopy,
+  useProfileCopy,
+  type CollectiblesCopy,
+  type FriendsCopy,
+  type PhotosCopy,
+  type PhotoViewerCopy,
+  type ProfileCopy,
+  type ProfileTabCopy,
+  type ReferralsCopy,
+  type ScreensCopy
+} from './profile/profile-copy'
 export { ProfileHeader } from './profile/ProfileHeader'
 export {
   type MemberActionNotice,
@@ -179,6 +191,7 @@ export {
   ProfileFriendsDialog,
   ProfileInviteButton
 } from './profile/ProfileOwnerActions'
+export { ProfileShareMenu } from './profile/ProfileMoreActions'
 export {
   OWNER_EMPTY_TITLE,
   PlacesOwnerEmpty,

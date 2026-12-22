@@ -95,6 +95,7 @@ describe("useEthereumPay", () => {
   it.each([
     ["the account can't send on Ethereum", false, legacy, TOKEN],
     ["the token is on another chain", true, { ...legacy, chainId: 137 }, { ...TOKEN, chainId: 137 as typeof CHAIN }],
+    ["it is a used NAME", true, { ...legacy, contractAddress: landNetwork(CHAIN).nameRegistrar }, { ...TOKEN, contractAddress: landNetwork(CHAIN).nameRegistrar }],
     ["the page hasn't read its token", true, null, null],
   ])("should offer nothing and load nothing when %s", (_when, on, listing, token) => {
     capability.on = on;

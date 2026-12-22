@@ -52,14 +52,24 @@ export function latestOffChainMarketplace(chainId: ChainId): ContractData {
   return found;
 }
 
-/** Upstream `getMarketplaceForTrade`: the deployed version a trade names on its own chain, or null. */
-export function marketplaceForTrade(trade: { contract: string; chainId: number }): ContractData | null {
+/** The deployment of the marketplace a trade names on its own chain, with the version it is, or null for any other contract. */
+function deploymentOf(trade: { contract: string; chainId: number }): { version: string; contract: ContractData } | null {
   const wanted = trade.contract.toLowerCase();
   for (const version of ["v3", "v2", "v1"] as const) {
-    const found = OFF_CHAIN_MARKETPLACES[version][trade.chainId];
-    if (found && found.address === wanted) return found;
+    const contract = OFF_CHAIN_MARKETPLACES[version][trade.chainId];
+    if (contract && contract.address === wanted) return { version: version.toUpperCase(), contract };
   }
   return null;
+}
+
+/** Upstream `getMarketplaceForTrade`: the deployed version a trade names on its own chain, or null. */
+export function marketplaceForTrade(trade: { contract: string; chainId: number }): ContractData | null {
+  return deploymentOf(trade)?.contract ?? null;
+}
+
+/** That version as people call it ("V2"), or null for any other contract. */
+export function marketplaceVersion(trade: { contract: string; chainId: number }): string | null {
+  return deploymentOf(trade)?.version ?? null;
 }
 
 /** Every off-chain marketplace version on a chain, newest first (grants on older ones stay live). */
@@ -228,7 +238,12 @@ export const LEGACY_MARKETPLACE_ABI = parseAbi([
   "function cancelOrder(address nftAddress, uint256 assetId)",
 ]);
 
-export const LEGACY_BID_ABI = parseAbi(["function cancelBid(address _tokenAddress, uint256 _tokenId)"]);
+export const LEGACY_BID_ABI = parseAbi([
+  "function cancelBid(address _tokenAddress, uint256 _tokenId)",
+  "function bidCounterByToken(address _tokenAddress, uint256 _tokenId) view returns (uint256)",
+  "function bidIndexByBidId(bytes32 _bidId) view returns (uint256)",
+  "function getBidByToken(address _tokenAddress, uint256 _tokenId, uint256 _index) view returns (bytes32 bidId, address bidder, uint256 price, uint256 expiresAt)",
+]);
 
 /** ERC721 `safeTransferFrom(from, bidContract, tokenId, bidId)`: how the owner accepts a legacy bid. */
 export const LEGACY_ACCEPT_BID_ABI = parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)"]);

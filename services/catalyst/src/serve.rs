@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 
-use crate::config::Config;
+use crate::config::{Config, FleetRequirement};
 use crate::content::sync::{SyncSettings, worker};
 use crate::social::{badges, communities};
 use crate::{
@@ -146,7 +146,18 @@ mod metrics_tests {
         let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let bind = reserved.local_addr().unwrap();
         drop(reserved);
-        super::install_metrics(&bind.to_string()).unwrap();
+        let replica = std::sync::Arc::new(crate::content::SyncStatus::default());
+        let published = crate::db::scratch::isolated_pool(1).await;
+        if let Some(pool) = &published {
+            let leader = crate::content::SyncStatus::default();
+            leader.set_state(crate::content::SyncState::Syncing);
+            crate::content::sync::status_mirror::publish(pool, &leader, "leader")
+                .await
+                .unwrap();
+            replica.attach_fleet(pool.clone());
+        }
+        let samples = super::install_metrics(&bind.to_string(), replica.clone()).unwrap();
+        assert!(!replica.is_ready());
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(2))
             .build()
@@ -158,6 +169,33 @@ mod metrics_tests {
             .unwrap();
         assert!(response.status().is_success());
         let rendered = response.text().await.unwrap();
+        if let Some(pool) = &published {
+            assert!(replica.is_ready());
+            assert!(rendered.contains("dcl_content_server_sync_state 1"));
+            samples.comms.get_or_init(|| {
+                crate::comms::metrics::ServeSample::new(Default::default(), pool.clone())
+            });
+            let scrape = || async {
+                client
+                    .get(format!("http://{bind}/metrics"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap()
+            };
+            let success = "comms_webhook_budget_sample_ok 1";
+            assert!(scrape().await.contains(success));
+            // A saturated pool forces the 500 ms deadline. Scrapes during
+            // the background refresh still see the last completed observation.
+            let _connection = pool.acquire().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            assert!(scrape().await.contains(success));
+            assert!(scrape().await.contains(success));
+            tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+            assert!(scrape().await.contains("comms_webhook_budget_sample_ok 0"));
+        }
         for sample in ["comms_nats_connected 0", "comms_cluster_work_running 0"] {
             assert!(rendered.contains(sample), "missing {sample}: {rendered}");
         }
@@ -181,7 +219,7 @@ mod metrics_tests {
         let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let failed_bind = reserved.local_addr().unwrap();
         drop(reserved);
-        assert!(super::install_metrics(&failed_bind.to_string()).is_err());
+        assert!(super::install_metrics(&failed_bind.to_string(), Default::default()).is_err());
         // Duplicate rejection releases its unspawned HTTP listener. Dependency
         // upkeep lasts until this isolated child's runtime exits; no retry is supported.
         let _reused = std::net::TcpListener::bind(failed_bind).unwrap();
@@ -211,12 +249,117 @@ mod metrics_tests {
     }
 }
 
+// Install the wallet observer before a job can start the shared listener.
+fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::Jobs>> {
+    let jobs = crate::settings::jobs_from_config(config, pool, config.node.runs_fleet_jobs())?
+        .with_hint_channels(comms::gatekeeper::streaming::AUTHORITY_CHANNELS)
+        .with_standby_jobs(comms::gatekeeper::standby_cleanup_jobs(
+            config.node.comms_cleanup_standby,
+        ));
+    let jobs = if config.node.connector_primary() {
+        jobs.with_standby_jobs(&[comms::gatekeeper::CONNECTOR_ROLE_JOB])
+    } else {
+        jobs
+    };
+    let jobs = if config.shop.credits_wallet_flags_api_only {
+        jobs.with_channel_observer(
+            shop::credits::wallet_flags::CHANNEL,
+            shop::credits::wallet_flags::observe_stray,
+        )
+    } else {
+        jobs
+    };
+    Ok(Arc::new(jobs))
+}
+
+#[cfg(test)]
+mod wallet_flags_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn serve_jobs_counts_wallet_flag_notifications_on_an_api_only_replica() {
+        let Some(pool) = db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let jobs_for = |api_only| {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres://unused@127.0.0.1:1/postgres"),
+                ("FLEET_JOBS_ENABLED", "false"),
+                ("CREDITS_WALLET_FLAGS_API_ONLY", api_only),
+            ])
+            .unwrap();
+            serve_jobs(&config, &pool).unwrap()
+        };
+        let legacy = jobs_for("false");
+        assert!(!legacy.report().iter().any(|job| job.name == "job-wakes"));
+        assert!(legacy.shutdown(Duration::from_secs(1)).await.is_empty());
+
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let jobs = jobs_for("true");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            // Wait until LISTEN has committed before sending the two messages.
+            while !jobs
+                .report()
+                .iter()
+                .any(|job| job.name == "job-wakes" && job.progress.as_deref() == Some("listening"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            sqlx::query(
+                "SELECT pg_notify('credits.wallet_flags', 'first'),
+                                pg_notify('credits.wallet_flags', 'second')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            while !handle
+                .render()
+                .lines()
+                .any(|line| line == "credits_wallet_flags_ignored_total 2")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the API-only observer should count both wallet flag messages");
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+}
+
+/// Read-only deployment checks shared by serve and the schema rollout command.
+/// These precede any backfill, storage initialization or background work.
+pub async fn check_database(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+    if db::sessions_read_only(pool)
+        .await
+        .context("reading whether DATABASE_URL is writable")?
+    {
+        anyhow::bail!(
+            "DATABASE_URL opens read-only sessions (transaction_read_only = on: a standby, or \
+             default_transaction_read_only set): serve writes blob pins, job leases and other \
+             rows, so it needs a writable primary"
+        );
+    }
+    db::bootstrap(pool).await?;
+    worlds::rooms::ensure_world_scene_ban_release(pool).await?;
+    worlds::rooms::ensure_scene_admin_place_release(pool).await?;
+    worlds::rooms::ensure_genesis_scene_ban_release(pool).await?;
+    Ok(())
+}
+
 pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     config.validate_serve_messaging()?;
     config.node.init_tracing();
-    install_metrics(&config.node.serve_metrics_bind)?;
+    let sync_status = Arc::new(content::SyncStatus::default());
+    let samples = install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
+    if !config.marketplace.chain_rpc_observe_scope.is_empty()
+        || !config.marketplace.chain_rpc_observe_replica.is_empty()
+    {
+        tracing::warn!("CHAIN_RPC_OBSERVE settings apply only to the index process");
+    }
     if let Some(line) = catalyst_config::posture::subgraph_fallbacks_line(&config) {
         tracing::info!("{line}");
     }
@@ -239,28 +382,17 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     )
     .await
     .context("connecting to DATABASE_URL")?;
-    if db::sessions_read_only(&pool)
-        .await
-        .context("reading whether DATABASE_URL is writable")?
-    {
-        anyhow::bail!(
-            "DATABASE_URL opens read-only sessions (transaction_read_only = on: a standby, or \
-             default_transaction_read_only set): serve writes blob pins, job leases and other \
-             rows, so it needs a writable primary"
-        );
-    }
-    db::bootstrap(&pool).await?;
-    crate::settings::warn_over_pg_budget(&config, &pool, config.node.serve_pg_connections()).await;
+    check_database(&pool).await?;
+    crate::settings::warn_over_pg_budget(&config, &pool).await;
     let self_hosts = content::own_hosts(&config);
     let market_settings = crate::settings::market_settings(&config, &self_hosts)?;
-    worlds::rooms::ensure_world_scene_ban_release(&pool).await?;
-    worlds::rooms::ensure_scene_admin_place_release(&pool).await?;
-    worlds::rooms::ensure_genesis_scene_ban_release(&pool).await?;
     if config.writes.social_writes_enabled {
         comms::gatekeeper::streaming::backfill_admin_place_keys(&pool).await?;
     }
 
-    let storage = Arc::new(crate::settings::open_node_storage(&config.node.storage, &pool).await?);
+    let storage = Arc::new(
+        crate::settings::open_node_storage(&config.node.storage, config.node.fleet, &pool).await?,
+    );
     if let Some(badges) = crate::config::Config::non_empty(&config.social.badges_assets_dir) {
         crate::settings::refuse_tree_overlap(
             storage.layout(),
@@ -278,8 +410,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
 
-    // ONE SyncStatus: the orchestrator writes it, /about and /status read it.
-    let sync_status = Arc::new(content::SyncStatus::default());
+    sync_status.attach_fleet(pool.clone());
     let content = Arc::new(content::ContentState::with_sync(
         pool.clone(),
         content::Settings::from_config(&config),
@@ -304,10 +435,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
 
     // Before any limiter that reads the process-wide count is built. The
     // content and worlds settings read the count from `config` instead.
-    crate::shared::fleet_share::set_api_processes(config.node.fleet_api_processes);
-    if config.node.fleet_api_processes > 1 {
+    crate::shared::fleet_share::set_api_processes(config.node.fleet.api_processes);
+    if config.node.fleet.api_processes > 1 {
         tracing::info!(
-            processes = config.node.fleet_api_processes,
+            processes = config.node.fleet.api_processes,
             "FLEET_API_PROCESSES: per-identity limits kept in process memory are divided by it"
         );
     }
@@ -317,7 +448,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if !config.node.job_leases_enabled {
         tracing::info!("JOB_LEASES_ENABLED=false: fleet jobs run unconditionally in this process");
     }
-    if config.node.fleet_jobs_standby {
+    if config.node.fleet.jobs_standby {
         tracing::info!(
             comms_cleanup_standby = config.node.comms_cleanup_standby,
             "FLEET_JOBS_STANDBY=true: this API replica contends for every fleet job lease and runs the jobs it holds"
@@ -328,17 +459,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "general fleet jobs stand down on this API replica"
         );
     }
-    let jobs = crate::settings::jobs_from_config(&config, &pool, config.node.runs_fleet_jobs())?
-        .with_standby_jobs(comms::gatekeeper::standby_cleanup_jobs(
-            config.node.comms_cleanup_standby,
-        ));
-    let jobs = Arc::new(jobs);
+    let jobs = serve_jobs(&config, &pool)?;
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
-    // Every process mirrors the sync leader's state from the database into its
-    // own SyncStatus; the leader (the process holding the `sync` lease) writes it.
-    content::sync::status_mirror::spawn_mirror(&jobs, pool.clone(), sync_status.clone());
-
     // The snapshot generator: the time-windowed files /snapshots lists, so
     // another catalyst can name this node in its SYNC_SOURCE. With the sync
     // worker attached it waits for Syncing; SNAPSHOT_GENERATION_INTERVAL_HOURS=0
@@ -353,11 +476,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             settings,
         )
     });
-    match &snapshot_gen {
-        Some(generator) => generator.spawn_job(&jobs),
-        None => tracing::info!(
+    if snapshot_gen.is_none() {
+        tracing::info!(
             "SNAPSHOT_GENERATION_INTERVAL_HOURS=0: no snapshot generation; /snapshots serves what content.snapshots holds"
-        ),
+        );
     }
 
     // The explore, explorer-boot, worlds and marketplace domains: every one
@@ -372,7 +494,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .into_iter()
     .flatten()
     .collect();
-    let local: Vec<&str> = local_urls.iter().map(String::as_str).collect();
 
     // ONE EIP-1654 validator (contract-wallet signatures): explore, the
     // social routes and the social socket share it. Each check that reaches
@@ -448,14 +569,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if let Some(read_through) = &read_through {
         content.attach_read_through(read_through.clone());
     }
-    let source =
-        |enabled: bool, url: &str, var: &str| -> anyhow::Result<Option<explore::MirrorSource>> {
-            Ok(if enabled {
-                Some(explore::MirrorSource::checked(url, &local).context(var.to_string())?)
-            } else {
-                None
-            })
-        };
+    if config.explore.places_mirror_upstream
+        || config.explore.worlds_mirror_upstream
+        || config.explore.events_mirror_upstream
+        || config.social.communities_mirror_upstream
+        || config.worlds_content.worlds_content_mirror_enabled
+    {
+        tracing::warn!(
+            "Scheduled imports of places, worlds, events, communities and world content have been retired. Legacy switches are ignored."
+        );
+    }
     if config.explore.events_mirror_adopt && config.explore.events_mirror_upstream {
         anyhow::bail!(
             "EVENTS_MIRROR_ADOPT adopts the mirrored events once the mirror is off: set EVENTS_MIRROR_UPSTREAM=false first"
@@ -494,28 +617,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         events_admin_token: config.explore.catalyrst_events_admin_token.clone(),
         events_slack_webhook: config.explore.events_slack_webhook.clone(),
         events_upcoming_summaries_enabled: config.explore.events_upcoming_summaries_enabled,
-        places_upstream: source(
-            config.explore.places_mirror_upstream,
-            &config.explore.places_upstream_url,
-            "PLACES_UPSTREAM_URL",
-        )?,
+        places_upstream: None,
         places_interval: Duration::from_secs(config.explore.places_mirror_interval_secs.max(1)),
-        worlds_upstream: source(
-            config.explore.worlds_mirror_upstream,
-            &config.explore.worlds_upstream_url,
-            "WORLDS_UPSTREAM_URL",
-        )?,
+        worlds_upstream: None,
         worlds_interval: Duration::from_secs(config.explore.worlds_mirror_interval_secs.max(1)),
-        events_upstream: source(
-            config.explore.events_mirror_upstream,
-            &config.explore.events_upstream_url,
-            "EVENTS_UPSTREAM_URL",
-        )?,
+        events_upstream: None,
         events_interval: Duration::from_secs(config.explore.events_mirror_interval_secs.max(1)),
         events_adopt: config.explore.events_mirror_adopt,
         places_derive: Some(explore::places::derive::DeriveScope::resolve(
             config.explore.places_derive_from_content,
-            config.explore.places_mirror_upstream,
+            false,
         )),
         places_derive_interval: Duration::from_secs(
             config.explore.places_derive_interval_secs.max(5),
@@ -656,8 +767,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     let worlds_mirror = worlds::MirrorSettings::from_config(&config, &local_urls)?;
     // The live world presence: ONE map the gatekeeper's LiveKit webhook
-    // feeds, read by its world mints, its own routes, worlds' status and the
-    // presence archive.
+    // feeds, read by its world mints, its own routes and worlds' status.
     let live_presence = Arc::new(comms::presence::Presence::new());
     let worlds = Arc::new(
         worlds::WorldsState::new(
@@ -716,19 +826,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     // and store with the validator above, the LAND index (the unpublish
     // route's parcel check), the shared EIP-1654 validator and the durable
     // operator denylist (content.denylist, loaded now and reloaded every
-    // 60 s), behind CONTENT_WRITES_ENABLED. With CONTENT_FORWARD_UPSTREAM_URL
-    // every local deploy is also queued for that catalyst and sent on by the
-    // `content-forward` job (src/content/forward.rs).
-    let content_forwarder = forwarder(
-        "CONTENT_FORWARD_UPSTREAM_URL",
-        config.writes.content_forward_upstream_url.as_deref(),
-        content::forward::CONTENT_LANE,
-        &config,
-        &pool,
-        &storage,
-        &self_hosts,
-        &jobs,
-    )?;
+    // 60 s), behind CONTENT_WRITES_ENABLED.
     let deployer = content::write_deployer::WriteDeployer::new(
         pool.clone(),
         storage.clone(),
@@ -736,19 +834,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         content_validator.clone(),
     )
     .with_land_authz(Some(land.clone()))
-    .with_denylist(content.denylist.clone())
-    .with_forwarder(content_forwarder);
+    .with_denylist(content.denylist.clone());
     content.attach_writes(config.writes.content_writes(), Arc::new(deployer));
-    // Locally published entities are handed to the asset-bundle function
-    // (`abgen-conversion` job, src/abgen.rs) while ABGEN_LAMBDA_FUNCTION is set.
-    crate::abgen::start(
-        &config,
-        &pool,
-        &jobs,
-        worlds.names.clone(),
-        content.denylist.clone(),
-        explorer_api.ab_cdn.published.clone(),
-    )?;
     // Spool directories of POST /entities requests a crashed process left;
     // older than any live request, so a running replica's are never touched.
     {
@@ -805,7 +892,13 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "remote denylists loaded"
         );
     }
-    content.spawn_remote_denylist(&jobs, http_client.clone(), denylist_urls);
+    content.spawn_maintenance(
+        &jobs,
+        snapshot_gen.as_ref(),
+        http_client.clone(),
+        denylist_urls,
+        content::history_prune::PruneOptions::from_config(&config),
+    );
     let gateway_cap = content::create_entity::gateway_cap_warning(&content.settings);
     for warning in config
         .content
@@ -815,6 +908,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     {
         tracing::warn!("{warning}");
     }
+    // The conversion job can claim previously queued work on its first tick.
+    // Install the operator and remote lists before it checks those entities.
+    crate::abgen::start(
+        &config,
+        &pool,
+        &jobs,
+        worlds.names.clone(),
+        content.denylist.clone(),
+        explorer_api.ab_cdn.published.clone(),
+    )?;
     if config.writes.content_writes() {
         tracing::warn!(
             denylisted,
@@ -831,14 +934,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "CONTENT_WRITES_ENABLED=false: POST /entities and DELETE /scenes/{{coord}} answer 503"
         );
     }
-    // The content history prune (src/content/history_prune.rs): behind
-    // CONTENT_HISTORY_PRUNE_ENABLED; it logs once why it is not running.
-    content::history_prune::spawn(
-        &jobs,
-        pool.clone(),
-        storage.clone(),
-        content::history_prune::PruneOptions::from_config(&config),
-    );
 
     if config.shop.credits_trial_mode {
         shop::credits::trial::refuse_a_shared_key(
@@ -874,7 +969,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 )
             })
             .transpose()?,
-        trial_relay_all_wallets: config.shop.credits_trial_relay_all_wallets,
+        trial_relay_all_wallets: {
+            shop::credits::trial::refuse_all_buyers_without_relay(
+                config.shop.credits_trial_mode,
+                config.shop.credits_trial_all_buyers,
+                config.shop.credits_trial_relay_all_wallets,
+            )?;
+            config.shop.credits_trial_relay_all_wallets
+        },
         oz_relayer_url: Config::non_empty(&config.economy.oz_relayer_url),
         oz_relayer_id: Config::non_empty(&config.economy.oz_relayer_id),
         oz_relayer_api_key: Config::non_empty(&config.economy.oz_relayer_api_key),
@@ -923,7 +1025,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_flags(market.dapps_flags()),
     );
     shop::evm::spawn_jobs(&economy_state, &jobs);
-    shop::checkout::spawn_jobs(&economy_state, &jobs);
 
     let price = Arc::new(price::State::new(
         pool.clone(),
@@ -994,7 +1095,30 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .public_url
         .clone()
         .unwrap_or_else(|| format!("http://{}", config.node.bind_addr()));
-    let camera_reel = Arc::new(camera_reel::State::new(
+    // The operator plane and the remaining services (the old
+    // catalyrst-credits, -rpc and -bvimposters units): every one over the
+    // same pool, client, blob store, validator and job lifecycle. The credits
+    // ledger is local authority behind OPS_WRITES_ENABLED (the social
+    // switch's twin).
+    // One analytics client: Social posts under `ANALYTICS_CONTEXT`, the
+    // credits revenue events under credits-server's context.
+    let analytics = social_analytics(&config, &http_client)?;
+    let stage5_ops = ops_states(
+        &config,
+        &pool,
+        &http_client,
+        &jobs,
+        OpsSources {
+            market: &market,
+            price: &price,
+            economy: &economy_state,
+            eip1654: eip1654.clone(),
+            public_url: &public_url,
+            analytics: analytics.as_ref(),
+        },
+    )
+    .await?;
+    let mut camera_reel = camera_reel::State::new(
         pool.clone(),
         storage.clone(),
         camera_reel::Settings {
@@ -1010,26 +1134,34 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             places_cache_max_size: config.create.camera_reel_places_cache_max_size,
         },
         eip1654.clone(),
-    ));
+    );
+    // Trial startup also requires Credits writes. Both upload and leased
+    // ranking repair can publish, even when this replica accepts no uploads.
+    let credits = &stage5_ops.credits;
+    if credits.settings.trial.is_some() && credits.settings.writes_enabled {
+        camera_reel
+            .db
+            .attach_photo_receipt(|conn, photo, event, owner, created| {
+                Box::pin(shop::credits::goals::record_trial_photo(
+                    conn, photo, event, owner, created,
+                ))
+            });
+    }
+    if !shop::credits::goals::can_skip_photo_scan(
+        credits,
+        config.shop.credits_trial_photo_scan_disabled,
+    )
+    .await
+    {
+        shop::credits::goals::spawn_job(credits, &jobs);
+    }
+    let camera_reel = Arc::new(camera_reel);
     let withheld = camera_reel
         .load_withheld()
         .await
         .context("loading camera_reel.withheld_blobs")?;
-    let camera_projection = camera_reel.clone();
-    jobs.spawn_periodic(
-        "camera-withheld-reload",
-        jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
-        move |_ctx| {
-            let state = camera_projection.clone();
-            async move {
-                tokio::time::timeout(Duration::from_secs(5), state.load_withheld())
-                    .await
-                    .context("camera moderation reload timed out")??;
-                Ok(())
-            }
-        },
-    );
-    camera_reel.spawn_ranking_job(&jobs);
+    camera_reel.watch_withheld(&jobs);
+    camera_reel.register_ranking_repair(&jobs, config.create.camera_reel_legacy_ranking_writers);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
     tracing::info!(
@@ -1078,29 +1210,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
 
-    // The operator plane and the remaining services (the old
-    // catalyrst-credits, -rpc and -bvimposters units): every one over the
-    // same pool, client, blob store, validator and job lifecycle. The credits
-    // ledger is local authority behind OPS_WRITES_ENABLED (the social
-    // switch's twin).
-    // One analytics client: Social posts under `ANALYTICS_CONTEXT`, the
-    // credits revenue events under credits-server's context.
-    let analytics = social_analytics(&config, &http_client)?;
-    let stage5_ops = ops_states(
-        &config,
-        &pool,
-        &http_client,
-        &jobs,
-        OpsSources {
-            market: &market,
-            price: &price,
-            economy: &economy_state,
-            eip1654: eip1654.clone(),
-            public_url: &public_url,
-            analytics: analytics.as_ref(),
-        },
-    )
-    .await?;
+    let mut files = jobs::file_maintenance::FileMaintenance::default();
+    explorer_api.register_file_maintenance(&mut files);
+    stage5_ops.imposters.register_file_maintenance(&mut files);
     stage5_ops
         .credits
         .attach_publications(Arc::new(adapters::BuilderPublications(builder.clone())));
@@ -1163,6 +1275,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .with_name_deny_list(worlds.names.clone())
             .with_name_authority(market.authorizing_names.clone()),
     );
+    config
+        .node
+        .check_world_owner_sources(market.authorizing_names.is_some(), policy.ens_enabled())?;
     worlds.attach_policy(policy.clone());
     // A world read-through holds each mirrored scene's signer to this policy and shares the
     // content read-through's download bound.
@@ -1188,19 +1303,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         live_presence.clone(),
     )
     .await?;
-    // One process holds every connector socket: the primary mounts /ws, /ws/v4
-    // and the routes that read them, and runs the island subscriber that mints
-    // for them; an API replica keeps the feed job (/core-status, /about).
     let primary = config.node.connector_primary();
-    if primary {
-        tracing::info!(
-            "FLEET_JOBS_ENABLED=true: this process serves /ws, /ws/v4, the socket-reading connector routes and /cast-presenter-service and runs the island subscriber; run exactly one such process per node"
-        );
-    } else {
-        tracing::info!(
-            "FLEET_JOBS_ENABLED=false: this process serves no /ws, /ws/v4, socket-reading connector route or /cast-presenter-service and mints no island; the primary serves them"
-        );
-    }
+    tracing::info!(
+        connector_candidate = primary,
+        cast_presenter = config.node.hosts_cast(),
+        "serve role configuration"
+    );
     // The gatekeeper's room events feed the worlds access log. The badge
     // and Credits stores enqueue their own facts before webhook acknowledgement.
     let presence_badges = config.writes.social_writes_enabled;
@@ -1287,6 +1395,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     )
     .await?;
 
+    samples.comms.get_or_init(|| {
+        comms::metrics::ServeSample::new(Arc::downgrade(&comms_stage.archipelago), pool.clone())
+    });
     match about_comms {
         Some(about) => {
             about.attach_core(comms_stage.archipelago.statistics.clone());
@@ -1315,6 +1426,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             market.clone(),
             signatures.clone(),
             shop::mana::Settings {
+                idle_interval: Duration::from_secs(
+                    config.marketplace.marketplace_executions_idle_secs,
+                ),
                 writes_enabled: config.writes.data_writes_enabled,
                 track_interval: Duration::from_secs(
                     config
@@ -1369,6 +1483,15 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         analytics,
         referral,
     )?;
+    let mail = &social.notifications.email;
+    config.node.check_fleet_requirement(
+        FleetRequirement::NotificationMail,
+        mail.notifications_configured() && mail.has_signing_key(),
+    )?;
+    config.node.check_fleet_requirement(
+        FleetRequirement::PurchaseReceipts,
+        stage5_ops.credits.settings.writes_enabled && mail.html_configured(),
+    )?;
     social
         .rpc
         .start_topology(&jobs, comms_stage.archipelago.feed.topology.clone());
@@ -1391,7 +1514,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         outfits.eip1654.clone(),
     ));
     subscriptions.spawn_jobs(&jobs);
-    stage5_ops.credits.credits.spawn_packs_reload(&jobs);
+    stage5_ops.credits.credits.watch_packs(&jobs);
     stage5_ops.credits.start_receipts(
         shop::credits::receipts::Sender {
             mailer: Arc::new(adapters::ShopMailer(social.notifications.email.clone())),
@@ -1408,8 +1531,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     shop::coupons::favorites::spawn_job(&market, config.shop.shop_base_url.clone(), &jobs);
     explore
         .live
-        .set_participants(Arc::new(adapters::CommsParticipants(
-            comms_stage.gatekeeper.clone(),
+        .set_population(Arc::new(adapters::CommsPopulation::new(
+            comms_stage.archipelago.statistics.population(),
         )));
     social
         .communities
@@ -1488,8 +1611,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     social
         .communities
         .set_world_access_revocation(Arc::new(WorldsCommunityAccess(stage5.core.clone())));
-    // The presence archive reads archipelago, comms and the worlds core as
-    // module calls (the old ARCHIPELAGO_URL / COMMS_URL / WORLDS_SERVER_URL hops).
+    // The presence archive samples the population view in process.
     let presence = Arc::new(presence::PresenceState::new(
         pool.clone(),
         presence::Settings::from_switches(
@@ -1498,7 +1620,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         )
         .with_knobs(
             config.presence.presence_snapshot_interval_secs,
-            Some(&config.presence.presence_genesis_realm),
             config.presence.presence_retention_days,
         ),
         presence::sources::ModuleSources::new(
@@ -1508,21 +1629,17 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 denylist: content.denylist.clone(),
             }),
             statistics_settings.content_url.clone(),
-            comms_stage.gatekeeper.clone(),
-            stage5.core.clone(),
         ),
     ));
     presence.spawn_jobs(&jobs);
     social.notifications.spawn_jobs(&jobs);
     comms_stage.gatekeeper.spawn_jobs(&jobs);
-    authority::spawn(
-        &jobs,
-        &pool,
-        &comms_stage.gatekeeper,
-        stage5.scene_host.clone(),
-    );
+    authority::observe(&jobs, &comms_stage.gatekeeper, stage5.scene_host.clone());
     social.media.spawn_jobs(&jobs);
     social.profile_images.spawn_jobs(&jobs);
+    samples
+        .social
+        .get_or_init(|| Box::new(social.rpc.ctx.subscriber_sampler()));
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);
     if presence_badges {
@@ -1557,28 +1674,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         );
     }
     communities::fed::spawn_job(&social.communities, &jobs);
-    // Copies of the upstream public communities; not local authority, so
-    // not behind SOCIAL_WRITES_ENABLED (the explore mirrors' rule). A join or
-    // leave is a local membership; every other write on them answers 409
-    // naming the upstream (communities::mirror::refuse_mirrored_writes).
-    if let Some(upstream) = source(
-        config.social.communities_mirror_upstream,
-        &config.social.communities_upstream_url,
-        "COMMUNITIES_UPSTREAM_URL",
-    )? {
-        social.communities.set_mirror_source(upstream.base());
-        communities::mirror::spawn_job(
-            social.communities.clone(),
-            http_client.clone(),
-            communities::mirror::MirrorConfig {
-                source: upstream,
-                interval: Duration::from_secs(
-                    config.social.communities_mirror_interval_secs.max(1),
-                ),
-            },
-            &jobs,
-        );
-    }
     if config.writes.social_writes_enabled {
         tracing::warn!("SOCIAL_WRITES_ENABLED=true: this node is the authority for social writes");
     } else {
@@ -1633,14 +1728,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                  development only, never a readiness signal"
             );
             worker::serve_unsynced(&config, &sync_status);
-            worker::spawn_deleter_drain(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone()).await;
             None
         }
         None => {
             tracing::info!(
                 "SYNC_ENABLED=false: no sync worker; the node reports the sync leader's state from the database, Bootstrapping until one has written it"
             );
-            worker::spawn_deleter_drain(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone()).await;
             None
         }
     };
@@ -1767,15 +1862,36 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             snapshot_gen,
         },
     );
+    // Register every file sweep before this point. Late registration panics.
+    files.spawn(&jobs);
     jobs.verify_lease_names().await?;
+    jobs.start_expiry_dispatcher();
     jobs.start_notification_dispatcher();
-    run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone()).await
+    let server = run_http(
+        addr,
+        Duration::from_millis(config.node.serve_drain_delay_ms),
+        app,
+        connector_lifecycle,
+        comms_stage.connector_job,
+        &jobs,
+        social.badges.clone(),
+    );
+    tokio::pin!(server);
+    if let Some(host) = &stage5.scene_host {
+        // Poll HTTP first. An optional development file must never gate readiness.
+        tokio::select! {
+            biased;
+            result = &mut server => return result,
+            () = host.preload_local() => {}
+        }
+    }
+    server.await
 }
 
 /// Shared rate limit buckets that are full again, deleted by one process.
 fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     use crate::shared::fleet_limit;
-    jobs.spawn_periodic_leased_with_delay(
+    jobs.register_expiry_with_delay(
         fleet_limit::SWEEP_JOB,
         jobs::PeriodicCfg::every(fleet_limit::SWEEP_INTERVAL),
         move |_ctx| {
@@ -1797,17 +1913,21 @@ fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     use storage::gc::handoff;
     const MAX_BATCHES: usize = 20;
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         handoff::SWEEP_JOB,
         jobs::PeriodicCfg::every(handoff::SWEEP_INTERVAL),
-        move |_ctx| {
+        move |ctx| {
             let pool = pool.clone();
             async move {
+                let mut deleted = 0;
                 for _ in 0..MAX_BATCHES {
-                    if handoff::sweep(&pool).await? < handoff::SWEEP_BATCH.unsigned_abs() {
+                    let count = handoff::sweep(&pool).await?;
+                    deleted += count;
+                    if count < handoff::SWEEP_BATCH.unsigned_abs() {
                         break;
                     }
                 }
+                ctx.progress(format!("{deleted} expired handoff pins deleted"));
                 Ok(())
             }
         },
@@ -1816,7 +1936,7 @@ fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 
 /// A new lease holder checks each CID tree's last completed walk before listing shards.
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
-    jobs.spawn_periodic_leased_with_delay(
+    jobs.register_file_sweep_with_delay(
         storage::STAGING_SWEEP_JOB,
         jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
         move |ctx| {
@@ -1874,12 +1994,14 @@ mod staging_sweep_tests {
         assert_eq!(stale.len(), 2, "the content and item-files trees");
         let jobs = jobs::Jobs::new();
         spawn_staging_sweep(&jobs, storage);
+        jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+        assert_eq!(jobs.report()[0].name, "file-maintenance");
 
-        let report = jobs.report();
+        let report = jobs.file_maintenance_reports();
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].name, "storage-staging-sweep");
         assert!(
-            crate::shared::test_wait::until(async || jobs.report()[0].passes >= 1).await,
+            crate::shared::test_wait::until(async || jobs.file_maintenance_reports()[0].passes >= 1).await,
             "the sweep never ran a pass"
         );
         for path in stale.iter().flatten() {

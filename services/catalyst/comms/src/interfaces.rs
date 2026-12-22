@@ -22,10 +22,22 @@ use crate::rooms::{ActiveDeployment, ResolveError, ResolvedRoom, RoomRequest};
 use crate::shared::identity::{Address, AuthorityNotEstablished, PermissionDecision};
 use crate::world_identity::{Parcel, ParcelSet, SceneId, WorldName};
 
+/// Post-commit hint shared by Worlds and moderation. Contains no user data.
+pub const CONNECTED_BANS: &str = "comms-connected-bans";
+
 /// The worlds permission core as comms asks it; every method is the worlds
 /// `Policy` method of the same name.
 #[async_trait::async_trait]
 pub trait AccessPolicy: Send + Sync {
+    /// A superset of connected wallets to recheck. Without a bulk lookup
+    /// every wallet needs an individual admission decision.
+    async fn block_candidates(
+        &self,
+        wallets: &[String],
+    ) -> Result<Vec<String>, AuthorityNotEstablished> {
+        Ok(wallets.to_vec())
+    }
+
     /// The access setting of `world`, `None` when it is unknown.
     async fn access_type(
         &self,

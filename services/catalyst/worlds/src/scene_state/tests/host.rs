@@ -20,8 +20,11 @@ use crate::policy::{AccessType, PersonalWorldsPolicy, Policy};
 use crate::scene_state::crdt::{CrdtMessage, decode_batch, encode_batch};
 use crate::scene_state::delegation::{Wallet, create_simple_auth_chain};
 use crate::scene_state::protocol::{MessageType, encode_message};
+use crate::scene_state::runtime::RelayRuntime;
+use crate::scene_state::scene::{Scene, SceneIdentity};
 use crate::scene_state::{
-    RawSettings, SceneHostState, SceneKey, Settings, SweepSummary, loader, router,
+    AUTHORITY_IDLE_WAIT, LOCAL_SCENE_NAME, RawSettings, SceneHostState, SceneKey, Settings,
+    SweepSummary, loader, router,
 };
 use crate::shared::identity::Address;
 use crate::shared::signed_fetch::build_payload_v6;
@@ -84,6 +87,205 @@ async fn host_on(
     let settings = Settings::resolve(raw, &crate::http::Outbound::for_tests()).unwrap();
     let state = Arc::new(SceneHostState::new(pool, storage, policy, settings, None).unwrap());
     Host { state, _tmp: tmp }
+}
+
+async fn local_host() -> Host {
+    let pool = PgPool::connect_lazy("postgres://postgres@127.0.0.1:1/postgres").unwrap();
+    host_on(pool, false, None, |raw| raw.sweep_interval_secs = 0).await
+}
+
+fn insert_local_scene(state: &SceneHostState) {
+    let runtime = Arc::new(RelayRuntime::new("local", Default::default()));
+    let scene = Arc::new(Scene::new(LOCAL_SCENE_NAME, runtime));
+    assert!(state.scenes.insert(LOCAL_SCENE_NAME, scene).is_none());
+}
+
+async fn join_local(state: &SceneHostState) -> u64 {
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let (_, (client, _)) = state
+        .join(&SceneIdentity::local(), |scene| {
+            scene.add_client("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(), tx)
+        })
+        .await
+        .unwrap();
+    client.id
+}
+
+#[tokio::test(start_paused = true)]
+async fn authority_observes_joins_on_both_sides_of_the_idle_check() {
+    let h = local_host().await;
+    let state = &h.state;
+    let mut interval = tokio::time::interval(Duration::from_secs(1));
+    interval.tick().await;
+    insert_local_scene(state);
+
+    // The previous snapshot was empty, but a client joined before the wait.
+    state.recheck_authority().await;
+    join_local(state).await;
+    tokio::time::timeout(
+        Duration::from_millis(1100),
+        state.arm_authority_wait(&mut interval),
+    )
+    .await
+    .expect("current membership must keep the one-second tick");
+    assert_eq!(state.unload(&SceneKey::Local), 1);
+    insert_local_scene(state);
+
+    // A replacement and join between the empty check and the first poll.
+    let wait = state.arm_authority_wait(&mut interval);
+    assert_eq!(state.unload(&SceneKey::Local), 0);
+    insert_local_scene(state);
+    let id = join_local(state).await;
+    tokio::pin!(wait);
+    assert!(futures::poll!(&mut wait).is_ready());
+    state.recheck_authority().await;
+    assert_eq!(
+        *state.authority_cursor.lock(),
+        Some((LOCAL_SCENE_NAME.into(), id))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unrelated_world_hints_do_not_wake_idle_or_busy_hosts() {
+    let h = local_host().await;
+    insert_local_scene(&h.state);
+    let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+    h.state.spawn_jobs(&jobs);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let passes = || jobs.report()[0].passes;
+    for index in 0..50 {
+        h.state
+            .authority_changed(&format!("world:other-{index}.dcl.eth"));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert_eq!(passes(), 1, "only the startup pass while idle");
+    join_local(&h.state).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(passes(), 2, "the first join still wakes the host");
+    h.state.authority_changed("world:other.dcl.eth");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(passes(), 2, "no extra pass while active");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(passes(), 3, "the one-second recovery tick is unchanged");
+    assert!(jobs.shutdown(Duration::from_millis(100)).await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn authority_idles_only_without_clients_and_keeps_hints_and_shutdown_prompt() {
+    use tokio::time::sleep;
+
+    let h = local_host().await;
+    insert_local_scene(&h.state);
+    let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+    h.state.spawn_jobs(&jobs);
+    let passes = || jobs.report()[0].passes;
+    sleep(AUTHORITY_IDLE_WAIT - Duration::from_secs(1)).await;
+    assert_eq!(passes(), 1, "only the startup pass on a quiet host");
+    sleep(Duration::from_millis(1100)).await;
+    assert_eq!(passes(), 2, "idle fallback at {AUTHORITY_IDLE_WAIT:?}");
+
+    h.state.authority_changed("new_deployment");
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(passes(), 2, "the 250 ms minimum spacing still applies");
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(passes(), 3, "a hint wakes an idle host");
+
+    let first = join_local(&h.state).await;
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(passes(), 3, "a join also respects minimum spacing");
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(passes(), 4, "the first client interrupts the idle wait");
+    assert_eq!(
+        *h.state.authority_cursor.lock(),
+        Some((LOCAL_SCENE_NAME.into(), first))
+    );
+    join_local(&h.state).await;
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(passes(), 4, "busy joins do not add passes");
+    h.state.authority_changed("new_deployment");
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(passes(), 5, "a hint still wakes an active host");
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(passes(), 6, "the hint did not postpone the periodic tick");
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(passes(), 7, "lost hints still have one-second recovery");
+
+    assert_eq!(h.state.unload(&SceneKey::Local), 2);
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        passes(),
+        8,
+        "after observing the last departure the host idles again"
+    );
+    assert!(jobs.shutdown(Duration::from_millis(100)).await.is_empty());
+}
+
+#[tokio::test]
+async fn startup_loads_the_development_scene_without_registering_a_job() {
+    let path = std::env::temp_dir().join(format!("scene-{}.js", Uuid::new_v4()));
+    let Some(h) = host_tuned(false, None, |raw| {
+        raw.local_scene_path = Some(path.display().to_string());
+        raw.sweep_interval_secs = 0;
+    })
+    .await
+    else {
+        return;
+    };
+    let jobs = crate::jobs::Jobs::new();
+    h.state.spawn_jobs(&jobs);
+    let names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
+    assert_eq!(names, ["scene-host-authority"]);
+    let joining = h.state.wait_local_startup();
+    tokio::pin!(joining);
+    assert!(futures::poll!(&mut joining).is_pending());
+    // A missing optional file leaves the host usable.
+    h.state.preload_local().await;
+    tokio::time::timeout(Duration::from_secs(1), joining)
+        .await
+        .unwrap();
+    assert_eq!(*h.state.local_startup.borrow(), Some("failed"));
+    assert!(h.state.hosted(&SceneKey::Local).await.is_none());
+    tokio::fs::write(&path, "// local scene").await.unwrap();
+    h.state.preload_local().await;
+    assert_eq!(*h.state.local_startup.borrow(), Some("loaded"));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !jobs.report()[0]
+            .progress
+            .as_deref()
+            .is_some_and(|status| status.contains("local startup loaded"))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("local startup must be reported even when the host is idle");
+    tokio::fs::remove_file(path).await.unwrap();
+    assert!(h.state.hosted(&SceneKey::Local).await.is_some());
+    h.state.unload(&SceneKey::Local);
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
+#[tokio::test]
+async fn local_preload_yields_to_shutdown_while_waiting_for_the_scene_lock() {
+    let Some(h) = host_tuned(false, None, |raw| {
+        raw.local_scene_path = Some("unused.js".into());
+    })
+    .await
+    else {
+        return;
+    };
+    let jobs = crate::jobs::Jobs::new();
+    h.state.spawn_jobs(&jobs);
+    let lock = h.state.load_lock(&SceneKey::Local);
+    let _held = lock.lock().await;
+    let load = h.state.preload_local();
+    tokio::pin!(load);
+    assert!(futures::poll!(&mut load).is_pending());
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    tokio::time::timeout(Duration::from_secs(1), load)
+        .await
+        .unwrap();
+    assert!(h.state.hosted(&SceneKey::Local).await.is_none());
 }
 
 fn world_name() -> WorldName {
@@ -1749,9 +1951,21 @@ async fn mandatory_host_authority_recovers_a_remote_allowlist_removal() {
     )
     .await;
     let addr = serve(h.state.clone()).await;
-    let (mut client, _) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
     let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
     h.state.spawn_jobs(&jobs);
+    let wait_for_pass = async |pass| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while jobs.report()[0].passes < pass {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("an idle wait cannot delay a joined client");
+    };
+    wait_for_pass(1).await;
+    let (mut client, _) = join(addr, &world, VISITOR_KEY, "{}").await.unwrap();
+    wait_for_pass(2).await;
+    // The wake from the join is spent. No hint accompanies this remote edit.
     sqlx::query("DELETE FROM worlds.world_permissions WHERE world_name=$1 AND permission='access'")
         .bind(world.key())
         .execute(&writer)
