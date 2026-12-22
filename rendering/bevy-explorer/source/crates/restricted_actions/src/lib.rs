@@ -2837,8 +2837,8 @@ fn handle_read_file(
             RpcCall::ReadFile { filename, response },
         ) = (&ev.origin, &ev.call)
         {
-            // `scene_file` refuses a url, on every platform: a scene may fetch one only through
-            // `fetch`, which asks for the permission and checks the address
+            // `scene_file` refuses a url, on every platform: `fetch` is the way for a scene to read
+            // one, with the permission and the address check
             let scene_hash = scene_hash.clone();
             let filename = filename.to_owned();
             let ipfs = ipfs.ipfs().clone();

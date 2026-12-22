@@ -3776,6 +3776,14 @@ mod tests {
     async fn a_scene_id_cannot_redirect_a_mapped_file() {
         let (ipfs, cache) = ipfs_with_cache("scene-file-id");
         let absolute = cache.to_str().unwrap();
+        // the scene and file that `bafyscene/models` and `tree.glb` read back as
+        ipfs.add_collection_async(
+            "bafyscene".to_owned(),
+            ContentMap::new_single("models/tree.glb".to_owned(), "bafyother".to_owned()),
+            None,
+            None,
+        )
+        .await;
         for (scene, name) in [
             ("bafyscene/http:", "127.0.0.1/private"),
             ("bafyscene\\https:", "evil.example/x"),
