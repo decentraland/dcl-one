@@ -84,6 +84,8 @@ export function writeGlb(
   nodes: GlbNode[],
   generator = 'Decentraland Creator Hub terrain',
   animation?: GlbAnimation,
+  /** Data of the tool's own, kept in the model's root `extras`; viewers ignore it. */
+  extras?: Record<string, unknown>,
 ): Uint8Array {
   const views: Array<{ bytes: Uint8Array; target?: number }> = [];
   const json: any = {
@@ -95,6 +97,7 @@ export function writeGlb(
     accessors: [],
     bufferViews: [],
     buffers: [],
+    ...(extras ? { extras } : {}),
   };
   const materials: GlbMaterial[] = [];
   const textures: GlbTexture[] = [];
@@ -303,6 +306,21 @@ export function writeGlb(
   dv.setUint32(binStart + 4, CHUNK_BIN, true);
   views.forEach((view, i) => out.set(view.bytes, binStart + 8 + json.bufferViews[i].byteOffset));
   return out;
+}
+
+/** A binary glTF's JSON, or null when the bytes are not one. */
+export function readGlbJson(bytes: Uint8Array): Record<string, unknown> | null {
+  if (bytes.byteLength < 20) return null;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (dv.getUint32(0, true) !== GLB_MAGIC || dv.getUint32(16, true) !== CHUNK_JSON) return null;
+  try {
+    const json = JSON.parse(
+      new TextDecoder().decode(bytes.subarray(20, 20 + dv.getUint32(12, true))),
+    );
+    return json && typeof json === 'object' ? json : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Mirror x into glTF space and wind every triangle to face the way its normals point. */
