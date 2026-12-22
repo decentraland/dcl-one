@@ -463,6 +463,10 @@ async fn harness() -> Harness {
 
 /// A harness on a node whose `REALM_NAME` is `node_realm`, read from its `/about` as at startup.
 async fn harness_on(node_realm: &str) -> Harness {
+    harness_with(node_realm, &["--allowed-realms", "main,boedo.dcl.eth"]).await
+}
+
+async fn harness_with(node_realm: &str, options: &[&str]) -> Harness {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let world: Shared = Arc::default();
     world.lock().node_realm = GenesisRoomRealm::new(node_realm).unwrap();
@@ -504,7 +508,7 @@ async fn harness_on(node_realm: &str) -> Harness {
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let cli = Cli::try_parse_from([
+    let args = [
         "catalyst-multiplayer",
         "--nats-url",
         "nats://127.0.0.1:4222",
@@ -522,10 +526,8 @@ async fn harness_on(node_realm: &str) -> Harness {
         SUPERVISOR,
         "--mint-url",
         "http://controller.example/internal/multiplayer/v1/credentials",
-        "--allowed-realms",
-        "main,boedo.dcl.eth",
-    ])
-    .unwrap();
+    ];
+    let cli = Cli::try_parse_from(args.into_iter().chain(options.iter().copied())).unwrap();
     let mut config = kube::Config::new(base.parse().unwrap());
     config.default_namespace = NS.into();
     let client = kube::Client::try_from(config).unwrap();
@@ -922,6 +924,66 @@ async fn an_emptied_room_s_pod_stops_after_the_grace_period() {
     assert!(failed_at(&h, SCENE_B).is_string());
     let target = Target::of("main", SCENE_B, &GenesisRoomRealm::default()).unwrap();
     assert_eq!(h.controller.ensure(&target, false).await, Start::Exists);
+}
+
+#[tokio::test]
+async fn both_replicas_recover_only_the_listed_world_with_the_configured_pod_limits() {
+    let h = harness_with(
+        "main",
+        &[
+            "--allowed-realms",
+            "boedo.dcl.eth",
+            "--memory-limit",
+            "1Gi",
+            "--cpu-limit",
+            "1",
+            "--require-scene-host-sandbox",
+        ],
+    )
+    .await;
+    // The two Genesis rooms in the harness are occupied too. No join events arrive.
+    {
+        let mut w = h.world.lock();
+        for (name, id) in [
+            ("boedo.dcl.eth", "bafkreiworld"),
+            ("other.dcl.eth", "bafkreiother"),
+        ] {
+            w.world_entities
+                .insert(id.into(), (name.into(), "0,0".into()));
+            w.realm_names.insert(name.into(), name.into());
+            w.rooms.insert(format!("{name}:0,0"), wallet());
+        }
+    }
+    tokio::try_join!(h.controller.reconcile(), h.second.reconcile()).unwrap();
+
+    let target = Target::of(
+        "boedo.dcl.eth",
+        "bafkreiworld",
+        &GenesisRoomRealm::default(),
+    )
+    .unwrap();
+    let w = h.world.lock();
+    assert_eq!(w.pods.len(), 1);
+    let pod = &w.pods[&target.pod_name()];
+    assert_eq!(
+        pod["metadata"]["annotations"][assignment::ANNOTATION_SCENE_HOST_SANDBOX],
+        "require"
+    );
+    let engine = &pod["spec"]["containers"][0];
+    assert_eq!(
+        engine["resources"]["requests"],
+        json!({"cpu": "250m", "memory": "384Mi"})
+    );
+    assert_eq!(
+        engine["resources"]["limits"],
+        json!({"cpu": "1", "memory": "1Gi"})
+    );
+    let supervisor = &pod["spec"]["initContainers"][0];
+    assert_eq!(
+        supervisor["resources"]["requests"],
+        json!({"cpu": "20m", "memory": "32Mi"})
+    );
+    assert_eq!(supervisor["resources"]["limits"]["memory"], "64Mi");
 }
 
 #[tokio::test]
@@ -2478,6 +2540,35 @@ async fn a_stuck_start_reports_the_failed_execution_and_its_replacement() {
             .clone()
     };
     assert_ne!(execution(&failure), execution(&replacement));
+}
+
+#[tokio::test]
+async fn only_supervisor_exit_75_reports_a_broken_scene_even_when_the_engine_exited_cleanly() {
+    for (engine_code, supervisor_code, broken) in [(0, 75, true), (75, 0, false)] {
+        let mut h = harness().await;
+        h.world.lock().rooms.insert("5,5".into(), vec![]);
+        h.controller.handle_event(&join(SCENE_A)).await;
+        let mut rx = capture_lifecycle(&mut h).await;
+        h.edit_pod(SCENE_A, |pod| {
+            for (statuses, code) in [
+                ("containerStatuses", engine_code),
+                ("initContainerStatuses", supervisor_code),
+            ] {
+                let container = &mut pod["status"][statuses][0];
+                container["restartCount"] = json!(1);
+                container["lastState"] = json!({"terminated": {
+                    "exitCode": code, "message": "private diagnostic"
+                }});
+            }
+        });
+        h.controller.reconcile().await.unwrap();
+        let record = next_lifecycle(&mut rx).await;
+        let body = record["body"]["stringValue"].as_str().unwrap();
+        assert_eq!(record["severityText"], "ERROR");
+        assert!(body.contains("normal exit"));
+        assert_eq!(body.contains("scene-broken"), broken);
+        assert!(!record.to_string().contains("private diagnostic"));
+    }
 }
 
 #[tokio::test]

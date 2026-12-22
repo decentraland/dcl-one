@@ -289,6 +289,8 @@ impl Lifecycle {
                 let why = exit.map_or("unknown cause", |exit| {
                     if exit.reason.as_deref() == Some("OOMKilled") {
                         "memory limit exceeded (OOMKilled)"
+                    } else if name == SUPERVISOR && exit.exit_code == pods::EXIT_BROKEN {
+                        "scene failed at runtime (scene-broken)"
                     } else if exit.exit_code == 0 {
                         "normal exit"
                     } else {
