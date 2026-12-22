@@ -195,10 +195,10 @@ class GatewayFixture(unittest.TestCase):
             except ProcessLookupError:
                 pass
 
-    def request(self, path, body=None, method=None):
+    def request(self, path, body=None, method=None, host="localhost"):
         conn = HTTPConnection(*self.address, timeout=2)
         try:
-            conn.request(method or ("GET" if body is None else "POST"), path, body, {"Host": "localhost"})
+            conn.request(method or ("GET" if body is None else "POST"), path, body, {"Host": host})
             response = conn.getresponse()
             self.headers = response.headers
             return response.status, response.read()
@@ -269,11 +269,24 @@ class GatewayFixture(unittest.TestCase):
 class RollingDeploymentTest(GatewayFixture):
     headless = True
 
+    def expect_rollout(self, replicas, commit=None):
+        expected = {"complete": commit is not None, "commitHash": commit, "replicas": replicas}
+        self.expect_pool("/_gateway/rollout-status", json.dumps(expected).encode())
+        self.assertEqual(self.headers.get_all("Cache-Control"), ["no-store"])
+        self.assertEqual(self.headers.get_content_type(), "application/json")
+        status, body = self.request("/_gateway/rollout")
+        self.assertEqual(self.headers.get_all("Cache-Control"), ["no-store"])
+        self.assertEqual(status, 200 if commit else 503)
+        if commit:
+            self.assertEqual(json.loads(body), {"replicas": replicas, "commitHash": commit})
+
     def test_surge_and_replacement_keep_http_available_during_connector_handoff(self):
         self.expect_pool("/ping", b"A", b"B")
         self.expect_pool("/ws", b"A")
         self.expect_pool("/cast-presenter-service", b"Cast")
-        self.assertEqual(json.loads(self.request("/_gateway/rollout")[1]), {"replicas": 2, "commitHash": "a" * 40})
+        self.expect_rollout(2, "a" * 40)
+        self.assertEqual(self.request("/_gateway/rollout-status", host="unknown.invalid")[0], 200)
+        self.assertEqual(self.request("/_gateway/rollout-status/", host="unknown.invalid")[0], 404)
         finish = self.begin_upload("/worlds-content-server/entities", b"in-flight")
         pending = self.pods.with_suffix(".next")
         pending.write_text("127.0.0.3 127.0.0.1 127.0.0.2")
@@ -290,24 +303,35 @@ class RollingDeploymentTest(GatewayFixture):
             time.sleep(0.15)
         else:
             self.fail("surge pod never received a write")
-        self.assertEqual(self.request("/_gateway/rollout")[0], 503)
+        self.expect_rollout(3)
         self.a.ready = False
         self.expect_pool("/ping", b"B", b"C")
         self.expect_pool("/ws", b"A")
+        self.expect_rollout(2)
         self.a.connector = False
         self.c.connector = True
         pending.write_text("127.0.0.2 127.0.0.3")
         pending.replace(self.pods)
         self.expect_pool("/ws", b"C")
         self.expect_pool("/cast-presenter-service", b"Cast")
-        self.assertEqual(self.request("/_gateway/rollout")[0], 503)
+        self.expect_rollout(2)
         self.assertIn(finish(), [(200, b"B"), (200, b"C")])
         self.assertCountEqual(self.a.writes + self.b.writes + self.c.writes, writes + [b"in-flight"])
         self.b.revision = self.c.revision
-        self.expect_pool("/_gateway/rollout", json.dumps({"commitHash": "b" * 40, "replicas": 2}).encode())
+        self.expect_rollout(2, "b" * 40)
 
 
 class ReadyNginxTest(GatewayFixture):
+    def test_idle_handoff_reloads_directly_to_the_new_connector(self):
+        self.expect_pool("/ws", b"A")
+        # Let the startup reload cooldown elapse so an empty pool would
+        # immediately reach nginx if the successor needed another round.
+        time.sleep(2)
+        self.b.connector = True
+        self.a.connector = False
+        self.expect_pool("/ws", b"B")
+        self.assertNotIn("connector=0", self.log.read_text())
+
     def test_quit_keeps_memory_and_disk_uploads_dispatchable(self):
         self.expect_pool("/ping", b"A", b"B")
         bodies = [b"small", b"d" * 131072]

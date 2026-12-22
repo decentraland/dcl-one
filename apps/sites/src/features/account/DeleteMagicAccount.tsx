@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 
 import { magicApiKey } from "@/data/lib/auth/magic-config";
-import { magicClient } from "@/data/lib/auth/magic-session";
+import { magicAccountState, magicClient } from "@/data/lib/auth/magic-session";
 import { getIdentity } from "@/data/lib/auth/session";
 import { signRequest } from "@/data/lib/auth/signer";
 
@@ -53,7 +53,8 @@ export function useMagicAccountDeletion({ address, onDeleted }: { address: strin
         throw new Error(copy.signInAgain);
       }
       const magic = await magicClient(magicApiKey());
-      if (!(await magic.user.isLoggedIn())) {
+      // Its token authorizes the deletion: asked only while Magic is plainly logged in as this account (`magicAccountState`).
+      if ((await magicAccountState(magic, address)) !== "current") {
         throw new Error(copy.magicSignIn);
       }
       const didToken = await magic.user.getIdToken({ lifespan: 120 });

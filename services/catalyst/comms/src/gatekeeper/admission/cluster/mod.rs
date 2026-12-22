@@ -156,6 +156,9 @@ pub fn fence_for(
 /// it closes when it loses it.
 #[async_trait::async_trait]
 pub trait ConnectorTerm: Send + Sync + 'static {
+    /// The local HTTP listener has bound and has not begun draining.
+    fn listener_ready(&self) -> bool;
+
     /// Wait for the previous term's sockets. Return true only if this term
     /// opened. Cancellation before admission leaves the fence unpublished.
     async fn open(
@@ -288,36 +291,57 @@ impl ClusterRuntime {
         &self,
         jobs: &crate::jobs::Jobs,
         name: &'static str,
+        rollout_cohort: Option<String>,
         term: Arc<dyn ConnectorTerm>,
     ) -> tokio_util::sync::CancellationToken {
         let candidate = self.subscriber.clone();
         let (requires_broker, timing) = candidate.connect_candidate();
+        let requires_listener = rollout_cohort.is_some();
+        let listener = term.clone();
         let wait = move |yielded: bool| {
-            if !requires_broker || (!yielded && candidate.is_ready()) {
+            let mut recover = requires_broker && (yielded || !candidate.is_ready());
+            if !recover && (!requires_listener || listener.listener_ready()) {
                 return None;
             }
             let candidate = candidate.clone();
-            Some(async move { timing.wait_for_recovery(|| candidate.is_ready()).await })
+            let listener = listener.clone();
+            Some(async move {
+                loop {
+                    if recover {
+                        timing.wait_for_recovery(|| candidate.is_ready()).await;
+                    }
+                    if !requires_listener || listener.listener_ready() {
+                        return;
+                    }
+                    tokio::time::sleep(timing.sample / 10).await;
+                    recover = requires_broker && !candidate.is_ready();
+                }
+            })
         };
         let subscriber = self.subscriber.clone();
-        jobs.spawn_leased_fallback_when(name, wait, move |ctx| {
+        jobs.spawn_leased_fallback_when(name, rollout_cohort.clone(), wait, move |ctx| {
             let subscriber = subscriber.clone();
             let term = term.clone();
+            let rollout_cohort = rollout_cohort.clone();
             async move {
-                let Some(fence) = ctx.fence().cloned() else {
+                let Some(lease) = ctx.lease() else {
                     anyhow::bail!("connector requires a fenced lease");
                 };
-                // The link could have dropped during the SQL attempt.
-                if ctx.cancel.is_cancelled() || (requires_broker && !subscriber.is_ready()) {
+                // Either dependency could have gone away during the SQL attempt.
+                if ctx.cancel.is_cancelled()
+                    || (requires_broker && !subscriber.is_ready())
+                    || (requires_listener && !term.listener_ready())
+                {
                     return Ok(());
                 }
                 subscriber.start();
                 let mut opened = false;
-                tokio::select! {
+                let cancelled = tokio::select! {
                     biased;
-                    _ = ctx.cancel.cancelled() => {},
+                    _ = ctx.cancel.cancelled() => true,
                     _ = timing.sustained_loss(|| subscriber.is_ready()), if requires_broker => {
                         tracing::warn!("yielding connector lease after sustained NATS readiness loss");
+                        false
                     }
                     _ = async {
                         // Registering the island feed invalidates the previous broker
@@ -325,19 +349,27 @@ impl ClusterRuntime {
                         while requires_broker && !subscriber.is_ready() {
                             tokio::time::sleep(timing.sample / 10).await;
                         }
-                        opened = term.clone().open(fence, &ctx.cancel).await;
+                        opened = term.clone().open(lease.fence().clone(), &ctx.cancel).await;
                         if !opened {
                             return;
                         }
                         tracing::info!("connector role held: admitting sockets");
                         upkeep(&subscriber, &ctx.cancel).await;
                         ctx.cancel.cancelled().await;
-                    } => {}
-                }
+                    } => ctx.cancel.is_cancelled(),
+                };
                 if opened {
                     term.close().await;
                 }
                 subscriber.stop().await;
+                // Only a planned drain of an open term should influence the next
+                // election. A lost lease also cancels the job's token.
+                if opened && cancelled
+                    && let Some(cohort) = rollout_cohort.as_deref()
+                    && !lease.lost().is_cancelled()
+                {
+                    lease.announce_handoff(cohort).await;
+                }
                 tracing::info!("connector role released: sockets closed");
                 Ok(())
             }
