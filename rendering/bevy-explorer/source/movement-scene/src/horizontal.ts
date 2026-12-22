@@ -14,7 +14,7 @@ import type { Gait } from './animation-parameters';
 import { airLaunchTime, isGliding, leftEdge, slideVelocity, steepAhead, stunEndTime, stunned, wallContact } from './vertical';
 import { NO_SLOPE, Slope, slope } from './slope';
 import { getWalkAxis } from './walk';
-import { oneStep, stepsFor, tickAdvance } from './clock';
+import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
 import { settings } from './settings';
 import { turnToward } from './turn';
 
@@ -36,10 +36,26 @@ const composedSlide = { x: 0, z: 0 };
 // camera-relative horizontal unit vectors
 var fwd = Vector3.Zero();
 var right = Vector3.Zero();
-type StepInput = { x: number; z: number; limit: number; grounded: boolean };
-const input: StepInput = { x: 0, z: 0, limit: 0, grounded: true };
-// The steps that cover the time up to this tick's frame use the previous tick's input.
-const prevInput: StepInput = { x: 0, z: 0, limit: 0, grounded: true };
+// stick: a stick moves the player, not keys
+export type StepInput = { x: number; z: number; limit: number; grounded: boolean; stick: boolean };
+const input: StepInput = { x: 0, z: 0, limit: 0, grounded: true, stick: false };
+// The steps for the frames the scene missed since the last tick use the previous tick's input, this frame's its own.
+const prevInput: StepInput = { x: 0, z: 0, limit: 0, grounded: true, stick: false };
+
+// The stick that moves the player, camera-relative, x to the right and z forward: its direction and how far it is pushed
+// (0..1). Undefined when keys move the player, and on engines that do not report a stick.
+export type MoveStick = { x: number; z: number; push: number };
+var moveStick: MoveStick | undefined = undefined;
+
+export function stickOf(stick: { x: number; y: number } | undefined): MoveStick | undefined {
+  const length = stick === undefined ? 0 : Math.hypot(stick.x, stick.y);
+  return stick === undefined || !(length > 1e-4) || !Number.isFinite(length) ? undefined
+    : { x: stick.x / length, z: stick.y / length, push: Math.min(1, length) };
+}
+
+export function updateMoveStick(stick: { x: number; y: number } | undefined) {
+  moveStick = stickOf(stick);
+}
 
 function readInput() {
   const camera = Transform.get(engine.CameraEntity);
@@ -52,14 +68,20 @@ function readInput() {
 
   // Auto-walk takes priority. getWalkAxis() returns null, and cancels the walk, on manual input.
   const walkAxis = getWalkAxis();
+  const stick = walkAxis === null ? moveStick : undefined;
   if (walkAxis !== null) {
     Vector3.copyFrom(walkAxis, movementAxis);
   } else {
     Vector3.copyFrom(VEC3_ZERO, movementAxis);
-    if (inputSystem.isPressed(InputAction.IA_LEFT)) Vector3.subtractToRef(movementAxis, right, movementAxis);
-    if (inputSystem.isPressed(InputAction.IA_RIGHT)) Vector3.addToRef(movementAxis, right, movementAxis);
-    if (inputSystem.isPressed(InputAction.IA_FORWARD)) Vector3.addToRef(movementAxis, fwd, movementAxis);
-    if (inputSystem.isPressed(InputAction.IA_BACKWARD)) Vector3.subtractToRef(movementAxis, fwd, movementAxis);
+    if (stick !== undefined) {
+      movementAxis.x = right.x * stick.x + fwd.x * stick.z;
+      movementAxis.z = right.z * stick.x + fwd.z * stick.z;
+    } else {
+      if (inputSystem.isPressed(InputAction.IA_LEFT)) Vector3.subtractToRef(movementAxis, right, movementAxis);
+      if (inputSystem.isPressed(InputAction.IA_RIGHT)) Vector3.addToRef(movementAxis, right, movementAxis);
+      if (inputSystem.isPressed(InputAction.IA_FORWARD)) Vector3.addToRef(movementAxis, fwd, movementAxis);
+      if (inputSystem.isPressed(InputAction.IA_BACKWARD)) Vector3.subtractToRef(movementAxis, fwd, movementAxis);
+    }
     Vector3.normalizeToRef(movementAxis, movementAxis);
   }
 
@@ -67,15 +89,18 @@ function readInput() {
   input.z = snap(Vector3.dot(movementAxis, fwd));
   // Each held key drives its axis at full speed, and the step cuts the move to the gait's speed. With shortened axes,
   // adding or releasing a side key while running would dip the speed instead of only turning the move.
-  if (walkAxis === null && input.x !== 0 && input.z !== 0) {
+  if (walkAxis === null && stick === undefined && input.x !== 0 && input.z !== 0) {
     input.x = Math.sign(input.x);
     input.z = Math.sign(input.z);
   }
   const key: GaitKey = inputSystem.isPressed(InputAction.IA_MODIFIER) ? 'run'
-    : inputSystem.isPressed(InputAction.IA_WALK) ? 'walk'
+    : stick === undefined && inputSystem.isPressed(InputAction.IA_WALK) ? 'walk'
     : 'none';
-  input.limit = isGliding ? glidingSpeed : key === 'run' ? sprintSpeed : key === 'walk' ? walkSpeed : jogSpeed;
+  input.limit = isGliding ? glidingSpeed : key === 'run' ? sprintSpeed : key === 'walk' ? walkSpeed
+    // a stick goes from the walk to the jog the further it is pushed
+    : stick !== undefined ? walkSpeed + (jogSpeed - walkSpeed) * stick.push : jogSpeed;
   input.grounded = grounded;
+  input.stick = stick !== undefined;
   if (!isGliding) input.limit *= slopeSpeedFactor();
   gait = input.x === 0 && input.z === 0 ? 'idle' : keyGait(key);
 }
@@ -101,7 +126,7 @@ function snap(a: number): number {
 }
 
 function copyInput(from: StepInput, to: StepInput) {
-  to.x = from.x; to.z = from.z; to.limit = from.limit; to.grounded = from.grounded;
+  to.x = from.x; to.z = from.z; to.limit = from.limit; to.grounded = from.grounded; to.stick = from.stick;
 }
 
 // ---------------------------------------------------------------- per-frame model
@@ -109,8 +134,9 @@ function copyInput(from: StepInput, to: StepInput) {
 // ax/az: camera-relative axis speeds (right, forward). adx/adz: their smoothing rates. weight: input-hold weight (0..1).
 // vx/vz: world-space move velocity. ex/ez: velocity of scene pushes. t: model time at the end of the steps run so far.
 // t0: start of the last step.
-type State = { ax: number; az: number; adx: number; adz: number; weight: number; vx: number; vz: number; ex: number; ez: number; t: number; t0: number };
-const state: State = { ax: 0, az: 0, adx: 0, adz: 0, weight: 0, vx: 0, vz: 0, ex: 0, ez: 0, t: 0, t0: 0 };
+export type State = { ax: number; az: number; adx: number; adz: number; weight: number; vx: number; vz: number; ex: number; ez: number; t: number; t0: number };
+export const initialState = (): State => ({ ax: 0, az: 0, adx: 0, adz: 0, weight: 0, vx: 0, vz: 0, ex: 0, ez: 0, t: 0, t0: 0 });
+const state: State = initialState();
 // The air jump's launch time from the vertical model, read once per tick.
 var launchTime = -1e9;
 // Steps starting before this time are stunned, read once per tick.
@@ -143,7 +169,7 @@ function smoothDamp(current: number, target: number, rate: number, smoothTime: n
   return out;
 }
 
-function step(s: State, c: StepInput, h: number, pushGrounded: boolean) {
+export function step(s: State, c: StepInput, h: number, pushGrounded: boolean) {
   const prevT0 = s.t0;
   const t0 = s.t;
   s.t0 = t0;
@@ -158,18 +184,27 @@ function step(s: State, c: StepInput, h: number, pushGrounded: boolean) {
   const k = accelCurve(0.5 * (w0 + s.weight));
   const accel = c.grounded ? GROUND_ACCEL + (GROUND_MAX_ACCEL - GROUND_ACCEL) * k : AIR_ACCEL + (AIR_MAX_ACCEL - AIR_ACCEL) * k;
 
-  // A held axis keeps its speed when its key flips sign, then moves toward the target. A released axis settles to 0.
-  if (c.x !== 0) {
-    s.ax = moveTowards(Math.sign(xTarget) * Math.abs(s.ax), xTarget, accel * h);
+  if (c.stick) {
+    // A stick holds both axes, so one it leaves at 0 slows down as the other speeds up and a turn keeps its speed. Only a
+    // stick pulled back past the side turns the move at once, as an opposite key does.
+    const back = s.ax * xTarget + s.az * zTarget < 0;
+    s.ax = moveTowards(back && xTarget !== 0 ? Math.sign(xTarget) * Math.abs(s.ax) : s.ax, xTarget, accel * h);
+    s.az = moveTowards(back && zTarget !== 0 ? Math.sign(zTarget) * Math.abs(s.az) : s.az, zTarget, accel * h);
+    s.adx = 0; s.adz = 0;
   } else {
-    s.ax = smoothDamp(s.ax, 0, s.adx, settings.dampTimeGround, h);
-    s.adx = rateOut[0];
-  }
-  if (c.z !== 0) {
-    s.az = moveTowards(Math.sign(zTarget) * Math.abs(s.az), zTarget, accel * h);
-  } else {
-    s.az = smoothDamp(s.az, 0, s.adz, settings.dampTimeGround, h);
-    s.adz = rateOut[0];
+    // A held axis keeps its speed when its key flips sign, then moves toward the target. A released axis settles to 0.
+    if (c.x !== 0) {
+      s.ax = moveTowards(Math.sign(xTarget) * Math.abs(s.ax), xTarget, accel * h);
+    } else {
+      s.ax = smoothDamp(s.ax, 0, s.adx, settings.dampTimeGround, h);
+      s.adx = rateOut[0];
+    }
+    if (c.z !== 0) {
+      s.az = moveTowards(Math.sign(zTarget) * Math.abs(s.az), zTarget, accel * h);
+    } else {
+      s.az = smoothDamp(s.az, 0, s.adz, settings.dampTimeGround, h);
+      s.adz = rateOut[0];
+    }
   }
 
   let tx = right.x * s.ax + fwd.x * s.az;
@@ -241,13 +276,15 @@ export function updateHorizontalVelocity(push: { x: number, z: number } = { x: 0
   state.ex += prevExternalVelocity.x;
   state.ez += prevExternalVelocity.z;
 
-  // The steps up to this frame use the previous tick's keys, but leaving an edge applies to them at once, so a release a
+  // The steps before this frame use the previous tick's keys, but leaving an edge applies to them at once, so a release a
   // frame before an edge is a release in the air past it.
   if (leftEdge) prevInput.grounded = false;
   // The pushes fade as on the ground only while the avatar was on it last tick and, after the vertical model that ran
   // before, still is: from the tick it leaves the ground (a launching push, a step off its support, a jump) they fade as
   // in the air.
-  advance(state, prevInput, tickAdvance, prevInput.grounded && grounded);
+  const missed = Math.max(0, tickAdvance - frameTime);
+  advance(state, prevInput, missed, prevInput.grounded && grounded);
+  advance(state, input, tickAdvance - missed, prevInput.grounded && grounded);
 
   composeHorizontalReply(state.vx, state.vz, state.ex + push.x, state.ez + push.z,
     input.grounded ? steepAhead() : null, input.grounded ? wallContact() : null, slope, velocity.y, slideVelocity());

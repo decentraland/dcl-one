@@ -1,7 +1,7 @@
 import { AssetLoad, AudioSource, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, Entity, MovementAnimation, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
-import { gait, moveSpeed, orientation, recordSentSlide, relativeDegrees, updateHorizontalVelocity } from './horizontal';
+import { gait, moveSpeed, orientation, recordSentSlide, relativeDegrees, updateHorizontalVelocity, updateMoveStick } from './horizontal';
 import { animationVerticalSpeed, cutLanding, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpsGivenBack, jumpStartHeight, landingCut, landingStuns, recordSlideReply, stunned, stunPending, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
 import { slope } from './slope';
@@ -107,6 +107,7 @@ function initFrame() {
   time += tickTime;
 
   initParameters(movementInfo?.activeAvatarLocomotionSettings, movementInfo?.activeInputModifier);
+  updateMoveStick(movementInfo?.moveStick);
   updateEngineWalk(movementInfo?.walkTarget, movementInfo?.walkThreshold);
 
   // If we are not in control (engine consumed a different velocity than we

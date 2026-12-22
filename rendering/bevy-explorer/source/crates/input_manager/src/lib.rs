@@ -423,6 +423,34 @@ impl InputManager<'_, '_> {
             * self.map.sensitivities.get(&set.label).unwrap_or(&1.0)
     }
 
+    /// The stick that holds `set`: its analog bindings, at most 1 long. None at rest and while a
+    /// key or a button holds `set`, so the drift of a stick does not steer the keys.
+    pub fn get_stick(&self, set: InputDirectionalSet, priority: InputPriority) -> Option<Vec2> {
+        if set
+            .actions
+            .iter()
+            .flatten()
+            .any(|action| self.is_button_down(*action, priority))
+        {
+            return None;
+        }
+        let [right, left, up, down] = set.actions.map(|action| {
+            action.map_or(0.0, |action| {
+                self.inputs(action)
+                    .filter(|item| self.check_priority(item, priority))
+                    .map(|item| match item {
+                        InputIdentifier::Analog(axis, direction) => {
+                            self.axis_data.analog(*axis, *direction)
+                        }
+                        _ => 0.0,
+                    })
+                    .sum::<f32>()
+            })
+        });
+        let stick = Vec2::new(right - left, up - down).clamp_length_max(1.0);
+        (stick != Vec2::ZERO).then_some(stick)
+    }
+
     fn input_just_down(&self, input: &InputIdentifier) -> bool {
         match input {
             InputIdentifier::Key(k) => self.key_input.just_pressed(*k),
@@ -1058,7 +1086,10 @@ fn reset_controls_command(
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::SystemId;
-    use common::rpc::{RpcStreamReceiver, RpcStreamSender};
+    use common::{
+        inputs::MOVE_SET,
+        rpc::{RpcStreamReceiver, RpcStreamSender},
+    };
 
     use super::*;
 
@@ -1158,6 +1189,41 @@ mod tests {
             edges(&mut receiver),
             [(SystemAction::Emote, true), (SystemAction::Emote, false)]
         );
+    }
+
+    #[test]
+    fn the_stick_that_moves_the_player() {
+        let (mut world, _receiver) = world();
+        let read = world
+            .register_system(|input: InputManager| input.get_stick(MOVE_SET, InputPriority::Scene));
+        let stick = |world: &mut World, axes: Vec2| {
+            world
+                .resource_mut::<CumulativeAxisData>()
+                .current
+                .insert(AxisIdentifier::GamepadLeft, axes);
+            world.run_system(read).unwrap()
+        };
+
+        assert_eq!(stick(&mut world, Vec2::ZERO), None);
+        // x to the right and y forward, as far as it is pushed
+        let push = Vec2::new(0.3, -0.4);
+        assert_eq!(stick(&mut world, push), Some(push));
+        // a pad's square corner is a full push
+        let corner = stick(&mut world, Vec2::ONE).unwrap();
+        assert!((corner.length() - 1.0).abs() < 1e-6, "{corner}");
+
+        // a key moves the player and the stick only drifts
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyW);
+        assert_eq!(stick(&mut world, Vec2::new(0.06, 0.0)), None);
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+
+        // a HUD surface that holds input keeps the stick from scenes
+        world
+            .resource_mut::<InputPriorities>()
+            .reserve(InputType::All, InputPriority::Ui);
+        assert_eq!(stick(&mut world, push), None);
     }
 
     /// The scene edges of one frame, with the presses kept from the frames before it.

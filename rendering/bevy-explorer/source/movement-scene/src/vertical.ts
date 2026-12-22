@@ -588,7 +588,18 @@ function applyJumpAndGravity(noGravity: boolean) {
   else if (!onGround) vstate.topY = vstate.prop === GlideProp.GLIDING ? playerPosition.y : playerPosition.y > placedY ? Math.max(vstate.topY, playerPosition.y) : vstate.topY;
   vstate.launched = false;
   vstate.airLaunched = false;
-  // the steps up to the end of this frame run on the previous tick's keys
+  // The keys hold from this frame on: its step runs on them, and a press is due on it. A tick that covers more than its
+  // frame runs on the previous tick's keys, and a press is then due on the first step after it.
+  const press = pressed && !jumpWasPressed;
+  const inFrame = stepsFor(tickAdvance) === 1 && tickAdvance <= frameTime + EPS;
+  if (inFrame) {
+    prevJumpPressed = pressed;
+    prevRunning = running;
+    if (press) {
+      vstate.triggerT = vstate.t;
+      vstate.pressBack = 0;
+    }
+  }
   const replyVy = verticalTick(
     vstate, prevExternalVelocity.y, onGround, pushLaunched, prevJumpPressed, prevRunning, noGravity, tickAdvance, tickTime,
     slope,
@@ -603,8 +614,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     jumpStartHeight = playerPosition.y;
   }
 
-  // a press is due on the first step after this frame
-  if (pressed && !jumpWasPressed) {
+  if (press && !inFrame) {
     vstate.triggerT = vstate.t;
     // the frames of this tick before the current one
     vstate.pressBack = Math.max(0, tickAdvance - frameTime);

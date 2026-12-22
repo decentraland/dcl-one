@@ -20,7 +20,7 @@ use common::{
 };
 use dcl_component::{
     proto_components::{
-        common::Vector3,
+        common::{Vector2, Vector3},
         sdk::components::{
             AvatarAnimationState, MovementAnimation, PbAvatarLocomotionSettings, PbAvatarMovement,
             PbAvatarMovementInfo, PbPhysicsCombinedForce, PbPhysicsCombinedImpulse,
@@ -29,7 +29,7 @@ use dcl_component::{
     DclReader, DclWriter, SceneComponentId, SceneEntityId,
 };
 use dcl_types::interface::{ComponentPosition, CrdtType};
-use input_manager::{InputManager, InputPriority};
+use input_manager::{InputManager, InputPriority, WalkToggle};
 use ipfs::{
     ipfs_path::{IpfsPath, IpfsType},
     IpfsAssetServer,
@@ -1320,6 +1320,8 @@ fn broadcast_movement_info(
     movement: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &MovementPeriod)>,
     time: Res<Time>,
+    input_manager: InputManager,
+    walk: Res<WalkToggle>,
     mut buf: Local<Vec<u8>>,
 ) {
     let (maybe_locomotion, maybe_modifier) = active_components.single().unwrap_or_default();
@@ -1335,6 +1337,12 @@ fn broadcast_movement_info(
         duration: s.duration,
         loop_count: s.loop_count,
     });
+
+    // left out while walking: the stick's push would set the speed in place of the walk key
+    info.0.move_stick = input_manager
+        .get_stick(MOVE_SET, InputPriority::Scene)
+        .filter(|_| !walk.walking())
+        .map(Vector2::from);
 
     // the velocity a scene writes this tick is applied over this frame's delta
     info.0.step_time = time.delta_secs();
@@ -1401,6 +1409,7 @@ fn broadcast_movement_info(
         physics_force: None,
         collider_velocity: None,
         controlled: false,
+        move_stick: None,
     }
 }
 
