@@ -30,11 +30,14 @@ The account qualifies while the switch is on and this browser holds its
 sign-in:
 - its thirdweb in-app session;
 - or its Magic sign-in (Google, Apple, Discord, X), with
-  `dapps-shop-ethereum-by-magic` on too.
+  `dapps-shop-ethereum-by-magic` on too, and only while this browser holds no
+  thirdweb session at all. Another account's thirdweb session here doesn't say
+  which sign-in is the live one, so it rules Magic out.
 
-When this browser holds the account's thirdweb session, thirdweb signs. Each
-signature asks only the wallet that was picked when it started; if that wallet
-fails, the other one is never tried. Right before the wallet is asked, with
+When this browser holds the account's thirdweb session, thirdweb signs. The
+wallet is picked when the buyer presses to confirm, and the whole purchase or
+offer is held to it: each signature asks only that wallet, and if it fails, the
+other one is never tried. Right before the wallet is asked, with
 nothing awaited in between, the attempt must still be within its time and its
 review still open, and the wallet and sign-in must be the same; otherwise the
 wallet is asked nothing. A change of wallet or sign-in while it signs drops the
@@ -114,7 +117,9 @@ it sends nothing.
   - Before each signature, Magic must still be logged in as the account, on
     that chain.
   - It is asked only to sign (`eth_signTransaction`), and the Shop broadcasts
-    what it signed, as with thirdweb. It opens no window of its own for that.
+    what it signed, as with thirdweb. With the Magic account settings it was
+    tested with, it opened no window of its own for that. Whether it does
+    depends on those settings, not on the Shop's code.
   - The Shop checks the bytes Magic signs, as it checks thirdweb's.
   - Magic's own switch stays off until a purchase and an offer have gone
     through with a Magic account.

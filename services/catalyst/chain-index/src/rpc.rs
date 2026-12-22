@@ -242,8 +242,19 @@ pub struct RpcLog {
     pub transaction_hash: Option<String>,
 }
 
+// Keep zero padding for provider compatibility. Checking the first digit
+// prevents from_str_radix from accepting a leading sign.
+fn quantity_digits(s: &str) -> Option<&str> {
+    let digits = s.strip_prefix("0x")?;
+    digits
+        .as_bytes()
+        .first()?
+        .is_ascii_hexdigit()
+        .then_some(digits)
+}
+
 pub fn hex_to_i64(s: &str) -> Option<i64> {
-    i64::from_str_radix(s.trim_start_matches("0x"), 16).ok()
+    i64::from_str_radix(quantity_digits(s)?, 16).ok()
 }
 
 /// The public RPC caps a filtered `eth_getLogs` at ten thousand rows but names
@@ -560,7 +571,8 @@ impl<'a> Rpc<'a> {
         let v = self.call("eth_blockNumber", json!([])).await?;
         v.get("result")
             .and_then(Value::as_str)
-            .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+            .and_then(quantity_digits)
+            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
             .ok_or_else(|| RpcError::Rpc(format!("eth_blockNumber returned {v}")))
     }
 
@@ -1069,6 +1081,17 @@ mod tests {
             "exceed max addresses or topics per search position"
         ));
         assert!(!is_address_limit("range 50000 exceeds limit of 10000"));
+    }
+
+    #[test]
+    fn rpc_quantities_match_lean() {
+        let cases = include_str!("quantity_cases.txt");
+        assert_eq!(cases.lines().count(), 21);
+        for line in cases.lines() {
+            let (input, answer) = line.split_once('\t').unwrap();
+            let expected = (answer != "reject").then(|| answer.parse::<i64>().unwrap());
+            assert_eq!(hex_to_i64(input), expected, "{input:?}");
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@ push to the previous main tip, including both sides of renames. Each main
 push gets its own concurrency group in both workflows so a later push cannot
 replace its pending run.
 
-Inputs include chain sources, the job fence and casts, LAND ingestion and
+Inputs include chain sources, the job fence, lease dispatcher and casts, LAND ingestion and
 publication, Shop market modules (except specified routes and payment
 integrations), oracle and replay fixtures, contract addresses, Cargo manifests
 and lockfile, proof sources, checker scripts and the reusable workflow.
@@ -283,12 +283,17 @@ payments. Per-payment conservation implies conservation per currency.
 
 The [settlement writer](../../services/catalyst/shop/src/market/sale_fold/settlements.rs)
 requires a complete allocation and checks each payout against the amount
-and currency being settled. The test compares 112 Lean cases with Rust,
-including the maximum unsigned 256-bit amount, and persists the accepted
+and currency being settled. Lean checks that each rate used in a successful
+allocation lies between zero and one million ppm inclusive. Rust and Lean
+skip the royalty rate when there are no recipients and skip the fee rate
+when recipients exist and the collector is disabled. The test compares
+504 cases across both collector settings, including negative and excessive
+rates and the maximum unsigned 256-bit amount. It persists the accepted
 cases in PostgreSQL. Each attempted unbalanced write must leave its
-payment unsettled. The model assumes the correct receipt, rates, parties
-and currency have been selected. The refund lemma applies to a return of
-funds debited from the corresponding balances. This ledger records retained
+payment unsettled. The write theorem requires a payment without payouts,
+as the fold only settles executions whose receipt is unread. The model
+assumes the correct receipt, rates, parties and currency have been
+selected. The refund proofs cover a single return and a list of partial returns. Each debit must fit its corresponding balance. This ledger records retained
 rounding. It has no explicit refund event. Card refunds and disputes are
 outside the chain index.
 
@@ -345,6 +350,81 @@ The takeover test exercises rollback of a stale fold and its trigger.
 Negative controls include an inverted SQL event order and thirteen isolated
 Rust mutations covering publication, scan arithmetic, order and recovery.
 
+## Routing, locks and writes
+
+[Routing.lean](Routing.lean) proves that clipping and splitting a shared
+response preserves each member's ordered results, including overlapping
+members, duplicate logs and first-topic wildcards. Folding topic sets by
+address accepts exactly the union of the member predicates. This assumes
+the provider returns the complete filtered response.
+
+The quantity proofs cover hexadecimal accumulation, zero padding and the
+signed database bound. [QuantityCases.lean](QuantityCases.lean) generates
+21 cases checked against Rust's `hex_to_i64`. Quantities require one lowercase
+`0x` prefix and at least one unsigned hexadecimal digit. The decoder accepts
+zero padding and either case for hexadecimal digits. Regenerate the cases
+after compiling Routing with `verify.py --models`.
+
+```sh
+(
+  cd tooling/index-proof
+  LEAN_PATH=../../.agent-work/index-proof lean +leanprover/lean4:v4.36.0 --run QuantityCases.lean
+) > services/catalyst/chain-index/src/quantity_cases.txt
+```
+
+Changes to `jobs/src/dispatch.rs` trigger index verification. CI runs the
+leased group takeover and failure isolation tests alongside the indexers.
+
+[history.py](history.py) runs the Lean oracle on 87 Ethereum and Polygon
+collection logs during every index verification. The chain-index test
+`historical_routing_matches_lean` checks positions, batches and individual
+outputs against the same fixtures. These are fixed captures.
+
+[guards.py](guards.py) translates two restricted Rust expressions into
+Lean and rejects unsupported shapes. [Runtime.rs](Runtime.rs) checks
+the extracted lease comparison and the production Budget implementation
+with Kani. Run `python3 tooling/index-proof/extract.py` followed by
+`RUSTFLAGS=--edition=2024 kani .agent-work/index-proof/Runtime.rs`.
+[Persistence.lean](Persistence.lean) relates the comparison to cursor
+ownership, proves strict admission bounds and models both lock orders.
+A reader uses one committed snapshot. Candidate updates must be legal
+protocol steps. Under these assumptions a failed transaction preserves
+the state, and a visible snapshot agrees with replay. The rewind proof
+preserves other networks and compares the retained prefix plus replacement
+branch with clean lifecycle replay, assuming the fork separates the two
+parts of the original history.
+
+[write_bridge.py](write_bridge.py) checks statement structure and translates
+the cursor, payment and NFT deletion predicates into Lean. It also requires
+three weakened predicates to fail. Parameter binding, PostgreSQL semantics
+and transaction boundaries remain assumptions. [transactions.py](transactions.py)
+uses the extracted SQL on minimal tables in a temporary database. It exercises
+lock conflicts across sessions, rollback, repeatable reads, fork replacement
+and migration 0055 applied twice with existing cursor data. The migration
+proof covers adding the nullable divergence timestamp and preserving its
+existing value on reapplication. Set `CATALYST_TEST_DATABASE_URL` to a test
+cluster with database creation privileges and install the PostgreSQL client.
+
+[cursor_bridge.py](cursor_bridge.py) checks Rust parameter ordering, expands
+the owner and publication macros, parses the SQL and checks the cursor
+assignments against expected PostgreSQL syntax trees. Lean checks the
+translated conditions for advance, rewind, touch, divergence, fold recording,
+publication, reuse, checkpoint pruning and sale deletion. Reuse requires
+a publication age in [0, 60) seconds, no pending writes and the NFT order
+marker for NFT cursors. Marker existence and the standing row are Boolean
+inputs. The bridge assumes faithful string extraction, representable
+arithmetic and the SQL semantics of each recognized atom.
+
+[cursor_transactions.py](cursor_transactions.py) creates six tables from
+`schemas/30_shop.sql` in a temporary database. It checks foreign key
+columns and cascade actions, stale writes, checkpoint retention, rollback,
+repeatable reads and replacing a sale at the same position. This isolates
+the table definitions and constraints. The production trigger tests run
+separately. [Reversal.lean](Reversal.lean) proves that deleting balanced
+settled payments removes exactly the corresponding payouts per network
+and currency. A sale removed by a fork disappears with its payouts.
+The indexer has no event for a card refund or dispute.
+
 ## Reviewing changes
 
 The Lean models are separate from the SQL and transaction code. Tests
@@ -353,8 +433,10 @@ affected code, update assumptions, models and tests, stage new inputs, then run
 `python3 tooling/index-proof/verify.py --record` and inspect the diff of
 [sources.sha256](sources.sha256). Extend the selector in `inputs.py`
 when moving implementation logic. The manifest includes tracked files only.
-Whole-file hashes cover callers and schema constraints outside the extracted
-functions. This can require review after unrelated edits in shared files.
+The review hash ignores ordinary standalone Rust comment text only before
+the first token, doc comment or block comment in Catalyst sources. After
+that point even a line beginning with `//` may belong to a string. Exact
+file hashes still bind the evidence and path changes still select CI.
 The Catalyst API owners review the manifest and checker together. Refreshing hashes records review and
 provides no evidence of equivalence by itself.
 
@@ -365,24 +447,60 @@ Python packages in an isolated environment from the repository root.
 
 ```sh
 uv venv .agent-work/rpc-env --python 3.12
-uv pip install --python .agent-work/rpc-env/bin/python 'eth-hash[pycryptodome]' trie rlp pglast
+uv pip install --python .agent-work/rpc-env/bin/python --require-hashes --only-binary :all: -r tooling/index-proof/requirements.txt -r tooling/index-proof/rpc-requirements.txt
 py=.agent-work/rpc-env/bin/python
 dir=tooling/index-proof
+"$py" "$dir/rpc_replay.py"
 anchor=0xd24fd73f794058a3807db926d8898c6481e902b7edb91ce0d479d6760f276183
 "$py" "$dir/rpc_audit.py" 20000000 "$anchor" .agent-work/eth.json --rpc https://eth.drpc.org
+"$py" "$dir/rpc_audit.py" 20000000 "$anchor" .agent-work/range.json --first 19999999 --rpc https://eth.drpc.org
 "$py" "$dir/rpc_controls.py" 20000000 "$anchor" .agent-work/eth.json
 (cd "$dir" && LEAN_PATH=../../.agent-work/index-proof lean +leanprover/lean4:v4.36.0 -DwarningAsError=true Authenticated.lean)
 "$py" "$dir/sql_bridge.py"
+"$py" "$dir/write_bridge.py"
+"$py" "$dir/transactions.py"
+"$py" "$dir/cursor_bridge.py"
+"$py" "$dir/cursor_transactions.py"
 ```
 
-Supply an independently authenticated finalized block hash for each audit.
+CI runs [rpc_replay.py](rpc_replay.py) offline. The compressed JSON files
+contain lists of block, receipt and log triples from eth.drpc.org (Ethereum
+26,665,835) and polygon.drpc.org (Polygon 97,012,159–97,012,160). The last
+hash of each capture was cross-checked against ethereum-rpc.publicnode.com
+and polygon.gateway.tenderly.co respectively. The Polygon replay also checks
+the routing fixture entries at the final block. To replace a capture,
+review a new pin independently, fetch each block with the single-block
+command above and gzip the ordered JSON list of triples. Review the
+decompressed changes and corresponding pin before updating the manifest.
+
+Supply an independently authenticated finalized hash for the last block.
+Alternatively, use a trusted node that exposes canonical finalized history.
+For example, with two independently operated Polygon endpoints, run
+
+```sh
+"$py" "$dir/rpc_audit.py" 97012160 finalized .agent-work/bor.json --chain-id 137 --first 97012159 --reference "$TRUSTED_NODE" --rpc "$PROVIDER"
+```
+
+The checker requests the reference node's chain ID, finalized height and
+canonical header at the requested height. A supplied pin must agree with
+the reference when both are configured. Different hostnames alone cannot
+guarantee independence. Use chain ID 1 for Ethereum.
+
+Range mode walks parent hashes backwards, checks the requested block count
+and compares one ordered log response across all blocks. To exercise the
+range controls, append a separate single-block capture of the preceding
+height to the controls command.
 The example uses a historical Ethereum block cross-checked between two
 public RPC endpoints. Agreement alone cannot establish consensus finality.
-The verifier reconstructs a Cancun header, transaction and receipt tries,
-and compares the entire ordered block log response including transaction
-and block identities. Omit `--rpc` to replay a capture. The checker covers
-Ethereum Cancun transaction types 0 through 3. Other forks and Polygon need
-their own encoders. The check runs offline from the production indexer.
+The verifier reconstructs the header, transaction trie and receipt trie
+and compares every ordered log with the receipts. It handles legacy and
+typed transactions through [type 4](https://eips.ethereum.org/EIPS/eip-7702),
+the [requests hash](https://eips.ethereum.org/EIPS/eip-7685) and the
+[Polygon Bor header layout](https://github.com/0xPolygon/bor/blob/develop/core/types/block.go).
+This checks post-Byzantium status receipts. A response containing synthetic
+Bor transactions or logs outside the committed tries fails the audit.
+The tool runs separately from the production indexer. Omit `--rpc` to
+replay a capture.
 The Lean theorem derives the coverage premise of Ingestion.resume for
 a checked range given a trusted anchor, binding commitment and faithful
 decoding. Encoding, trie implementation, hashing and consensus remain trusted.
@@ -411,3 +529,149 @@ With CATALYST_TEST_DATABASE_URL set to a disposable empty PostgreSQL
 database, the bridge also executes the extracted queries in a rolled-back
 transaction, using 162 marker cases and 768 timestamp and cursor combinations generated by Lean, plus burn and aggregate cases.
 It requires permission to create a schema named shop.
+
+
+## Admission and staged sales
+
+[Admission.lean](Admission.lean) proves that the reverse scan checks every
+end-height log given ordered, bounded positions. Missing optional evidence
+does not establish a header and a matching end does not excuse a divergent
+checkpoint. A stable opening and closing bracket and an honest source for
+the intervening blocks remain assumptions.
+
+[staged.py](staged.py) translates the five history comparisons in the
+sales pass into Lean and checks the sequence of Rust guards. The serial
+publication result assumes that the locked inputs fully identify the
+deterministic fold for the staged evidence, and that rollback discards
+uncommitted writes. Under these assumptions a successful publication agrees
+with the locked snapshot. For classified payments the split list must pair
+exactly and each sum must match. Creator updates require a single matched
+row. This does not prove receipt classification or remote creator identity.
+
+The guard check ignores Rust comments. Text in string literals still counts.
+
+Interrupted lock changes invalidate the shared session. Cancellation while
+waiting for its mutex leaves sibling leases intact. A later generation
+fences earlier holders. This model assumes that the local cancellation check
+and the database fence run before commit. An interruption after the final
+check does not itself revoke a transaction already holding the database lock.
+A connector candidate that defers to a planned handoff returns the advisory
+lock within the same change, before claiming a generation. Its owners and
+generation stay the same, so the model has no separate step for it. If that
+unlock fails, the shared session is invalidated like an interrupted change.
+Index leases never take part in a handoff.
+
+### Scheduling and generation changes
+
+`Scheduling.lean` models the interval between collecting a task and dispatching
+follow-up work. Task IDs must be unique while outstanding and each assigned slot
+must be recorded exactly once. For a returned result (including a panic), every
+assigned slot leaves that task. Disjoint task settlements commute. Loss removes
+the lease and prevents an invitation from bypassing acquisition. Shutdown models
+the state after draining and releasing. These claims assume collection and
+release complete. They give no time bound on a blocked worker.
+
+The fallback model carries the charged budget into the solo remainder and then
+requires another solo attempt before rejoining. The strict bound assumes charges
+match the admitted estimates. A fresh first paid window may exceed its budget.
+Each completed step renews the idle deadline only before expiry. The new
+deadline is capped at the original five-interval limit even for retry helpers
+that inspect the stored deadline directly. An
+already-ready verdict wins the tie. The bound concerns the next poll, assuming
+representable durations and cooperative scheduling.
+
+`staged.py` translates the generation predicate and checks its SQL bindings and
+ordered scheduler fragments. The proof assumes distinct fresh UUIDs on conflict
+updates. The source checks and chain job tests complement the abstraction. They
+do not provide a semantics for Rust futures or the PostgreSQL executor.
+
+### Adaptive scan widths
+
+`Adaptive.lean` models the per-pass estimate in `runtime/range.rs`. The first
+short window cannot narrow it. A matching explicit limit can shrink it
+after confirmation. Other confirmed reductions retain at least half the
+requested width, rounded up. A fourth full window probes a wider range.
+The model proves positivity and the maximum bound for the update, first
+short retention, the probe rule and adjacency to a representable durable
+cursor. Width estimates carry no evidence of coverage. Ordered source checks
+cover committed receipts, portal bypass and resetting on group membership
+changes. Production mutation tests exercise the reduction and rounding rules.
+
+### Collections pages and concurrent verified reads
+
+`VerifiedReads.lean` treats the eligible heights as distinct and sorted,
+split after the last checked height. The two bounded seeks return the same
+prefix as a full rotation. With a representable page size plus one, the
+lookahead tells whether any work remains after the contiguous checked prefix.
+For a stable set of N heights, N successful turns with a nonempty checked
+prefix suffice to visit all heights. This assumes the fenced writes succeed
+in order. No bound applies to retries, changing membership or an unavailable
+first header. Run `python3 tooling/index-proof/pages.py` in the replay
+environment after building the models. It executes the production query and
+height function against a disposable fixture with duplicate, legacy, foreign
+network, verified and unfinalized rows, comparing 100 cases to Lean.
+
+A timestamp flight is keyed by endpoint and the ordered list of normalized
+height/hash pins. A follower takes from each flight only the pins both hold
+and requests the rest. `VerifiedReads.partition` gives every pin exactly one
+source, `isolated` ties each reused height to the same endpoint and hash,
+and `merged` shows that any mix of peer replies and the follower's own
+request satisfies all its pins, even if some peers never reply. Sharing
+assumes distinct heights, exact pin lookup and validation by the leader
+before broadcast. Missing pins bypass sharing. Either interior lane
+may finish first, and the closing header must follow both. Sequence checks in
+`staged.py` and the chain-index tests cover the Rust implementation of these
+assumptions. The model does not establish that an RPC server tells the truth.
+
+The selector compares the clap declarations and runtime assignments for
+idle backoff, adaptive windows and shared timestamps, so unrelated settings
+edits alone do not trigger a proof run. Each file must declare each switch exactly once
+in the supported form, outside comments. CI exercises the default-off test and the
+Collections test suite in addition to the chain-index tests.
+
+### Progress, observations and rolling upgrades
+
+`Progress.converge` quantifies over reachable states of one projection after
+the chain stabilizes. From every point behind the tip, some later successful
+pass must extend the prefix. At the tip a fold and acknowledgement must
+eventually complete there. The remaining block count decreases between such
+passes, even with unbounded retries. The result is eventual equality with
+clean replay. It supplies neither a wall-clock bound nor a guarantee that an
+unavailable provider or an unfair scheduler will recover.
+
+Committee idle delay returns to base on shared completion, a solo hint,
+ineligibility or a new head. The repeat counter saturates at 255. The bound
+uses the larger of the base and the configured cap, with a maximum factor of
+four. Durations are modeled in integer ticks within the representable range.
+
+For a fixed input stream including RPC failures, timeouts and budget decisions,
+erasing observer events preserves the application result. The queue may drop
+events. The theorem abstracts sequence numbers as naturals and does not
+predict the effect of logging overhead on the timing of RPC responses.
+
+The rolling upgrade checks assume all writer versions use the installed
+triggers. They cover a required marker missing before first publication,
+a same-height renewal, an unchanged cursor, and arbitrary writes and
+acknowledgements while the legacy rebuild gate is active. The SQL replay
+installs production trigger bodies on production cursor and marker tables
+with minimal order and rebuild fixtures. It checks network isolation and
+release at cleanup. Acknowledgement relies on the writer completing its
+fold and readers using a consistent snapshot, as in `Reader.safeRead`.
+
+### Idle Collections checkpoints
+
+`Idle.lean` compares the optimized write to the logical result of an
+unconditional checkpoint upsert after a matching token. The skip predicate
+is translated from `apply_revalidation`. An absent row still needs its first
+insert. A change of pivot alone preserves the token. Undoing one or more
+rows increments the epoch once and invalidates an existing owner's token.
+A stale token leaves the checkpoint unchanged. The model assumes the
+under-lock state, an accurate undo count and representable epoch arithmetic.
+It does not use the pivot as a generation fence.
+
+`pages.py` also runs the extracted upsert with a RETURNING count against the
+production walk table. It compares 36 cases to the Lean reference result
+and skip decision. The Collections Rust suite separately checks the physical
+row and the advisory lock path. RPC observations preserve the shortening
+cause as part of the application result. The compatibility wrapper drops only
+that field.

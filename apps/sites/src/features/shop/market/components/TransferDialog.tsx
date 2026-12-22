@@ -8,12 +8,12 @@
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { GeneralVerified, InputWebCreatorTools } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
+import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { marketplaceSession, relayedTransfer } from "@shop/market/access-rule";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -33,9 +33,10 @@ import {
 } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { MetaTransactionError } from "../lib/metaTx";
-import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
+import { declined, isTxPending, isTxReverted, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
-import { transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
+import { readRecipient } from "../purchase/recipient";
+import { RecipientRefusesError, transferItem, transferProblem, type TransferProblem } from "../purchase/transfer";
 import { useShopProvider } from "./kit";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
 import { AddressCard, AddressName, BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenKind, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "./tokenDialog";
@@ -45,6 +46,7 @@ const PROBLEM_TEXT: Record<TransferProblem, string> = {
   invalidAddress: "That's not a valid address.",
   zeroAddress: "That address can't receive items.",
   sameAddress: "That's your own address. Enter a different one.",
+  mistyped: "Check this address: one of its characters looks mistyped.",
 };
 
 type Phase =
@@ -56,7 +58,7 @@ type Phase =
   | { kind: "pays" }
   | { kind: "pending"; txHash: string }
   /** The wallet or the relay was asked and its answer was lost. */
-  | { kind: "unknown" }
+  | { kind: "unknown"; wait?: string }
   | { kind: "error"; message: ReactNode }
   | { kind: "done"; txHash: string };
 
@@ -73,8 +75,28 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
       ),
     };
   if (txHash) return { kind: "pending", txHash };
-  if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
+  if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  if (error instanceof WalletAccountChangedError)
+    return {
+      kind: "error",
+      message: (
+        <>
+          Your wallet switched to another account, so nothing was sent. Switch back to the account that owns <TokenNameText token={token} /> and try again.
+        </>
+      ),
+    };
+  if (error instanceof RecipientRefusesError)
+    return {
+      kind: "error",
+      message: (
+        <>
+          That address can&apos;t receive <TokenNameText token={token} />. Nothing was sent.
+        </>
+      ),
+    };
   // The relay's own refusal, before any reading of its words: the owner did sign.
+  const throttle = relayThrottleText(error);
+  if (throttle) return { kind: "error", message: throttle };
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
   if (error instanceof MetaTransactionError) return { kind: "error", message: relayLimitText(error) ?? "A transfer with no network fee isn't available right now. Nothing was sent." };
   if (declined(error)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was sent." };
@@ -125,6 +147,10 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
   const problem = recipient ? transferProblem(recipient, account) : null;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
+  // Read for the review, which waits for it: what it says has to be seen before confirming. Without an answer it goes on.
+  const terms = { chainId: token.chainId, contractAddress: token.contractAddress, tokenId: token.tokenId, from: account ?? "", to: recipient.toLowerCase() };
+  const at = useQuery({ queryKey: ["transfer-recipient", terms], queryFn: () => readRecipient(terms), enabled: phase.kind === "review" && !!account && !problem, retry: false, staleTime: 0, refetchOnWindowFocus: false });
+  const refuses = at.data?.refuses === true;
 
   /** `paid`: the wallet sends it, for its fee. */
   async function send({ paid = false }: { paid?: boolean } = {}) {
@@ -134,11 +160,12 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
     let sent: string | null = null;
     try {
       // The wallet signs this transfer and no other: this token, to the address confirmed here.
-      const confirmed = confirmIntent({ kind: "transfer", account: account ?? "", chainId: token.chainId, contract: token.contractAddress, tokenId: BigInt(token.tokenId), to: recipient.toLowerCase() });
+      const confirmed = confirmIntent({ kind: "transfer", account: account ?? "", chainId: token.chainId, contract: token.contractAddress, tokenId: BigInt(token.tokenId), to: recipient.toLowerCase(), call: "safeTransferFrom" });
       const bound = intentProvider(provider, confirmed, () => review.live());
       const txHash = await transferItem({
         provider: bound,
         review,
+        account: account ?? "",
         contractAddress: token.contractAddress,
         chainId: token.chainId,
         tokenId: token.tokenId,
@@ -240,14 +267,27 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
         <DialogBody testId="shop-transfer-confirm">
           <TokenAsset token={token} />
           <AddressCard label="Send to" address={recipient} testId="shop-transfer-address" />
-          <DialogWarning testId="shop-transfer-warning">
-            A transfer can&apos;t be undone, so check every character of the address. {fee} It can take a few minutes to show up in their items.
-          </DialogWarning>
+          {refuses ? (
+            <DialogWarning testId="shop-transfer-refuses" alert>
+              This address can&apos;t receive {named}. Go back and enter another one.
+            </DialogWarning>
+          ) : (
+            <>
+              {at.data?.contract ? (
+                <DialogWarning testId="shop-transfer-contract" alert>
+                  This address is a smart contract. Only send it if you know who controls it.
+                </DialogWarning>
+              ) : null}
+              <DialogWarning testId="shop-transfer-warning">
+                A transfer can&apos;t be undone, so check every character of the address. {fee} It can take a few minutes to show up in their items.
+              </DialogWarning>
+            </>
+          )}
           <DialogCtas>
             <DialogButton variant="secondary" onClick={() => setPhase({ kind: "address" })}>
               Back
             </DialogButton>
-            <DialogButton variant="primary" onClick={() => void send()}>
+            <DialogButton variant="primary" onClick={() => void send()} disabled={refuses || at.isFetching}>
               Transfer
             </DialogButton>
           </DialogCtas>
@@ -292,6 +332,7 @@ function Transfer({ token, keep, onClose, wait }: { token: TokenRecord; keep: To
 
       {phase.kind === "unknown" ? (
         <PendingBody
+          wait={phase.wait}
           testId="shop-transfer-unknown"
           text={
             <>

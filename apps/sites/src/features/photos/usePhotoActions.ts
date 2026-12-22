@@ -1,20 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { PhotoViewerActions } from "@dcl/one-ui";
+import type { PhotosCopy, PhotoViewerActions } from "@dcl/one-ui";
 
 import type { ProfilePhoto } from "@/data/lib/catalyst/social/photos";
 
 import { downloadName, reelHref } from "./photo-view";
 
-const SHARE_TEXT = "Happening right now in @decentraland.\n\nCome hang out 👋";
-
-function reelShareUrl(url: string): string {
-  return `https://x.com/intent/post?${new URLSearchParams({ text: SHARE_TEXT, url })}`;
+function reelShareUrl(url: string, text: string): string {
+  return `https://x.com/intent/post?${new URLSearchParams({ text, url })}`;
 }
 
 type Feedback = { id: string; message: string; version: number; fallback?: string };
 
-export function usePhotoActions(photo: ProfilePhoto, savePhoto: boolean, initialOrigin?: string): PhotoViewerActions {
+/** `copy` writes the feedback and the X post; Reels passes English. */
+export function usePhotoActions(
+  photo: ProfilePhoto,
+  savePhoto: boolean,
+  copy: Pick<PhotosCopy, "shareText" | "linkCopied" | "copyFallback" | "downloadStarted" | "downloadFailed">,
+  initialOrigin?: string,
+): PhotoViewerActions {
   const [browserOrigin, setBrowserOrigin] = useState<string>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [downloading, setDownloading] = useState(false);
@@ -40,13 +44,13 @@ export function usePhotoActions(photo: ProfilePhoto, savePhoto: boolean, initial
     setFeedback({ id: photo.id, message, version: ++version.current, fallback });
   }
 
-  async function copy() {
+  async function copyLink() {
     const url = shareUrl ?? new URL(path, window.location.origin).href;
     try {
       await navigator.clipboard.writeText(url);
-      announce("Link copied!");
+      announce(copy.linkCopied);
     } catch {
-      announce("Could not copy automatically. Copy this link instead.", url);
+      announce(copy.copyFallback, url);
     }
   }
 
@@ -73,9 +77,9 @@ export function usePhotoActions(photo: ProfilePhoto, savePhoto: boolean, initial
       anchor.remove();
       // Let the browser hand the object to its download manager before releasing it.
       window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
-      announce("Download started.");
+      announce(copy.downloadStarted);
     } catch {
-      if (!request.signal.aborted) announce("Could not download this photo. Try again.");
+      if (!request.signal.aborted) announce(copy.downloadFailed);
     } finally {
       if (download.current === request) {
         download.current = null;
@@ -85,8 +89,8 @@ export function usePhotoActions(photo: ProfilePhoto, savePhoto: boolean, initial
   }
 
   return {
-    shareHref: shareUrl ? reelShareUrl(shareUrl) : undefined,
-    onCopy: copy,
+    shareHref: shareUrl ? reelShareUrl(shareUrl, copy.shareText) : undefined,
+    onCopy: copyLink,
     onDownload: savePhoto ? save : undefined,
     downloading,
     announcement: currentFeedback?.message,

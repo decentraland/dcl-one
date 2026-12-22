@@ -2040,6 +2040,74 @@ async fn one_block_at_a_time_hints_still_have_a_hard_bound() {
     );
 }
 
+#[tokio::test]
+async fn a_window_rejects_malformed_positions_and_accepts_the_highest_block() {
+    let max = "0x7fffffffffffffff";
+    let http = crate::http::Outbound::for_tests();
+    for (block, index, accepted) in [
+        (max, "0x7fffffff", true),
+        ("0x8000000000000000", "0x0", false),
+        ("0x", "0x0", false),
+        ("100", "0x0", false),
+        ("0x+64", "0x0", false),
+        ("0x0x64", "0x0", false),
+        (max, "0x80000000", false),
+        (max, "0x", false),
+    ] {
+        let (url, seen) = scripted_rpc(vec![json!({"result": [{
+            "address": A, "topics": [T0], "data": "0x", "blockNumber": block, "logIndex": index,
+        }]})])
+        .await;
+        let source = crate::logs::RpcSource::new(crate::rpc::Rpc::at(&http, &url));
+        let read = source
+            .window(100, i64::MAX as u64, &[group(&[A], json!([T0]))], &mut 1)
+            .await;
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+        match read {
+            Ok(window) => {
+                assert!(accepted, "{block} {index}");
+                assert_eq!(window.logs.len(), 1);
+                assert_eq!(window.reached, i64::MAX as u64);
+            }
+            Err(error) => {
+                assert!(!accepted, "{block} {index}: {error}");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("invalid log window bounds or position"),
+                    "{block} {index}: {error}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_head_must_be_one_prefixed_unsigned_quantity() {
+    let http = crate::http::Outbound::for_tests();
+    for (answer, expected) in [
+        ("0x10", Some(16)),
+        ("0x0010", Some(16)),
+        ("0xffffffffffffffff", Some(u64::MAX)),
+        ("0x10000000000000000", None),
+        ("10", None),
+        ("0x", None),
+        ("0x+1", None),
+        ("0x-1", None),
+        ("0x0x1", None),
+    ] {
+        let (url, _) = scripted_rpc(vec![json!({"result": answer})]).await;
+        let head = crate::rpc::Rpc::at(&http, &url).head_block().await;
+        assert_eq!(head.as_ref().ok().copied(), expected, "{answer}");
+        if let Err(error) = head {
+            assert!(
+                error.to_string().contains("eth_blockNumber returned"),
+                "{error}"
+            );
+        }
+    }
+}
+
 fn narrowing() -> Value {
     json!({"error": {"code": -32005, "message":
         "query returned more than 10000 results. Try with this block range [0x64, 0x96]."}})

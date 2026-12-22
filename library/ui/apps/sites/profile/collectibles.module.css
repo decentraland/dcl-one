@@ -1,4 +1,4 @@
-/* The collectible grid uses two columns before the desktop breakpoint and a 250px column
+/* The collectible grid uses two columns before the desktop breakpoint and a 220px column
  * floor on desktop. NAME rows use compact tiles and the shared button styles. */
 .root {
   width: 100%;
@@ -104,10 +104,28 @@
 .photos {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--dcl-space-12);
+  /* Each Photo reserves 8px on every side for its interaction frame. */
+  gap: 0;
   margin: 0;
+  margin-inline: calc(-1 * var(--dcl-space-8));
   padding: 0;
   list-style: none;
+}
+
+@media (max-width: 767px) {
+  [data-creations] .header {
+    flex-direction: column;
+    row-gap: var(--dcl-space-16);
+  }
+
+  [data-creations] .aside {
+    align-self: flex-end;
+    margin-bottom: 0;
+  }
+
+  [data-creations] .status {
+    margin-bottom: var(--dcl-space-8);
+  }
 }
 
 @media (min-width: 768px) {
@@ -126,6 +144,10 @@
 .skeletonCell {
   display: grid;
   min-width: 0;
+}
+
+.photos .skeletonCell {
+  padding: var(--dcl-space-8);
 }
 
 /* A NAME row's place while the list loads: the loaded row is 72px tall at the same corners. */
@@ -233,6 +255,13 @@
   .grid {
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: 28px var(--dcl-space-16);
+  }
+
+  [data-creations] .grid {
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(max(220px, calc((100% - 5 * var(--dcl-space-16)) / 6)), 1fr)
+    );
   }
 }
 

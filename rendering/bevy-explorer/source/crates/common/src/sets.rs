@@ -33,8 +33,8 @@ pub enum SceneLoopSets {
 pub struct RealmLifecycle;
 
 // PostUpdate ordering for systems that need to slot in around the avatar /
-// camera / collider transform pipeline. Variants are chained in the order
-// declared here by `TransformAndParentPlugin`.
+// camera / collider transform pipeline. TransformAndParentPlugin chains the
+// variants through PostProcessing. The last sets follow final propagation.
 #[derive(SystemSet, Debug, PartialEq, Eq, Hash, Clone)]
 pub enum PostUpdateSets {
     EarlyTransformPropagate,
@@ -72,4 +72,7 @@ pub enum PostUpdateSets {
     /// `TransformPropagate`: `broadcast_position` and the player's teleports read this frame's
     /// final pose. Not chained after the variants above, which run before the propagation.
     Broadcast,
+    /// Select renderer detail after camera projection and world transforms
+    /// are current, before visibility propagates to children.
+    LodSelect,
 }

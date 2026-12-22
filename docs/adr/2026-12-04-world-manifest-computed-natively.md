@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-04
+- Amended on [2026-12-15](#default-source-policy-2026-12-15) and
+  [2026-12-21](#retirement-of-the-copy-writer-2026-12-21).
 
 ## Context
 
@@ -121,3 +123,22 @@ The mirror posture now publishes the manifest it computes from its own
 active scenes and roads. Operators restore wanted parcels by publishing
 their scenes locally. An explicit copy source still serves the held copy
 and reports differences against the computed manifest.
+
+## Retirement of the copy writer, 2026-12-21
+
+The local publisher is now the sole writer of `explore.world_manifest`.
+The explicit copy source and comparison mode are retired. A separate
+writer could overwrite the occupied parcels from local deployments.
+Stop all old copy writers and standbys before switching because their
+lease is independent of the publisher's.
+
+The node serves a stored document with `Cache-Control: no-cache` and its
+blob ID as the ETag until the publisher replaces or withdraws it. A node
+waiting for scene readiness or running read-through without sync can keep
+serving the held document indefinitely. Without one it returns 503.
+The desktop client's separate Places upload remains in use.
+
+Keep the nullable upstream validators for rollback. Reconsider their
+removal only when no rollback target needs them. See the
+[publication and rollout guide](../../services/catalyst/docs/places.md#genesis-city-world-manifest)
+and [world manifest workload](../../DATABASE.md#world-manifest-workload).
