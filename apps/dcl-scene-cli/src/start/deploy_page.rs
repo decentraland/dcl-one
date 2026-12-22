@@ -174,6 +174,8 @@ pub(super) fn live_identity(st: &AppState) -> Option<deploy::DeployIdentity> {
 #[derive(Clone)]
 pub(super) struct Connect {
     url: String,
+    /// The digits the authorize page asks for, shown on this page only.
+    code: String,
     state: ConnectState,
 }
 
@@ -1095,7 +1097,9 @@ pub(super) struct ConnectForm {
 /// browser is bounced onto the authorize page (the configured target's own
 /// domain, or example.com) with a throwaway session key and this process's id in
 /// the query; a background task picks the signed delegation up from the
-/// single-read relay and remembers the address the signature proves.
+/// single-read relay and remembers the address the signature proves. The
+/// authorize page signs only once the code this page shows is typed there,
+/// and the relay answers only this process's secret.
 pub(super) async fn target_connect(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1137,18 +1141,22 @@ pub(super) async fn target_connect(
     let expiration = (chrono::Utc::now() + chrono::Duration::hours(1))
         .format("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string();
+    let secret = hex(&rand::random::<[u8; 32]>());
+    let reader = deploy_rights::relay_reader(&secret);
     let url = format!(
-        "{}?id={id}&ephemeral={ephemeral}&expiration={expiration}",
+        "{}?id={id}&ephemeral={ephemeral}&expiration={expiration}&reader={reader}",
         bases.page
     );
     *connect_slot(&st) = Some(Connect {
         url: url.clone(),
+        code: deploy_rights::confirmation_code(&id, &ephemeral, &expiration, &reader),
         state: ConnectState::Waiting,
     });
     spawn_connect_poll(
         st.clone(),
         bases.relay,
         id,
+        secret,
         ephemeral,
         ephemeral_key,
         expiration,
@@ -1164,6 +1172,7 @@ fn spawn_connect_poll(
     st: Arc<AppState>,
     relay: String,
     id: String,
+    secret: String,
     ephemeral: String,
     ephemeral_key: String,
     expiration: String,
@@ -1177,6 +1186,7 @@ fn spawn_connect_poll(
             }
             let resp = deploy_status::status_client()
                 .get(format!("{relay}?id={id}"))
+                .header(deploy_rights::RELAY_SECRET_HEADER, &secret)
                 .send()
                 .await;
             if let Ok(resp) = resp {
@@ -2404,13 +2414,15 @@ fn account_row(rights: Option<&Rights>, connect: Option<&Connect>) -> String {
     match connect {
         Some(Connect {
             url,
+            code,
             state: ConnectState::Waiting,
         }) => {
             format!(
                 r#"<div class="jn2__noterow tgt__addr" id="connect-pending"><span class="knob__k">Account</span>
-          <span class="note">Authorize the connection on the page that opened — this page follows along. <a class="btn btn--secondary btn--md knob__go" href="{url_esc}">Reopen the authorize page</a></span>
+          <span class="note">Authorize the connection on the page that opened: it asks for the code <strong id="connect-code">{code_esc}</strong>. This page follows along. <a class="btn btn--secondary btn--md knob__go" href="{url_esc}" target="_blank" rel="noopener">Reopen the authorize page</a></span>
           <noscript><meta http-equiv="refresh" content="3"></noscript></div>"#,
                 url_esc = esc(url),
+                code_esc = esc(&format!("{} {}", &code[..3], &code[3..])),
             )
         }
         Some(Connect {

@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '../../../components/Button/Button'
 
-type BrowserSignIn = { identity: Promise<unknown>; cancel: () => void }
+type BrowserSignIn = {
+  identity: Promise<unknown>
+  /** The digits the browser's approval page asks for, read off this window. */
+  code: Promise<string | null>
+  cancel: () => void
+}
 
 export function DesktopLogin({
   beginSignIn,
@@ -13,6 +18,7 @@ export function DesktopLogin({
 }) {
   const current = useRef<BrowserSignIn | null>(null)
   const [status, setStatus] = useState<'ready' | 'waiting' | 'failed'>('ready')
+  const [code, setCode] = useState<string | null>(null)
 
   const cancel = useCallback(() => {
     current.current?.cancel()
@@ -30,7 +36,13 @@ export function DesktopLogin({
       return
     }
     current.current = request
+    setCode(null)
     setStatus('waiting')
+    void request.code
+      .catch(() => null)
+      .then(digits => {
+        if (current.current === request) setCode(digits)
+      })
 
     const identity = await request.identity.catch(() => null)
     if (current.current !== request) return
@@ -43,6 +55,11 @@ export function DesktopLogin({
     return (
       <>
         <p role="status">Approve the sign-in request in your browser, then return here.</p>
+        {code && (
+          <p>
+            Your browser asks for this code: <strong>{`${code.slice(0, 3)} ${code.slice(3)}`}</strong>
+          </p>
+        )}
         <Button
           variant="secondary"
           onClick={() => {

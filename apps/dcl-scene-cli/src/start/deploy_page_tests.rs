@@ -1531,6 +1531,28 @@ async fn the_connect_post_is_gated_and_off_in_dry_runs() {
     assert!(connect_slot(&st).is_none(), "nothing was left pending");
 }
 
+/// The authorize page signs only for whoever can read the code off this
+/// page, so the pending row shows it and the link carries no secret.
+#[test]
+fn a_pending_sign_in_shows_the_code_the_authorize_page_asks_for() {
+    let secret = "22".repeat(32);
+    let reader = deploy_rights::relay_reader(&secret);
+    let url = format!("https://example.com/auth/native?id=abc&reader={reader}");
+    let row = account_row(
+        None,
+        Some(&Connect {
+            url: url.clone(),
+            code: "007628".to_string(),
+            state: ConnectState::Waiting,
+        }),
+    );
+    assert!(
+        row.contains(r#"<strong id="connect-code">007 628</strong>"#),
+        "{row}"
+    );
+    assert!(!url.contains(&secret) && !row.contains(&secret));
+}
+
 /// A finished run is history: the ring for this process, the JSONL for the
 /// next one, and the History tab tells both the same way.
 #[tokio::test]
