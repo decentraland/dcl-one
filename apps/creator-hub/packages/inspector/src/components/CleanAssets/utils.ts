@@ -4,6 +4,13 @@ import type { SdkContextValue } from '../../lib/sdk/context';
 import { DIRECTORY, EXTENSIONS } from '../../lib/data-layer/host/fs-utils';
 import type { IDataLayer } from '../../redux/data-layer';
 import type { DataLayerRpcClient } from '../../lib/data-layer/types';
+import {
+  SETTINGS_PATH,
+  TERRAIN_DIR,
+  decodeSettings,
+  isBakedPath,
+  isEditingFile,
+} from '../../lib/tools/terrain/codec';
 import { determineAssetType, getGltf } from '../ImportAsset/utils';
 import type { Gltf } from '../ImportAsset/types';
 import type { AssetFile, FileSize, ScanResult } from './types';
@@ -226,6 +233,34 @@ async function processCompositeAssets(
   );
 }
 
+/**
+ * Marks as used the files the terrain tool needs to edit the terrain, while the scene shows one.
+ * When the terrain's settings can't be read, its whole folder is kept.
+ */
+async function processTerrainAssets(
+  usedAssets: Set<string>,
+  allFiles: FileSize[],
+  dataLayer: DataLayerRpcClient,
+): Promise<void> {
+  if (!Array.from(usedAssets).some(isBakedPath)) return;
+
+  let isNeeded = (path: string) => path.startsWith(`${TERRAIN_DIR}/`);
+  try {
+    const { files } = await dataLayer.getFilesList({ paths: [SETTINGS_PATH] });
+    const file = files.find(file => file.success);
+    if (file) {
+      const settings = decodeSettings(file.content);
+      isNeeded = path => isEditingFile(path, settings);
+    }
+  } catch (error) {
+    console.error('[CleanAssets] Error reading the terrain settings', error);
+  }
+
+  for (const { path } of allFiles) {
+    if (isNeeded(path)) usedAssets.add(path.toLowerCase());
+  }
+}
+
 /** Processes model assets to find and mark their referenced external resources as used */
 async function processModelAssets(
   usedAssets: Set<string>,
@@ -366,6 +401,8 @@ export async function scanForUnusedAssets(
     } catch (error) {
       console.error('[CleanAssets] Error scanning the scene code for asset names', error);
     }
+    // So does a model the terrain scatters.
+    await processTerrainAssets(usedAssets, allFiles, dataLayer);
     await Promise.all([
       processModelAssets(usedAssets, dataLayer),
       processCompositeAssets(usedAssets, allFiles, dataLayer),

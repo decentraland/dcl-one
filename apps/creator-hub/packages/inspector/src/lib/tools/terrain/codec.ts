@@ -12,7 +12,7 @@ import {
   cellsPerParcel,
 } from './field';
 import { STARTER_LAYERS } from './layers';
-import { CHUNK_DIR, SOURCE_DIR, TEXTURE_DIR } from './paths';
+import { CHUNK_DIR, SETTINGS_PATH, SOURCE_DIR, TEXTURE_DIR } from './paths';
 
 /**
  * The terrain's files in the scene folder:
@@ -295,6 +295,23 @@ export function waterOfPath(path: string): string | null {
 /** Any file the terrain bakes: ground, scatter, grass or water. */
 export const isBakedPath = (path: string) =>
   !!parcelOfChunkPath(path) || !!scatterOfPath(path) || !!grassOfPath(path) || !!waterOfPath(path);
+
+const PARCEL_SOURCE_PATTERN = /^assets\/terrain\/src\/-?\d+_-?\d+(\.scatter)?\.bin$/;
+
+/**
+ * Whether the terrain tool reads a file to edit the terrain. The scene shows only the baked
+ * models, so no component names these files: the settings, the parcels' sources, and the layer
+ * textures, stamp images and scatter models the settings list.
+ */
+export function isEditingFile(path: string, settings: TerrainSettings): boolean {
+  return (
+    path === SETTINGS_PATH ||
+    PARCEL_SOURCE_PATTERN.test(path) ||
+    settings.layers.some(layer => layer.texture === path) ||
+    settings.stamps.some(stamp => stamp.src === path) ||
+    settings.scatter.some(model => model.src === path)
+  );
+}
 
 /**
  * A height rounded to the 1 cm step a parcel file keeps, exactly as decoding gives it back.

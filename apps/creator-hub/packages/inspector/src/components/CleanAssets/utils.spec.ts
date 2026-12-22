@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import type { SdkContextValue } from '../../lib/sdk/context';
 import type { IDataLayer } from '../../redux/data-layer';
+import { DEFAULT_SETTINGS, encodeSettings } from '../../lib/tools/terrain/codec';
+import type { ScatterModel } from '../../lib/tools/terrain/codec';
 import { collectUsedAssets, findAssetsNamedInCode, scanForUnusedAssets } from './utils';
 
 // The engine is reduced to what the scan reads: the component definitions and, for each one, the
@@ -154,6 +156,71 @@ describe('scanForUnusedAssets', () => {
       const getFilesSizes = async () => ({ files });
       const result = await scanForUnusedAssets(emptySdk, files, dataLayerWith({ getFilesSizes }));
       expect(result.codeScanned).toBe(false);
+    });
+  });
+
+  describe('when the scene has a terrain folder', () => {
+    const chunk = 'assets/terrain/chunks/0_0.0123abcd.glb';
+    const settingsPath = 'assets/terrain/terrain.json';
+    const parcelFiles = [
+      'assets/terrain/src/0_0.bin',
+      'assets/terrain/src/-1_12.bin',
+      'assets/terrain/src/0_0.scatter.bin',
+    ];
+    const stamp = 'assets/terrain/src/stamps/crater.png';
+    const texture = 'assets/terrain/chunks/textures/moss-1a2b3c4d.png';
+    const tree = 'assets/asset-packs/tree/Tree_01/Tree_01.glb';
+    const leftovers = [
+      'assets/terrain/src/heightmap.png',
+      'assets/terrain/src/stamps/removed.png',
+      'assets/terrain/chunks/0_0.deadbeef.glb',
+      'assets/scene/spare.png',
+    ];
+    const needed = [settingsPath, ...parcelFiles, stamp, texture, tree];
+    const terrainFiles = [chunk, ...needed, ...leftovers].map(path => ({ path, size: 1 }));
+    const settings = encodeSettings({
+      ...DEFAULT_SETTINGS,
+      layers: [{ id: 'moss', name: 'Moss', texture, edge: 0 }],
+      scatter: [{ id: 'tree', name: 'Tree', src: tree } as ScatterModel],
+      stamps: [{ id: 'crater', name: 'Crater', src: stamp }],
+    });
+
+    function scan(src: string, readable = true) {
+      const gltf = withValues([{ src }]);
+      const sdk = sdkWith(new Map([[gltf.component, gltf.values]]), {
+        GltfContainer: gltf.component,
+      });
+      const dataLayer = {
+        getFilesSizes: async () => ({ files: [] }),
+        getFilesList: async ({ paths }: { paths: string[] }) => ({
+          files: paths.map(path => ({
+            path,
+            content: path === settingsPath && readable ? settings : new Uint8Array(0),
+            success: path === settingsPath && readable,
+          })),
+        }),
+      } as unknown as IDataLayer;
+      return scanForUnusedAssets(sdk, terrainFiles, dataLayer);
+    }
+
+    it('should keep the files the terrain tool needs to edit the terrain', async () => {
+      const { assets } = await scan(chunk);
+      expect(unused(assets).filter(path => needed.includes(path))).toEqual([]);
+    });
+
+    it('should still list the terrain files nothing needs', async () => {
+      const { assets } = await scan(chunk);
+      expect(unused(assets).sort()).toEqual([...leftovers].sort());
+    });
+
+    it('should keep every terrain file when the settings cannot be read', async () => {
+      const { assets } = await scan(chunk, false);
+      expect(unused(assets).filter(path => path.startsWith('assets/terrain/'))).toEqual([]);
+    });
+
+    it('should list the terrain files when no entity shows the terrain', async () => {
+      const { assets } = await scan('assets/scene/house.glb');
+      expect(unused(assets)).toEqual(expect.arrayContaining([chunk, ...needed]));
     });
   });
 });
