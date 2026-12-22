@@ -2,10 +2,9 @@
 // source=components/InputWebCreatorTools/InputWebCreatorTools.tsx
 // component=InputWebCreatorTools
 // contract=1
-// states=viewport
 
 // The field takes its container's width, the only thing Figma's viewports change. The component is the web field, so
-// `product` adds no prop.
+// neither `product` nor `viewport` adds a prop.
 import figma from 'figma'
 const instance = figma.selectedInstance
 const mode = instance.getEnum('state', {
@@ -17,6 +16,7 @@ const mode = instance.getEnum('state', {
   error: ' error={error}',
   disabled: ' disabled'
 })
+const viewport = instance.getEnum('viewport', { desktop: '', mobile: '' })
 const password = instance.getEnum('type', {
   text: '',
   'password-hidden': ' type="password" allowPasswordReveal',
@@ -24,7 +24,7 @@ const password = instance.getEnum('type', {
 })
 const product = instance.getEnum('product', { web: '' })
 export default {
-  example: figma.tsx`<InputWebCreatorTools label={label} value={value} onChange={onChange}${mode}${password}${product} />`,
+  example: figma.tsx`<InputWebCreatorTools label={label} value={value} onChange={onChange}${mode}${password}${product}${viewport} />`,
   imports: ["import { InputWebCreatorTools } from '@dcl/one-ui'"],
   id: 'InputWebCreatorTools',
   metadata: { nestable: true }

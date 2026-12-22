@@ -2,11 +2,12 @@
 // source=components/SegmentedSwitch/SegmentedSwitch.tsx
 // component=SegmentedSwitchIcon
 // contract=1
-// states=icon-first#17857:0,icon-second#17857:43,label-first#17857:86,label-second#17857:129,show-icons#17857:172
+// states=icon-first#17857:0,icon-second#17857:43,label-first#17857:86,label-second#17857:129
 
 // Hand-written component: hover and pressed follow the browser, so of `state` only disabled is a prop.
 // Icons and labels are the caller's `options`; show-icons and show-labels are one `display` prop
-// The reader cannot combine two booleans, so show-labels maps to `both` and a label-only instance needs `display="label"` by hand.
+// The reader cannot combine two booleans, so show-labels maps to `both` and a label-only instance needs `display="label"` by hand:
+// `show-icons` stays unmapped and the resolver reports it.
 import figma from 'figma'
 const instance = figma.selectedInstance
 const display = instance.getBoolean('show-labels#17857:215', { true: ' display="both"', false: '' })

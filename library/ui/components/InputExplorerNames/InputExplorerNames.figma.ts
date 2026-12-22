@@ -2,10 +2,9 @@
 // source=components/InputExplorerNames/InputExplorerNames.tsx
 // component=InputExplorerNames
 // contract=1
-// states=viewport
 
 // The field takes its container's width, the only thing Figma's viewports change. The component is the Explorer field,
-// so `product` adds no prop.
+// so neither `product` nor `viewport` adds a prop.
 import figma from 'figma'
 const instance = figma.selectedInstance
 const mode = instance.getEnum('state', {
@@ -18,6 +17,7 @@ const mode = instance.getEnum('state', {
   error: ' counter={counter} suffix={suffix} error={error}',
   disabled: ' disabled'
 })
+const viewport = instance.getEnum('viewport', { desktop: '', mobile: '' })
 const password = instance.getEnum('type', {
   text: '',
   'password-hidden': ' type="password" allowPasswordReveal',
@@ -26,7 +26,7 @@ const password = instance.getEnum('type', {
 const product = instance.getEnum('product', { explorer: '' })
 
 export default {
-  example: figma.tsx`<InputExplorerNames label={label} value={value} onChange={onChange}${mode}${password}${product} />`,
+  example: figma.tsx`<InputExplorerNames label={label} value={value} onChange={onChange}${mode}${password}${product}${viewport} />`,
   imports: ["import { InputExplorerNames } from '@dcl/one-ui'"],
   id: 'InputExplorerNames',
   metadata: { nestable: true }
