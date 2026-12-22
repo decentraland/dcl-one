@@ -246,9 +246,10 @@ across workers:
   data on either platform. Both loaders use `Image::resize_for_load`, which scales the target
   by the pixel stride. The glTF feature also enables the image loader feature.
 - Before either resize decision, `Image::check_compressed_dimensions` rejects a compressed
-  image with a side over `Image::MAX_LOAD_DIMENSION` (8192 pixels). The BC KTX2 reader checks
-  the same limit before unpacking. An oversized embedded image fails the entire glTF load
-  even below 4 MiB. Explorer retries a failed converted GLB variant with the original model.
+  image with a side over `Image::MAX_LOAD_DIMENSION` (8192 pixels). Explorer checks the same
+  limit in its BC KTX2 variant reader before unpacking. An oversized compressed image embedded
+  in a glTF fails the entire model load even below 4 MiB. Explorer retries a failed converted
+  GLB variant with the original model.
   Accepted blocks keep their dimensions and full GPU cost even on wasm. An 8192 × 8192 BC7
   level occupies 64 MiB before smaller mip levels.
 - Smaller: glTF textures load sequentially rather than in parallel; non-embedded textures honour
