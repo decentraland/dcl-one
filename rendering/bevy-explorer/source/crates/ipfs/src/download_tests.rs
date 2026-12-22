@@ -1297,3 +1297,91 @@ fn a_prefix_load_keeps_its_length_in_its_asset_path() {
         None
     );
 }
+
+/// A player who receives a scene's clip can have no file map for that scene. The clip loads by hash,
+/// so an image it references resolves only as `<CID>.png`: the movement scene's glide clips rely on it.
+#[tokio::test]
+async fn a_clip_loaded_by_hash_finds_the_images_named_by_their_hash() {
+    use bevy::{
+        gltf::GltfPlugin,
+        image::{CompressedImageFormats, ImageFormat, ImageLoader},
+        render::mesh::skinning::SkinnedMeshInverseBindposes,
+        scene::ScenePlugin,
+    };
+
+    let image = Image::new_fill(
+        bevy::render::render_resource::Extent3d {
+            width: 2,
+            height: 3,
+            ..Default::default()
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        &[255; 4],
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::all(),
+    );
+    let mut png = std::io::Cursor::new(Vec::new());
+    image
+        .try_into_dynamic()
+        .unwrap()
+        .write_to(&mut png, ImageFormat::Png.as_image_crate_format().unwrap())
+        .unwrap();
+    let png = png.into_inner();
+    let image_hash = crate::content_hash::raw_cid(&png);
+
+    let (io, folder) = cache_fixture("clip-images");
+    let server = Server::start().await;
+    loopback_realm(&io, &server).await;
+    let export = folder.join("export");
+    std::fs::create_dir(&export).unwrap();
+    std::fs::write(export.join(&image_hash), &png).unwrap();
+    let clip = format!(
+        r#"{{"asset":{{"version":"2.0"}},"images":[{{"uri":"{image_hash}.png"}}],"textures":[{{"source":0}}],"materials":[{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}}}}}}]}}"#
+    );
+    let clip_hash = crate::content_hash::raw_cid(clip.as_bytes());
+    std::fs::write(export.join(&clip_hash), clip).unwrap();
+    io.add_allowed_file_root(export.canonicalize().unwrap());
+
+    let mut app = App::new();
+    let reader = PassThroughReader { inner: io };
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSource::build().with_reader(move || Box::new(reader.clone())),
+    )
+    .add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        ScenePlugin,
+        GltfPlugin::default()
+            .with_uri_resolver(Arc::new(crate::ipfs_path::resolve_content_uri))
+            .with_image_path(Arc::new(crate::ipfs_path::gltf_image_path)),
+    ))
+    .init_asset::<Mesh>()
+    .init_asset::<Image>()
+    .init_asset::<StandardMaterial>()
+    .init_asset::<SkinnedMeshInverseBindposes>()
+    .init_asset::<AnimationClip>()
+    .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE));
+    app.finish();
+    app.cleanup();
+
+    let assets = app.world().resource::<AssetServer>().clone();
+    let clip = assets.load::<Gltf>(IpfsAssetServer::scene_content_hash_path::<Gltf>(
+        "unknown-scene",
+        &clip_hash,
+    ));
+    let deadline = Instant::now() + LIMIT;
+    while !assets.is_loaded_with_dependencies(&clip) {
+        let state = assets.recursive_dependency_load_state(&clip);
+        assert!(
+            Instant::now() < deadline && !state.is_failed(),
+            "the clip's image did not load: {state:?}"
+        );
+        app.update();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let images = app.world().resource::<Assets<Image>>();
+    let sizes: Vec<_> = images.iter().map(|(_, image)| image.size()).collect();
+    assert_eq!(sizes, [UVec2::new(2, 3)]);
+    std::fs::remove_dir_all(folder).unwrap();
+}
