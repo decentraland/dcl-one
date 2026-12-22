@@ -23,13 +23,13 @@ const HOLE_MISMATCH_SHARE: f32 = 0.25;
 /// carries while it walks, seconds ([`carried_walk_speed`]): three pairs at the 10 Hz cadence.
 const CARRY_SPAN_SECS: f64 = 0.3;
 /// The shortest pair of the regular stream a carry is read over, seconds ([`carried_walk_speed`]):
-/// the sender's 100 ms regular spacing, the shortest interval a tier sends at, over [`CATCH_UP`],
-/// a start's bound. A queue the sender's uplink drains steadily packs states sent 100 ms apart
+/// the sender's 100 ms regular spacing, the shortest interval a tier sends at, over
+/// [`START_CATCH_UP`]. A queue the sender's uplink drains steadily packs states sent 100 ms apart
 /// closer, and each of their pairs runs further than its sent velocities, the same way, as a walk
 /// on moving ground does. Drained no faster than 1.7 times the pace, a pair's chord reads no more
 /// than 1.7 times the sender's speed. A drained queue the server thins to its tier's tick, every
 /// other state, keeps its pairs 100 ms apart and still reads as a carry.
-const CARRY_PAIR_MIN_SECS: f64 = 0.1 / CATCH_UP;
+const CARRY_PAIR_MIN_SECS: f64 = 0.1 / START_CATCH_UP;
 /// Past the newest sample the avatar keeps its velocity for half this, then slows to a halt over
 /// the other half as a time constant: it never goes further than `v·0.2 s`, 200 ms of travel.
 /// Braking and a rise only shorten that, and so does what the avatar's capsule runs into on the
@@ -67,15 +67,15 @@ const CLOSING_FLOOR: f64 = 5.0;
 /// A start after a gap runs the path the gap hid no faster than this many times the sender's
 /// speed (`buffer::start_secs`): the path and an offset closing at [`CLOSING_SHARE`] on top of
 /// it. The shortest pair a carry is read over follows from it ([`CARRY_PAIR_MIN_SECS`]).
-pub(super) const CATCH_UP: f64 = 1.0 + CLOSING_SHARE;
+pub(super) const START_CATCH_UP: f64 = 1.0 + CLOSING_SHARE;
 /// The avatar is drawn across the ground no faster than this many times the sender's speed,
 /// path and offset together ([`drawn_cap`]): a walk caught up at that pace still reads as the
 /// sender's walk hurried, while a faster one reads as a different motion. A start after a gap
-/// runs at up to [`CATCH_UP`], and what this cap holds back of it stays as an offset that closes
-/// over the next frames. In the replication rig, 1.3 rather than 1.7 all but removed the frames
+/// runs at up to [`START_CATCH_UP`], and what this cap holds back of it stays as an offset that
+/// closes over the next frames. In the replication rig, 1.3 rather than 1.7 all but removed the frames
 /// drawn faster than 1.4 times the sender's speed on lossy and jittery links, and passed stops
 /// no further. The `catch-up` setting moves it.
-pub(super) const DRAWN_CATCH_UP: f64 = 1.3;
+const DRAWN_CATCH_UP: f64 = 1.3;
 /// While an offset may close at its cap, its spring is stepped at least this often a second.
 const CAPPED_STEPS_PER_SEC: f64 = 480.0;
 /// The longest a frame settles the offsets, seconds: a longer one (a hidden tab, a dragged window)
@@ -687,21 +687,33 @@ fn last_unbroken(points: &[Point]) -> Option<(&Point, &Point)> {
 }
 
 /// The sender's course across the ground at the playhead `t`, a unit vector, or zero while it
-/// stands: the path's own direction while it moves, else the velocity sent at the newest point at
-/// or before `t`. That point still moves where the path holds it before a jump it cannot draw, or
-/// where its run-on has faded out in a silence.
+/// stands: the path's own direction while it moves. Where the path only waits for the sender's next
+/// state, held before a jump it cannot draw or past a run-on that has faded out, it is the
+/// velocity sent at the newest point at or before `t`. A path that stands between two states stands
+/// whatever velocity they carry, as a walk against a belt does.
 fn sender_course(points: &[Point], now: &CurvePose, t: f64) -> Vec3 {
     let path = horizontal(now.velocity);
     if path.length() >= REST_SPEED {
         return path.normalize();
     }
     let passed = points.partition_point(|p| p.s <= t);
+    let waits = now.extrapolating || points.get(passed).is_some_and(|next| next.snap);
     points[..passed]
         .last()
+        .filter(|_| waits)
         .and_then(|point| point.velocity)
         .map(horizontal)
         .filter(|velocity| velocity.length() >= REST_SPEED)
         .map_or(Vec3::ZERO, Vec3::normalize)
+}
+
+/// Whether the path stands or runs on the ground at `t`: both states around it do.
+fn on_ground(points: &[Point], t: f64) -> bool {
+    let passed = points.partition_point(|p| p.s <= t);
+    points[passed.saturating_sub(1)..]
+        .iter()
+        .take(2)
+        .all(|p| p.grounded)
 }
 
 fn horizontal(velocity: Vec3) -> Vec3 {
@@ -847,6 +859,9 @@ pub(crate) struct PoseSampler {
     path: Vec<Point>,
     /// Where the last frame drew its run-on, when something was in its way.
     blocked_at: Option<Vec3>,
+    /// The path is in the air, or its landing left an offset in height that has not closed yet:
+    /// the height closes on its own rather than along the ground.
+    aloft: bool,
     /// Where the last frame drew the avatar, path and offset.
     drawn: Option<Vec3>,
     /// The sender's speeds over the points of the buffer revision they were read for.
@@ -869,6 +884,7 @@ impl PoseSampler {
             last: None,
             path: Vec::new(),
             blocked_at: None,
+            aloft: false,
             drawn: None,
             speeds: None,
         }
@@ -1050,6 +1066,8 @@ impl PoseSampler {
             self.path.extend_from_slice(points);
         }
         self.last = Some((step.t_play, revision));
+        self.aloft =
+            !on_ground(points, step.t_play) || (self.aloft && self.height.offset != DVec3::ZERO);
         if let Some(drawn) = self.drawn.filter(|_| shaping.spring && !snapped) {
             // The path itself may run faster than the cap: a playhead closing on its goal, a
             // start after a gap, a pair whose receive stamps the sender's uplink packed close.
@@ -1062,10 +1080,12 @@ impl PoseSampler {
             // and the offset's velocity is held so the path still carries it forward. While the
             // sender stands, or a collider stops its run-on, the course is toward its path: the
             // avatar never steps away from it.
-            let whole = horizontal(
-                now.position + (self.across.offset + self.height.offset).as_vec3() - drawn,
-            )
-            .as_dvec3();
+            //
+            // On the ground a step held back is held back in height by the same share, so an
+            // avatar on a slope stays on it. In the air the height closes on its own.
+            let full = (now.position + (self.across.offset + self.height.offset).as_vec3() - drawn)
+                .as_dvec3();
+            let whole = DVec3::new(full.x, 0.0, full.z);
             let mut course = if blocked == Vec3::ZERO {
                 sender_course(points, &now, step.t_play).as_dvec3()
             } else {
@@ -1083,10 +1103,19 @@ impl PoseSampler {
                 let along = self.across.velocity.dot(course);
                 if along < -path {
                     self.across.velocity -= course * (along + path);
+                    let across = self.across.offset.length_squared();
+                    if !self.aloft && across > 0.0 {
+                        let rate = self.across.velocity.dot(self.across.offset) / across;
+                        self.height.velocity = self.height.offset * rate;
+                    }
                 }
             }
             let kept = kept.clamp_length_max(drawn_cap(&speeds, &shaping) * dt_real);
             self.across.offset -= whole - kept;
+            if !self.aloft && kept != whole {
+                let share = kept.dot(whole) / whole.length_squared();
+                self.height.offset.y -= full.y * (1.0 - share);
+            }
         }
         let offset = (self.across.offset + self.height.offset).as_vec3();
         self.drawn = Some(now.position + offset);
@@ -1292,7 +1321,9 @@ fn drawn_cap(speeds: &SenderSpeeds, shaping: &Shaping) -> f64 {
 /// at `i` that spans [`CARRY_SPAN_SECS`], when each of its pairs, two at least and none shorter
 /// than [`CARRY_PAIR_MIN_SECS`], went further the same way than its sent velocities carry it,
 /// together by more than a hole's mismatch ([`HOLE_MISMATCH`] plus [`HOLE_MISMATCH_SHARE`] of the
-/// sent travel); zero otherwise. A player on a moving platform sends the velocity of its own walk
+/// sent travel) or, for a sender that walks, by more than [`DRAWN_CATCH_UP`] leaves on top of the
+/// sent travel, past which the avatar would fall behind for good; zero otherwise. A player on a
+/// moving platform sends the velocity of its own walk
 /// and the position the platform carries it to ([`carried`] reads one that stands). A jump the
 /// path cannot draw moves one pair, and a state the uplink held up moves one pair further and the
 /// next one less, so neither reads as a carry. Nor does a sender whose velocity is how the body
@@ -1337,7 +1368,12 @@ fn carried_walk_speed(points: &[Point], i: usize) -> f32 {
         .map(|(excess, _, span)| excess.dot(course) / span as f32)
         .fold(f32::INFINITY, f32::min);
     let span = (end.s - points[j].s) as f32;
-    if shared * span > HOLE_MISMATCH + HOLE_MISMATCH_SHARE * sent.length() {
+    let sent = sent.length();
+    let mut mismatch = HOLE_MISMATCH + HOLE_MISMATCH_SHARE * sent;
+    if sent >= REST_SPEED * span {
+        mismatch = mismatch.min((DRAWN_CATCH_UP - 1.0) as f32 * sent);
+    }
+    if shared * span > mismatch {
         horizontal(end.position - points[j].position).length() / span
     } else {
         0.0
@@ -3487,11 +3523,12 @@ mod tests {
 
     #[test]
     fn a_walk_on_a_moving_platform_keeps_up_with_its_path() {
-        // A 2 m/s walk on a platform at 3 m/s, and on one at 10 m/s: the sent velocity leaves the
-        // platform out, and at 1.3 times the walk the avatar would trail its path until the
-        // offset snapped. The cap reads the platform from the chord, and no offset builds up.
-        for carrier in [3.0, 10.0] {
-            let (frames, sampler, _) = play_jump(&walk_on_carrier(2.0, carrier), in_view);
+        // A 2 m/s walk on a platform at 3 m/s, and on one at 10 m/s, and a 1.5 m/s walk on one at
+        // 0.6 m/s: the sent velocity leaves the platform out, and at 1.3 times the walk the avatar
+        // would trail its path further every second. The cap reads the platform from the chord,
+        // and no offset builds up.
+        for (walk, carrier) in [(2.0, 3.0), (2.0, 10.0), (1.5, 0.6)] {
+            let (frames, sampler, _) = play_jump(&walk_on_carrier(walk, carrier), in_view);
             assert_eq!(sampler.snaps(), 0, "{carrier} m/s");
             let largest = frames
                 .iter()
@@ -4094,6 +4131,102 @@ mod tests {
                 last.position
             );
         }
+    }
+
+    #[test]
+    fn an_avatar_ahead_of_a_path_that_stands_returns_to_it() {
+        // A sender that runs at 8 m/s, then stops advancing at 1.05 s, against a belt, while it
+        // still sends 8 m/s; its states from 1.1 to 1.4 s are lost. The run-on carries the avatar
+        // over a metre past where the path stands, and it comes back rather than waiting there.
+        let arrivals: Vec<Arrival> = (0..=40)
+            .map(|k| 0.1 * f64::from(k))
+            .filter(|s| *s <= 1.0 + 1e-9 || *s >= 1.5 - 1e-9)
+            .map(|s| {
+                let position = Vec3::X * 8.0 * s.min(1.05) as f32;
+                Arrival {
+                    r: s + 0.02,
+                    sample: sample(s, SampleKind::Delta, moving(position, Vec3::X * 8.0, true)),
+                }
+            })
+            .collect();
+        let frames = play_behind(Shaping::default(), &arrivals, 3.5, 0.15);
+        let furthest = frames
+            .iter()
+            .map(|(_, pose)| pose.position.x)
+            .fold(f32::MIN, f32::max);
+        assert!(furthest > 9.4, "{furthest} m");
+        let (_, last) = frames.last().unwrap();
+        assert!((last.position.x - 8.4).abs() < 1e-2, "{last:?}");
+    }
+
+    #[test]
+    fn a_step_held_back_on_a_slope_keeps_the_avatar_on_it() {
+        // A run at 8 m/s up and down a 30° ramp, by a velocity that is how the body moves, whose
+        // states from 1.1 to 1.5 s are lost: coming again at 8 m/s, they leave the avatar behind
+        // its path, closing under the drawn speed's cap; at 1 m/s, ahead of it, waiting. It stays
+        // on the ramp through both.
+        for grade in [0.577f32, -0.577] {
+            for after in [8.0, 1.0] {
+                let mut arrivals = run_with_gap(8.0, after, (1.0, 1.6));
+                for arrival in &mut arrivals {
+                    let pose = &mut arrival.sample.pose;
+                    pose.full_velocity = true;
+                    pose.position.y = grade * pose.position.x;
+                    let velocity = pose.velocity.unwrap();
+                    pose.velocity = Some(velocity + Vec3::Y * grade * velocity.x);
+                }
+                let frames = play_behind(Shaping::default(), &arrivals, 3.9, 0.15);
+                let largest = frames
+                    .iter()
+                    .map(|(_, pose)| pose.offset.length())
+                    .fold(0.0, f32::max);
+                assert!(
+                    largest > 0.5,
+                    "{grade}, {after} m/s: {largest} m off the path"
+                );
+                for (now, pose) in &frames {
+                    let off = pose.position.y - grade * pose.position.x;
+                    assert!(
+                        off.abs() < 0.02,
+                        "{grade}, {after} m/s, {now}: {off} m off the ramp"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_avatar_waiting_for_its_path_comes_down_from_a_lost_landing() {
+        // A jump on an 8 m/s run whose states from 1.1 to 1.5 s are lost, its landing among them,
+        // the sender walking on at 1 m/s from there. The run-on leaves the avatar in the air ahead
+        // of a path on the ground: it waits there for the path, but comes down at once.
+        let arrivals: Vec<Arrival> = (0..=40)
+            .map(|k| 0.1 * f64::from(k))
+            .filter(|s| *s <= 1.0 + 1e-9 || *s >= 1.6 - 1e-9)
+            .map(|s| {
+                let pose = if s < 0.75 {
+                    moving(Vec3::X * 8.0 * s as f32, Vec3::X * 8.0, true)
+                } else if s < 1.05 {
+                    let (position, velocity) =
+                        ballistic(s - 0.7, Vec3::X * 5.6, Vec3::new(8.0, 6.0, 0.0));
+                    airborne(position, velocity, 1)
+                } else {
+                    let walked = Vec3::X * (8.0 + (s - 1.0) as f32);
+                    Pose {
+                        jump_count: 1,
+                        ..moving(walked, Vec3::X, true)
+                    }
+                };
+                Arrival {
+                    r: s + 0.02,
+                    sample: sample(s, SampleKind::Delta, pose),
+                }
+            })
+            .collect();
+        let frames = play_behind(Shaping::default(), &arrivals, 3.9, 0.15);
+        let (_, down) = frames.iter().find(|(now, _)| *now >= 2.2).unwrap();
+        assert!(down.offset.x > 0.2, "still ahead: {down:?}");
+        assert!(down.position.y < 0.05, "still in the air: {down:?}");
     }
 
     #[test]

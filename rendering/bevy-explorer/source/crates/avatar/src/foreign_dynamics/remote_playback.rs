@@ -264,8 +264,8 @@ fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Result<f64, Str
 /// closes as one in view), `closing-share` (0.1 to 3, 0.7: a correction closes at most this share
 /// of the sender's speed), `closing-floor` (0.5 to 50, 5: m/s, for a sender that stands) and
 /// `catch-up` (1 to 3, 1.3: the avatar is drawn across the ground no faster than this many times
-/// the sender's speed; it alone sets that cap, whatever `closing-share` is). Switches take `on` or
-/// `off`
+/// the sender's speed; it alone sets that cap, whatever `closing-share` is; at 1 an avatar behind a
+/// moving sender stays behind). Switches take `on` or `off`
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/remote_playback")]
 struct RemotePlaybackCommand {
