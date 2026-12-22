@@ -648,6 +648,56 @@ async fn a_copy_of_the_origins_picture_ages_out_and_a_drawn_one_does_not() {
     assert!(!aging.holds(&entity, ImageKind::Body).await);
 }
 
+/// Over the budget, a current profile's old picture outlives the newer ones of
+/// replaced profiles.
+#[tokio::test]
+async fn the_sweep_drops_replaced_profiles_first() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("profile_images_replaced", Schema::Full, 2).await else {
+        return;
+    };
+    let entities: Vec<String> = (0..10).map(|_| fake_cid()).collect();
+    for (i, entity) in entities.iter().enumerate() {
+        // The three oldest pictures are the current profiles' ones.
+        sqlx::query(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
+             VALUES ('0x1', 'v3', 'profile', $1, now(), '{}', now(), '[]', $2)",
+        )
+        .bind(entity)
+        .bind((i >= 3).then_some(1))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
+             VALUES ($1, 'face', $1, 1000, 'render', timestamp '2999-01-01' + make_interval(secs => $2))",
+        )
+        .bind(entity)
+        .bind(i as f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let left = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT entity_id FROM social.profile_images ORDER BY stored_at")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(sweep_to_budget(&db.pool, 5000).await.unwrap(), 6);
+    let kept = [&entities[..3], &entities[9..]].concat();
+    assert_eq!(
+        left().await,
+        kept,
+        "the current ones and the newest replaced one"
+    );
+    // Nothing replaced is left to drop: the oldest current ones go.
+    assert_eq!(sweep_to_budget(&db.pool, 2500).await.unwrap(), 2);
+    assert_eq!(left().await, entities[1..3].to_vec());
+    db.drop().await;
+}
+
 /// Over the budget, the sweep keeps the newest rows that fit 90% of it and
 /// drops the rest; under it, it drops nothing.
 #[tokio::test]

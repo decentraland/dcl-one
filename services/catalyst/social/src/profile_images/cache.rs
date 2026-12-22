@@ -1,7 +1,7 @@
 //! Rendered and proxied avatars, kept in the ONE blob store: each image's
 //! bytes are a blob under their CIDv1 and `social.profile_images` names it
-//! per (entity, kind), with an optional TTL and a byte budget swept
-//! oldest-first in the background. Images served straight from the profile
+//! per (entity, kind), with an optional TTL and a byte budget swept in the
+//! background, replaced profiles first, then oldest first. Images served straight from the profile
 //! entity's own content files never enter it: those already live in the
 //! blob store under the entity's own rows.
 
@@ -235,19 +235,22 @@ impl ImageCache {
     }
 }
 
-/// Drops the oldest rows until the newest ones fit `LOW_WATER * max`; their
-/// blobs go with the next `storage::gc` run unless another row or domain
-/// names them. One sequential pass over the index, every
-/// [`SWEEP_AFTER_BYTES`] written: every image is re-derivable, so the
-/// ordering (when it was stored, not when it was last served) is a heuristic
-/// and the budget is the contract.
+/// Drops rows until the rest fit `LOW_WATER * max`: first those of entities no
+/// longer a profile here (replaced, or an origin's copy of one this node never
+/// held), oldest first, then the current profiles' oldest, which nothing draws
+/// again while `serve` queues no readers' jobs. Their blobs go with the next
+/// `storage::gc` run unless another row or domain names them. One pass every
+/// [`SWEEP_AFTER_BYTES`] written, which reads `content.deployments` only over
+/// the budget.
 pub async fn sweep_to_budget(pool: &PgPool, max: u64) -> Result<u64, sqlx::Error> {
     let target = crate::casts::f64_to_i64(crate::casts::approx_u64_f64(max) * LOW_WATER);
     let done = sqlx::query(
         "DELETE FROM social.profile_images p \
-         USING (SELECT entity_id, kind, \
-                       sum(byte_size) OVER (ORDER BY stored_at DESC, entity_id, kind) AS kept \
-                FROM social.profile_images) r \
+         USING (SELECT i.entity_id, i.kind, \
+                       sum(i.byte_size) OVER (ORDER BY d.entity_id IS NULL, i.stored_at DESC, i.entity_id, i.kind) AS kept \
+                FROM social.profile_images i \
+                LEFT JOIN content.deployments d \
+                  ON d.entity_id = i.entity_id AND d.deleter_deployment IS NULL) r \
          WHERE p.entity_id = r.entity_id AND p.kind = r.kind AND r.kept > $1 \
            AND (SELECT sum(byte_size) FROM social.profile_images) > $2",
     )

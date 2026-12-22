@@ -129,9 +129,8 @@ pub struct RawSettings {
 pub struct Settings {
     pub cache_dir: PathBuf,
     pub cache_ttl_seconds: u64,
-    /// None = unbounded. With a byte budget the cache drops its oldest rows
-    /// to stay under it; every image is re-derivable, so an eviction costs
-    /// one re-render or re-fetch.
+    /// None = unbounded. With a byte budget the cache drops the pictures of
+    /// replaced profiles, then its oldest rows, to stay under it.
     pub cache_max_bytes: Option<u64>,
     pub origin_url: Option<String>,
     /// A worker draws what nothing else has: a miss queues a job and waits.
