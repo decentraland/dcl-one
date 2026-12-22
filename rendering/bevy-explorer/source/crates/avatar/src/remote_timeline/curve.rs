@@ -40,8 +40,8 @@ const BRAKING_CONE_COS: f32 = 0.866_025_4;
 /// a correction this large is checked, in the frame it happens.
 const OFFSET_UNSEEN_SNAP: f64 = 4.0;
 /// A correction past this snaps even in view, m: running 100 m at a catch-up's pace takes
-/// 40 s behind an 8 m/s run and minutes behind a walk, during which the avatar shows somewhere its sender left long ago. A nearer one
-/// in view is run over.
+/// 40 s behind an 8 m/s run and minutes behind a walk, during which the avatar shows somewhere its
+/// sender left long ago. A nearer one in view is run over.
 const OFFSET_SNAP: f64 = 100.0;
 /// An offset closes no faster than this many times the path's speed ([`path_speed`]).
 pub(super) const CLOSING_SHARE: f64 = 0.7;
