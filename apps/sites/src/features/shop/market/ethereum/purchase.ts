@@ -12,6 +12,7 @@ import { confirmIntent, intentProvider, type ConfirmedIntent, type RequestProvid
 import {
   checkEthereumPurchaseIntent,
   hasCall,
+  isRefusedContract,
   MAX_TRANSFER_PRIORITY_FEE_PER_GAS,
   sendRequestParams,
   stepsOf,
@@ -572,6 +573,8 @@ export class EthereumPurchaseStore {
     const asked = venueOf(purchase, account, chainId);
     const unknown = (needed: bigint) => ({ kind: "unknown" as const, funds: { mana: { needed, balance: null }, eth: null } });
     if (!asked) return unknown(0n);
+    // A token is never given to one of Decentraland's contracts, or a wearable's: its intent would be refused once confirmed.
+    if (asked.kind === "transfer" && isRefusedContract(asked.to)) return { kind: "ended", cause: "decentraland-contract", funds: unknown(0n).funds };
     const needed = venueManaAmount(asked);
     const spender = venueContract({ venue: asked });
     const block = await this.head().catch(() => null);

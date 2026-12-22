@@ -261,6 +261,19 @@ describe("a transfer on Ethereum", () => {
     expect(s.snapshot().send).toMatchObject({ cause: "cannot-receive" });
   });
 
+  it.each([
+    ["the token's own contract", () => LAND],
+    ["the NAMEs", () => REGISTRAR],
+    ["MANA", () => MANA],
+  ])("should say before any review that %s is one of Decentraland's contracts, and send nothing", async (_, to) => {
+    const s = store(transfer(to()));
+    await s.refresh();
+    expect(s.snapshot()).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected", cause: "decentraland-contract", steps: [] } });
+    expect(await s.confirm()).toBe(false);
+    expect(signer.signed).toEqual([]);
+    expect(chain.asked).toEqual([]);
+  });
+
   describe("when the token isn't the account's any more", () => {
     it("should say so before anything is sent", async () => {
       owner = SOMEBODY;

@@ -188,6 +188,14 @@ describe('ShopEthereumSend for a transfer', () => {
       'You already tried to send this several times and one of those tries may still go through, so nothing was sent. Nothing was charged. If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through.'
     )
     expect(screen.getByRole('status')).not.toHaveTextContent(/can still go through/)
+  })
+
+  it("should say that the address is one of Decentraland's contracts, with no new try at it", () => {
+    failed({ cause: 'decentraland-contract' })
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "That address is one of Decentraland's contracts and what you send to it can be lost, so nothing was sent. Nothing was charged."
+    )
+    expect(screen.getByRole('status')).not.toHaveTextContent(/can't receive/)
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 

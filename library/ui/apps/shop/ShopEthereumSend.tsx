@@ -43,8 +43,9 @@ export type ShopEthereumCompleteSteps =
  * ended (`listing-ended`: cancelled or expired) or the NAME was registered first (`name-taken`). For a cancel, the offer
  * was accepted first (`accepted`). For a transfer: the token isn't the account's anymore (`moved`), the contract at the
  * address can't hold it (`cannot-receive`), its earlier tries the network lost can't be outbid with the most tip a
- * transfer may offer (`too-many-tries`), it is an Estate with no parcels (`estate-empty`) or with other ones than
- * were reviewed (`estate-changed`), or a NAME whose record went to its recipient isn't theirs anymore (`record-moved`).
+ * transfer may offer (`too-many-tries`), the address is one of Decentraland's contracts, on any chain, which the Shop
+ * never sends a token to (`decentraland-contract`), it is an Estate with no parcels (`estate-empty`) or with other ones
+ * than were reviewed (`estate-changed`), or a NAME whose record went to its recipient isn't theirs anymore (`record-moved`).
  */
 export type ShopEthereumRefusal =
   | 'sold'
@@ -54,6 +55,7 @@ export type ShopEthereumRefusal =
   | 'moved'
   | 'cannot-receive'
   | 'too-many-tries'
+  | 'decentraland-contract'
   | 'estate-empty'
   | 'estate-changed'
   | 'record-moved'
@@ -236,6 +238,7 @@ const REFUSED: Record<ShopEthereumRefusal, string> = {
   moved: "This isn't in your account anymore",
   'cannot-receive': "The contract at that address can't receive this",
   'too-many-tries': 'You already tried to send this several times and one of those tries may still go through',
+  'decentraland-contract': "That address is one of Decentraland's contracts and what you send to it can be lost",
   'estate-empty': "An Estate with no parcels can't be transferred",
   'estate-changed': "This Estate's parcels changed since you reviewed it",
   'record-moved': 'Control of the NAME changed after it was handed over'
