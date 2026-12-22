@@ -19,6 +19,7 @@ RECOVERY_INTERVAL = 10
 # Catalyst's required checks may take two seconds. Bound the entire sample,
 # including a peer that sends headers too slowly for a socket idle timeout.
 SAMPLE_TIMEOUT = 2.5
+CONNECTOR_CONFIRM_TIMEOUT = 0.25
 READY = "/health/ready"
 # Positive confirmation from Catalyst that storage is the only failed
 # required check. An ordinary 503 never grants access to any API route.
@@ -106,12 +107,14 @@ class Samples:
         self.executor = executor
         self.pending = {}
 
-    def collect(self, keys, check, timeout, *, keep_late=False):
+    def collect(self, keys, check, timeout, *, keep_late=False, partial=False):
         deadline = time.monotonic() + timeout
         pending = self.pending.setdefault(check, {})
-        for key, task in list(pending.items()):
-            if key not in keys and task.done():
-                del pending[key]
+        # A focused check must leave late replies for all other roles intact.
+        if not partial:
+            for key, task in list(pending.items()):
+                if key not in keys and task.done():
+                    del pending[key]
         current, stale = {}, {}
         for key in keys:
             if key in pending and not keep_late:
@@ -157,6 +160,8 @@ class Membership:
         self.admitted = set()
         self.previous = {}
         self.degraded = set()
+        self.had_connector = False
+        self.failed_confirmations = set()
 
     def sample(self, samples):
         lookups = [(name, True) if name == self.headless else (name,) for name in self.endpoints]
@@ -186,14 +191,48 @@ class Membership:
                 self.excluded.pop(name, None)
         probes = {(peer, path) for peer in peers(self.apis + self.primary, addresses)
                   for path in (READY, REPORT)}
-        probes.update((peer, CONNECTOR) for peer in peers(self.connectors, addresses))
-        results = samples.collect(probes, probe, SAMPLE_TIMEOUT)
+        connectors = {(peer, CONNECTOR) for peer in peers(self.connectors, addresses)}
+        deadline = time.monotonic() + SAMPLE_TIMEOUT
+        results = samples.collect(probes | connectors, probe, SAMPLE_TIMEOUT)
+        if self.had_connector:
+            self.confirm_handoff(samples, connectors, results, deadline)
         # An unrelated process can take over a stale IP and pass /health/ready.
         # Only DNS confirms Cast ownership. The connector has its own lease check.
         if not fresh and self.primary_expires is not None and time.monotonic() >= self.primary_expires:
             self.primary_expires = None
             print("gateway withdrawing Cast primary: DNS answer expired", file=sys.stderr, flush=True)
         return self.select(addresses, results, primary_fresh=self.primary_expires is not None)
+
+    def confirm_handoff(self, samples, connectors, results, deadline):
+        # A slow successor may always exceed the short confirmation budget.
+        # Keep regular probes after a miss. A refusal ends that attempt
+        # and allows prompt confirmation on a later handoff.
+        self.failed_confirmations.intersection_update(
+            key for key in connectors - self.admitted if results.get(key) is not False)
+        # Avoid publishing an empty pool and starting the reload cooldown
+        # when a single successor already answers. Keep regular sampling
+        # after DNS loss and during the admitted owner's timeout grace.
+        passing = [key for key in connectors if results.get(key) is True]
+        if len(passing) != 1 or not any(path == CONNECTOR for _, path in self.previous):
+            return
+        key, = passing
+        if key in self.failed_confirmations or self.previous.get(key):
+            return
+        if any(results.get(old) is not False for old in connectors & self.admitted):
+            return
+        now = time.monotonic()
+        cutoff = min(deadline, now + CONNECTOR_CONFIRM_TIMEOUT)
+        if cutoff > now:
+            # Advance only this candidate's sample history. A timeout or
+            # refusal on the second request breaks the consecutive passes.
+            self.previous[key] = results[key]
+            results[key] = samples.collect([key], probe, cutoff - now, partial=True).get(key)
+            # The supervisor may resume after the wait and find a completed
+            # request even though its confirmation window has closed.
+            if results[key] is True and time.monotonic() > cutoff:
+                results[key] = None
+            if results[key] is not True:
+                self.failed_confirmations.add(key)
 
     def select(self, addresses, results, *, primary_fresh=True):
         admitted = set()
@@ -229,6 +268,8 @@ class Membership:
         apis = eligible(self.apis, READY)
         primary = eligible(self.primary, READY) if primary_fresh else []
         connectors = eligible(self.connectors, CONNECTOR)
+        if connectors:
+            self.had_connector = True
         self.admitted = admitted
         self.degraded.intersection_update(apis + primary)
         for peer in set(apis + primary):

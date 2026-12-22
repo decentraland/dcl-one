@@ -6,7 +6,10 @@ import { PlaceRating, type PlaceRatingProps } from './PlaceRating'
 import { PlaceShareMenu } from './PlaceShareMenu'
 import dclLogo from '../assets/dcl-logo.svg'
 import type { PlaceCardCreator } from './cards/types'
-import { PlaceDetailPanel } from '../../../components/PlaceDetailPanel/PlaceDetailPanel'
+import {
+  PlaceDetailPanel,
+  type PlaceDetailPanelProps
+} from '../../../components/PlaceDetailPanel/PlaceDetailPanel'
 import styles from './JumpInModal.module.css'
 
 type JumpInModalPlace = {
@@ -34,6 +37,12 @@ type JumpInModalLabels = {
   close: string
   jumpIn: string
   copied: string
+  createdBy?: string
+  panel?: PlaceDetailPanelProps['labels']
+  share?: (title: string) => string
+  shareOnX?: string
+  copyLink?: string
+  locale?: string
 }
 
 type JumpInModalProps = {
@@ -94,6 +103,17 @@ function JumpInModal({
   }
 
   const avatar = place.creator?.foundation ? dclLogo : place.creator?.avatarUrl
+  const numbers = labels.locale
+    ? new Intl.NumberFormat(labels.locale, { notation: 'compact', maximumFractionDigits: 1 })
+    : placesNumber
+  const dates = labels.locale
+    ? new Intl.DateTimeFormat(labels.locale, {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        timeZone: 'UTC'
+      })
+    : placesDate
   const updated = place.updatedAt ? Date.parse(place.updatedAt) : NaN
   return (
     <Modal
@@ -106,6 +126,7 @@ function JumpInModal({
       onClose={onClose}
       image={
         <PlaceDetailPanel
+          labels={labels.panel}
           title={place.title}
           image={place.image}
           description={place.description}
@@ -113,17 +134,17 @@ function JumpInModal({
           liveName={place.liveName}
           online={place.users}
           categoryIds={place.categories}
-          visits={place.visits != null ? placesNumber.format(place.visits) : undefined}
+          visits={place.visits != null ? numbers.format(place.visits) : undefined}
           likeRate={place.approval === undefined ? undefined : `${place.approval ?? '-'}%`}
-          favorites={place.favorites != null ? placesNumber.format(place.favorites) : undefined}
+          favorites={place.favorites != null ? numbers.format(place.favorites) : undefined}
           parcels={place.parcels}
-          updated={Number.isFinite(updated) ? placesDate.format(updated) : undefined}
+          updated={Number.isFinite(updated) ? dates.format(updated) : undefined}
           location={place.coords}
           creator={
             place.creator && (
               <p className={styles.creatorRow} style={{ color: place.creator.avatarBackground }}>
                 {avatar && <img className={styles.avatar} src={avatar} alt="" />}
-                <span>created by</span>
+                <span>{labels.createdBy ?? 'created by'}</span>
                 {onCreator ? (
                   <Button variant="inline" onClick={onCreator}>
                     {place.creator.name}
@@ -142,6 +163,7 @@ function JumpInModal({
                 ))}
               <span className={styles.copyWrap}>
                 <PlaceShareMenu
+                  labels={labels}
                   title={place.title}
                   url={() => place.shareUrl ?? window.location.href}
                   onCopy={copy}

@@ -1,7 +1,7 @@
 import { HydrationBoundary } from "@tanstack/react-query";
 import { useParams, useRouteError, useRouteLoaderData } from "react-router";
 
-import { ProfileError } from "@dcl/one-ui";
+import { ProfileError, useProfileCopy, type ProfileCopy } from "@dcl/one-ui";
 
 import { normalizeAddress } from "@/data/lib/catalyst/social/profile";
 import { profileKeys } from "@/data/lib/profile/queries";
@@ -67,16 +67,16 @@ export function profileMeta({
   });
 }
 
-const COPY: Record<ProfileErrorReason, (address: string) => { title: string; body: string }> = {
-  "not-found": (address) => ({
-    title: "Profile not found",
-    body: `The address "${address}" is not a valid Ethereum address.`,
-  }),
-  unavailable: () => ({
-    title: "Profile unavailable",
-    body: "We couldn't load this profile right now. Try again in a moment.",
-  }),
-};
+/** The error screen's title and body for each failure, in the site's language. */
+export function profileErrorCopy(
+  reason: ProfileErrorReason,
+  address: string,
+  copy: ProfileCopy["screens"],
+): { title: string; body: string } {
+  return reason === "not-found"
+    ? { title: copy.notFoundTitle, body: copy.notFoundBody(address) }
+    : { title: copy.unavailableTitle, body: copy.unavailableBody };
+}
 
 /**
  * The document request's 404/503 response and a client navigation's failed profile read render the
@@ -86,11 +86,12 @@ const COPY: Record<ProfileErrorReason, (address: string) => { title: string; bod
 export function ProfileErrorBoundary() {
   const error = useRouteError();
   const params = useParams();
+  const text = useProfileCopy();
   const address = normalizeAddress(params.address);
   // A bug is the root boundary's to show, not a profile failure.
   if (!isProfileError(error)) throw error;
   const reason = profileErrorReason(error);
-  const copy = COPY[reason](profileErrorAddress(error) ?? params.address ?? "");
+  const copy = profileErrorCopy(reason, profileErrorAddress(error) ?? params.address ?? "", text.screens);
 
   const retry = useFailedReadRecovery(profileKeys.profile(address));
 
