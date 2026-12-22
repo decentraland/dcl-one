@@ -5,7 +5,7 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -30,11 +30,12 @@ use reqwest::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, SemaphorePermit, watch};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch};
 use tokio::time::timeout;
 const RECEIVE: Duration = Duration::from_secs(300);
 const IDLE: Duration = Duration::from_secs(30);
 const FORWARD: Duration = Duration::from_secs(600);
+const FORWARD_WAIT: Duration = Duration::from_secs(60);
 const WAIT: Duration = Duration::from_secs(2);
 const DRAIN: Duration = Duration::from_secs(10);
 
@@ -212,6 +213,7 @@ struct Server {
     draining: AtomicBool,
     budget: Semaphore,
     forwards: Semaphore,
+    creators: Mutex<BTreeMap<String, Weak<Semaphore>>>,
     reads: Semaphore,
 }
 
@@ -269,6 +271,30 @@ fn upstream(err: reqwest::Error) -> Failure {
     error(status, "Catalyst request failed")
 }
 impl Server {
+    async fn forward_slot(
+        &self,
+        owner: &str,
+    ) -> ResultOf<(OwnedSemaphorePermit, SemaphorePermit<'_>)> {
+        // Wait for this creator first so its fourth batch cannot reserve the last global slot.
+        timeout(FORWARD_WAIT, async {
+            let limit = {
+                let mut creators = self.creators.lock().await;
+                creators.retain(|_, weak| weak.strong_count() > 0);
+                let entry = creators.entry(owner.to_owned()).or_default();
+                entry.upgrade().unwrap_or_else(|| {
+                    let limit = Arc::new(Semaphore::new(3));
+                    *entry = Arc::downgrade(&limit);
+                    limit
+                })
+            };
+            let creator = limit.acquire_owned().await.map_err(|_| busy())?;
+            let global = self.forwards.acquire().await.map_err(|_| busy())?;
+            Ok((creator, global))
+        })
+        .await
+        .map_err(|_| busy())?
+    }
+
     fn admit(&self) -> ResultOf<()> {
         if self.draining.load(Ordering::Acquire) {
             return Err(error(Status::SERVICE_UNAVAILABLE, "Linker draining"));
@@ -374,6 +400,7 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
         draining: AtomicBool::new(false),
         budget: Semaphore::new(1024 * MIB),
         forwards: Semaphore::new(4),
+        creators: Mutex::default(),
         reads: Semaphore::new(16),
     });
     let listener = tokio::net::TcpListener::bind(options.bind).await?;
@@ -523,6 +550,7 @@ impl Batch {
         let mut verified = None;
         let mut batch = Self::default();
         let mut total = 0;
+        let mut text_bytes = 0;
         while let Some(mut field) = idle(form.next_field()).await?.map_err(form_error)? {
             let name = field
                 .name()
@@ -550,8 +578,11 @@ impl Batch {
             while let Some(chunk) = idle(field.chunk()).await?.map_err(form_error)? {
                 if file {
                     total += chunk.len();
+                } else {
+                    text_bytes += chunk.len();
                 }
-                if data.len() + chunk.len() > limit || total > MAX_BATCH {
+                if data.len() + chunk.len() > limit || total > MAX_BATCH || text_bytes > 256 * 1024
+                {
                     return Err(error(Status::PAYLOAD_TOO_LARGE, "Upload limit exceeded"));
                 }
                 let size = u32::try_from(chunk.len()).map_err(|_| busy())?;
@@ -802,7 +833,7 @@ async fn deploy(s: &Server, flags: Flags, form: Multipart) -> ResultOf<Response>
         before_files(s, batch, flags)
     }))
     .await?;
-    let _forward = slot(&s.forwards).await?;
+    let _forward = s.forward_slot(&owner).await?;
     let bytes = match batch.files.get(&id) {
         Some(data) => data.clone(),
         None if partial => {
@@ -852,6 +883,7 @@ async fn deploy(s: &Server, flags: Flags, form: Multipart) -> ResultOf<Response>
         .inspect_err(|_| tracing::warn!(%id,%owner,"refused linker parcels"))?;
     let signed = signed_form(&s.wallet, &id, partial, batch.files)?;
     let query = if partial { "?partial=true" } else { "" };
+    tracing::info!(%id, %owner, partial, "forwarding signed scene upload");
     let res = forward(
         &s.client,
         &format!("{}/content/entities{query}", s.peer),

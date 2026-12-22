@@ -138,7 +138,11 @@ impl Fixture {
                             (
                                 status,
                                 [(header::RETRY_AFTER, "15")],
-                                Json(json!({"missing":["asset"]})),
+                                Json(if status == Status::BAD_REQUEST {
+                                    json!({"errors":["Asset referenced in the entity but was not uploaded or previously available"]})
+                                } else {
+                                    json!({"missing":["asset"]})
+                                }),
                             )
                         },
                     ),
@@ -179,6 +183,7 @@ impl Fixture {
             draining: AtomicBool::new(false),
             budget: Semaphore::new(MAX_BATCH),
             forwards: Semaphore::new(4),
+            creators: Mutex::default(),
             reads: Semaphore::new(1),
         });
         let url = listen(router(server.clone())).await;
@@ -468,21 +473,65 @@ async fn capacity_refusals_are_retryable_and_release_buffer_charges() {
     drop(budget);
     let permits = f.server.forwards.try_acquire_many(4).unwrap();
     let reads = f.server.reads.try_acquire().unwrap();
-    let (write, read) = tokio::join!(
-        f.post(f.form(&id, Some(bytes.clone()), false), ""),
-        f.client
+    let (write, ()) = tokio::join!(f.post(f.form(&id, Some(bytes), false), ""), async {
+        let read = f
+            .client
             .get(format!("{}/content/available-content", f.url))
             .send()
-    );
-    for res in [write, read.unwrap()] {
-        assert_eq!(res.status(), Status::SERVICE_UNAVAILABLE);
-        assert_eq!(res.headers()[header::RETRY_AFTER], "2");
-    }
+            .await
+            .unwrap();
+        assert_eq!(read.status(), Status::SERVICE_UNAVAILABLE);
+        assert_eq!(read.headers()[header::RETRY_AFTER], "2");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop((permits, reads));
+    });
+    assert_eq!(write.status(), Status::OK);
     assert_eq!(f.server.budget.available_permits(), MAX_BATCH);
-    drop((permits, reads));
+}
+
+#[tokio::test(start_paused = true)]
+async fn forward_queue_reserves_capacity_for_another_creator_and_bounds_wait() {
+    let f = Fixture::new(Bytes::new(), Status::OK).await;
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(f.server.forward_slot("alice").await.unwrap());
+    }
+    let start = tokio::time::Instant::now();
+    let mut fourth = std::pin::pin!(f.server.forward_slot("alice"));
+    assert!(timeout(WAIT, &mut fourth).await.is_err());
+    let _other = f.server.forward_slot("bob").await.unwrap();
+    let failure = fourth.await.unwrap_err();
+    assert_eq!(failure.0, Status::SERVICE_UNAVAILABLE);
+    assert_eq!(start.elapsed(), Duration::from_secs(60));
+    drop(held);
+    assert!(f.server.forward_slot("alice").await.is_ok());
+}
+
+#[tokio::test]
+async fn limits_aggregate_text_before_authentication() {
+    let f = Fixture::new(Bytes::new(), Status::OK).await;
+    let mut form = Form::new();
+    for i in 0..3 {
+        form = form.text(format!("field{i}"), "a".repeat(90 * 1024));
+    }
+    assert_eq!(f.post(form, "").await.status(), Status::PAYLOAD_TOO_LARGE);
+    assert_eq!(f.server.budget.available_permits(), MAX_BATCH);
+}
+
+#[tokio::test]
+async fn preserves_partial_fallback_message_from_peer_errors() {
+    let f = Fixture::new(Bytes::new(), Status::BAD_REQUEST).await;
+    let (id, bytes) = scene();
+    let res = f
+        .post(f.form(&id, Some(bytes), true), "?partial=true")
+        .await;
+    assert_eq!(res.status(), Status::BAD_REQUEST);
     assert_eq!(
-        f.post(f.form(&id, Some(bytes), false), "").await.status(),
-        Status::OK
+        res.json::<Value>().await.unwrap(),
+        json!({
+            "error":"Catalyst upload failed",
+            "message":"Asset referenced in the entity but was not uploaded or previously available"
+        })
     );
 }
 

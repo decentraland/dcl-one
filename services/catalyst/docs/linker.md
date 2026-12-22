@@ -89,25 +89,55 @@ Each process reserves up to 1 GiB for incoming file and field bytes across
 all batches through forwarding. Allow extra memory for allocator capacity,
 decoding, HTTP and runtime overhead. Each batch holds up to 256 MiB of files,
 3,000 files, 100 MiB per file, 10 MiB for the scene, and 100 text fields
-of up to 100 KiB each. The full multipart limit is 272 MiB. The signing
+of up to 100 KiB each (256 KiB combined). The full multipart limit is 272 MiB. The signing
 service needs no database.
 
-Receipt allows 300 seconds with a 30-second idle limit. After receipt,
-up to four batches can proceed to verification and forwarding. Sixteen
-availability reads can run independently. Both queues wait up to two
-seconds. Exhausting the byte budget or timing out in either queue returns
-503 with `Retry-After: 2`. A staged read allows 20 seconds. Forwarding
-allows 600 seconds and sends `X-Upload-Origin: dcl_linker` and
-`X-Extend-CF-Timeout: 600`. A peer timeout returns 504. Check the entity
-on the target before retrying as the peer may have committed it.
+Receipt allows 300 seconds with a 30-second idle limit. A received batch
+keeps its byte reservation while waiting up to 60 seconds for verification
+and forwarding. Each process runs four forwards, at most three per creator
+to leave room for another wallet. Sixteen availability reads can run
+independently with a two-second queue deadline. Exhausting the byte budget
+or timing out in either queue returns 503 with `Retry-After: 2`.
+
+A staged read allows 20 seconds. Forwarding allows 600 seconds and sends
+`X-Upload-Origin: dcl_linker` and `X-Extend-CF-Timeout: 600`. A peer timeout
+returns 504. The CLI's 600-second request timeout includes receipt, queueing,
+staged reads and forwarding together. It can expire before the linker
+responds. After a timeout or disconnect, check the entity ID on the target
+before retrying. The peer may have committed it. Match the CID and owner
+in the forwarding log with the result when available.
 
 On SIGTERM or SIGINT readiness fails and new uploads receive 503. After
 ten seconds the listener closes and existing requests drain. Allow for
 receipt, queueing, staged reads and forwarding in the ingress timeout.
-Use `terminationGracePeriodSeconds: 1020` to cover these deadlines, the
+Use `terminationGracePeriodSeconds: 1080` to cover these deadlines, the
 drain delay and processing overhead.
 
 Set `LINKER_METRICS_BIND` to a separate loopback socket for Prometheus
 scrapes on `/metrics`. The counters are `linker_ping_counter` by path,
 `linker_entity_upload_counter` by result and `linker_catalyst_throttled_counter`
 by partial mode. The latter counts peer throttling, including staged reads.
+
+## Size the target Catalyst
+
+All grantees share the operator account and may share an egress IP. Size
+these settings on the target for their combined traffic before rollout.
+
+- `MAX_PENDING_DEPLOYMENTS_PER_DEPLOYER` (10) and
+  `MAX_PENDING_BYTES_PER_DEPLOYER` (1 GiB) cover unfinished scenes.
+  Abandoned batches count until `PENDING_DEPLOYMENT_TTL` (one hour)
+  and the next cleanup (`PENDING_DEPLOYMENTS_CLEANUP_INTERVAL`, five
+  minutes by default). Both durations use milliseconds. Allow room for
+  retries and check the overall `MAX_PENDING_BYTES` storage budget.
+- `MAX_PARTIAL_UPLOAD_BYTES_PER_MINUTE` (512 MiB) covers all partial
+  traffic for that wallet. Raise it for sustained parallel publishing.
+- `MAX_CONCURRENT_UPLOADS_PER_SOURCE` (4) is shared across
+  `FLEET_API_PROCESSES`. Allow for four forwards per linker replica
+  behind the same IP and review `MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE`
+  against the batch sizes.
+
+The per-creator concurrency limit ends with the request. Only the target
+tracks pending uploads across replicas and restarts, under the operator
+address. One creator can still exhaust shared staging quotas. For strict
+isolation use separate operator wallets and origins for independent groups
+and size the source limits for any shared egress.
