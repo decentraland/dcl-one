@@ -62,8 +62,8 @@ const staticPath = (source: unknown): string | undefined => {
 const fromSession = (node: Node) => MAGIC_SESSION.test(staticPath(node.source) ?? "");
 /** The text a node is written with, for a report. */
 const textOf = (code: string, node: Node) => code.slice(node.start as number, node.end as number).replace(/\s+/g, " ").slice(0, 80);
-// The TypeScript nodes that hold code that runs (expressions, parameter properties, enums, namespaces, `export =`); every
-// other TS node is a type, which makes no client.
+// The TypeScript nodes that hold code that runs (expressions, parameter properties, enums, namespaces, `export =`, and
+// `import a = b.c`, whose name is a value's); every other TS node is a type, which makes no client.
 const TS_EXPRESSIONS = new Set([
   "TSAsExpression",
   "TSSatisfiesExpression",
@@ -77,6 +77,8 @@ const TS_EXPRESSIONS = new Set([
   "TSModuleDeclaration",
   "TSModuleBlock",
   "TSExportAssignment",
+  "TSImportEqualsDeclaration",
+  "TSQualifiedName",
 ]);
 
 /**
@@ -105,8 +107,10 @@ function magicClientUse(path: string, code: string): { networked: boolean; indir
     if (args.some((arg) => arg.type === "SpreadElement")) return flag(parent, "arguments spread");
     if (args.length >= 2) networked = true;
   };
-  // The imports first: what the module calls the function, and its namespace.
+  // The imports first: what the module calls the function, and its namespace (`import kept = require(...)` is one too).
   for (const node of program.body as Node[]) {
+    const reference = node.type === "TSImportEqualsDeclaration" && node.importKind !== "type" && isNode(node.moduleReference) ? node.moduleReference : undefined;
+    if (reference?.type === "TSExternalModuleReference" && MAGIC_SESSION.test(staticPath(reference.expression) ?? "")) modules.add(nameOf(node.id)!);
     if (node.type !== "ImportDeclaration" || !fromSession(node) || node.importKind === "type") continue;
     for (const spec of node.specifiers as Node[]) {
       if (spec.type === "ImportNamespaceSpecifier" || spec.type === "ImportDefaultSpecifier") modules.add(nameOf(spec.local)!);
@@ -121,6 +125,10 @@ function magicClientUse(path: string, code: string): { networked: boolean; indir
     switch (node.type) {
       case "ImportDeclaration":
         return;
+      case "TSImportEqualsDeclaration":
+        // A module it requires was read with the imports; a name it aliases (`import make = session.magicClient`) is read below.
+        if (node.importKind === "type" || (isNode(node.moduleReference) && node.moduleReference.type === "TSExternalModuleReference")) return;
+        break;
       case "ExportNamedDeclaration":
         if (fromSession(node) && (node.specifiers as Node[]).some((spec) => nameOf(spec.local) === MAKER)) flag(node, "re-export");
         break;
@@ -382,6 +390,8 @@ describe("signing intents", () => {
       ["a namespace's other function", `${NAMESPACE}session.magicSessionMark();`],
       ["a namespace's call by the key", `${NAMESPACE}const again = await session.magicClient(key);`],
       ["a renamed type-only import", 'import type { magicClient as Make } from "./magic-session";\ntype Again = typeof Make;'],
+      ["a type read through the namespace", `${NAMESPACE}type Kept = session.MagicSession;`],
+      ["a required module's other function", 'import kept = require("./magic-session");\nkept.magicSessionMark();'],
     ])("sees nothing new in %s", (_, added) => {
       expect(withTypedData(added).get(TYPED_DATA)).toEqual({ networked: false, indirect: [] });
     });
@@ -393,6 +403,7 @@ describe("signing intents", () => {
       ["a namespace's member", "namespace Clients {\n  export const c = magicClient(key, network);\n}"],
       ["an enum member's initializer", "enum Clients {\n  C = magicClient(key, network) as never,\n}"],
       ["an `export =`", "export = magicClient(key, network);"],
+      ["a required module's call on a network", 'import kept = require("./magic-session");\nconst c = kept.magicClient(key, network);'],
     ])("sees %s as a networked client", (_, added) => {
       expect(withTypedData(added).get(TYPED_DATA)).toEqual({ networked: true, indirect: [] });
     });
@@ -405,6 +416,8 @@ describe("signing intents", () => {
       ["a re-export of the whole module", 'export * from "./magic-session";'],
       ["a local export", "export { magicClient as connect };"],
       ["an alias", "const make = magicClient;\nconst c = make(key, network);"],
+      ["an import alias", "import make = magicClient;\nconst c = make(key, network);"],
+      ["an import alias of the namespace's function", `${NAMESPACE}import make = session.magicClient;\nconst c = make(key, network);`],
       ["a spread", "const c = magicClient(...args);"],
       ["a spread after the key", "const c = magicClient(\n  key,\n  ...rest,\n);"],
       [".call", "const c = magicClient.call(null, key, network);"],
