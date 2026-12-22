@@ -16,10 +16,11 @@
 //!   `payment_intent.succeeded` that settled first carries none), else the
 //!   account's (`social.subscriptions.email`); none ends the row `skipped`.
 //!   A purchase reversed before its send (`refunded`, `disputed`) is
-//!   `skipped`: the email says its Credits are ready. A transient failure
-//!   backs off as the waitlist does (30 s doubling to an hour, five attempts
-//!   then `failed`); an unconfigured sender ends the row `skipped`, never a
-//!   silent success. A terminal row drops its address.
+//!   `skipped`: the email says its Credits are ready. A transient failure or a
+//!   refused key backs off as the waitlist does (30 s doubling to an hour) until
+//!   the receipt is sent, since no other copy exists; a message the provider
+//!   refuses ends `failed`; an unconfigured sender ends the row `skipped`, never
+//!   a silent success. A terminal row drops its address.
 //!
 //! The reversal cutoff is the dispatch check: after the recipient and name
 //! lookups, right before the provider call, the worker re-reads the
@@ -44,7 +45,7 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::shared::notifications::SendFailure;
+use crate::shared::notifications::{KEY_REFUSED, SendFailure};
 use crate::shared::now_utc;
 use crate::subscriptions::AvailabilityMailer;
 use crate::subscriptions::delivery::{
@@ -304,7 +305,7 @@ pub async fn record(
             .bind(status)
             .bind(reason)
         }
-        Outcome::Retry { after, error } => {
+        Outcome::Retry { after, error, .. } => {
             let next = now + chrono::Duration::from_std(*after).expect("backoff fits");
             sqlx::query(
                 "UPDATE credits.purchase_receipts SET next_attempt_at = $4, last_error = $5, updated_at = $3 \
@@ -444,7 +445,10 @@ pub async fn run_pass(
             Outcome::Sent(_) => summary.sent += 1,
             Outcome::Skipped(_) => summary.skipped += 1,
             Outcome::Failed(_) => summary.failed += 1,
-            Outcome::Retry { .. } => summary.retried += 1,
+            Outcome::Retry { key_refused, .. } => {
+                summary.retried += 1;
+                summary.key_refused = *key_refused;
+            }
         }
         // The recipient is PII: the purchase id identifies the receipt.
         match &outcome {
@@ -466,6 +470,9 @@ pub async fn run_pass(
                 Outcome::Failed(_) => metrics::receipt("failed"),
                 Outcome::Retry { .. } => {}
             }
+        }
+        if summary.key_refused {
+            break;
         }
     }
     Ok(summary)
@@ -506,6 +513,7 @@ pub(super) fn register_delivery(state: &super::SharedState, interval: Duration, 
                     tracing::info!(?summary, "purchase receipts pass");
                     ctx.progress(format!("{summary:?}"));
                 }
+                anyhow::ensure!(!summary.key_refused, KEY_REFUSED);
                 Ok(())
             }
         },

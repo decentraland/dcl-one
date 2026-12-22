@@ -11,7 +11,10 @@
 //!   (`FOR UPDATE SKIP LOCKED`, `attempts + 1`, `next_attempt_at = now + LEASE`).
 //!   It sends outside any transaction. [`record`] marks both the outbox row
 //!   sent and the pending request notified in one statement. Transient
-//!   failures back off from 30 seconds to an hour, ending after five attempts.
+//!   failures back off from 30 seconds to an hour until the alert is sent, and
+//!   a refused key also stops the pass. An alert whose item the watcher has
+//!   seen leave sale ends `skipped`; its request stays pending, so the item's
+//!   return enqueues it again.
 //!   The fleet skip policy ends a row as `skipped`. Otherwise, only replicas
 //!   with a configured mailer compete for this handler's lease.
 
@@ -22,10 +25,9 @@ use chrono::NaiveDateTime;
 use serde_json::json;
 use sqlx::PgPool;
 
-use crate::shared::notifications::SendFailure;
+use crate::shared::notifications::{KEY_REFUSED, SendFailure};
 
 pub const BATCH: i64 = 100;
-pub const MAX_ATTEMPTS: i32 = 5;
 pub const LEASE: Duration = Duration::from_secs(300);
 /// Page size of the fan-out, so a viral item never loads every subscriber at once.
 pub const PENDING_PAGE_SIZE: i64 = 100;
@@ -436,7 +438,12 @@ pub enum Outcome {
     Sent(Option<String>),
     Skipped(String),
     Failed(String),
-    Retry { after: Duration, error: String },
+    Retry {
+        after: Duration,
+        error: String,
+        /// The provider refused the key: no other row of the pass can be sent.
+        key_refused: bool,
+    },
 }
 
 /// The state transition for one claimed row's send result.
@@ -461,28 +468,37 @@ pub fn outcome_after(attempts: i32, result: Result<Option<String>, SendFailure>)
             Outcome::Skipped("email delivery not configured".to_string())
         }
         Err(SendFailure::Permanent(e)) => Outcome::Failed(e),
-        Err(SendFailure::Transient(e)) if attempts >= MAX_ATTEMPTS => {
-            Outcome::Failed(format!("{e} (after {attempts} attempts)"))
-        }
+        Err(SendFailure::KeyRefused) => Outcome::Retry {
+            after: backoff(attempts),
+            error: KEY_REFUSED.to_string(),
+            key_refused: true,
+        },
         Err(SendFailure::Transient(e)) => Outcome::Retry {
             after: backoff(attempts),
             error: e,
+            key_refused: false,
         },
     }
 }
 
-/// Whether this claim (`attempts`) still holds its pending row, and whether
-/// the row's request is still pending; `None` when the row was claimed again
-/// after this claim's lease ended, or ended. It names the claim, not the time
+/// Why this claim's row is not to be sent now: `Some(None)` when nothing speaks
+/// against it, `None` when the claim (`attempts`) no longer holds the pending
+/// row, which was claimed again after this claim's lease ended, or ended.
+/// "On sale" is the watcher's own verdict, so a row dropped for it is enqueued
+/// again by the watcher's next transition. It names the claim, not the time
 /// left on it: a claim whose lease ran out and that nobody took yet still
 /// sends, so the queue stays at-least-once.
 pub(super) async fn claim_at_dispatch(
     pool: &PgPool,
     claimed: &Claimed,
-) -> sqlx::Result<Option<bool>> {
+) -> sqlx::Result<Option<Option<String>>> {
     sqlx::query_scalar(
-        "SELECT r.status = 'pending' FROM shop.item_notify_outbox o \
+        "SELECT CASE WHEN r.status <> 'pending' THEN 'the request is no longer pending' \
+                     WHEN NOT w.on_sale THEN 'the item is no longer on sale' END \
+         FROM shop.item_notify_outbox o \
          JOIN shop.item_notify_requests r ON r.id = o.request_id \
+         LEFT JOIN shop.item_availability_watch w \
+             ON w.contract_address = o.contract_address AND w.item_id = o.item_id \
          WHERE o.id = $1 AND o.status = 'pending' AND o.attempts = $2",
     )
     .bind(claimed.id)
@@ -541,7 +557,7 @@ pub async fn record(
                 .rows_affected()
                 == 1
         }
-        Outcome::Retry { after, error } => {
+        Outcome::Retry { after, error, .. } => {
             let next = now + chrono::Duration::from_std(*after).expect("backoff fits");
             sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = $2, last_error = $3, updated_at = $4 WHERE id = $1 AND status = 'pending' AND attempts = $5")
                 .bind(claimed.id)
@@ -567,6 +583,9 @@ pub struct PassSummary {
     pub retried: usize,
     /// Rows claimed again elsewhere before their send or their outcome.
     pub lost: usize,
+    /// The provider refused the key: the pass stopped there, and its other rows
+    /// are due again when their lease ends.
+    pub key_refused: bool,
 }
 
 /// Only a capable sender or an explicit fleet skip policy can claim an alert.
@@ -630,8 +649,8 @@ pub(super) async fn run_eligible_pass(
                     );
                     continue;
                 }
-                Some(false) => Outcome::Skipped("the request is no longer pending".to_string()),
-                Some(true) => {
+                Some(Some(reason)) => Outcome::Skipped(reason),
+                Some(None) => {
                     let url = item_url(shop_base_url, &row.contract_address, &row.item_id);
                     let opt_out =
                         unsubscribe_url(shop_base_url, &row.contract_address, &row.item_id);
@@ -661,7 +680,13 @@ pub(super) async fn run_eligible_pass(
             Outcome::Sent(_) => summary.sent += 1,
             Outcome::Skipped(_) => summary.skipped += 1,
             Outcome::Failed(_) => summary.failed += 1,
-            Outcome::Retry { .. } => summary.retried += 1,
+            Outcome::Retry { key_refused, .. } => {
+                summary.retried += 1;
+                summary.key_refused = *key_refused;
+            }
+        }
+        if summary.key_refused {
+            break;
         }
         if let Outcome::Failed(e) = &outcome {
             // The recipient is PII: the row id and the item identify the failure.

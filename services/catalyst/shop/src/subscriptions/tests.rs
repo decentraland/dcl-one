@@ -729,7 +729,7 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         vec![("sent".to_string(), 3)]
     );
 
-    // Permanent: failed at once. Transient past MAX_ATTEMPTS: failed.
+    // Permanent: failed at once. Anything that can heal: retried, however often it failed.
     subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
     assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
     r.mailer
@@ -741,22 +741,26 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
     let claimed = Claimed {
         id: 0,
         request_id: 0,
-        attempts: MAX_ATTEMPTS,
+        attempts: 200,
         contract_address: c.clone(),
         item_id: "1".into(),
         item_name: None,
         email: String::new(),
         request_pending: true,
     };
-    assert!(matches!(
-        outcome_of(&claimed, Err(SendFailure::Transient("x".into()))),
-        Outcome::Failed(_)
-    ));
-    for error in [SendFailure::NotConfigured, SendFailure::NoSigningKey] {
-        assert!(matches!(
-            outcome_of(&claimed, Err(error)),
-            Outcome::Failed(_)
-        ));
+    for error in [
+        SendFailure::Transient("x".into()),
+        SendFailure::KeyRefused,
+        SendFailure::NotConfigured,
+        SendFailure::NoSigningKey,
+    ] {
+        let refused = error == SendFailure::KeyRefused;
+        let outcome = outcome_of(&claimed, Err(error));
+        assert!(
+            matches!(outcome, Outcome::Retry { after, key_refused, .. }
+                if after == Duration::from_secs(3600) && key_refused == refused),
+            "{outcome:?}"
+        );
     }
     let first_claim = Claimed {
         attempts: 1,
@@ -766,9 +770,35 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         outcome_of(&first_claim, Err(SendFailure::NotConfigured)),
         Outcome::Retry {
             after: backoff(1),
-            error: "email delivery not configured".into()
+            error: "email delivery not configured".into(),
+            key_refused: false,
         }
     );
+}
+
+/// A refused key costs one provider call a pass and no alert.
+#[tokio::test]
+async fn a_refused_key_stops_the_pass_and_loses_no_alert() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
+    let second = scratch_wallet();
+    subscribe(&r, &second, &c, "1", "two@example.com").await;
+    let item = OnSaleItem {
+        contract_address: c.clone(),
+        item_id: "1".into(),
+        item_name: None,
+    };
+    assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 2);
+    r.mailer.fail_next.lock().push(SendFailure::KeyRefused);
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!((summary.claimed, summary.retried), (2, 1), "{summary:?}");
+    assert!(summary.key_refused);
+    assert_eq!(r.mailer.calls.load(Ordering::SeqCst), 1);
+
+    sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = timezone('UTC', now()) WHERE contract_address = $1").bind(&c).execute(&r.pool).await.unwrap();
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!((summary.sent, summary.key_refused), (2, false));
 }
 
 /// A batch's sends can outlast the claim's lease. The row is then claimed
@@ -789,7 +819,7 @@ async fn a_claim_whose_lease_ended_neither_sends_nor_records_over_the_next_claim
     assert_eq!(first.len(), 1);
     assert_eq!(
         claim_at_dispatch(&r.pool, &first[0]).await.unwrap(),
-        Some(true)
+        Some(None)
     );
     sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = $2 WHERE id = $1")
         .bind(first[0].id)
@@ -808,6 +838,7 @@ async fn a_claim_whose_lease_ended_neither_sends_nor_records_over_the_next_claim
         Outcome::Retry {
             after: std::time::Duration::from_secs(30),
             error: "stale".into(),
+            key_refused: false,
         },
     ] {
         assert!(!record(&r.pool, &first[0], now, &stale).await.unwrap());
@@ -977,6 +1008,37 @@ async fn seed_item(pool: &PgPool, contract: &str, item_id: &str, available: i64,
     .execute(pool)
     .await
     .unwrap();
+}
+
+/// An alert that waited while its item left sale again is dropped, not its
+/// request: the item's next return sends it.
+#[tokio::test]
+async fn an_alert_for_an_item_off_sale_again_waits_for_its_next_return() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "5", "one@example.com").await;
+    let observe = async |available: i64| {
+        seed_item(&r.pool, &c, "5", available, true).await;
+        watch_pass(&r.pool).await.unwrap();
+    };
+    for available in [0, 3, 0] {
+        observe(available).await;
+    }
+    assert_eq!(outbox_rows(&r.pool, &c).await, [("pending".into(), 0)]);
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!((summary.sent, summary.skipped), (0, 1), "{summary:?}");
+    let request: String = sqlx::query_scalar(
+        "SELECT status FROM shop.item_notify_requests WHERE contract_address = $1",
+    )
+    .bind(&c)
+    .fetch_one(&r.pool)
+    .await
+    .unwrap();
+    assert_eq!(request, "pending");
+
+    observe(3).await;
+    let summary = run_pass(&r.pool, r.mailer.as_ref(), BASE).await.unwrap();
+    assert_eq!(summary.sent, 1, "{summary:?}");
 }
 
 #[tokio::test]

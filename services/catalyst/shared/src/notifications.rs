@@ -107,11 +107,17 @@ pub enum SendFailure {
     NotConfigured,
     /// No `SIGNING_KEY` for the unsubscribe links: held until one is set.
     NoSigningKey,
+    /// The provider refused the key or its sender (401/403): every send fails
+    /// alike until an operator fixes it, so a pass stops and its rows wait.
+    KeyRefused,
     /// Transport or 5xx/429: retry later.
     Transient(String),
-    /// The provider refused the message (4xx): retrying cannot help.
+    /// The provider refused the message (any other 4xx): retrying cannot help.
     Permanent(String),
 }
+
+/// What [`SendFailure::KeyRefused`] reads as in a row, a job error or a response.
+pub const KEY_REFUSED: &str = "the email provider refused the key";
 
 macro_rules! emailable_consts {
     ($first:literal $(, $rest:literal)* $(,)?) => {

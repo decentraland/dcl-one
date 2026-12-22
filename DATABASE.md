@@ -5575,6 +5575,19 @@ a row can be claimed again while its first claim is still working.
   `status` still `pending` and the claim's identity), as
   `credits.purchase_receipts` does. A pass counts each claimed row once: by its
   outcome, or as lost to another claim.
+- A failure that can heal (a connection error, 429, 5xx) is retried after 30 s,
+  doubling to an hour, with no limit on attempts. What ends a row that cannot be
+  sent is its meaning: Social's ends `skipped` (`expired`) once
+  `social.notifications.created_at`, which no retry moves, is
+  `NOTIFICATION_DELIVERY_MAX_AGE_SECS` old (7 days), or 30 minutes for
+  `events_starts_soon` and `events_started`; an availability alert ends `skipped`
+  when `shop.item_availability_watch.on_sale` is false at its send, which leaves
+  its request pending for the watcher's next transition; a receipt has no end.
+- A refused key (401, 403) refuses every message alike: the pass stops at the
+  first one and the job reports an error, so an outage of the key costs one
+  provider call a pass. The refused row is due again as after a transient failure
+  (Social's in 5 minutes, its attempt uncounted), the other claimed rows when
+  their lease ends. Any other 4xx ends the row `failed`.
 
 Shop availability watching continues on fleet workers independently of mail credentials
 and the HTTP write gate. By default, only replicas with a configured HTML mailer
@@ -8158,7 +8171,8 @@ Invariants: a purchase has at most one receipt (the primary key), and it
 exists only if the grant committed (same transaction; the foreign key's
 share lock on the purchase also waits for the grant's row lock). A row ends
 `sent`, `skipped` (no sender configured, no recipient, or the purchase no
-longer `paid`) or `failed` (a refusal, or five transient failures), and a
+longer `paid`) or `failed` (the provider refused the message); an outage or a
+refused key keeps it `pending`, retried at most hourly until it is sent. A
 terminal row holds no address (`purchase_receipts_email_check`). An outcome
 recorded for a lease another claim took over changes nothing. The bootstrap
 defines the table; an existing database gains it from the object pass, so no

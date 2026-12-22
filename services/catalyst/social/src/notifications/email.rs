@@ -541,12 +541,12 @@ impl EmailSender {
         }
         let detail = refusal_fields(&resp.text().await.unwrap_or_default());
         tracing::error!(status = %status, fields = %detail, "SendGrid send failed");
-        if status.as_u16() == 429 || status.is_server_error() {
-            Err(SendFailure::Transient(format!("sendgrid {status}")))
-        } else {
-            Err(SendFailure::Permanent(format!(
+        match status.as_u16() {
+            401 | 403 => Err(SendFailure::KeyRefused),
+            429 | 500.. => Err(SendFailure::Transient(format!("sendgrid {status}"))),
+            _ => Err(SendFailure::Permanent(format!(
                 "sendgrid {status}: {detail}"
-            )))
+            ))),
         }
     }
 
@@ -608,7 +608,7 @@ impl EmailSender {
                 Ok(message_id)
             }
             Err(SendFailure::Transient(e)) => Err(ApiError::Internal(e)),
-            Err(SendFailure::Permanent(_)) => Err(ApiError::Internal(
+            Err(SendFailure::Permanent(_) | SendFailure::KeyRefused) => Err(ApiError::Internal(
                 "failed to send confirmation email".into(),
             )),
             Err(SendFailure::NotConfigured | SendFailure::NoSigningKey) => {

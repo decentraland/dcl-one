@@ -5,9 +5,10 @@
 //! The old crate had no out-of-process channel (rows were in-app only), so this
 //! is new behaviour with an explicit degraded mode: without the SendGrid key,
 //! sender or template, or without `SIGNING_KEY`, rows stay `pending`, unclaimed
-//! and with their retry budget intact, until they are set. Pending rows idle past
-//! the configured max age end `skipped` (`expired`); with expiry disabled a held
-//! row still ends after [`DEFAULT_MAX_AGE`]. Opt-outs are checked again at claim time, so
+//! until they are set. A transient failure is retried, at most hourly, and a refused
+//! key stops the pass, until the notification passes the max age and its row ends
+//! `skipped` (`expired`); event reminders end after [`EVENT_MAX_AGE`]. With expiry
+//! disabled a held row still ends after [`DEFAULT_MAX_AGE`]. Opt-outs are checked again at claim time, so
 //! an unsubscribe stops queued rows. Terminal rows are pruned after [`RETENTION`].
 
 use std::sync::LazyLock;
@@ -22,21 +23,24 @@ use super::email::{EmailSender, SendFailure};
 use super::first_wear::creator_profile_name;
 use super::store::{community_opt_out, details_flag, uuid_or_null};
 use super::templates;
+use crate::shared::notifications::KEY_REFUSED;
 use crate::shared::now_utc;
 
 pub const BATCH: i64 = 100;
-pub const MAX_ATTEMPTS: i32 = 5;
 pub const LEASE: Duration = Duration::from_secs(300);
 const BACKOFF_BASE: Duration = Duration::from_secs(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(3600);
-/// A row the channel could not sign is due again after this, attempt uncounted.
+/// A held row is due again after this, attempt uncounted.
 const HOLD: Duration = Duration::from_secs(300);
 pub const RETENTION: Duration = Duration::from_secs(30 * 86_400);
 pub const PRUNE_BATCH: i64 = 1000;
-/// The `last_error` of a pending row idle past the max age.
+/// The `last_error` of a pending row past the max age.
 pub const EXPIRED: &str = "expired";
 /// `NOTIFICATION_DELIVERY_MAX_AGE_SECS`'s default: 7 days.
 pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(7 * 86_400);
+/// The limit of `events_starts_soon` (written an hour ahead) and `events_started`:
+/// later, the mail announces something past.
+pub const EVENT_MAX_AGE: Duration = Duration::from_secs(1800);
 /// The smallest non-zero max age; shorter values would drop mail before a pass sends it.
 pub const MIN_MAX_AGE: Duration = Duration::from_secs(3600);
 /// The `last_error` of a row held for a missing `SIGNING_KEY`.
@@ -71,7 +75,7 @@ pub struct Claimed {
     /// names the claim: a hold gives its attempt back, so a later claim can
     /// count the same number.
     pub lease_until: NaiveDateTime,
-    /// The notification's insert time: the age reference of a held row.
+    /// The notification's insert time: the row's age, which no retry moves.
     pub created_at: NaiveDateTime,
     pub address: String,
     pub kind: String,
@@ -222,10 +226,8 @@ pub fn outcome_of(claimed: &Claimed, result: Result<(), SendFailure>) -> Outcome
         Ok(()) => Outcome::Sent,
         Err(SendFailure::NotConfigured) => Outcome::Held(UNCONFIGURED),
         Err(SendFailure::NoSigningKey) => Outcome::Held(UNSIGNED),
+        Err(SendFailure::KeyRefused) => Outcome::Held(KEY_REFUSED),
         Err(SendFailure::Permanent(e)) => Outcome::Failed(e),
-        Err(SendFailure::Transient(e)) if claimed.attempts >= MAX_ATTEMPTS => {
-            Outcome::Failed(format!("{e} (after {} attempts)", claimed.attempts))
-        }
         Err(SendFailure::Transient(e)) => Outcome::Retry {
             after: backoff(claimed.attempts),
             error: e,
@@ -304,8 +306,11 @@ pub struct PassSummary {
     pub retried: usize,
     /// Due rows left unclaimed for missing SendGrid settings or `SIGNING_KEY` (at most [`BATCH`]).
     pub held: usize,
-    /// Held rows ended `expired` (also counted in `skipped`).
+    /// Rows ended `expired` (also counted in `skipped`).
     pub expired: usize,
+    /// The provider refused the key: the pass stopped there, and its other rows
+    /// are due again when their lease ends.
+    pub key_refused: bool,
     /// Rows claimed again elsewhere before their send or their outcome.
     pub lost: usize,
 }
@@ -358,7 +363,7 @@ pub async fn prune(pool: &PgPool, now: NaiveDateTime) -> Result<u64, sqlx::Error
 /// Ends up to [`PRUNE_BATCH`] pending rows not due-touched since
 /// `now - max_age` as `skipped` (`expired`), over `notification_deliveries_due_idx`:
 /// a row left unclaimed for a missing key keeps its insert time as
-/// `next_attempt_at`, and a retried row reaches a terminal state within hours.
+/// `next_attempt_at`, and a retried row's age is read when it is claimed again.
 /// With expiry disabled (`None`) only a hold is bounded: when nothing can be sent
 /// (`deliverable` false), due rows whose notification is older than
 /// [`DEFAULT_MAX_AGE`] end `expired`.
@@ -422,9 +427,9 @@ pub async fn expire(
 /// One pass: claim, send each outside any transaction, record on the claim
 /// that sent; the caller logs `held`. A row whose
 /// recipient lost their email between insert and send, or whose type has no
-/// template (rows written before the allowlist), is `skipped` without a send.
-/// A row held at send time past `max_age` (or [`DEFAULT_MAX_AGE`] with expiry
-/// disabled) since its notification was created ends `expired`.
+/// template (rows written before the allowlist), is `skipped` without a send,
+/// and one [`too_old`] ends `expired`. So does a row held at send time past
+/// [`DEFAULT_MAX_AGE`] with expiry disabled. A refused key ends the pass.
 pub async fn run_pass(
     pool: &PgPool,
     channel: &dyn EmailChannel,
@@ -458,6 +463,7 @@ pub async fn run_pass(
     };
     for row in &claimed {
         let outcome = match &row.email {
+            _ if too_old(row, now_utc(), max_age) => Outcome::Skipped(EXPIRED.to_string()),
             None => Outcome::Skipped("no confirmed email at send time".to_string()),
             _ if !templates::is_emailable(&row.kind) => {
                 Outcome::Skipped("no email template".to_string())
@@ -487,13 +493,12 @@ pub async fn run_pass(
                 outcome_of(&row, result)
             }
         };
-        // `EmailSender` never gets here: the gate above reads the same settings,
-        // fixed at construction, and returns first.
-        let expired = matches!(outcome, Outcome::Held(_)) && held_too_long(row, now, max_age);
-        let outcome = if expired {
-            Outcome::Skipped(EXPIRED.to_string())
-        } else {
-            outcome
+        summary.key_refused = outcome == Outcome::Held(KEY_REFUSED);
+        let outcome = match outcome {
+            Outcome::Held(_) if age(row, now) >= max_age.unwrap_or(DEFAULT_MAX_AGE) => {
+                Outcome::Skipped(EXPIRED.to_string())
+            }
+            outcome => outcome,
         };
         // One bucket per row: an outcome that did not land is `lost`.
         if !record(pool, row, now_utc(), &outcome).await? {
@@ -506,30 +511,41 @@ pub async fn run_pass(
         }
         match &outcome {
             Outcome::Sent => summary.sent += 1,
-            Outcome::Skipped(_) => {
+            Outcome::Skipped(reason) => {
                 summary.skipped += 1;
-                summary.expired += usize::from(expired);
+                summary.expired += usize::from(reason == EXPIRED);
             }
             Outcome::Failed(_) => summary.failed += 1,
             Outcome::Retry { .. } => summary.retried += 1,
             Outcome::Held(_) => summary.held += 1,
         }
+        if summary.key_refused {
+            break;
+        }
     }
     if summary.expired > 0 {
         tracing::warn!(
             expired = summary.expired,
-            "notification emails held past the max age expired unsent"
+            "notification emails past their max age expired unsent"
         );
     }
     Ok(summary)
 }
 
-/// Bounds `Outcome::Held`, whose attempt is uncounted: the age runs from the
-/// notification's insert, which a hold never moves.
-fn held_too_long(row: &Claimed, now: NaiveDateTime, max_age: Option<Duration>) -> bool {
-    let age = chrono::Duration::from_std(max_age.unwrap_or(DEFAULT_MAX_AGE))
-        .unwrap_or(chrono::Duration::MAX);
-    now.signed_duration_since(row.created_at) >= age
+fn age(row: &Claimed, now: NaiveDateTime) -> Duration {
+    now.signed_duration_since(row.created_at)
+        .to_std()
+        .unwrap_or_default()
+}
+
+/// Whether the notice is past [`EVENT_MAX_AGE`] for an event reminder, past
+/// `max_age` for any other kind.
+fn too_old(row: &Claimed, now: NaiveDateTime, max_age: Option<Duration>) -> bool {
+    let limit = match row.kind.as_str() {
+        "events_starts_soon" | "events_started" => Some(EVENT_MAX_AGE),
+        _ => max_age,
+    };
+    limit.is_some_and(|limit| age(row, now) >= limit)
 }
 
 #[cfg(test)]
@@ -579,18 +595,44 @@ mod tests {
                 error: "503".into()
             }
         );
-        assert!(matches!(
-            outcome_of(
-                &claimed(MAX_ATTEMPTS),
-                Err(SendFailure::Transient("503".into()))
-            ),
-            Outcome::Failed(_)
-        ));
         assert_eq!(
-            outcome_of(&claimed(MAX_ATTEMPTS + 3), Err(SendFailure::NoSigningKey)),
+            outcome_of(&claimed(200), Err(SendFailure::Transient("503".into()))),
+            Outcome::Retry {
+                after: BACKOFF_MAX,
+                error: "503".into()
+            },
+            "an outage never ends the row"
+        );
+        assert_eq!(
+            outcome_of(&claimed(200), Err(SendFailure::NoSigningKey)),
             Outcome::Held(UNSIGNED),
             "a missing signing key never ends the row"
         );
+        assert_eq!(
+            outcome_of(&claimed(200), Err(SendFailure::KeyRefused)),
+            Outcome::Held(KEY_REFUSED),
+            "nor does a refused key"
+        );
+    }
+
+    #[test]
+    fn event_reminders_age_out_before_other_mail() {
+        let aged = |kind: &str, minutes: i64| Claimed {
+            kind: kind.into(),
+            created_at: now_utc() - chrono::Duration::minutes(minutes),
+            ..claimed(1)
+        };
+        for kind in ["events_starts_soon", "events_started"] {
+            for max_age in [Some(DEFAULT_MAX_AGE), None] {
+                assert!(!too_old(&aged(kind, 25), now_utc(), max_age));
+                assert!(too_old(&aged(kind, 31), now_utc(), max_age));
+            }
+        }
+        let week = 7 * 24 * 60;
+        let sold = |minutes| aged("item_sold", minutes);
+        assert!(!too_old(&sold(week - 5), now_utc(), Some(DEFAULT_MAX_AGE)));
+        assert!(too_old(&sold(week), now_utc(), Some(DEFAULT_MAX_AGE)));
+        assert!(!too_old(&sold(week), now_utc(), None));
     }
 
     #[test]
@@ -920,7 +962,7 @@ mod pg_tests {
     }
 
     #[tokio::test]
-    async fn transient_failures_back_off_then_fail_and_a_lapsed_lease_is_reclaimed() {
+    async fn transient_failures_back_off_until_the_max_age_and_a_lapsed_lease_is_reclaimed() {
         let Some(pool) = private_pool("dlv").await else {
             return;
         };
@@ -984,23 +1026,31 @@ mod pg_tests {
             "not claimable inside the lease"
         );
 
-        for _ in 0..MAX_ATTEMPTS {
-            sqlx::query("UPDATE social.notification_deliveries SET next_attempt_at = $2 WHERE notification_id = $1 AND state = 'pending'")
-                .bind(id)
-                .bind(now_utc() - chrono::Duration::seconds(1))
-                .execute(&pool)
-                .await
-                .unwrap();
+        for _ in 0..8 {
+            make_due(&pool, id).await;
             run_pass(&pool, &recorder, true, Some(DEFAULT_MAX_AGE))
                 .await
                 .unwrap();
         }
-        let (state, attempts, err) = delivery_state(&pool, id).await.unwrap();
-        assert_eq!(state, "failed");
-        assert!(attempts >= MAX_ATTEMPTS, "{attempts}");
-        assert!(
-            err.unwrap().contains("after"),
-            "the terminal error names the attempt count"
+        assert_eq!(
+            delivery_state(&pool, id).await.unwrap(),
+            ("pending".into(), 10, Some("503".into()))
+        );
+        // Its age, which no retry moves, ends it.
+        sqlx::query("UPDATE social.notifications SET created_at = $2 WHERE id = $1")
+            .bind(id)
+            .bind(now_utc() - chrono::Duration::days(7))
+            .execute(&pool)
+            .await
+            .unwrap();
+        make_due(&pool, id).await;
+        let summary = run_pass(&pool, &recorder, true, Some(DEFAULT_MAX_AGE))
+            .await
+            .unwrap();
+        assert_eq!((summary.expired, summary.retried), (1, 0), "{summary:?}");
+        assert_eq!(
+            delivery_state(&pool, id).await.unwrap(),
+            ("skipped".into(), 11, Some(EXPIRED.into()))
         );
         assert!(recorder.sent.lock().is_empty());
 
@@ -1216,7 +1266,7 @@ mod pg_tests {
         recorder
             .unsigned
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        for _ in 0..MAX_ATTEMPTS + 2 {
+        for _ in 0..7 {
             make_due(&pool, id).await;
             let summary = run_pass(&pool, &recorder, true, Some(DEFAULT_MAX_AGE))
                 .await
@@ -1263,7 +1313,7 @@ mod pg_tests {
         let id = pending_for(&pool, &fresh_address()).await[0].id;
         let recorder = Recorder::new();
         *recorder.fail_with.lock() = Some(SendFailure::NoSigningKey);
-        for _ in 0..MAX_ATTEMPTS + 2 {
+        for _ in 0..7 {
             make_due(&pool, id).await;
             assert_eq!(
                 run_pass(&pool, &recorder, true, Some(DEFAULT_MAX_AGE))
@@ -1280,6 +1330,39 @@ mod pg_tests {
         let next = next_attempt(&pool, id).await;
         assert!(next > now_utc() + chrono::Duration::seconds(200));
         assert!(next <= now_utc() + chrono::Duration::from_std(HOLD).unwrap());
+    }
+
+    /// A refused key costs one provider call a pass and no row.
+    #[tokio::test]
+    async fn a_refused_key_stops_the_pass_and_loses_no_mail() {
+        let Some(pool) = private_pool("dlv-refused").await else {
+            return;
+        };
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            ids.push(pending_for(&pool, &fresh_address()).await[0].id);
+        }
+        let recorder = Recorder::new();
+        *recorder.fail_with.lock() = Some(SendFailure::KeyRefused);
+        for _ in 0..8 {
+            for id in &ids {
+                make_due(&pool, *id).await;
+            }
+            let summary = run_pass(&pool, &recorder, true, Some(DEFAULT_MAX_AGE))
+                .await
+                .unwrap();
+            assert!(summary.key_refused);
+            assert_eq!((summary.claimed, summary.held), (3, 1), "{summary:?}");
+        }
+        *recorder.fail_with.lock() = None;
+        for id in &ids {
+            assert_eq!(delivery_state(&pool, *id).await.unwrap().0, "pending");
+            make_due(&pool, *id).await;
+        }
+        let summary = run_pass(&pool, &recorder, true, Some(DEFAULT_MAX_AGE))
+            .await
+            .unwrap();
+        assert_eq!((summary.sent, summary.key_refused), (3, false));
     }
 
     #[tokio::test]

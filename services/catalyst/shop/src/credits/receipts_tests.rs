@@ -26,7 +26,7 @@ use super::tests::{
 };
 use super::{RawSettings, Settings, SharedState, State};
 use crate::http::Outbound;
-use crate::shared::notifications::SendFailure;
+use crate::shared::notifications::{KEY_REFUSED, SendFailure};
 use crate::subscriptions::AvailabilityMailer;
 use crate::subscriptions::delivery::Outcome;
 
@@ -478,11 +478,11 @@ async fn the_receipt_goes_to_the_session_then_the_account() {
     assert_eq!(mailer.sent().len(), 3);
 }
 
-/// An unconfigured sender ends the row `skipped`, never a silent success; a
-/// transient failure backs off and fails after five attempts; a permanent
-/// one fails at once. Every terminal row drops its address.
+/// An unconfigured sender ends the row `skipped`, never a silent success; an
+/// outage or a refused key backs off until the receipt is sent; a refused
+/// message fails at once. Every terminal row drops its address.
 #[tokio::test]
-async fn an_unconfigured_sender_skips_and_failures_retry_then_fail() {
+async fn an_unconfigured_sender_skips_and_only_a_refused_message_fails() {
     let Some(db) = OwnDatabase::create("receipt_fail").await else {
         return;
     };
@@ -519,14 +519,19 @@ async fn an_unconfigured_sender_skips_and_failures_retry_then_fail() {
         ))
     );
 
-    let flaky = Recorder::failing(vec![
-        SendFailure::Transient("sendgrid 503".into());
-        receipts_max_attempts()
-    ]);
+    let outage = SendFailure::Transient("sendgrid 503".into());
+    let mut failures = vec![outage; 6];
+    failures.extend([SendFailure::KeyRefused, SendFailure::KeyRefused]);
+    let flaky = Recorder::failing(failures);
     let session = settle(app.clone(), state.clone(), buyer.clone()).await;
-    for attempt in 1..receipts_max_attempts() as i32 {
+    for attempt in 1..=8 {
+        let refused = attempt > 6;
         let summary = pass(&pool, &sender(flaky.clone()), &state).await;
-        assert_eq!(summary.retried, 1, "attempt {attempt}");
+        assert_eq!(
+            (summary.retried, summary.key_refused),
+            (1, refused),
+            "attempt {attempt}"
+        );
         let (status, email, attempts, error, _) = receipt(&pool, &session).await.unwrap();
         assert_eq!(
             (
@@ -539,7 +544,7 @@ async fn an_unconfigured_sender_skips_and_failures_retry_then_fail() {
                 "pending",
                 Some("buyer@example.org"),
                 attempt,
-                Some("sendgrid 503")
+                Some(if refused { KEY_REFUSED } else { "sendgrid 503" })
             )
         );
         let waits: bool = sqlx::query_scalar(
@@ -548,20 +553,13 @@ async fn an_unconfigured_sender_skips_and_failures_retry_then_fail() {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert!(waits, "a transient failure backs off");
+        assert!(waits, "a failure that can heal backs off");
         make_due(&pool).await;
     }
-    let summary = pass(&pool, &sender(flaky.clone()), &state).await;
-    assert_eq!(summary.failed, 1);
+    assert_eq!(pass(&pool, &sender(flaky.clone()), &state).await.sent, 1);
     assert_eq!(
         receipt(&pool, &session).await,
-        Some((
-            "failed".into(),
-            None,
-            5,
-            Some("sendgrid 503 (after 5 attempts)".into()),
-            None
-        ))
+        Some(("sent".into(), None, 9, None, Some("msg-1".into())))
     );
 
     let refused = Recorder::failing(vec![SendFailure::Permanent("sendgrid 400".into())]);
@@ -571,10 +569,6 @@ async fn an_unconfigured_sender_skips_and_failures_retry_then_fail() {
         receipt(&pool, &session).await,
         Some(("failed".into(), None, 1, Some("sendgrid 400".into()), None))
     );
-}
-
-fn receipts_max_attempts() -> usize {
-    crate::subscriptions::delivery::MAX_ATTEMPTS as usize
 }
 
 /// A purchase refunded before its receipt went out gets none: the email says

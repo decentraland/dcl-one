@@ -12,6 +12,7 @@ use serde::Deserialize;
 use super::email::{SendFailure, common_email_data};
 use super::errors::{ApiError, NotificationsError};
 use crate::auth::admin_bearer::{Refusal, check};
+use crate::shared::notifications::KEY_REFUSED;
 
 type AppState = Arc<super::State>;
 
@@ -81,6 +82,7 @@ pub async fn post_email(
         Err(SendFailure::NotConfigured | SendFailure::NoSigningKey) => {
             Err(ApiError::Internal("email delivery is not configured".into()).into())
         }
+        Err(SendFailure::KeyRefused) => Err(ApiError::Internal(KEY_REFUSED.into()).into()),
         Err(SendFailure::Transient(e) | SendFailure::Permanent(e)) => {
             Err(ApiError::Internal(e).into())
         }

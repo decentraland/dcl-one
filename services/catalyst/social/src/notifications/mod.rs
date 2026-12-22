@@ -49,6 +49,7 @@ use sqlx::PgPool;
 use crate::auth::eip1654::Eip1654Validator;
 use crate::http::Outbound;
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::shared::notifications::KEY_REFUSED;
 
 pub use email::EmailConfig;
 pub use errors::ApiError;
@@ -271,6 +272,7 @@ impl State {
                     if pruned > 0 {
                         tracing::info!(pruned, "notification deliveries pruned");
                     }
+                    anyhow::ensure!(!summary.key_refused, KEY_REFUSED);
                     Ok(())
                 }
             },
