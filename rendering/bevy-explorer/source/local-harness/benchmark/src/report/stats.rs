@@ -7,6 +7,7 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
+use std::time::Duration;
 
 use super::{file_name, Lines};
 use crate::out;
@@ -61,10 +62,70 @@ pub const LOAD_TIME_METRICS: [&str; 2] = ["Time to world", "First ring ready"];
 /// their run-to-run spread is hundreds of milliseconds.
 pub const MIN_ABSOLUTE_LOAD_TIME_DELTA_MS: f32 = 500.0;
 
+/// Optional diagnostics for an included run. Never render arbitrary CSV or file name text.
+#[derive(Clone)]
+pub struct EntryTiming {
+    pub run: Option<u64>,
+    pub window: Option<EntryWindow>,
+    pub full_worst_ms: f32,
+    pub late_worst_ms: Option<f32>,
+}
+
+impl EntryTiming {
+    pub fn new(csv: &Path) -> Self {
+        Self {
+            run: csv
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.rsplit_once('_')?.1.parse().ok()),
+            window: Some(EntryWindow::default()),
+            full_worst_ms: 0.0,
+            late_worst_ms: None,
+        }
+    }
+}
+
+/// The CSV records whole nanoseconds as decimal milliseconds. Accumulate those before
+/// rounding to f32 so a frame just before a window boundary stays on the correct side.
+#[derive(Clone, Default)]
+pub struct EntryWindow {
+    elapsed: Duration,
+    late: std::ops::Range<usize>,
+    pub peak_frame: u32,
+    pub peak_start: Duration,
+    pub peak: Duration,
+    pub early_stalls: usize,
+    pub stalls: usize,
+}
+
+impl EntryWindow {
+    fn record(&mut self, row: usize, frame: &str, cpu: &str) -> Option<()> {
+        let frame = frame.trim().parse().ok()?;
+        let delta = Duration::try_from_secs_f64(cpu.trim().parse::<f64>().ok()? / 1000.0).ok()?;
+        let start = self.elapsed;
+        self.elapsed = start.checked_add(delta)?;
+        if row == 1 || delta > self.peak {
+            self.peak = delta;
+            self.peak_start = start;
+            self.peak_frame = frame;
+        }
+        if delta > Duration::from_millis(100) {
+            self.stalls += 1;
+            self.early_stalls += usize::from(start < Duration::from_secs(2));
+        }
+        self.late.start += usize::from(start < Duration::from_secs(15));
+        self.late.end += usize::from(start < Duration::from_secs(90));
+        Some(())
+    }
+}
+
 /// One run's sample count and its metrics in the order of [`FRAME_TIME_METRICS`], from its CSV. The first
 /// line is the header; every other line is `frame,cpu,gpu`. A CSV with no rows, a row with fewer
 /// than three fields or a time that is not a number is an error, as it is for the C#.
-pub fn read_run_frame_times(csv: &Path) -> Result<(u64, [f32; 6]), String> {
+pub fn read_run_frame_times(
+    csv: &Path,
+    mut entry: Option<&mut EntryTiming>,
+) -> Result<(u64, [f32; 6]), String> {
     let name = file_name(csv);
     let file = File::open(csv).map_err(|error| format!("{name}: {error}"))?;
     let mut cpu = Vec::new();
@@ -89,15 +150,30 @@ pub fn read_run_frame_times(csv: &Path) -> Result<(u64, [f32; 6]), String> {
         };
         cpu.push(number(cpu_ms)?);
         gpu.push(number(gpu_ms)?);
+        if let Some(entry) = entry.as_deref_mut() {
+            if let Some(window) = &mut entry.window {
+                if window.record(index, fields[0], cpu_ms).is_none() {
+                    entry.window = None;
+                }
+            }
+        }
     }
     if cpu.is_empty() {
         return Err(format!("{name} contains zero samples"));
+    }
+    let full_worst_ms = percent_worst(&cpu, 0.01);
+    if let Some(entry) = entry {
+        entry.full_worst_ms = full_worst_ms;
+        if let Some(window) = &entry.window {
+            let late = &cpu[window.late.clone()];
+            entry.late_worst_ms = (!late.is_empty()).then(|| percent_worst(late, 0.01));
+        }
     }
     Ok((
         cpu.len() as u64,
         [
             average(&cpu),
-            percent_worst(&cpu, 0.01),
+            full_worst_ms,
             percent_worst(&cpu, 0.001),
             average(&gpu),
             percent_worst(&gpu, 0.01),

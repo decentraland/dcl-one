@@ -377,7 +377,45 @@ pub fn runner_section(section: &RunnerSection) -> String {
     }
 
     out.push('\n');
+    if !change.entries.is_empty() {
+        out += "<details><summary>Entry intervals (ms, diagnostic only)</summary>\n\n";
+        out += "Start is the sum of CPU intervals before the peak (first on ties). The CSV frame can lag the work by several frames. Only the full run counts toward verdicts.\n\n";
+        out += "| Run | Peak frame | Start | Peak | Over 100 ms (first 2 s / total) | Full 1% worst | 15–90 s 1% worst |\n";
+        out += "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+        if let Some(comparison) = &section.baseline_comparison {
+            entry_rows(&mut out, "Baseline", &comparison.base);
+        }
+        entry_rows(&mut out, "Change", change);
+        if let Some(comparison) = &section.release_comparison {
+            entry_rows(&mut out, "Release", &comparison.release);
+        }
+        out += "\n</details>\n\n";
+    }
     out
+}
+
+fn entry_rows(out: &mut String, build: &str, stats: &BuildBenchmarkRunsStatistics) {
+    for entry in &stats.entries {
+        let run = entry.run.map_or_else(|| "?".into(), |i| i.to_string());
+        let _ = write!(out, "| {build} {run} |");
+        if let Some(window) = &entry.window {
+            let _ = write!(
+                out,
+                " {} | {:.3} | {:.3} | {} / {} |",
+                window.peak_frame,
+                window.peak_start.as_secs_f64() * 1000.0,
+                window.peak.as_secs_f64() * 1000.0,
+                window.early_stalls,
+                window.stalls,
+            );
+        } else {
+            *out += " — | — | — | — |";
+        }
+        let late = entry
+            .late_worst_ms
+            .map_or_else(|| "—".into(), |ms| format!("{ms:.2}"));
+        let _ = writeln!(out, " {:.2} | {late} |", entry.full_worst_ms);
+    }
 }
 
 /// A comparison table's frame-time rows: the other build, the change, Δ and the verdict.
