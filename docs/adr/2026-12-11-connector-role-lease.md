@@ -4,7 +4,7 @@ Status: Accepted
 
 Date: 2026-12-11
 
-Updated: 2026-12-21
+Updated: 2026-12-22
 
 ## Context
 
@@ -42,9 +42,24 @@ While the marker matches, a peer reports the deferral and checks the marker ever
 
 A crash, lease loss or broker yield publishes no marker. Missing or blank metadata disables the preference on that process. A busy pool or an unavailable marker leaves normal contention in place. These cases, mixed versions and an interrupted rollout can still cost a second reconnect.
 
+### Realm rows at a handoff
+
+The island subscriber leases one realm row per wallet for 90 seconds, and a new holder can only borrow a row that is still fresh. Without a release, a player who changes island just after a handoff waits for the old row to lapse and for the next five-second retry.
+
+A holder that stops while it still has the lease, on a planned shutdown or a broker yield, first closes its sockets and stops the subscriber. It then lapses the rows it owns and only after that releases the lease. The next holder claims each row at its first attempt, under a new owner epoch and fencing token, and mints from there.
+
+- A row is lapsed only if its session, owner epoch, revision, fencing token, incarnation and renewal time are all the ones this process last wrote. A row another owner took stays with that owner.
+- Each batch ends with the check of this connector generation, so a superseded holder frees nothing.
+- A row whose last write has no known outcome is skipped, and so is one another transaction has locked. Both keep the 90-second lease.
+- The release never waits for a row lock and stops after two seconds. Rows it did not reach keep the lease.
+
+A crash or a lost lease releases nothing. The successor then waits for the lapse, as before.
+
 ## Consequences
 
 We accept a signalling reconnect even on a single primary to prevent overlapping ownership when another candidate starts. A PostgreSQL restart, failover or keepalive timeout that loses the lease closes every signalling socket on the holder with code 1012. Players can remain in their LiveKit rooms but receive no island changes until they reconnect. The process also loses its other fleet leases on that session.
+
+After a clean handoff the successor claims every wallet again, players who stayed on their island included, and sends each a new credential for the same room. Without the release it does the same work once the rows lapse. Until it reaches a wallet, that wallet's `/island-refresh` answers 403, as for any lapsed row. Nobody is removed from a room.
 
 Upgrades receive 503 until a candidate acquires the lease. After the database recovers, the standby poll can add up to `JOB_LEASE_POLL_MS` plus 25% jitter. Discovery and client retries add further delay. The polling interval alone cannot bound recovery time.
 
@@ -60,5 +75,4 @@ Before enabling takeover, stop any older unleased owner and deploy the [gateway 
 
 ## Not decided here
 
-- The per-wallet realm rows of a deployment audience. A new holder can only borrow a fresh row, so a changed island waits for the row to lapse.
 - A shorter poll for this lease than for the fleet jobs.
