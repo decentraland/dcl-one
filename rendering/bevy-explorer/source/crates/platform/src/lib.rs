@@ -189,7 +189,9 @@ impl JoinRelativeExt for Path {
 /// `/`-separated names, since the web save walks the project folder by `/` segments; so it refuses
 /// what `join_relative` refuses on any host (a `..` segment, a leading `/`) and also a `\`
 /// (Windows' other separator, which could carry either), a `:` (a drive prefix such as `C:`, or a
-/// Windows file stream) and an empty or `.` segment, which names no file or folder of its own.
+/// Windows file stream) and an empty or `.` segment, which names no file or folder of its own. A
+/// control character and a Windows device name (`NUL`, `COM1`, also with an extension) are
+/// refused too: Windows opens the device in place of a file, so a write there makes no file.
 pub fn check_scene_path(rel_path: &str) -> Result<(), &'static str> {
     if rel_path.is_empty() {
         Err("the path is empty")
@@ -206,9 +208,32 @@ pub fn check_scene_path(rel_path: &str) -> Result<(), &'static str> {
         .any(|segment| segment.is_empty() || segment == ".")
     {
         Err("an empty or `.` segment names no file or folder")
+    } else if rel_path.chars().any(char::is_control) {
+        Err("a control character names no file on Windows")
+    } else if rel_path.split('/').any(is_windows_device_name) {
+        Err("a Windows device name (such as `NUL` or `COM1`) is no file")
     } else {
         Ok(())
     }
+}
+
+/// Whether Windows takes `segment` for a device: its part before the first `.`, without trailing
+/// spaces, is a reserved device name, whatever its case. The benchmark harness, which depends on
+/// no engine crate, keeps the same rule for its archives (`local-harness/benchmark`).
+fn is_windows_device_name(segment: &str) -> bool {
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|digit| digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit())
+    })
 }
 
 #[cfg(test)]
@@ -234,6 +259,7 @@ mod tests {
         let backslash = "a `\\` is a separator on Windows; scene paths use `/` alone";
         let colon = "a `:` names a drive or a Windows file stream";
         let unnamed = "an empty or `.` segment names no file or folder";
+        let control = "a control character names no file on Windows";
         for (path, why) in [
             ("../escape.glb", climbs),
             ("assets/imported/../../../escape.glb", climbs),
@@ -250,8 +276,38 @@ mod tests {
             ("assets/props/", unnamed),
             ("./assets/model.glb", unnamed),
             ("assets/./model.glb", unnamed),
+            ("assets/model\n.glb", control),
+            ("assets/\u{7f}.glb", control),
         ] {
             assert_eq!(check_scene_path(path), Err(why), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_windows_device_name_is_refused_as_a_file_or_folder() {
+        let device = "a Windows device name (such as `NUL` or `COM1`) is no file";
+        for path in [
+            "assets/NUL",
+            "assets/nul.glb",
+            "con/model.glb",
+            "assets/Aux .txt",
+            "assets/COM1",
+            "assets/lpt9.bin",
+            "assets/CONIN$",
+            "conout$.log",
+            "assets/prn",
+        ] {
+            assert_eq!(check_scene_path(path), Err(device), "{path}");
+        }
+        for path in [
+            "assets/console.glb",
+            "assets/com/model.glb",
+            "assets/com10.glb",
+            "assets/lpt",
+            "assets/a.con",
+            "assets/nullable.glb",
+        ] {
+            assert_eq!(check_scene_path(path), Ok(()), "{path}");
         }
     }
 }
