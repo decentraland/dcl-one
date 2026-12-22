@@ -2357,3 +2357,12 @@ async fn the_tick_keeps_a_route_the_index_has_not_read_past() {
         "purged once the index read a day past its expiry"
     );
 }
+
+/// However long an RPC outage lasts, the authorize lane reopens within a minute of its end.
+#[test]
+fn a_failing_index_is_retried_within_a_minute() {
+    let cfg = super::usage::job_cfg(super::usage::Settings::default().interval);
+    for failures in 1..=20 {
+        assert!(cfg.wait_after_failure(failures) <= std::time::Duration::from_secs(60));
+    }
+}
