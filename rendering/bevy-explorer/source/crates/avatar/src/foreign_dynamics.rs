@@ -49,7 +49,7 @@ use crate::{
         clock::{ClockFloor, CLOCK_ROLLBACK_SECS},
         curve::{EdgeMode, PoseSampler, RenderedPose, RunOn},
         delay::{DelayController, PlayheadStep},
-        flight::Accelerations,
+        flight::{Accelerations, Flight},
         legacy_animation::{Announced, Locomotion, StateSampler},
         Pose, Sample, SampleKind,
     },
@@ -63,7 +63,7 @@ use comms::{
 };
 use dcl_component::{transform_and_parent::DclTransformAndParent, SceneEntityId};
 use scene_runner::{
-    initialize_scene::{LiveScenes, NoParcelScene, ScenePointers},
+    initialize_scene::{LiveScenes, ScenePointers},
     renderer_context::RendererSceneContext,
     update_world::mesh_collider::{slide_avatar, ColliderId, SceneColliderData},
     vec3_to_parcel,
@@ -178,15 +178,11 @@ struct ParcelScenes<'w, 's> {
 }
 
 impl ParcelScenes<'_, '_> {
-    /// The hash of the scene on the parcel at `position`.
-    fn at(&self, position: Vec3) -> Result<&str, NoParcelScene> {
-        self.pointers.scene_hash(vec3_to_parcel(position))
-    }
-
     /// Whether what is seen of the scene at `position` has its colliders here: not one drawn from
     /// afar or still loading. A parcel with no scene, or none known, has none to miss.
     fn solid_at(&self, position: Vec3) -> bool {
-        self.at(position).map_or(true, |hash| {
+        let scene = self.pointers.scene_hash(vec3_to_parcel(position));
+        scene.map_or(true, |hash| {
             let context = self.live.scenes.get(hash);
             context
                 .and_then(|scene| self.contexts.get(*scene).ok())
@@ -584,27 +580,22 @@ impl RemoteTimeline {
 
     /// Reads how the avatar flies on past its newest state, once the path changed.
     ///
-    /// What moves a remote player is not on the wire. The scene on the parcel it is at is what
-    /// this client knows of it: that scene's movement goes before every other's, and where it has
-    /// none the player's own default moves it. So what one scene shows is kept for that scene
-    /// alone; the parcels known to have none share the default, and where the parcel's scene is
-    /// not known nothing is kept.
+    /// `moved_by` is the scene that moves the avatar ([`PendingSceneAnim::moved_by`]), and what
+    /// its states show of the air is kept for that scene alone, wherever the avatar goes. While it
+    /// is not known nothing is kept.
     ///
     /// Over a scene whose colliders are not here, one drawn from afar or still loading, nothing
     /// would stop a flight at what is seen: the ordinary run-on is drawn there.
-    fn measure_flight(&mut self, scenes: &ParcelScenes) {
+    fn measure_flight(&mut self, moved_by: Option<&str>, scenes: &ParcelScenes) {
         let points = self.buffer.points();
         let Some(last) = points.last() else { return };
-        let scene = match scenes.at(last.position) {
-            Ok(hash) => Some(hash),
-            Err(NoParcelScene::Empty) => Some(""),
-            Err(_) => None,
-        };
-        let acceleration = self.accelerations.observe(points, scene);
-        self.sampler.fly(
-            acceleration.filter(|_| scenes.solid_at(last.position)),
-            self.accelerations.pull(),
-        );
+        let acceleration = self.accelerations.observe(points, moved_by);
+        self.sampler.fly(Flight {
+            acceleration: acceleration.filter(|_| scenes.solid_at(last.position)),
+            turned: self.accelerations.turned(last.announced),
+            pull: self.accelerations.pull(),
+            held: false,
+        });
     }
 
     /// This frame's run-on past the newest state, while the avatar is drawn on one
@@ -937,9 +928,23 @@ struct PendingSceneAnim {
     /// The player has sent a movement animation: from then on its velocity is read as how the
     /// body moves (see `Pose::full_velocity`).
     animated: bool,
+    /// The scene that moves the player: the one whose clip its newest update plays. A sender's
+    /// movement clip comes with the movement of the scene in control of its avatar, most often a
+    /// portable experience and not the scene on its parcel, and names that scene. `None` while it
+    /// plays none.
+    moved_by: Option<String>,
 }
 
 impl PendingSceneAnim {
+    /// Takes in what an update, on either carrier, says of the player's movement animation.
+    fn note(&mut self, anim: Option<&SceneDrivenAnimationRequest>) {
+        self.animated |= anim.is_some();
+        let scene = anim.map(|anim| anim.scene_hash.as_str());
+        if self.moved_by.as_deref() != scene {
+            self.moved_by = scene.map(str::to_owned);
+        }
+    }
+
     /// Queues the update a Pulse state brought, to play at that state's server time `stamp`.
     /// Updates play in arrival order.
     fn queue(&mut self, stamp: f64, anim: &ForeignSceneAnim) {
@@ -948,7 +953,7 @@ impl PendingSceneAnim {
             .back()
             .map_or(stamp, |(last, _)| stamp.max(*last));
         self.timed.push_back((stamp, anim.clone()));
-        self.animated |= anim.anim.is_some();
+        self.note(anim.anim.as_ref());
     }
 
     /// A state started a new clock, which the times of the updates still queued mean nothing on:
@@ -1024,7 +1029,7 @@ fn ingest_remote_samples(
                 pending.queue(ev.timestamp, clip);
             }
             timeline.ingest(received, frame_dt_real, &mut pulse_clock);
-            timeline.measure_flight(&scenes);
+            timeline.measure_flight(pending.moved_by.as_deref(), &scenes);
             continue;
         };
         let received = Received::from_event(ev, &real, animated);
@@ -1039,7 +1044,8 @@ fn ingest_remote_samples(
             }
         }
         let newest = timeline.ingest(received, frame_dt_real, &mut pulse_clock);
-        timeline.measure_flight(&scenes);
+        let moved_by = pending.as_deref().and_then(|slot| slot.moved_by.as_deref());
+        timeline.measure_flight(moved_by, &scenes);
         if !newest {
             continue;
         }
@@ -1093,17 +1099,16 @@ fn update_foreign_scene_anim(
             slot.received_at = now;
             slot.fire_on_next_movement = false;
             slot.tilt = tilt;
-            slot.animated |= ev.anim.is_some();
+            slot.note(ev.anim.as_ref());
         } else {
-            commands.entity(ev.player).try_insert(PendingSceneAnim {
+            let mut slot = PendingSceneAnim {
                 pending: Some(ev.anim.clone()),
                 received_at: now,
-                fire_on_next_movement: false,
                 tilt,
-                shown_tilt: Quat::IDENTITY,
-                animated: ev.anim.is_some(),
-                timed: VecDeque::new(),
-            });
+                ..default()
+            };
+            slot.note(ev.anim.as_ref());
+            commands.entity(ev.player).try_insert(slot);
         }
     }
 }
@@ -1966,50 +1971,136 @@ mod tests {
         assert!((stopped.x - reach).abs() < 0.01, "{stopped}");
     }
 
-    /// Puts every state's parcel in the scene `hash`, whose colliders are `solid` here, or not;
-    /// with `None` nothing is known of it.
-    fn put_in_scene(app: &mut App, hash: Option<&str>, solid: bool) {
+    /// Has the first of `states` say that the player's movement clip is one of `scene`'s, or that
+    /// it plays none, as the Pulse server carries it.
+    fn moved_by(app: &mut App, states: &mut [(f64, PlayerPositionEvent)], scene: Option<&str>) {
+        app.insert_resource(PulseCarriesSceneAnimation(true));
+        states[0].1.scene_anim = Some(ForeignSceneAnim {
+            anim: scene.map(|hash| SceneDrivenAnimationRequest {
+                scene_hash: hash.to_owned(),
+                ..Default::default()
+            }),
+            tilt: (0.0, 0.0),
+        });
+    }
+
+    /// Puts every state's parcel in the scene `hash`, whose colliders are `solid` here, or not.
+    fn put_in_scene(app: &mut App, hash: &str, solid: bool) {
         let mut scenes = app
             .world_mut()
             .query_filtered::<Entity, With<SceneColliderData>>();
         let scene = scenes.iter(app.world()).next().expect("a scene");
         let mut pointers = ScenePointers::default();
         let mut live = LiveScenes::default();
-        if let Some(hash) = hash {
-            for parcel in scene_runner::ring_parcels(IVec2::ZERO, 2) {
-                let on_parcel = scene_runner::initialize_scene::PointerResult::Exists {
-                    hash: hash.to_owned(),
-                    urn: None,
-                };
-                pointers.insert(parcel, on_parcel);
-            }
-            if solid {
-                live.scenes.insert(hash.to_owned(), scene);
-            }
+        for parcel in scene_runner::ring_parcels(IVec2::ZERO, 2) {
+            let on_parcel = scene_runner::initialize_scene::PointerResult::Exists {
+                hash: hash.to_owned(),
+                urn: None,
+            };
+            pointers.insert(parcel, on_parcel);
+        }
+        if solid {
+            live.scenes.insert(hash.to_owned(), scene);
         }
         app.insert_resource(pointers);
         app.insert_resource(live);
     }
 
     /// A jump cut right after its take-off, before a pair of states shows how it accelerates,
-    /// lands as this avatar's jump before it showed, while both were in one scene. In another
-    /// scene, or where the scene is not known, it runs on a little and waits.
+    /// lands as this avatar's jump before it showed, while one scene moves it through both,
+    /// whatever scene is on the parcel. Moved by another scene, or by one that is not known, it
+    /// runs on a little and waits.
     #[test]
-    fn a_jump_cut_at_its_take_off_lands_as_the_avatar_s_earlier_one_in_that_scene() {
+    fn a_jump_cut_at_its_take_off_lands_as_the_avatar_s_earlier_one_under_that_movement() {
         let ends_at = |first: Option<&str>, second: Option<&str>| {
             let (mut app, avatar) = app_among(&[FLOOR]);
             let up = Vec3::Y * 8.9;
-            put_in_scene(&mut app, first, true);
-            let whole = jumper(&app, avatar, (WALKER_FROM, up, PULL), 8);
+            put_in_scene(&mut app, "a parcel", true);
+            let mut whole = jumper(&app, avatar, (WALKER_FROM, up, PULL), 8);
+            moved_by(&mut app, &mut whole, first);
             drawn_through(&mut app, avatar, whole, 0.0, 2.0);
-            put_in_scene(&mut app, second, true);
-            let cut = jumper(&app, avatar, (WALKER_FROM + 1.0, up, PULL), 1);
+            put_in_scene(&mut app, "another parcel", true);
+            let mut cut = jumper(&app, avatar, (WALKER_FROM + 1.0, up, PULL), 1);
+            moved_by(&mut app, &mut cut, second);
             drawn_through(&mut app, avatar, cut, 4.0, 4.1)[0].y
         };
-        let scene = Some("a scene");
-        assert!(ends_at(scene, scene).abs() < 0.01);
-        assert!(ends_at(scene, Some("another scene")) > 1.0);
-        assert!(ends_at(None, None) > 1.0);
+        let movement = Some("a movement scene");
+        assert!(ends_at(movement, movement).abs() < 0.01);
+        assert!(ends_at(movement, Some("another movement scene")) > 0.5);
+        assert!(ends_at(movement, None) > 0.5);
+        assert!(ends_at(None, None) > 0.5);
+    }
+
+    /// The height of a jump that the scene slows at 40 m/s² on its rise and pulls down at 10, as
+    /// the default movement scene does a tapped one, and its speed up, `t` seconds after its
+    /// take-off. It is 1 m high and lasts [`TAP_JUMP_SECS`].
+    fn tap_jump(t: f32) -> (f32, f32) {
+        let rise = (2.0f32 / 40.0).sqrt();
+        if t < rise {
+            let launch = 40.0 * rise;
+            (launch * t - 20.0 * t * t, launch - 40.0 * t)
+        } else {
+            let fallen = t - rise;
+            (1.0 - 5.0 * fallen * fallen, -10.0 * fallen)
+        }
+    }
+
+    const TAP_JUMP_SECS: f64 = 0.6708;
+
+    /// A jump cut on its rise, with a pair of states in the air or with one state, rises on and
+    /// falls as the avatar's jump before it did, each at its own acceleration: it is drawn where
+    /// the player is and lands when the player does.
+    #[test]
+    fn a_jump_cut_on_its_rise_falls_as_the_one_before_it() {
+        for cut_after in [1, 2] {
+            let (mut app, avatar) = app_among(&[FLOOR]);
+            let tapped = |app: &App, from: f64, count: usize| -> Vec<_> {
+                (0..=count)
+                    .map(|k| {
+                        let s = from + 0.1 * k as f64;
+                        let mut ev = event(avatar, s, 0.0, 0.0);
+                        if k > 0 {
+                            let (height, speed) = tap_jump(0.1 * k as f32);
+                            let at = Vec3::Y * height;
+                            ev.translation = DclTranslation::from_bevy_translation(at);
+                            ev.velocity = Vec3::Y * speed;
+                            ev.grounded = Some(false);
+                            announce(&mut ev, Some(MoveKind::Jump));
+                        }
+                        let received = s - SERVER_AHEAD + 0.020;
+                        pulse(app, ev, PulseSampleKind::Delta, 0, received)
+                    })
+                    .collect()
+            };
+            let mut whole = tapped(&app, WALKER_FROM, 6);
+            moved_by(&mut app, &mut whole, Some("a movement scene"));
+            drawn_through(&mut app, avatar, whole, 0.0, 1.95);
+
+            let from = WALKER_FROM + 1.0;
+            let mut cut = feed(tapped(&app, from, cut_after));
+            let mut landed_at = None;
+            while real_now(&app) < 3.5 {
+                frame(&mut app, &mut cut);
+                let flown = t_play(&app, avatar) - from;
+                let height = app.world().get::<Transform>(avatar).unwrap().translation.y;
+                // the last leg before the floor is drawn straight
+                if (0.1 * cut_after as f64..0.5).contains(&flown) {
+                    let (truth, _) = tap_jump(flown as f32);
+                    assert!(
+                        (height - truth).abs() < 0.1,
+                        "cut after {cut_after}: {height} m at {flown} s, not {truth}"
+                    );
+                }
+                if flown > 0.3 && height < 0.01 {
+                    landed_at.get_or_insert(flown);
+                }
+            }
+            let landed_at = landed_at.expect("it lands");
+            assert!(
+                (landed_at - TAP_JUMP_SECS).abs() < 0.16,
+                "cut after {cut_after}: it lands at {landed_at} s"
+            );
+        }
     }
 
     /// Over a scene whose colliders are not here nothing would stop a flight at the floor that is
@@ -2018,7 +2109,7 @@ mod tests {
     fn a_jump_over_a_scene_without_its_colliders_does_not_fly_on() {
         let ends_at = |solid| {
             let (mut app, avatar) = app_among(&[FLOOR]);
-            put_in_scene(&mut app, Some("a scene"), solid);
+            put_in_scene(&mut app, "a scene", solid);
             let states = jumper(&app, avatar, (WALKER_FROM, LAUNCH, PULL), 3);
             drawn_through(&mut app, avatar, states, 3.0, 3.1)[0].y
         };
@@ -2032,7 +2123,7 @@ mod tests {
     fn a_flight_ends_where_the_colliders_do() {
         let ends_at = |solid_beyond: bool| {
             let (mut app, avatar) = app_among(&[]);
-            put_in_scene(&mut app, Some("a scene"), true);
+            put_in_scene(&mut app, "a scene", true);
             if !solid_beyond {
                 let beyond = scene_runner::initialize_scene::PointerResult::Exists {
                     hash: "far".to_owned(),
@@ -2062,9 +2153,9 @@ mod tests {
     fn a_jump_steered_into_a_wall_is_not_held_by_it() {
         let wall = (Vec3::new(2.0, 0.0, 0.0), Vec3::new(0.5, 10.0, 10.0));
         let (mut app, avatar) = app_among(&[FLOOR, wall]);
-        put_in_scene(&mut app, Some("a scene"), true);
         let straight = Vec3::Y * 8.9;
-        let first = jumper(&app, avatar, (WALKER_FROM, straight, PULL), 8);
+        let mut first = jumper(&app, avatar, (WALKER_FROM, straight, PULL), 8);
+        moved_by(&mut app, &mut first, Some("a movement scene"));
         drawn_through(&mut app, avatar, first, 0.0, 2.0);
         let steered = (
             WALKER_FROM + 1.0,
@@ -2082,8 +2173,8 @@ mod tests {
     #[test]
     fn an_even_flight_down_lands_on_the_ground() {
         let (mut app, avatar) = app_among(&[FLOOR]);
-        put_in_scene(&mut app, Some("a scene"), true);
-        let first = jumper(&app, avatar, (WALKER_FROM, Vec3::Y * 8.9, PULL), 8);
+        let mut first = jumper(&app, avatar, (WALKER_FROM, Vec3::Y * 8.9, PULL), 8);
+        moved_by(&mut app, &mut first, Some("a movement scene"));
         drawn_through(&mut app, avatar, first, 0.0, 2.0);
         let mut glide = jumper(
             &app,

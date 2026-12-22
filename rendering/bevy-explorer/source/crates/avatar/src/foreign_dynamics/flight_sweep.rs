@@ -260,10 +260,7 @@ fn fly(
         stop: (even && met).then_some(Stop::Obstacle),
         sweeps: 1,
     };
-    let along = pull
-        .filter(|pull| even || pull.dot(acceleration) > 0.0)
-        .unwrap_or(acceleration)
-        .normalize_or_zero();
+    let along = pull.unwrap_or(acceleration).normalize_or_zero();
     let may_hold = met || (!even && !started_in.is_empty());
     if !may_hold || along == Vec3::ZERO || (!even && by.dot(along) < 0.0) {
         return swept;

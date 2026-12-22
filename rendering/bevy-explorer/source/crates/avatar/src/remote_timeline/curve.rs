@@ -887,12 +887,14 @@ impl PoseSampler {
         })
     }
 
-    /// Flies on past the buffer's newest point at `acceleration` in a scene that pulls the avatar
-    /// along `pull` from the next frame drawn on, or with no acceleration runs on as any other
-    /// path. Set with each change of the buffer's points.
-    pub(crate) fn fly(&mut self, acceleration: Option<Vec3>, pull: Option<Vec3>) {
-        self.flight.acceleration = acceleration;
-        self.flight.pull = pull;
+    /// Flies on past the buffer's newest point as `flight` says from the next frame drawn on, or
+    /// with no acceleration runs on as any other path. Set with each change of the buffer's points;
+    /// whether a collider holds it is [`Self::hold`]'s to say.
+    pub(crate) fn fly(&mut self, flight: Flight) {
+        self.flight = Flight {
+            held: self.flight.held,
+            ..flight
+        };
     }
 
     /// How far past `buffer`'s newest point the avatar has flown `ahead` seconds on; `None` when

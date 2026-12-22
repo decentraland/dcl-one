@@ -41,6 +41,10 @@ const TOLD_BY_TRAVEL: f32 = 5.0;
 pub(crate) struct Flight {
     /// `None` when the newest point starts no flight: the ordinary run-on is drawn.
     pub(crate) acceleration: Option<Vec3>,
+    /// The acceleration that takes over where the one above has slowed the avatar to a halt and
+    /// turns it: a scene may slow a rise at another rate than it speeds the fall up at. `None`
+    /// while the avatar showed none: the one above goes on.
+    pub(crate) turned: Option<Vec3>,
     /// Which way the scene pulls the avatar, as its states showed on average
     /// ([`Accelerations::pull`]); `None` while they showed none.
     pub(crate) pull: Option<Vec3>,
@@ -52,35 +56,43 @@ impl Flight {
     /// How far past `last`, the newest point, the avatar has flown `ahead` seconds on, and its
     /// velocity there. `None` when it does not fly.
     ///
-    /// Along the pull the acceleration turns a rise into a fall. Across it, it is what the player
-    /// steers, which may end any moment: there the avatar goes straight on and only ever slows,
-    /// to a halt and not back. With no pull known the two are not told apart.
+    /// Along the pull the acceleration slows a rise, and [`Self::turned`] speeds up the fall after
+    /// it. Across the pull it is what the player steers, and against it a brake, as an open
+    /// glider's: either may end any moment, so there the avatar only ever slows, to a halt and not
+    /// back. With no pull known the acceleration's own way stands for it.
     pub(crate) fn run(&self, last: &Point, ahead: f64) -> Option<(Vec3, Vec3)> {
         let (acceleration, velocity) = self.acceleration.zip(last.velocity)?;
         let flown = ahead.min(FLIGHT_SECS) as f32;
-        let pull = self.pull.and_then(Vec3::try_normalize);
-        let (along, start, across, slowed) = match pull.filter(|p| p.dot(acceleration) > 0.0) {
-            None => (acceleration, velocity, Vec3::ZERO, Vec3::ZERO),
-            Some(pull) => {
-                let start = pull * velocity.dot(pull);
-                let across = velocity - start;
-                let (way, speed) = (across.normalize_or_zero(), across.length());
-                let braking = (-acceleration.dot(way)).max(0.0);
-                let moving = if braking > 0.0 {
-                    flown.min(speed / braking)
-                } else {
-                    flown
-                };
-                (
-                    pull * acceleration.dot(pull),
-                    start,
-                    way * (speed * moving - 0.5 * braking * moving * moving),
-                    way * (speed - braking * moving).max(0.0),
-                )
-            }
+        let pull = self.pull.unwrap_or(acceleration).normalize_or_zero();
+
+        let (speed, rate) = (velocity.dot(pull), acceleration.dot(pull));
+        let slowing = if speed * rate < 0.0 {
+            flown.min(-speed / rate)
+        } else {
+            flown
         };
-        let travel = start * flown + 0.5 * along * flown * flown + across;
-        let reached = start + along * flown + slowed;
+        let turned = flown - slowing;
+        let turned_rate = if rate > 0.0 {
+            let shown = self.turned.map(|turned| turned.dot(pull));
+            shown.filter(|shown| *shown > 0.0).unwrap_or(rate)
+        } else {
+            0.0
+        };
+        let along =
+            speed * slowing + 0.5 * rate * slowing * slowing + 0.5 * turned_rate * turned * turned;
+        let speed_along = speed + rate * slowing + turned_rate * turned;
+
+        let across = velocity - pull * speed;
+        let (way, speed) = (across.normalize_or_zero(), across.length());
+        let braking = (-acceleration.dot(way)).max(0.0);
+        let moving = if braking > 0.0 {
+            flown.min(speed / braking)
+        } else {
+            flown
+        };
+
+        let travel = pull * along + way * (speed * moving - 0.5 * braking * moving * moving);
+        let reached = pull * speed_along + way * (speed - braking * moving).max(0.0);
         let left = (-(ahead - FLIGHT_SECS).max(0.0) / FLIGHT_FADE_SECS).exp() as f32;
         Some((
             travel + reached * (FLIGHT_FADE_SECS as f32 * (1.0 - left)),
@@ -108,19 +120,56 @@ impl Mean {
     }
 }
 
-/// The accelerations one avatar showed in the air, for a flight cut off before its own states
-/// show one.
+/// What a pair's acceleration did to the avatar's speed along it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Slowed it, as in a jump's rise.
+    Slowing,
+    /// Sped it up, as in a fall.
+    Gaining,
+    /// First the one and then the other: a mix of both accelerations.
+    Turning,
+}
+
+impl Phase {
+    /// The phase of the pair `a`-`b`, which showed `acceleration`, in a scene that pulls along
+    /// `pull`. The speed is read along the pull alone: what the player steers across it does not
+    /// make a fall look slowed.
+    fn of(a: &Point, b: &Point, acceleration: Vec3, pull: Option<Vec3>) -> Option<Self> {
+        let pull = pull.unwrap_or(acceleration);
+        let way = pull * pull.dot(acceleration).signum();
+        let (start, end) = (a.velocity?.dot(way), b.velocity?.dot(way));
+        Some(if end <= 0.0 {
+            Self::Slowing
+        } else if start >= 0.0 {
+            Self::Gaining
+        } else {
+            Self::Turning
+        })
+    }
+}
+
+/// The means of the accelerations one announced move showed, by [`Phase`].
+#[derive(Clone, Copy, Debug, Default)]
+struct Shown {
+    slowing: Mean,
+    gaining: Mean,
+}
+
+/// The accelerations one avatar showed in the air, for what its newest states do not show: a
+/// flight cut off before a pair of them, and the fall after a cut rise.
 ///
-/// They hold under the scene they were seen in and are dropped with it, as another may move the
-/// player by other rules; and each under the move the sender announced (a jump, an air jump, a
-/// glide or none), as a glide's says nothing of a jump's. What the player steered differs from
-/// jump to jump and averages out of the means, and what the scene always does stays.
+/// They hold under the scene that moved the avatar and are dropped with it, as another may move
+/// the player by other rules; and each under the move the sender announced (a jump, an air jump, a
+/// glide or none), as a glide's says nothing of a jump's. What slowed the avatar and what sped it
+/// up are kept apart, as a scene may rise and fall at two rates. What the player steered differs
+/// from jump to jump and averages out of the means, and what the scene always does stays.
 #[derive(Debug, Default)]
 pub(crate) struct Accelerations {
-    /// The scene they were seen in; `None` where it is not known, and then none are kept.
+    /// The scene that moved the avatar; `None` where it is not known, and then none are kept.
     scene: Option<String>,
     /// By [`Announced`].
-    moves: [Mean; 4],
+    moves: [Shown; 4],
     /// Over every move.
     pull: Mean,
     /// Server time of the newest point taken in.
@@ -128,10 +177,10 @@ pub(crate) struct Accelerations {
 }
 
 impl Accelerations {
-    /// Takes in the path's newest point, in `scene`, and returns the acceleration the avatar
-    /// flies on with past it: the newest pair's when it is [`sustained`], or the one remembered
-    /// for its scene and move. `None` when it does not fly on: on the ground, at rest, or with
-    /// neither known.
+    /// Takes in the path's newest point, of an avatar that `scene` moves, and returns the
+    /// acceleration it flies on with past it: the newest pair's when it is [`sustained`], or the
+    /// one remembered for its scene, move and [`Phase`]. `None` when it does not fly on: on the
+    /// ground, at rest, or with neither known.
     ///
     /// An avatar that came to rest in the air stays: a sender that hovers sends nothing more, and
     /// the braking that brought it there would send it back.
@@ -148,19 +197,42 @@ impl Accelerations {
             return None;
         }
         let sustained = sustained(points);
-        let seen = &mut self.moves[slot(last.announced)];
-        // A pair that ends in another scene than it began in shows neither's, and an even flight
-        // now says nothing of a later one.
+        // A pair that ends under another scene than it began under shows neither's, and an even
+        // flight now says nothing of a later one.
         let kept = sustained.filter(|a| *a != Vec3::ZERO && new && !entered && scene.is_some());
         if let Some(acceleration) = kept {
-            seen.take_in(acceleration);
             self.pull.take_in(acceleration);
         }
-        let moving = last.velocity.is_some_and(|v| v.length() >= REST_SPEED);
-        if !moving || carried(points, points.len() - 1) {
+        let pull = self.pull.shown();
+        let phase = match points {
+            [.., a, b] => sustained.and_then(|shown| Phase::of(a, b, shown, pull)),
+            _ => None,
+        };
+        let seen = &mut self.moves[slot(last.announced)];
+        if let Some(acceleration) = kept {
+            match phase {
+                Some(Phase::Slowing) => seen.slowing.take_in(acceleration),
+                Some(Phase::Gaining) => seen.gaining.take_in(acceleration),
+                Some(Phase::Turning) | None => {}
+            }
+        }
+        let velocity = last.velocity.filter(|v| v.length() >= REST_SPEED)?;
+        if carried(points, points.len() - 1) {
             return None;
         }
-        sustained.or(seen.shown())
+        let (slowing, gaining) = (seen.slowing.shown(), seen.gaining.shown());
+        match sustained {
+            // the pair mixes in the rise, and the fall has begun
+            Some(mixed) if phase == Some(Phase::Turning) => gaining.or(Some(mixed)),
+            Some(newest) => Some(newest),
+            None if pull.is_some_and(|pull| velocity.dot(pull) < 0.0) => slowing.or(gaining),
+            None => gaining.or(slowing),
+        }
+    }
+
+    /// The acceleration remembered for the time after a turn, under the announced move.
+    pub(crate) fn turned(&self, announced: Announced) -> Option<Vec3> {
+        self.moves[slot(announced)].gaining.shown()
     }
 
     /// Which way the scene pulls the avatar in the air, as its states showed on average.
@@ -184,7 +256,8 @@ fn slot(announced: Announced) -> usize {
 /// it: a launch in the air, a glider that opens. Flown on with, those throw the avatar far off.
 /// So an acceleration larger than any a sender's regular states show ([`SUSTAINED_MOST`]) is
 /// none, and the pair before it is asked:
-/// - within one move, the two are alike;
+/// - within one move, the two are alike, or the avatar turned from the one that slowed it to a
+///   weaker one the same way, as at the top of a jump;
 /// - across a launch in the air or a glide's edge, they point the same way;
 /// - one that speeds the avatar up is always borne out by the pair before it. One that slows it
 ///   down is the rise of a jump, whose first pair has none before it.
@@ -207,7 +280,13 @@ fn sustained(points: &[Point]) -> Option<Vec3> {
     };
     let borne_out = match before {
         Some(before) if last_unbroken(earlier).is_some() => {
-            newest.distance(before) <= ALIKE_WITHIN * newest.length().max(before.length())
+            let alike =
+                newest.distance(before) <= ALIKE_WITHIN * newest.length().max(before.length());
+            let turned = before.dot(a.velocity?) < 0.0
+                && newest.dot(b.velocity?) > 0.0
+                && newest.dot(before) > 0.0
+                && newest.length() < before.length();
+            alike || turned
         }
         before => {
             newest.dot(b.velocity?) < 0.0 && before.is_none_or(|before| newest.dot(before) > 0.0)
@@ -321,7 +400,7 @@ mod tests {
         let flight = Flight {
             acceleration: Some(Vec3::new(-20.0, -6.0, 0.0)),
             pull: Some(PULL),
-            held: false,
+            ..Default::default()
         };
         let mut before = Vec3::ZERO;
         for k in 1..=100 {
@@ -333,6 +412,64 @@ mod tests {
         }
         assert!((before.x - 1.9 * 1.9 / 40.0).abs() < 1e-3, "{before}");
         assert!(before.y < -6.0, "{before}");
+    }
+
+    /// A rise slowed at 40 m/s² turns into a fall at 10, and a fall that a glider brakes slows to
+    /// a halt and does not rise.
+    #[test]
+    fn a_flight_changes_its_acceleration_where_it_turns() {
+        let run = |velocity: f32, acceleration: f32, ahead: f64| {
+            let mut buffer = SampleBuffer::new();
+            let pose = jumping(Vec3::ZERO, Vec3::Y * velocity);
+            buffer.insert(sample(0.0, SampleKind::Delta, pose));
+            let flight = Flight {
+                acceleration: Some(Vec3::Y * acceleration),
+                turned: Some(Vec3::NEG_Y * 10.0),
+                pull: Some(PULL),
+                held: false,
+            };
+            let (travel, velocity) = flight.run(&buffer.points()[0], ahead).unwrap();
+            (travel.y, velocity.y)
+        };
+        let near = |(y, speed): (f32, f32), expected: (f32, f32)| {
+            assert!(
+                (y - expected.0).abs() < 1e-3 && (speed - expected.1).abs() < 1e-3,
+                "{y} m at {speed} m/s against {expected:?}"
+            );
+        };
+        near(run(4.0, -40.0, 0.05), (0.15, 2.0));
+        near(run(4.0, -40.0, 0.1), (0.2, 0.0));
+        near(run(4.0, -40.0, 0.5), (0.2 - 0.8, -4.0));
+        near(run(-4.0, -10.0, 0.5), (-3.25, -9.0));
+        near(run(-2.0, 10.0, 1.0), (-0.2, 0.0));
+    }
+
+    /// States of a jump that rises at one rate and falls at another, some of it steered: what is
+    /// flown on with is each phase's own, and the pair over the top enters neither.
+    #[test]
+    fn a_rise_and_a_fall_are_remembered_apart() {
+        for steered in [0.0, -15.0] {
+            let (rise, fall) = (Vec3::NEG_Y * 40.0, Vec3::new(steered, -10.0, 0.0));
+            let velocities = [
+                Vec3::new(8.0, 9.0, 0.0),
+                Vec3::new(8.0, 5.0, 0.0),
+                Vec3::new(8.0, 1.0, 0.0),
+                Vec3::new(8.0, -0.75, 0.0),
+                Vec3::new(8.0, -1.75, 0.0) + Vec3::X * 0.1 * steered,
+                Vec3::new(8.0, -2.75, 0.0) + Vec3::X * 0.2 * steered,
+            ];
+            let mut at = Vec3::ZERO;
+            let states = (0..velocities.len()).map(|k| {
+                if k > 0 {
+                    at += 0.05 * (velocities[k - 1] + velocities[k]);
+                }
+                (0.1 * k as f64, jumping(at, velocities[k]))
+            });
+            let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
+            take_in(&mut seen, &mut buffer, states, SCENE);
+            assert_near(seen.moves[1].slowing.shown(), rise);
+            assert_near(seen.turned(Announced::Jump), fall);
+        }
     }
 
     /// The acceleration is the newest pair's as a vector, whichever way it points, and with none
@@ -489,14 +626,18 @@ mod tests {
         let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let from = states.last().unwrap().0;
-        sampler.fly(take_in(&mut seen, &mut buffer, states, None), None);
+        let fly = |acceleration| Flight {
+            acceleration,
+            ..Default::default()
+        };
+        sampler.fly(fly(take_in(&mut seen, &mut buffer, states, None)));
         let mut resumed = resumed.into_iter().peekable();
         let dt = 1.0 / 60.0;
         (0..(secs / dt) as u32)
             .map(|k| {
                 let t = from + dt * f64::from(k);
                 while let Some(state) = resumed.next_if(|(s, _)| *s <= t) {
-                    sampler.fly(take_in(&mut seen, &mut buffer, [state], None), None);
+                    sampler.fly(fly(take_in(&mut seen, &mut buffer, [state], None)));
                 }
                 let step = PlayheadStep {
                     t_play: t,
