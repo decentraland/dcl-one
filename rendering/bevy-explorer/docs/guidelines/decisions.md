@@ -538,7 +538,32 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene's tick. Here `timestamp` is the protocol's monotonic counter, shared by every clip and
   audio stream (`MonotonicTimestamp<PbAudioEvent>`): a scene orders an entity's events by it, and
   two events of one entity in the same tick, which the engine keeps apart only by their values,
-  stay distinct and in order. A clip's state and its `playing` write-back are as in unity-explorer.
+  stay distinct and in order.
+- **A clip is `MS_PLAYING` once its play has started.** unity-explorer reports a clip as playing
+  from the moment it asks for the play. Here a play that was asked for and has not started reads
+  `MS_LOADING`, or stays `MS_READY` when a ready clip is played again: kira has made no instance
+  for it yet (the clip is still decoding, or there is no output device), or on the web the page
+  has no buffer for it. `MS_PLAYING` is sent once the backend has the play. On the web the engine
+  counts a play from the start it sent to the page, so a page whose audio is suspended still
+  reads `MS_PLAYING`. The other states are as in unity-explorer.
+- **A clip that ends tells its scene, and a write made before the scene read that is settled.**
+  When a clip that does not loop plays to its end, the engine writes the scene's `AudioSource`
+  back with `playing` false, once, as unity-explorer does and as the Animator does for a clip
+  played once. The clip can end while its scene's tick is running, and that tick's write was made
+  before the scene could read the end. The engine tells such a write by the timestamp of its own
+  write-back and settles it before applying it, with the function the Animator's report uses
+  (`settle_stale_lww_write`):
+  - a write of the clip that ended keeps its other changes and has `playing` cleared, so the clip
+    does not play again;
+  - a write that names another clip is the scene's new request, and is applied whole;
+  - a removal stays a removal.
+
+  In each case the engine sends the scene the result, so both hold the same `AudioSource`. The
+  two writes carry one timestamp, and without the result the scene would keep whichever has the
+  larger bytes: the ended clip's url under a new clip that plays, or an `AudioSource` it had
+  removed. To play the clip again, the scene writes `playing` after it has read the end. A
+  write the engine applies in the frame it sees the end is not settled: the backend plays that
+  write, and nothing is written back.
 - **Profiles from the centralized catalyst.** unity-explorer switches between the
   asset-bundle registry and a catalyst with `USE_CENTRALIZED_PROFILES` and reads a remote
   player's catalyst from their LiveKit metadata. We read the base-domain catalyst's lambdas:

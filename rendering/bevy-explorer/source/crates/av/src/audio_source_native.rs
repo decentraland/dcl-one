@@ -114,8 +114,9 @@ fn manage_audio_sources(
                             Some(instance)
                         }
                         // the queued play started and ended between two frames: it played once,
-                        // so it is sounding for this frame and ends on the next, not queued again
-                        Some(_) if maybe_retry.is_some() => {
+                        // so it is sounding for this frame and ends on the next, not queued again.
+                        // A scene write in this frame is still played, as it is for any ended play
+                        Some(_) if maybe_retry.is_some() && !emitter.is_changed() => {
                             instance_assets.remove(h_instance.id());
                             commands.entity(ent).try_insert(Playing);
                             continue;

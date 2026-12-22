@@ -110,7 +110,8 @@ impl WebAudio {
         });
         Some(AudioGraph {
             instance,
-            elapsed_time: 0.0,
+            // the page starts the buffer at `offset`, so that much of the clip is already behind
+            elapsed_time: offset.unwrap_or(0.0).max(0.0) as f64,
             duration,
         })
     }
