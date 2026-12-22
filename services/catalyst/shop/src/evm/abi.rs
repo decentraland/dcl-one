@@ -1352,6 +1352,11 @@ mod tests {
         // A trade receiving nothing, in a batch or not, and an accept of no trades are refused
         // whatever the floor, not priced at zero.
         assert!(unpriceable(sale_price(
+            &accept(vec![trade(&[])]),
+            137,
+            SaleKind::OffChainMarketplace
+        )));
+        assert!(unpriceable(sale_price(
             &accept(vec![trade(&[50]), trade(&[])]),
             137,
             SaleKind::OffChainMarketplace
@@ -1744,7 +1749,11 @@ mod tests {
             SaleKind::MarketplaceV2,
             SaleKind::BidV2,
         ] {
-            assert!(!unpriceable(sale_price(&bad, 137, kind)), "{kind:?}");
+            assert_eq!(
+                sale_price(&bad, 137, kind),
+                SalePrice::Priced(U256::ZERO),
+                "{kind:?}"
+            );
         }
         let cancel_signature = function_selector(OFF_CHAIN_MARKETPLACE_SURFACE[7]);
         let trades = offchain::acceptCall {
