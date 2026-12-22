@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createIdentityKeys } from './identity';
 import {
+  MAX_COUNTED_ERRORS,
+  countErrorsSince,
   createScopedIdentity,
   readEvents,
   scenePath,
@@ -125,5 +127,43 @@ describe('tailErrorReason', () => {
   it('should use the text itself when it is not the JSON shape', () => {
     expect(tailErrorReason('gone')).toBe('gone');
     expect(tailErrorReason('')).toBe('');
+  });
+});
+
+describe('countErrorsSince', () => {
+  const PLACE = { world: 'plaza.dcl.eth', base: { x: 0, y: 0 } };
+  const errors = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: String(i),
+      timestamp: '2026-12-22T10:00:00Z',
+      level: 'error' as const,
+      message: 'boom',
+    }));
+
+  it('should page through the error lines since the given time', async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ logs: errors(1000), nextCursor: 'next' })
+      .mockResolvedValueOnce({ logs: errors(250), nextCursor: null });
+    const since = new Date('2026-12-22T00:00:00Z');
+
+    expect(await countErrorsSince(PLACE, since, undefined, read)).toEqual({
+      count: 1250,
+      capped: false,
+    });
+    expect(read.mock.calls.map(([, query]) => query)).toEqual([
+      { level: 'error', from: '2026-12-22T00:00:00.000Z', cursor: undefined, limit: 1000 },
+      { level: 'error', from: '2026-12-22T00:00:00.000Z', cursor: 'next', limit: 1000 },
+    ]);
+  });
+
+  it('should stop at the cap and say there are more', async () => {
+    const read = vi.fn().mockResolvedValue({ logs: errors(1000), nextCursor: 'next' });
+
+    expect(await countErrorsSince(PLACE, new Date(), undefined, read)).toEqual({
+      count: MAX_COUNTED_ERRORS,
+      capped: true,
+    });
+    expect(read).toHaveBeenCalledTimes(MAX_COUNTED_ERRORS / 1000);
   });
 });

@@ -26,13 +26,13 @@ import { Dropdown } from '../Dropdown';
 import { FiltersBar } from '../FiltersBar';
 import { FilterPills, SearchField, SelectField, type FilterOption } from '../FiltersBar/controls';
 import { Loader } from '../Loader';
-import { EmptyState } from '../ManagePage/EmptyState';
-import { SpaceUsed } from '../ManagePage/SpaceUsed';
+import { EmptyState } from '../Holdings/EmptyState';
+import { SpaceUsed } from '../Holdings/SpaceUsed';
 import { Navbar, NavbarItem } from '../Navbar';
 import { StatsRow } from '../PlacePage/Analytics/StatsRow';
 import { SignInCard } from '../SignInCard';
 import { Title } from '../Title';
-import { formatCount, formatExportDate, placeWhere } from './format';
+import { formatCount, formatExportDate, formatWeek, placeWhere } from './format';
 import { LiveCount, PlaceRoleValue, Trend } from './parts';
 import { UnpublishPlaceModal } from './UnpublishPlaceModal';
 import styles from './PlacesPage.module.css';
@@ -230,6 +230,11 @@ export function PlacesPage() {
     state => state.places,
   );
   const rows = useSelector(selectors.getRows);
+  const latestWeek = rows.reduce<number | null>(
+    (latest, row) =>
+      row.week !== null && (latest === null || row.week > latest) ? row.week : latest,
+    null,
+  );
   const [unpublishing, setUnpublishing] = useState<Place | null>(null);
   const visible = useSelector(selectors.getVisibleRows);
   const holdings = useSelector(selectors.getVisibleHoldings);
@@ -433,7 +438,12 @@ export function PlacesPage() {
                 tone="secondary"
               >
                 {analytics && exportedAt
-                  ? t('places.freshness.with_export', { date: formatExportDate(exportedAt) })
+                  ? latestWeek !== null
+                    ? t('places.freshness.with_week', {
+                        week: formatWeek(latestWeek),
+                        date: formatExportDate(exportedAt),
+                      })
+                    : t('places.freshness.with_export', { date: formatExportDate(exportedAt) })
                   : t('places.freshness.live_only')}
               </Text>
             </>

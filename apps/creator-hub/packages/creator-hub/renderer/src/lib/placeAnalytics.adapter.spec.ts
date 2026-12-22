@@ -519,11 +519,15 @@ describe('toWeeklyVisitors', () => {
       { period: '2026-12-07', series: 'desktop', value: 90 },
     ]);
 
-    expect(toWeeklyVisitors(metrics)).toEqual({ lastWeek: 120, weekBefore: 100 });
+    expect(toWeeklyVisitors(metrics)).toEqual({
+      lastWeek: 120,
+      weekBefore: 100,
+      week: Date.parse('2026-12-07T00:00:00Z'),
+    });
   });
 
   it('should answer nothing for a place with no weekly visitors', () => {
-    expect(toWeeklyVisitors(EMPTY)).toEqual({ lastWeek: null, weekBefore: null });
+    expect(toWeeklyVisitors(EMPTY)).toEqual({ lastWeek: null, weekBefore: null, week: null });
   });
 
   it('should not compare weeks that are not one after the other', () => {
@@ -532,7 +536,11 @@ describe('toWeeklyVisitors', () => {
       { period: '2026-12-07', series: 'all', value: 120 },
     ]);
 
-    expect(toWeeklyVisitors(metrics)).toEqual({ lastWeek: 120, weekBefore: null });
+    expect(toWeeklyVisitors(metrics)).toEqual({
+      lastWeek: 120,
+      weekBefore: null,
+      week: Date.parse('2026-12-07T00:00:00Z'),
+    });
   });
 
   it('should leave out a week that had not ended when the export was made', () => {
@@ -545,6 +553,7 @@ describe('toWeeklyVisitors', () => {
     expect(toWeeklyVisitors(metrics, '2026-12-17T06:00:00Z')).toEqual({
       lastWeek: 120,
       weekBefore: 100,
+      week: Date.parse('2026-12-07T00:00:00Z'),
     });
   });
 });

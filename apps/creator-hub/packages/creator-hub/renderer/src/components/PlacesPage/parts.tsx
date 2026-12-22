@@ -3,7 +3,7 @@ import { ArrowDropDownIcon, ArrowDropUpIcon, FiberManualRecordIcon } from '/@/at
 import type { Place, PlaceRole } from '/@/lib/places';
 import { t } from '/@/modules/store/translation/utils';
 
-import { RoleTag, type RoleTagVariant } from '../ManagePage/RoleTag';
+import { RoleTag, type RoleTagVariant } from '../Holdings/RoleTag';
 import { formatCount, roleLabel } from './format';
 import styles from './parts.module.css';
 

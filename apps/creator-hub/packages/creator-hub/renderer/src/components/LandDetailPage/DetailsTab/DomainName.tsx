@@ -14,7 +14,7 @@ import { getLandName } from '/@/modules/store/management/utils';
 import { t } from '/@/modules/store/translation/utils';
 import type { ManagedProject } from '/shared/types/manage';
 
-import { CLAIM_NAME_URL } from '../../ManagePage/manageEmptyState';
+import { CLAIM_NAME_URL } from '../../Holdings/links';
 import { DefaultModal } from '../../Modals/DefaultModal';
 import { TxState, txCorner } from '../../Modals/TxState';
 import { EditIcon } from '../../Icons';

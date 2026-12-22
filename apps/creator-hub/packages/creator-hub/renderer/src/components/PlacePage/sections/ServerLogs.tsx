@@ -6,7 +6,13 @@ import TextField from '/@/atoms/TextField';
 
 import { cx } from '/@/lib/cx';
 import type { Place } from '/@/lib/places';
-import { fetchLogs, tailLogs, type LogEntry, type LogLevel } from '/@/lib/sceneInsights';
+import {
+  countErrorsSince,
+  fetchLogs,
+  tailLogs,
+  type LogEntry,
+  type LogLevel,
+} from '/@/lib/sceneInsights';
 import { t } from '/@/modules/store/translation/utils';
 
 import { toFailure, type SceneDataState } from '../useSceneData';
@@ -29,6 +35,15 @@ const time = (timestamp: string) =>
 
 const isToday = (timestamp: string) =>
   new Date(timestamp).toDateString() === new Date().toDateString();
+
+const startOfToday = () => {
+  const day = new Date();
+  day.setHours(0, 0, 0, 0);
+  return day;
+};
+
+/** Today's error lines on the server; `null` while counting or when the count failed. */
+type ErrorCount = { count: number; capped: boolean } | null;
 
 /** `newer` then `older`, each line once (by id), at most `MAX_LINES`. */
 export function mergeLines(newer: LogEntry[], older: LogEntry[]): LogEntry[] {
@@ -59,6 +74,7 @@ export function ServerLogsSection({ place }: { place: Place }) {
   /** A failed "Older" page: the lines already shown stay. */
   const [olderError, setOlderError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [errorsToday, setErrorsToday] = useState<ErrorCount>(null);
   const filters = useMemo(
     () => ({ level: level === 'all' ? undefined : level, q: query }),
     [level, query],
@@ -92,6 +108,17 @@ export function ServerLogsSection({ place }: { place: Place }) {
     return () => controller.abort();
   }, [place.world, place.base.x, place.base.y, filters, attempt]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    setErrorsToday(null);
+    countErrorsSince(place, startOfToday(), controller.signal)
+      .then(count => {
+        if (!controller.signal.aborted) setErrorsToday(count);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [place.world, place.base.x, place.base.y, attempt]);
+
   const older = async () => {
     const controller = request.current;
     if (!cursor || !controller || lines.length >= MAX_LINES) return;
@@ -119,12 +146,17 @@ export function ServerLogsSection({ place }: { place: Place }) {
     tailLogs(
       place,
       filters,
-      entry =>
+      entry => {
+        // The tail sees every error line only while no search narrows it.
+        if (entry.level === 'error' && !filters.q && isToday(entry.timestamp)) {
+          setErrorsToday(current => current && { ...current, count: current.count + 1 });
+        }
         setState(current =>
           current.status === 'ready'
             ? { status: 'ready', data: mergeLines([entry], current.data) }
             : current,
-        ),
+        );
+      },
       controller.signal,
     )
       .then(() => setLive(false))
@@ -136,10 +168,6 @@ export function ServerLogsSection({ place }: { place: Place }) {
       });
     return () => controller.abort();
   }, [live, place.world, place.base.x, place.base.y, filters]);
-
-  const errorsToday = lines.filter(
-    line => line.level === 'error' && isToday(line.timestamp),
-  ).length;
 
   return (
     <Section
@@ -161,7 +189,11 @@ export function ServerLogsSection({ place }: { place: Place }) {
             {
               label: t('place.logs.errors_today'),
               tooltip: t('place.logs.errors_today_tip'),
-              value: state.status === 'ready' ? errorsToday : '–',
+              value: errorsToday
+                ? errorsToday.capped
+                  ? `${errorsToday.count.toLocaleString('en-US')}+`
+                  : errorsToday.count.toLocaleString('en-US')
+                : '–',
             },
           ]}
         />

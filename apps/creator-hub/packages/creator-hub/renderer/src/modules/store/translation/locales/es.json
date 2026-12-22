@@ -2028,10 +2028,10 @@
       "retry": "Reintentar"
     },
     "totals": {
-      "visitors": "Visitantes, la semana pasada",
+      "visitors": "Visitantes, última semana completa",
       "live": "Personas en tus lugares ahora",
       "people": "{count, plural, one {# persona} other {# personas}}",
-      "visitors_tip": "Visitantes distintos en la última semana completa de la exportación diaria.",
+      "visitors_tip": "Visitantes distintos en la última semana completa (de lunes a domingo, UTC) de la exportación diaria. Los visitantes distintos no se pueden sumar día a día, así que no son los últimos 7 días.",
       "live_tip": "Personas en tus escenas ahora mismo."
     },
     "filters": {
@@ -2049,7 +2049,7 @@
     "columns": {
       "place": "Lugar",
       "role": "Tu rol",
-      "visitors": "Visitantes, la semana pasada",
+      "visitors": "Visitantes, última semana completa",
       "now": "Ahora",
       "actions": "Acciones"
     },
@@ -2085,7 +2085,9 @@
     },
     "freshness": {
       "with_export": "Los visitantes vienen de la exportación diaria, al {date}. \"Ahora\" es en vivo.",
-      "live_only": "\"Ahora\" es en vivo."
+      "live_only": "\"Ahora\" es en vivo.",
+      "with_week": "Los visitantes son de {week}, de la exportación diaria al {date}. \"Ahora\" es en vivo.",
+      "week": "{from} a {to} (UTC)"
     },
     "results": "{count, plural, one {# lugar} other {# lugares}}"
   },
@@ -2152,7 +2154,7 @@
       "no_key": "Esta escena no tiene clave de transmisión.",
       "create_key": "Crear una clave de transmisión",
       "key_active": "Activa hasta el {date}",
-      "key_expired": "Venció el {date}",
+      "key_expired": "Esta clave de transmisión venció. Renuévala para volver a transmitir; al renovarla obtienes una clave nueva.",
       "server": "Dirección del servidor",
       "key": "Clave de transmisión",
       "show": "Mostrar",
@@ -2162,7 +2164,7 @@
       "new_key": "Crear una clave nueva",
       "revoke": "Detener y revocar",
       "screens": "Pantallas",
-      "no_screens": "Ninguna pantalla tiene video todavía. Configura una con las Admin Tools dentro del mundo y luego cámbiala aquí.",
+      "no_screens": "Las Admin Tools de esta escena no tienen pantallas de video.",
       "screen_url": "URL del video de la pantalla {entity}",
       "presenters": "Presentadores",
       "no_presenters": "No hay presentadores.",
@@ -2170,7 +2172,11 @@
       "add_presenter": "Agregar presentador",
       "remove_presenter": "Quitar a {name} como presentador",
       "in_world": "Los anuncios y los disparadores de smart items funcionan dentro de la escena. Para eso usa las Admin Tools dentro del mundo.",
-      "copied": "{label} copiado"
+      "copied": "{label} copiado",
+      "renew_key": "Renovar clave",
+      "screen_url_named": "URL de video de {name}",
+      "screen_url_placeholder": "Sin configurar",
+      "screens_unread": "No se pudieron leer las pantallas de la escena publicada, así que solo se muestran las configuradas en el mundo."
     },
     "logs": {
       "title": "Registros del servidor",
@@ -2179,7 +2185,7 @@
       "following": "Siguiendo en vivo",
       "last_line": "Última línea {time}",
       "no_lines": "Aún no hay líneas",
-      "errors_today": "Errores de hoy (líneas mostradas)",
+      "errors_today": "Errores de hoy",
       "level": "Nivel",
       "levels": {
         "all": "Todos los niveles",
@@ -2197,7 +2203,7 @@
       "older_failed": "No se pudieron cargar las líneas anteriores: {reason}",
       "truncated": "(cortada)",
       "status_tip": "Si la página sigue el registro del servidor, o cuándo se escribió su última línea.",
-      "errors_today_tip": "Líneas de error escritas desde la medianoche, entre las cargadas."
+      "errors_today_tip": "Líneas de error que la escena escribió desde la medianoche, contadas en el servidor."
     },
     "storage": {
       "title": "Almacenamiento",

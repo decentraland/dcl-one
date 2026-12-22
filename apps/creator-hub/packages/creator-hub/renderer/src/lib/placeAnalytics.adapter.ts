@@ -236,7 +236,12 @@ export function toEngagement(
 }
 
 /** Visitors in the last complete week of the export and in the week before it. */
-export type WeeklyVisitors = { lastWeek: number | null; weekBefore: number | null };
+export type WeeklyVisitors = {
+  lastWeek: number | null;
+  weekBefore: number | null;
+  /** The first day of the week `lastWeek` counts (UTC midnight, ms); `null` with no week. */
+  week?: number | null;
+};
 
 const daysBetween = (from: number, to: number) => Math.round((to - from) / MS_PER_DAY);
 
@@ -258,6 +263,7 @@ export function toWeeklyVisitors(
   return {
     lastWeek: last?.value ?? null,
     weekBefore: last && before && daysBetween(before.date, last.date) === 7 ? before.value : null,
+    week: last?.date ?? null,
   };
 }
 

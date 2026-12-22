@@ -240,17 +240,35 @@ export const sceneBans = {
     gatekeeper(t, 'DELETE', '/scene-bans', { banned_address: bannedAddress }, r),
 };
 
+/** The gatekeeper's answer for a stream key past its expiry that it has not retired yet. */
+const STREAM_KEY_EXPIRED = 'Streaming access has expired';
+
+/** A stream key the gatekeeper reports as expired. */
+export const EXPIRED_STREAM_KEY = 'expired' as const;
+
 export const streamAccess = {
-  /** The active stream key, or `null` when the scene has none. */
-  get: async (t: SceneTarget, r?: Refresh): Promise<StreamAccess | null> => {
+  /** The active stream key, `'expired'` when it has run out, or `null` when the scene has none. */
+  get: async (
+    t: SceneTarget,
+    r?: Refresh,
+  ): Promise<StreamAccess | typeof EXPIRED_STREAM_KEY | null> => {
     try {
-      return await gatekeeper<StreamAccess>(t, 'GET', '/scene-stream-access', undefined, r);
+      const access = await gatekeeper<StreamAccess>(t, 'GET', '/scene-stream-access', undefined, r);
+      return access.ends_at <= Date.now() ? EXPIRED_STREAM_KEY : access;
     } catch (error) {
-      if (error instanceof SceneToolError && error.status === 404) return null;
+      if (error instanceof SceneToolError && error.status === 404) {
+        return error.message === STREAM_KEY_EXPIRED ? EXPIRED_STREAM_KEY : null;
+      }
       throw error;
     }
   },
   create: (t: SceneTarget, r?: Refresh) =>
+    gatekeeper<StreamAccess>(t, 'POST', '/scene-stream-access', undefined, r),
+  /**
+   * A fresh key for an expired one, with a new expiry. The gatekeeper renews on the same request
+   * that creates a key, and answers the current key while it has not expired.
+   */
+  renew: (t: SceneTarget, r?: Refresh) =>
     gatekeeper<StreamAccess>(t, 'POST', '/scene-stream-access', undefined, r),
   /** A new key in place of the current one. */
   reset: (t: SceneTarget, r?: Refresh) =>

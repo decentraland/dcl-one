@@ -1,4 +1,4 @@
-import { useCallback, useEffect, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, Navigate, useNavigate, useParams } from 'react-router';
 import Text from '/@/atoms/Text';
 
@@ -127,6 +127,21 @@ function SectionBody({
   }
 }
 
+/** The scene's thumbnail beside its name; a picture that fails to load is left out. */
+function HeaderThumbnail({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    <img
+      className={styles.thumbnail}
+      src={src}
+      alt=""
+      data-testid="place-thumbnail"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 export function PlacePage() {
   const { placeId = '', section: requested } = useParams<{ placeId: string; section?: string }>();
   const dispatch = useDispatch();
@@ -241,32 +256,35 @@ export function PlacePage() {
   return (
     <DetailPage>
       <header className={styles.header}>
-        <div className={styles.titleRow}>
-          <Title
-            value={place?.name ?? t('places.title')}
-            onBack={() => navigate('/places')}
-          />
-          {place && <PlaceActions place={place} />}
-        </div>
-        {place && (
-          <div className={styles.subline}>
-            <Text
-              variant="body2"
-              tone="secondary"
-            >
-              {placeWhere(place)}
-            </Text>
-            <PlaceRoleValue place={place} />
-            {holdingPath(place) && (
-              <Link
-                className={styles.holdingLink}
-                to={holdingPath(place)!}
-              >
-                {t(place.world ? 'places.list.open_world' : 'places.list.open_land')}
-              </Link>
-            )}
+        {place?.thumbnail && <HeaderThumbnail src={place.thumbnail} />}
+        <div className={styles.headerMain}>
+          <div className={styles.titleRow}>
+            <Title
+              value={place?.name ?? t('places.title')}
+              onBack={() => navigate('/places')}
+            />
+            {place && <PlaceActions place={place} />}
           </div>
-        )}
+          {place && (
+            <div className={styles.subline}>
+              <Text
+                variant="body2"
+                tone="secondary"
+              >
+                {placeWhere(place)}
+              </Text>
+              <PlaceRoleValue place={place} />
+              {holdingPath(place) && (
+                <Link
+                  className={styles.holdingLink}
+                  to={holdingPath(place)!}
+                >
+                  {t(place.world ? 'places.list.open_world' : 'places.list.open_land')}
+                </Link>
+              )}
+            </div>
+          )}
+        </div>
       </header>
       {body}
     </DetailPage>

@@ -775,7 +775,7 @@ Set `20757:431`, 2 variants (Public `20757:432`, Private `20757:435`). Size 111 
 
 ### Role tag (Tags / Labels)
 
-Set `21455:39415`, 3 variants (Collaborator `21455:39416`, Tenat `21455:39418`, Owner `21455:39421`). Size 154 × 161. Read October 27, 2026. Code: main · inspector none · Creator Hub `ManagePage/RoleTag`, which follows the LAND board's copy ([Role tag](#role-tag)).
+Set `21455:39415`, 3 variants (Collaborator `21455:39416`, Tenat `21455:39418`, Owner `21455:39421`). Size 154 × 161. Read October 27, 2026. Code: main · inspector none · Creator Hub `Holdings/RoleTag`, which follows the LAND board's copy ([Role tag](#role-tag)).
 
 A pill: 100px radius, padding 4 / 10, label `H6 Regular` (Inter 16/400/normal/0). The variant is named "Tenat" in Figma; its label reads "Tenant". A tinted fill is a translucent state of a colour token, so it is written `color-mix(in srgb, var(--token) 20%, transparent)` and needs no token of its own.
 
@@ -3469,7 +3469,7 @@ A design-system **Filter** instance with a **Sort-By** Horizontal: `9577:32919` 
 | Sub-copy | "Your first reward cycle starts {date}." 18 / 400 Gray, its top 88 below the title's top (gap 30). `{date}` is the first cycle's `start_at` (the earliest in `GET /cycles`), in UTC like the cycle labels: en "November 15th" (month long + ordinal day, no year), es "15 de noviembre", zh "11月15日" (user decision) | `--type-h5-regular-*`, `--gray` | 11.61:1 | `<p>` |
 | Steps | gap 60 below the sub-copy; 4 entries, gap 30; each: a row (gap 10) of a 20px Snow icon and a 16 / 600 Snow title, then 16 / 400 Gray copy, gap 10; links 16 / 600 Primary, underlined, ending in " →" | `--type-h6-semi-*`, `--type-h6-regular-*`, `--gray`, `--primary` | title 17.81:1; copy 11.61:1; link 5.01:1 | `<ol>`; icons `aria-hidden`; links are `<a>` opened through `misc.openExternal`; the "→" is `aria-hidden` |
 | Step 1 | `BuildIcon` "Build your scenes": "Create engaging experiences that bring players to Decentraland. Explore the **Creator Docs →** and **References →** for inspiration." | as Steps | as Steps | Creator Docs → `https://docs.decentraland.org/creator/` (`HomePage/resources.ts`); References → `https://github.com/decentraland/sdk7-test-scenes` (user decision) |
-| Step 2 | `NameIcon` "Get a NAME and publish your scenes": "Make your Worlds accessible and get your experiences ready for players." then the link line **Get a NAME →** | as Steps | as Steps | `https://decentraland.org/marketplace/names/claim` (`ManagePage/manageEmptyState` `CLAIM_NAME_URL`) |
+| Step 2 | `NameIcon` "Get a NAME and publish your scenes": "Make your Worlds accessible and get your experiences ready for players." then the link line **Get a NAME →** | as Steps | as Steps | `https://decentraland.org/marketplace/names/claim` (`Holdings/links` `CLAIM_NAME_URL`) |
 | Step 3 | `CalendarIcon` "Get ready for the first cycle": "Cycle #1 Begins {date}.", as drawn, `{date}` as the sub-copy (user decision) | as Steps | as Steps | — |
 | Step 4 | Discord glyph "Join the community": "Connect with other creators, share your work, and get feedback." then **Join Discord →** | as Steps | as Steps | `DISCORD_URL` (`modules/utils`, `https://decentraland.org/discord/`) |
 | Art | `get-ready.webp` (1588 × 1592 with lossless alpha: the `Image` group `9626:35620` at 2×. That is the character `image 2` `9675:53066` with its 2.5-blurred copy and two drones, its mirrored floor reflection at 10 %, each cut by its `Subtract` silhouette mask, and the two glows (Epic `#438FFF`, `Ellipse 1` `9626:36276`, 445 × 450, Figma layer blur 200, and Legendary `#A14BF3`, `Ellipse 2` `9675:53084`, 309 × 312.5, Figma layer blur 100, both at 20 % and rotated −11.79°), all under the group's mask, which fades the bottom 10 % to transparent). Drawn 794 × 796 at 1920 × 1080, its right edge on the content's right edge and its centre 17.5 above the area's middle (Figma's centre constraint), so its top sits 28 above the area's top and its bottom 7 above the area's bottom. ✱ `--art-w` = `min(794px, (100vh − 284px) × 794 / 796, (content right − text right − clamp(32px, 5.026vw, 96.5px)) / 0.95655)`: its art starts at 4.35 % of the image (alpha 0 left of that), so the art never rises into the tab bar or past the window's bottom (user decision), and stays right of the text column by Figma's 104.5 gap at 1920 less the 8px scrollbar gutter (96.5) (user decision). Hidden at `@media (max-width: 1341.19px), (max-height: 584.75px)`, where it would be under 300 wide (user decision: as the landing). Normal blending | — | — | `alt=""`, `pointer-events: none` |
@@ -3651,7 +3651,7 @@ Figma's own glyphs, with no MUI icon on EARN (user decision). Each is Figma's SV
 
 ## Manage (LANDs in Creator Hub)
 
-From the feature file `albOLmqF5fUwmRJ7CjBulU`, page `💻 High-fi 🟡` (`5660:3959`), read October 26–27, 2026. Code: Creator Hub `components/ManagePage`, `components/LandDetailPage`, and the LAND modals in `components/Modals` (`DefaultModal`, `TransferLandModal`, `UnpublishSceneModal`, `TxState`). Contrast is against the page `#16141a`, the card (White 5 over the page, `#222025`) or the hovered card (White 10, `#2d2c31`). A ✱ row departs from Figma or covers a state Figma doesn't draw; "user decision" marks the user's call. User-facing strings keep Figma's capitalisation (one grammar fix, "an ENS Domain").
+From the feature file `albOLmqF5fUwmRJ7CjBulU`, page `💻 High-fi 🟡` (`5660:3959`), read October 26–27, 2026. Code: Creator Hub `components/Holdings`, `components/LandDetailPage`, and the LAND modals in `components/Modals` (`DefaultModal`, `TransferLandModal`, `UnpublishSceneModal`, `TxState`). Contrast is against the page `#16141a`, the card (White 5 over the page, `#222025`) or the hovered card (White 10, `#2d2c31`). A ✱ row departs from Figma or covers a state Figma doesn't draw; "user decision" marks the user's call. User-facing strings keep Figma's capitalisation (one grammar fix, "an ENS Domain").
 
 The app-wide changes this feature brought live with the rest of the renderer: the 98px page margin and type rendering in [Creator Hub (renderer)](#creator-hub-renderer) → Conventions, the navbar in [Main Navigation (Header)](#main-navigation-header), and the page shade in [Background (Background)](#background-background).
 
@@ -3685,7 +3685,7 @@ Order: components (small to big), pages, the detail page's tabs, then modals and
 
 #### Role tag
 
-Set `5660:4717`, 3 variants (`Owner` `5660:4723`, `Collaborator` `5660:4718`, `Tenat` `5660:4720`, sic). Pill Hug × 27, padding 4 / 10, radius 100, label `H6 Regular` 16 / 400. Not interactive. Shown in the card's place row and the detail page's Role row. The Design System copy is [Role tag (Tags / Labels)](#role-tag-tags--labels). Code: `ManagePage/RoleTag`.
+Set `5660:4717`, 3 variants (`Owner` `5660:4723`, `Collaborator` `5660:4718`, `Tenat` `5660:4720`, sic). Pill Hug × 27, padding 4 / 10, radius 100, label `H6 Regular` 16 / 400. Not interactive. Shown in the card's place row and the detail page's Role row. The Design System copy is [Role tag (Tags / Labels)](#role-tag-tags--labels). Code: `Holdings/RoleTag`.
 
 | Variant | Roles | Fill | Label | Contrast (card / hovered card) | A11y |
 | --- | --- | --- | --- | --- | --- |
@@ -3695,7 +3695,7 @@ Set `5660:4717`, 3 variants (`Owner` `5660:4723`, `Collaborator` `5660:4718`, `T
 
 #### Place Entry (LAND card)
 
-Set `Place Entry` `5655:2522` on `🗄️ Archived`, 8 variants (`Type` World / LAND × `Status` Unpublished / Published × `Hover` Off / On; LAND: `5738:8200` Unpublished · Off, `5738:8284` Unpublished · On, `5738:8213` Published · Off, `5738:8230` Published · On). The High-fi page's `Land-Card` `5660:4770` and `World-Card` `5660:4725` are copies that every frame ignores. Shared: 416 × 383, radius 16, 1px White 10 inside stroke drawn over the content and taking no layout (as Figma's), clip. Text block Fill × 110, padding 20, gap 10, its content centred vertically: a place row 28 tall (16px pin, coords `x,y` or "N LANDs" Inter 16 / 400 / 150% Silver, the Role tag), the name `H4 Semi` 20 Snow with ellipsis on a 24-tall line, and the kebab (`rounded-button-contained` 40 × 40, radius 100, top 18, right 10, `Kebab` 4 × 20 White 40). Thumbnail fills the rest, radius 16, cover. Published adds `Stats` bottom-left 10 / 10: Black 60, radius 100, padding 6 / 10, 14px glyph + "N Scenes" `H7 Regular` Gray. Unpublished: a world-map texture (image, 3% opacity, `luminosity` blend), "No Scene Published" `H5 Regular` 18 Snow on a 24 line centred 94 below the thumbnail's top, Secondary `Button-Contained-Text` 160 × 46 (padding 12 / 24, `H6 Semi Caps` 16 on a 22 line) "VIEW SCENES" 125 below it. Code: `ManagePage/PlaceCard`.
+Set `Place Entry` `5655:2522` on `🗄️ Archived`, 8 variants (`Type` World / LAND × `Status` Unpublished / Published × `Hover` Off / On; LAND: `5738:8200` Unpublished · Off, `5738:8284` Unpublished · On, `5738:8213` Published · Off, `5738:8230` Published · On). The High-fi page's `Land-Card` `5660:4770` and `World-Card` `5660:4725` are copies that every frame ignores. Shared: 416 × 383, radius 16, 1px White 10 inside stroke drawn over the content and taking no layout (as Figma's), clip. Text block Fill × 110, padding 20, gap 10, its content centred vertically: a place row 28 tall (16px pin, coords `x,y` or "N LANDs" Inter 16 / 400 / 150% Silver, the Role tag), the name `H4 Semi` 20 Snow with ellipsis on a 24-tall line, and the kebab (`rounded-button-contained` 40 × 40, radius 100, top 18, right 10, `Kebab` 4 × 20 White 40). Thumbnail fills the rest, radius 16, cover. Published adds `Stats` bottom-left 10 / 10: Black 60, radius 100, padding 6 / 10, 14px glyph + "N Scenes" `H7 Regular` Gray. Unpublished: a world-map texture (image, 3% opacity, `luminosity` blend), "No Scene Published" `H5 Regular` 18 Snow on a 24 line centred 94 below the thumbnail's top, Secondary `Button-Contained-Text` 160 × 46 (padding 12 / 24, `H6 Semi Caps` 16 on a 22 line) "VIEW SCENES" 125 below it. Code: none; the Manage page was removed and Places lists Worlds and LAND as rows.
 
 | Variant | State | Fill | Kebab | Contrast | A11y |
 | --- | --- | --- | --- | --- | --- |
@@ -3717,7 +3717,7 @@ Set `Place Entry` `5655:2522` on `🗄️ Archived`, 8 variants (`Type` World / 
 
 #### Place Entry (World card)
 
-The same set as the LAND card, `Place Entry` `5655:2522`, `Type` World: `5655:2520` Unpublished · Off, `5738:7981` Unpublished · On, `5655:2521` Published · Off, `5655:2768` Published · On. The High-fi page's `World-Card` `5660:4725` is a copy every frame ignores. The World card is the LAND card with a different place row: every shared value (size, radius, fill, border, text block, name, thumbnail, Stats chip, Unpublished texture and CTA, hover, focus, kebab) is the LAND card's rule above. Code: `ManagePage/PlaceCard`, the component both cards render; the Worlds list lays it out in the LAND list's grid (416 columns, gap 20).
+The same set as the LAND card, `Place Entry` `5655:2522`, `Type` World: `5655:2520` Unpublished · Off, `5738:7981` Unpublished · On, `5655:2521` Published · Off, `5655:2768` Published · On. The High-fi page's `World-Card` `5660:4725` is a copy every frame ignores. The World card is the LAND card with a different place row: every shared value (size, radius, fill, border, text block, name, thumbnail, Stats chip, Unpublished texture and CTA, hover, focus, kebab) is the LAND card's rule above. Code: none; the Manage page was removed and Places lists Worlds and LAND as rows.
 
 | Part | Rule |
 | --- | --- |
@@ -3729,7 +3729,7 @@ The same set as the LAND card, `Place Entry` `5655:2522`, `Type` World: `5655:25
 
 #### View bar
 
-Instance `Filter` `5660:4066` (main `5645:8124`, not on this page). Fill × 56, radius 999, padding 0 / 10, gap 16, White 10. Left: WORLDS / LANDS `PillIconText` (Selected / Idle, as documented, 20px globe / pin). Right slot, gap 30: `Filter-Dropdown` ("View" Silver 16 + value Snow 16, 10px chevron, input padding 10, radius 6), Sort-By ("Sort by" + value), Search-Bar 300 (100px radius, 1px White 40, padding 10 / 40 / 10 / 10, 24px glyph, "Search" White 40). Code: `ManagePage/ViewBar`.
+Instance `Filter` `5660:4066` (main `5645:8124`, not on this page). Fill × 56, radius 999, padding 0 / 10, gap 16, White 10. Left: WORLDS / LANDS `PillIconText` (Selected / Idle, as documented, 20px globe / pin). Right slot, gap 30: `Filter-Dropdown` ("View" Silver 16 + value Snow 16, 10px chevron, input padding 10, radius 6), Sort-By ("Sort by" + value), Search-Bar 300 (100px radius, 1px White 40, padding 10 / 40 / 10 / 10, 24px glyph, "Search" White 40). Code: `Holdings/ViewBar`.
 
 | Part | State | Look | Contrast (on the bar `#2d2c31`) | A11y |
 | --- | --- | --- | --- | --- |
@@ -3748,7 +3748,7 @@ Instance `Filter` `5660:4066` (main `5645:8124`, not on this page). Fill × 56, 
 
 #### EmptyState
 
-`EmptyState` in Logged Out `5660:4686`, Empty Worlds `5660:4182` and Empty LANDs `5660:4203` (layer named "Empty Worlds", sic). Column 550 × 500, gap 20, centred: 80 × 80 Cerise line icon, title `H1 Semi` 30 / 600 Snow, optional ⓘ, body `H5 Regular` 18 Gray, a 46px `Button-Contained-Text`. The ⓘ opens the DS Tooltip (Onix, radius 12, padding 16 / 20, 14 / 400 Snow, max 300) ending in "Read More →". Code: `ManagePage/EmptyState`, `ManagePage/manageEmptyState.tsx`.
+`EmptyState` in Logged Out `5660:4686`, Empty Worlds `5660:4182` and Empty LANDs `5660:4203` (layer named "Empty Worlds", sic). Column 550 × 500, gap 20, centred: 80 × 80 Cerise line icon, title `H1 Semi` 30 / 600 Snow, optional ⓘ, body `H5 Regular` 18 Gray, a 46px `Button-Contained-Text`. The ⓘ opens the DS Tooltip (Onix, radius 12, padding 16 / 20, 14 / 400 Snow, max 300) ending in "Read More →". Code: `Holdings/EmptyState`, `Holdings/links.ts`.
 
 | View | Icon | CTA | Links | Contrast |
 | --- | --- | --- | --- | --- |
@@ -3770,7 +3770,7 @@ Instance `Filter` `5660:4066` (main `5645:8124`, not on this page). Fill × 56, 
 
 #### Manage page
 
-Frames `5660:4109` (LANDs, menu open), `5660:4067` (LANDs, Not Published) and `5660:4044` (Worlds). Content column 1920 wide, padding 0 / 98, gap 30 except 32 below the title (as Figma: the View bar at 218, the cards at 304 on LANDS and 390 on WORLDS; user decision): the DS `TitleBar` "Main Section" (56 tall on a whole-pixel 56 line, not MUI h3's 1.167 × 48 = 56.016, which puts everything below it on a fractional pixel; "Manage" Inter 48 / 600 / 117% Snow), the View bar, then a card row (gap 20, 416 cards). WORLDS adds a "Space Used" row above the cards, 56 tall: a title row 22, gap 10, a progress row 24. The title row is the `H5 Regular` 18 Snow label + ⓘ (tooltip "Total storage is calculated based on MANA, LAND, and NAME holdings. View Details →"), the used value `H4 Semi` 20 with " / 900 MB" `H6 Regular` 16, and a `ProgressBar` 501 × 16, radius 100, padding 2, track White 10, fill a raw `#FF2D55 → #FFBC5B` gradient. Code: `ManagePage` (`LandProjectsList`, `ManagedProjectsList`, `SpaceUsed`).
+Frames `5660:4109` (LANDs, menu open), `5660:4067` (LANDs, Not Published) and `5660:4044` (Worlds). Content column 1920 wide, padding 0 / 98, gap 30 except 32 below the title (as Figma: the View bar at 218, the cards at 304 on LANDS and 390 on WORLDS; user decision): the DS `TitleBar` "Main Section" (56 tall on a whole-pixel 56 line, not MUI h3's 1.167 × 48 = 56.016, which puts everything below it on a fractional pixel; "Manage" Inter 48 / 600 / 117% Snow), the View bar, then a card row (gap 20, 416 cards). WORLDS adds a "Space Used" row above the cards, 56 tall: a title row 22, gap 10, a progress row 24. The title row is the `H5 Regular` 18 Snow label + ⓘ (tooltip "Total storage is calculated based on MANA, LAND, and NAME holdings. View Details →"), the used value `H4 Semi` 20 with " / 900 MB" `H6 Regular` 16, and a `ProgressBar` 501 × 16, radius 100, padding 2, track White 10, fill a raw `#FF2D55 → #FFBC5B` gradient. Code: `Holdings/SpaceUsed`, shown on Places; the Manage page was removed.
 
 | Part | Rule | Contrast |
 | --- | --- | --- |

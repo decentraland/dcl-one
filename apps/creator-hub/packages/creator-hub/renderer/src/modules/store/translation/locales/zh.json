@@ -2028,10 +2028,10 @@
       "retry": "重试"
     },
     "totals": {
-      "visitors": "上周访客",
+      "visitors": "访客（上一个完整周）",
       "live": "当前在你地点中的人数",
       "people": "{count, plural, other {# 人}}",
-      "visitors_tip": "每日导出中最近一个完整周的独立访客数。",
+      "visitors_tip": "每日导出中上一个完整周（周一至周日，UTC）的独立访客。独立访客无法按天相加，所以这不是滚动的 7 天。",
       "live_tip": "此刻在你的场景中的人数。"
     },
     "filters": {
@@ -2049,7 +2049,7 @@
     "columns": {
       "place": "地点",
       "role": "你的角色",
-      "visitors": "上周访客",
+      "visitors": "访客（上一个完整周）",
       "now": "当前",
       "actions": "操作"
     },
@@ -2085,7 +2085,9 @@
     },
     "freshness": {
       "with_export": "访客数据来自每日导出，截至 {date}。“当前”为实时数据。",
-      "live_only": "“当前”为实时数据。"
+      "live_only": "“当前”为实时数据。",
+      "with_week": "访客数据为 {week}，来自截至 {date} 的每日导出。“当前”为实时数据。",
+      "week": "{from} 至 {to}（UTC）"
     },
     "results": "{count} 个地点"
   },
@@ -2152,7 +2154,7 @@
       "no_key": "此场景没有直播密钥。",
       "create_key": "创建直播密钥",
       "key_active": "有效期至 {date}",
-      "key_expired": "已于 {date} 过期",
+      "key_expired": "此推流密钥已过期。续期后即可再次推流；续期会生成新密钥。",
       "server": "服务器地址",
       "key": "直播密钥",
       "show": "显示",
@@ -2162,7 +2164,7 @@
       "new_key": "生成新密钥",
       "revoke": "停止并撤销",
       "screens": "屏幕",
-      "no_screens": "还没有屏幕设置视频。请先在世界中用 Admin Tools 设置，然后在这里修改。",
+      "no_screens": "此场景的 Admin Tools 中没有视频屏幕。",
       "screen_url": "屏幕 {entity} 的视频 URL",
       "presenters": "演示者",
       "no_presenters": "没有演示者。",
@@ -2170,7 +2172,11 @@
       "add_presenter": "添加演示者",
       "remove_presenter": "移除演示者 {name}",
       "in_world": "公告和智能物品触发器在场景内运行。请在世界中使用 Admin Tools 进行操作。",
-      "copied": "已复制{label}"
+      "copied": "已复制{label}",
+      "renew_key": "续期密钥",
+      "screen_url_named": "{name} 的视频 URL",
+      "screen_url_placeholder": "尚未设置",
+      "screens_unread": "无法读取已发布场景的屏幕，因此只列出在世界中设置过的屏幕。"
     },
     "logs": {
       "title": "服务器日志",
@@ -2179,7 +2185,7 @@
       "following": "正在实时跟踪",
       "last_line": "最后一行 {time}",
       "no_lines": "暂无日志",
-      "errors_today": "今日错误（已显示的日志）",
+      "errors_today": "今日错误",
       "level": "级别",
       "levels": {
         "all": "所有级别",
@@ -2197,7 +2203,7 @@
       "older_failed": "无法加载更早的日志：{reason}",
       "truncated": "（已截断）",
       "status_tip": "页面是否在跟随服务器日志，或最后一行的写入时间。",
-      "errors_today_tip": "已加载的行中，自午夜以来写入的错误行。"
+      "errors_today_tip": "场景自午夜以来写入的错误行，由服务器统计。"
     },
     "storage": {
       "title": "存储",

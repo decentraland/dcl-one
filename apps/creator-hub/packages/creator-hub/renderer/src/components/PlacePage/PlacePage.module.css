@@ -1,7 +1,24 @@
 .header {
   display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.headerMain {
+  display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+}
+
+.thumbnail {
+  flex: none;
+  width: 128px;
+  height: 80px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: var(--palette-neutral-onyx);
 }
 
 .titleRow {

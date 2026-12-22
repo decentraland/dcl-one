@@ -4,8 +4,16 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Place } from '/@/lib/places';
-import { fetchLogs } from '/@/lib/sceneInsights';
-import { SceneToolError, presenters, sceneAdmins, streamAccess } from '/@/lib/sceneTools';
+import { countErrorsSince, fetchLogs } from '/@/lib/sceneInsights';
+import { fetchSceneScreens } from '/@/lib/sceneScreens';
+import {
+  EXPIRED_STREAM_KEY,
+  SceneToolError,
+  presenters,
+  sceneAdmins,
+  sceneScreens,
+  streamAccess,
+} from '/@/lib/sceneTools';
 import { fetchFeatureFlags } from '/@/modules/store/featureFlags';
 import { fetchPlaces } from '/@/modules/store/places';
 import { flatten } from '/@/modules/store/translation/flatten';
@@ -31,7 +39,7 @@ vi.mock('/@/lib/sceneTools', async importOriginal => ({
   ...((await importOriginal()) as object),
   hasGatekeeper: () => true,
   sceneAdmins: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
-  streamAccess: { get: vi.fn(), create: vi.fn(), reset: vi.fn(), revoke: vi.fn() },
+  streamAccess: { get: vi.fn(), create: vi.fn(), renew: vi.fn(), reset: vi.fn(), revoke: vi.fn() },
   sceneScreens: { list: vi.fn(async () => []), put: vi.fn() },
   presenters: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
 }));
@@ -39,6 +47,11 @@ vi.mock('/@/lib/sceneInsights', async importOriginal => ({
   ...((await importOriginal()) as object),
   hasInsights: () => true,
   fetchLogs: vi.fn(),
+  countErrorsSince: vi.fn(async () => ({ count: 0, capped: false })),
+}));
+vi.mock('/@/lib/sceneScreens', async importOriginal => ({
+  ...((await importOriginal()) as object),
+  fetchSceneScreens: vi.fn(async () => []),
 }));
 
 const GATE: Place = {
@@ -186,6 +199,26 @@ describe('PlacePage', () => {
     });
   });
 
+  describe('when the scene has a thumbnail', () => {
+    it('should show it in the header, and leave it out when it fails to load', () => {
+      renderPage('/places/uuid-gate', [{ ...GATE, thumbnail: 'https://example.com/gate.png' }]);
+      const picture = within(screen.getByRole('banner')).getByTestId('place-thumbnail');
+      expect(picture.getAttribute('src')).toBe('https://example.com/gate.png');
+
+      fireEvent.error(picture);
+
+      expect(screen.queryByTestId('place-thumbnail')).toBeNull();
+    });
+  });
+
+  describe('when the scene has no thumbnail', () => {
+    it('should show no picture in the header', () => {
+      renderPage('/places/uuid-gate');
+
+      expect(screen.queryByTestId('place-thumbnail')).toBeNull();
+    });
+  });
+
   describe('when asked for a section the scene does not have', () => {
     it('should open the overview instead', () => {
       renderPage('/places/uuid-gate/storage');
@@ -242,6 +275,72 @@ describe('PlacePage', () => {
 
       await waitFor(() => expect(presenters.list).toHaveBeenCalledTimes(2));
       expect(await screen.findByText('No presenters.')).toBeTruthy();
+    });
+  });
+
+  describe('when the stream key has expired', () => {
+    it('should say so and renew it', async () => {
+      vi.mocked(streamAccess.get).mockResolvedValue(EXPIRED_STREAM_KEY);
+      vi.mocked(streamAccess.renew).mockResolvedValue({} as never);
+      vi.mocked(presenters.list).mockResolvedValue(null);
+      renderPage('/places/uuid-gate/live');
+
+      expect(await screen.findByText(/This stream key has expired/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Renew key' }));
+
+      await waitFor(() => expect(streamAccess.renew).toHaveBeenCalledTimes(1));
+      expect(streamAccess.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("when the scene's screens have nothing stored yet", () => {
+    it('should list every screen of the published scene, ready to set', async () => {
+      vi.mocked(streamAccess.get).mockResolvedValue(null);
+      vi.mocked(presenters.list).mockResolvedValue(null);
+      vi.mocked(sceneScreens.list).mockResolvedValue([
+        { entity: 521, src: 'https://video.example/b.m3u8' },
+      ]);
+      vi.mocked(fetchSceneScreens).mockResolvedValue([
+        { entity: 520, name: 'Main stage' },
+        { entity: 521, name: '' },
+      ]);
+      renderPage('/places/uuid-gate/live');
+
+      const stage = (await screen.findByRole('textbox', {
+        name: 'Video URL of Main stage',
+      })) as HTMLInputElement;
+      expect(stage.value).toBe('');
+      expect(
+        (screen.getByRole('textbox', { name: 'Video URL of screen 521' }) as HTMLInputElement)
+          .value,
+      ).toBe('https://video.example/b.m3u8');
+
+      fireEvent.change(stage, { target: { value: 'https://video.example/a.m3u8' } });
+      fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0]);
+
+      await waitFor(() =>
+        expect(sceneScreens.put).toHaveBeenCalledWith(
+          expect.anything(),
+          { entity: 520, src: 'https://video.example/a.m3u8' },
+          expect.anything(),
+        ),
+      );
+    });
+  });
+
+  describe('when the server logs open', () => {
+    it("should show the server's count of today's errors", async () => {
+      vi.mocked(fetchLogs).mockResolvedValue({ logs: [], nextCursor: null });
+      vi.mocked(countErrorsSince).mockResolvedValue({ count: 10_000, capped: true });
+      renderPage('/places/uuid-gate/logs', [{ ...GATE, multiplayer: true }]);
+
+      expect(await screen.findByText('10,000+')).toBeTruthy();
+      const since = vi.mocked(countErrorsSince).mock.calls[0][1];
+      expect([since.getHours(), since.getMinutes(), since.toDateString()]).toEqual([
+        0,
+        0,
+        new Date().toDateString(),
+      ]);
     });
   });
 

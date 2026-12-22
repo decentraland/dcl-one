@@ -6,7 +6,9 @@ import TextField from '/@/atoms/TextField';
 import { misc } from '#preload';
 import { useSnackbar } from '/@/hooks/useSnackbar';
 import type { Place } from '/@/lib/places';
+import { fetchSceneScreens, mergeScreens } from '/@/lib/sceneScreens';
 import {
+  EXPIRED_STREAM_KEY,
   presenters,
   sceneScreens,
   streamAccess,
@@ -76,13 +78,31 @@ function StreamKey({ place, refresh, onChange }: Props & { onChange: () => void 
         state={state}
         onRetry={reload}
       >
-        {(access: StreamAccess | null) =>
-          access ? (
+        {(access: StreamAccess | typeof EXPIRED_STREAM_KEY | null) =>
+          access === EXPIRED_STREAM_KEY ? (
+            <>
+              <p className={styles.muted}>{t('place.live.key_expired')}</p>
+              <div className={styles.buttons}>
+                <Button
+                  disabled={busy}
+                  onClick={() => change(() => streamAccess.renew(place, refresh))}
+                >
+                  {t('place.live.renew_key')}
+                </Button>
+                <Button
+                  variant="outline"
+                  tone="danger"
+                  disabled={busy}
+                  onClick={() => change(() => streamAccess.revoke(place, refresh))}
+                >
+                  {t('place.live.revoke')}
+                </Button>
+              </div>
+            </>
+          ) : access ? (
             <>
               <p className={styles.muted}>
-                {access.ends_at > Date.now()
-                  ? t('place.live.key_active', { date: formatDate(access.ends_at) })
-                  : t('place.live.key_expired', { date: formatDate(access.ends_at) })}
+                {t('place.live.key_active', { date: formatDate(access.ends_at) })}
               </p>
               <CopyField
                 label={t('place.live.server')}
@@ -132,20 +152,26 @@ function StreamKey({ place, refresh, onChange }: Props & { onChange: () => void 
 
 function ScreenRow({
   screen,
+  name,
   onSave,
 }: {
   screen: StoredScreen;
+  name: string;
   onSave: (src: string) => Promise<unknown>;
 }) {
   const [src, setSrc] = useState(screen.src);
   const { busy, error, run } = useSceneAction();
+  const label = name
+    ? t('place.live.screen_url_named', { name })
+    : t('place.live.screen_url', { entity: screen.entity });
   return (
     <li className={styles.row}>
       <div className={styles.rowMain}>
         <TextField
-          aria-label={t('place.live.screen_url', { entity: screen.entity })}
-          label={t('place.live.screen_url', { entity: screen.entity })}
+          aria-label={label}
+          label={label}
           value={src}
+          placeholder={t('place.live.screen_url_placeholder')}
           onChange={event => setSrc(event.target.value)}
           fullWidth
         />
@@ -155,7 +181,7 @@ function ScreenRow({
         variant="outline"
         tone="neutral"
         size="sm"
-        disabled={busy || src === screen.src}
+        disabled={busy || src.trim() === screen.src || !src.trim()}
         onClick={() => run(() => onSave(src.trim()))}
       >
         {t('place.save')}
@@ -164,32 +190,45 @@ function ScreenRow({
   );
 }
 
+/** What the gatekeeper stores, and the screens the published scene has; `null` when unreadable. */
+async function loadScreens(place: Place, refresh: Props['refresh']) {
+  const [stored, slots] = await Promise.all([
+    sceneScreens.list(place, refresh),
+    fetchSceneScreens(place).catch(() => null),
+  ]);
+  return { entries: mergeScreens(stored, slots), sceneRead: slots !== null };
+}
+
 function Screens({ place, refresh }: Props) {
-  const { state, reload } = useSceneData(() => sceneScreens.list(place, refresh), [place.entityId]);
+  const { state, reload } = useSceneData(() => loadScreens(place, refresh), [place.entityId]);
   return (
     <Card title={t('place.live.screens')}>
       <DataState
         state={state}
         onRetry={reload}
       >
-        {screens =>
-          screens.length === 0 ? (
-            <p className={styles.muted}>{t('place.live.no_screens')}</p>
-          ) : (
-            <ul className={styles.rows}>
-              {screens.map(screen => (
-                <ScreenRow
-                  key={screen.entity}
-                  screen={screen}
-                  onSave={async src => {
-                    await sceneScreens.put(place, { ...screen, src }, refresh);
-                    await reload();
-                  }}
-                />
-              ))}
-            </ul>
-          )
-        }
+        {({ entries, sceneRead }) => (
+          <>
+            {entries.length === 0 ? (
+              <p className={styles.muted}>{t('place.live.no_screens')}</p>
+            ) : (
+              <ul className={styles.rows}>
+                {entries.map(({ screen, name }) => (
+                  <ScreenRow
+                    key={screen.entity}
+                    screen={screen}
+                    name={name}
+                    onSave={async src => {
+                      await sceneScreens.put(place, { ...screen, src }, refresh);
+                      await reload();
+                    }}
+                  />
+                ))}
+              </ul>
+            )}
+            {!sceneRead && <p className={styles.muted}>{t('place.live.screens_unread')}</p>}
+          </>
+        )}
       </DataState>
     </Card>
   );

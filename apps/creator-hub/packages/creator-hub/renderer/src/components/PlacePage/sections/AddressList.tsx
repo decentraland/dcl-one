@@ -7,7 +7,7 @@ import { useAuth } from '/@/hooks/useAuth';
 
 import { AccessRow } from '../../LandDetailPage/access/AccessRow';
 import { AddButton, AddRow, Rows } from '../../LandDetailPage/access/access.styled';
-import { RecipientField, type Recipient } from '../../ManagePage/RecipientField';
+import { RecipientField, type Recipient } from '../../Holdings/RecipientField';
 import { useSceneAction } from '../useSceneData';
 import styles from './sections.module.css';
 

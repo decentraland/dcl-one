@@ -438,6 +438,8 @@ export type PlaceRow = {
   place: Place;
   visitors: number | null;
   trend: number | null;
+  /** The first day of the week `visitors` counts (UTC, ms). */
+  week: number | null;
   live: number | null;
   pinned: boolean;
 };
@@ -452,6 +454,7 @@ export const getRows = createSelector(getState, (state): PlaceRow[] =>
       place,
       visitors: weekly?.lastWeek ?? null,
       trend: weekly ? weeklyTrend(weekly) : null,
+      week: weekly?.week ?? null,
       live: state.liveByKey[place.key] ?? null,
       pinned: state.pinnedPlaceIds.includes(place.key),
     };

@@ -12,3 +12,11 @@ export function placeWhere(place: Place): string {
 }
 
 export const roleLabel = (place: Pick<Place, 'role'>) => t(`places.role.${place.role}`);
+
+const dayOf = (ms: number) =>
+  new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+/** The seven days a weekly count covers, from its first day: "Dec 7 to Dec 13". */
+export function formatWeek(start: number): string {
+  return t('places.freshness.week', { from: dayOf(start), to: dayOf(start + 6 * 86_400_000) });
+}

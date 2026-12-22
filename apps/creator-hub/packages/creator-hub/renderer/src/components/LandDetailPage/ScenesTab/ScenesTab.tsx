@@ -7,7 +7,7 @@ import { t } from '/@/modules/store/translation/utils';
 import type { ManagedProject } from '/shared/types/manage';
 
 import { LayersIcon, LayoutOutlineIcon } from '../../Icons';
-import { EmptyState } from '../../ManagePage/EmptyState';
+import { EmptyState } from '../../Holdings/EmptyState';
 import type { RowMode } from './SceneRow';
 import { ScenesView } from './ScenesView';
 import { Meta } from './ScenesTab.styled';

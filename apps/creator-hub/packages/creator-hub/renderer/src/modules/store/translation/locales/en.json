@@ -2028,10 +2028,10 @@
       "retry": "Try again"
     },
     "totals": {
-      "visitors": "Visitors, last week",
+      "visitors": "Visitors, last full week",
       "live": "People in your places now",
       "people": "{count, plural, one {# person} other {# people}}",
-      "visitors_tip": "Distinct visitors in the last complete week of the daily export.",
+      "visitors_tip": "Distinct visitors in the last full week (Monday to Sunday, UTC) of the daily export. Distinct visitors cannot be added up day by day, so this is not a rolling 7 days.",
       "live_tip": "People in your scenes right now."
     },
     "filters": {
@@ -2049,7 +2049,7 @@
     "columns": {
       "place": "Place",
       "role": "Your role",
-      "visitors": "Visitors, last week",
+      "visitors": "Visitors, last full week",
       "now": "Now",
       "actions": "Actions"
     },
@@ -2085,7 +2085,9 @@
     },
     "freshness": {
       "with_export": "Visitors come from the daily export, as of {date}. \"Now\" is live.",
-      "live_only": "\"Now\" is live."
+      "live_only": "\"Now\" is live.",
+      "with_week": "Visitors are for {week}, from the daily export as of {date}. \"Now\" is live.",
+      "week": "{from} to {to} (UTC)"
     },
     "results": "{count, plural, one {# place} other {# places}}"
   },
@@ -2152,7 +2154,7 @@
       "no_key": "This scene has no stream key.",
       "create_key": "Create a stream key",
       "key_active": "Active until {date}",
-      "key_expired": "Expired on {date}",
+      "key_expired": "This stream key has expired. Renew it to stream again; renewing gives a new key.",
       "server": "Server address",
       "key": "Stream key",
       "show": "Show",
@@ -2162,7 +2164,7 @@
       "new_key": "Make a new key",
       "revoke": "Stop and revoke",
       "screens": "Screens",
-      "no_screens": "No screen has a video yet. Set one with the Admin Tools in-world, then change it here.",
+      "no_screens": "This scene's Admin Tools have no video screens.",
       "screen_url": "Video URL of screen {entity}",
       "presenters": "Presenters",
       "no_presenters": "No presenters.",
@@ -2170,7 +2172,11 @@
       "add_presenter": "Add presenter",
       "remove_presenter": "Remove {name} as presenter",
       "in_world": "Announcements and smart item triggers run inside the scene. Use the Admin Tools in-world for those.",
-      "copied": "{label} copied"
+      "copied": "{label} copied",
+      "renew_key": "Renew key",
+      "screen_url_named": "Video URL of {name}",
+      "screen_url_placeholder": "Nothing set yet",
+      "screens_unread": "The published scene's screens could not be read, so only the screens set in-world are listed."
     },
     "logs": {
       "title": "Server logs",
@@ -2179,7 +2185,7 @@
       "following": "Following live",
       "last_line": "Last line {time}",
       "no_lines": "No lines yet",
-      "errors_today": "Errors today (shown lines)",
+      "errors_today": "Errors today",
       "level": "Level",
       "levels": {
         "all": "All levels",
@@ -2197,7 +2203,7 @@
       "older_failed": "Older lines could not be loaded: {reason}",
       "truncated": "(cut)",
       "status_tip": "Whether the page is following the server's log, or when its last line was written.",
-      "errors_today_tip": "Error lines written since midnight, among those loaded."
+      "errors_today_tip": "Error lines the scene wrote since midnight, counted on the server."
     },
     "storage": {
       "title": "Storage",

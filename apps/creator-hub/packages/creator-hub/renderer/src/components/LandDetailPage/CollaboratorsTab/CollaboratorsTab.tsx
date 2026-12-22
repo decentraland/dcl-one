@@ -6,7 +6,7 @@ import { LandType } from '/@/lib/land';
 import { t } from '/@/modules/store/translation/utils';
 
 import { SelectCheckbox } from '../SelectCheckbox';
-import { EmptyState } from '../../ManagePage/EmptyState';
+import { EmptyState } from '../../Holdings/EmptyState';
 import { ParcelPickerModal } from '../../ParcelPicker';
 import {
   AccessChangeModal,

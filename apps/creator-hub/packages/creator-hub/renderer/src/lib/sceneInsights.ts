@@ -48,7 +48,14 @@ export type LogEntry = {
 
 export type LogPage = { logs: LogEntry[]; nextCursor: string | null; retentionStart?: string };
 
-export type LogQuery = { level?: LogLevel; q?: string; cursor?: string; limit?: number };
+export type LogQuery = {
+  level?: LogLevel;
+  q?: string;
+  cursor?: string;
+  limit?: number;
+  /** The earliest line, as ISO-8601; the server reads the last hour when it is left out. */
+  from?: string;
+};
 
 /** The text the session key signs to hand the new keys the read grants until `expiration`. */
 export function scopedLoginMessage(ephemeralAddress: string, expiration: Date): string {
@@ -156,11 +163,11 @@ async function signedInsightsRequest(path: string, accept: string, signal?: Abor
 /** One page of the scene's logs, newest first. */
 export async function fetchLogs(
   place: Pick<Place, 'world' | 'base'>,
-  { level, q, cursor, limit = 100 }: LogQuery = {},
+  { level, q, cursor, limit = 100, from }: LogQuery = {},
   signal?: AbortSignal,
 ): Promise<LogPage> {
   const response = await signedInsightsRequest(
-    `${scenePath(place)}/logs${query({ level, q, cursor, limit })}`,
+    `${scenePath(place)}/logs${query({ level, q, cursor, limit, from })}`,
     'application/json',
     signal,
   );
@@ -170,6 +177,33 @@ export async function fetchLogs(
     nextCursor: body?.nextCursor ?? null,
     retentionStart: body?.retentionStart,
   };
+}
+
+/** The largest page the logs route answers. */
+const COUNT_PAGE = 1000;
+/** Error lines counted at most; past it the count reads "10,000+". */
+export const MAX_COUNTED_ERRORS = 10_000;
+
+/**
+ * The error lines the scene wrote since `since`, counted page by page on the server's error
+ * filter. `capped` when there are more than `MAX_COUNTED_ERRORS`.
+ */
+export async function countErrorsSince(
+  place: Pick<Place, 'world' | 'base'>,
+  since: Date,
+  signal?: AbortSignal,
+  read: typeof fetchLogs = fetchLogs,
+): Promise<{ count: number; capped: boolean }> {
+  const from = since.toISOString();
+  let count = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await read(place, { level: 'error', from, cursor, limit: COUNT_PAGE }, signal);
+    count += page.logs.filter(line => line.level === 'error').length;
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor && count < MAX_COUNTED_ERRORS);
+  const capped = count > MAX_COUNTED_ERRORS || (count === MAX_COUNTED_ERRORS && !!cursor);
+  return { count: Math.min(count, MAX_COUNTED_ERRORS), capped };
 }
 
 /**

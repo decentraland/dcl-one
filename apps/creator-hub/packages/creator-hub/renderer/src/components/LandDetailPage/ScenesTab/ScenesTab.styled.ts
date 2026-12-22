@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import type { ComponentProps } from 'react';
 import { cx } from '/@/lib/cx';
 
-import { Bar } from '../../ManagePage/ViewBar';
+import { Bar } from '../../Holdings/ViewBar';
 import { classed } from '../classed';
 
 import styles from './ScenesTab.module.css';

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { signedFetch } from './signedFetch';
 import {
   CREATOR_TOOL_SIGNER,
+  EXPIRED_STREAM_KEY,
   SceneToolError,
   allPages,
   creatorToolMetadata,
@@ -10,6 +11,7 @@ import {
   presenters,
   sceneBans,
   storageMetadata,
+  streamAccess,
 } from './sceneTools';
 
 vi.mock('/@/config', () => ({
@@ -145,6 +147,44 @@ describe('presenters', () => {
       vi.mocked(signedFetch).mockResolvedValue(answer(200, { presenters: ['0xa'] }));
 
       expect(await presenters.list(WORLD_SCENE)).toEqual(['0xa']);
+    });
+  });
+});
+
+describe('streamAccess', () => {
+  beforeEach(() => {
+    vi.mocked(signedFetch).mockReset();
+  });
+
+  describe('when the scene has no stream key', () => {
+    it('should answer null', async () => {
+      vi.mocked(signedFetch).mockResolvedValue(answer(404, { error: 'No active stream found' }));
+
+      expect(await streamAccess.get(WORLD_SCENE)).toBeNull();
+    });
+  });
+
+  describe('when the stream key has expired', () => {
+    it("should say so, from the gatekeeper's answer", async () => {
+      vi.mocked(signedFetch).mockResolvedValue(
+        answer(404, { error: 'Streaming access has expired' }),
+      );
+
+      expect(await streamAccess.get(WORLD_SCENE)).toBe(EXPIRED_STREAM_KEY);
+    });
+
+    it('should say so when the key it answers is past its expiry', async () => {
+      vi.mocked(signedFetch).mockResolvedValue(answer(200, { ends_at: Date.now() - 1000 }));
+
+      expect(await streamAccess.get(WORLD_SCENE)).toBe(EXPIRED_STREAM_KEY);
+    });
+
+    it('should renew it with the request that creates a key', async () => {
+      vi.mocked(signedFetch).mockResolvedValue(answer(200, { ends_at: Date.now() + 1000 }));
+
+      await streamAccess.renew(WORLD_SCENE);
+
+      expect(vi.mocked(signedFetch).mock.calls[0][1].method).toBe('POST');
     });
   });
 });

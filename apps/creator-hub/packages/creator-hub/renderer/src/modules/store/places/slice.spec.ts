@@ -155,6 +155,10 @@ describe('places slice', () => {
         [120, 20],
         [5, -50],
       ]);
+      expect(rows.map(row => row.week)).toEqual([
+        Date.parse('2026-12-07T00:00:00Z'),
+        Date.parse('2026-12-07T00:00:00Z'),
+      ]);
     });
 
     it('should find a place by its place id or by its key', () => {
@@ -294,6 +298,7 @@ const row = (name: string, overrides: Partial<PlaceRow> = {}, place: Partial<Pla
     place: { key: name, name, kind: 'world', world: `${name}.dcl.eth`, ...place } as Place,
     visitors: null,
     trend: null,
+    week: null,
     live: null,
     pinned: false,
     ...overrides,
