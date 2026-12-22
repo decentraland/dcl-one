@@ -111,18 +111,29 @@ export class EcsEntity extends BABYLON.TransformNode {
     }
   }
 
+  /**
+   * The meshes' bounds in this entity's own space: the bounding mesh made from them is a
+   * child of the entity, so the entity's transform places it.
+   */
   getMeshesBoundingBox(_children: BABYLON.AbstractMesh[] = []) {
     const children = _children.length > 0 ? _children : this.getChildMeshes(false);
-    let boundingInfo = children[0].getBoundingInfo();
-    let min = boundingInfo.boundingBox.minimumWorld;
-    let max = boundingInfo.boundingBox.maximumWorld;
-    for (let i = 1; i < children.length; i++) {
+    // World matrices follow transforms only once computed, which Babylon does at the next
+    // render; a just-loaded model's meshes, nested under nodes of their own (as in a model
+    // that repeats one mesh many times), would otherwise read as if those nodes weren't there.
+    computeWorldMatrices(this);
+    const toLocal = this.getWorldMatrix().clone().invert();
+    const min = new BABYLON.Vector3(Infinity, Infinity, Infinity);
+    const max = new BABYLON.Vector3(-Infinity, -Infinity, -Infinity);
+    children.forEach((child, i) => {
       // Cameras/lights doesn't have any materials and may be outside of the scene.
-      if (!children[i].material) continue;
-      boundingInfo = children[i].getBoundingInfo();
-      min = BABYLON.Vector3.Minimize(min, boundingInfo.boundingBox.minimumWorld);
-      max = BABYLON.Vector3.Maximize(max, boundingInfo.boundingBox.maximumWorld);
-    }
+      if (i > 0 && !child.material) return;
+      computeWorldMatrices(child);
+      for (const corner of child.getBoundingInfo().boundingBox.vectorsWorld) {
+        const local = BABYLON.Vector3.TransformCoordinates(corner, toLocal);
+        min.minimizeInPlace(local);
+        max.maximizeInPlace(local);
+      }
+    });
     return new BABYLON.BoundingInfo(min, max);
   }
 
@@ -284,6 +295,13 @@ export class EcsEntity extends BABYLON.TransformNode {
   isOutOfBoundaries() {
     return !!this.boundingInfoMesh?.showBoundingBox;
   }
+}
+
+/** Compute a node's world matrix and its parents', from the top down. */
+function computeWorldMatrices(node: BABYLON.Node) {
+  const chain: BABYLON.Node[] = [];
+  for (let at: BABYLON.Node | null = node; at; at = at.parent) chain.push(at);
+  for (let i = chain.length - 1; i >= 0; i--) chain[i].computeWorldMatrix(true);
 }
 
 /**

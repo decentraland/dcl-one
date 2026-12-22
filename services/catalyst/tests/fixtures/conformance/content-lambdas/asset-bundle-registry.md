@@ -72,10 +72,13 @@ Clients call ABR at its own host (`asset-bundle-registry.<domain>`); in dcl-one 
 the profiles, served from the node's own profiles (`services/catalyst/shop/src/market/profiles/registry.rs`,
 mounted by `registry_profiles` in `services/catalyst/src/serve.rs`), and the Registry gateway
 (`services/catalyst/explore/src/api/registry.rs`, nested by `router` in `services/catalyst/explore/src/api/mod.rs`).
-The gateway's reads go, without a cache, to `EXPLORER_REGISTRY_SOURCE_URL`: a loopback URL is the
-local abgen runtime with native Registry state, any other a public Registry (Decentraland's under
-`NODE_POSTURE=mirror`: the `EXPLORER_REGISTRY_SOURCE_URL` row in `services/catalyst/config/src/posture.rs`), and an empty one (`island`)
-answers the entity reads `[]`, `/denylist` with local rows, and the other reads `503`.
+The gateway uses `EXPLORER_REGISTRY_METADATA_SOURCE_URL` for metadata and
+`EXPLORER_REGISTRY_DENYLIST_SOURCE_URL` for moderation. Both inherit
+`EXPLORER_REGISTRY_SOURCE_URL` when omitted. A loopback URL selects a local
+abgen runtime with native Registry state. A public URL selects a remote
+Registry. Explicitly blank metadata answers valid boot reads with `[]` and
+other forwarded metadata reads with `503`. Locally owned world layouts stay
+local. Blank moderation publishes local rows alone.
 
 ## 2. Endpoint inventory
 

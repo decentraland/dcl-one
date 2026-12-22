@@ -240,7 +240,10 @@ async fn drain(
         return Ok(Pass::NotReady);
     };
     let producer = venue.producer();
-    notice_cursor::seed(pool, producer, None, published, i32::MAX).await?;
+    if !notice_cursor::pending(pool, producer, published).await? {
+        notice_cursor::report_lag(producer, published, published);
+        return Ok(Pass::Emitted(0));
+    }
     let page_sql = venue.sql();
     let mut emitted = 0;
     loop {

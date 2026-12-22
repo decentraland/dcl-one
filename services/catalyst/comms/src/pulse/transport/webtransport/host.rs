@@ -220,6 +220,10 @@ impl WtHost {
     pub fn metrics(&self) -> Arc<WtMetrics> {
         self.metrics.clone()
     }
+
+    pub(in crate::pulse::transport) fn counters(&self) -> &WtMetrics {
+        &self.metrics
+    }
 }
 
 struct WtSession {
