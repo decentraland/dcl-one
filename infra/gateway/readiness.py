@@ -28,7 +28,10 @@ REPORT = "/health"
 CONNECTOR = "/health/connector"
 # Reserve one of the 32 destinations for the separate presenter.
 MAX_PODS = 31
+# Seconds without a DNS answer: every known pod is probed up to the first, only
+# those that still serve up to the second.
 POD_DNS_GRACE = 10
+POD_DNS_LIMIT = 60
 
 
 class ResolutionError(Enum):
@@ -154,10 +157,11 @@ class Membership:
         self.connectors = cfg["connector"] or self.primary or self.apis
         self.endpoints = set(self.apis + self.primary + self.connectors)
         self.headless = self.apis[0] if cfg.get("headless") else None
-        self.pods_expire = 0
+        self.pods_seen = 0
         self.addresses = {}
         self.excluded = {}
         self.admitted = set()
+        self.serving = set()
         self.previous = {}
         self.degraded = set()
         self.had_connector = False
@@ -172,7 +176,14 @@ class Membership:
             name = lookup[0]
             answer = answers.get(lookup, ResolutionError.TEMPORARY)
             if answer is ResolutionError.TEMPORARY and name in addresses:
-                if name != self.headless or time.monotonic() < self.pods_expire:
+                age = time.monotonic() - self.pods_seen
+                if name != self.headless or age < POD_DNS_GRACE:
+                    continue
+                # Another program can get a stopped pod's address. The pod stops
+                # serving first, and only a DNS answer brings its address back.
+                serving = tuple(peer for peer in addresses[name] if peer in self.serving)
+                if serving and age < POD_DNS_LIMIT:
+                    addresses[name] = serving
                     continue
             if isinstance(answer, ResolutionError):
                 addresses.pop(name, None)
@@ -184,7 +195,7 @@ class Membership:
             else:
                 addresses[name] = answer
                 if name == self.headless:
-                    self.pods_expire = time.monotonic() + POD_DNS_GRACE
+                    self.pods_seen = time.monotonic()
                 if name in self.primary:
                     fresh = True
                     self.primary_expires = time.monotonic() + self.primary_ttl
@@ -271,6 +282,7 @@ class Membership:
         if connectors:
             self.had_connector = True
         self.admitted = admitted
+        self.serving = {peer for peer, _ in admitted}.union(independent)
         self.degraded.intersection_update(apis + primary)
         for peer in set(apis + primary):
             key = (peer, REPORT)
