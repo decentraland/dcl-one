@@ -125,6 +125,24 @@ describe('notifications panel clicks', () => {
     expect(screen.queryByRole('button', { name: /New Badge Unlocked!/ })).toBeNull()
   })
 
+  it('an event notice without a title says what happened, with the name when it has one', () => {
+    render(
+      <NotificationsPanel
+        notifications={panel({
+          list: [
+            notice('s', 'events_started', { name: 'Plaza party' }),
+            notice('e', 'events_ended', { name: 'Plaza party' }),
+            notice('s2', 'events_started', {}),
+            notice('e2', 'events_ended', {})
+          ]
+        })}
+      />
+    )
+    for (const text of ['The event Plaza party has begun!', 'The event Plaza party has ended.', 'An event has begun!', 'An event has ended.']) expect(screen.getByText(text)).toBeInTheDocument()
+    expect(screen.getAllByText('Event started')).toHaveLength(2)
+    expect(screen.getAllByText('Event ended')).toHaveLength(2)
+  })
+
   it("a scene ban or its lifting names the place, says what changed and opens nothing", () => {
     render(
       <NotificationsPanel

@@ -646,7 +646,8 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       <FriendOnlineToastHost />
       <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} sceneBanned={session.minimap.sceneBan != null} />
       <LoadingFailure loading={loadingShown} advances={session.loadingAdvances} state={session.connectivity.state} />
-      <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} map={session.map} closeAllPanels={session.closeAllPanels} selfAddress={session.profile.data?.address} />
+      {/* The toast shows over photo mode and the scene editor too, where its click must not take the player away. */}
+      <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} map={session.photoMode.active || session.editor.mode !== 'off' ? undefined : session.map} closeAllPanels={session.closeAllPanels} selfAddress={session.profile.data?.address} />
       <VoiceChatToasts />
       <NearbyVoiceRefusals />
       </UiSoundRoot>

@@ -15770,7 +15770,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "043137cdbe9c296630450244ef05a7422a6cbe4327a34f5f907e31693b9ee6a4"
+      "sha256": "2225b8b26ff67a229e3bb466d86b6e7616ee8c7bcf7b188857e51ce9b32a220c"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -19662,7 +19662,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx",
-      "sha256": "d180ef3b3f038d23efc16773e313fb05031813beabaadbbbf6505fda8d4a278c"
+      "sha256": "36faca9b697518a2b01168bf95f1a8e19a2142208b56e44cb47ac0600ad5a0e4"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.render.test.tsx",
@@ -19678,7 +19678,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
-      "sha256": "001b54573104a3c3c177544e9159159f81728baf043b6f081319c796859fa93b"
+      "sha256": "bd1f878798480fba8fd05261b071d62d5bb0e36a35af2b65f215fbd90161f931"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
@@ -65113,6 +65113,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/features/notifications/NotificationToast.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/features/notifications/NotificationToast.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx",
+      "to": "library/ui/apps/hud/features/notifications/NotificationToast.tsx",
       "kind": "test:runtime"
     },
     {

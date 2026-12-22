@@ -886,7 +886,8 @@ A reward's two notifications, on every host. Expectations:
 - **`events_started`** (an event began): its row and its toast travel to the event, to the World its link names or
   else to its parcel (`notifications/notificationTarget.ts` `eventStartTarget`). Everything open over the world
   closes once the travel is under way; a pick the startup lobby refuses leaves it open. An event that is over
-  shows "This event has ended." and travels nowhere.
+  shows "This event has ended." and travels nowhere. In photo mode and the scene editor the toast's click only
+  dismisses it, and the notification stays in the panel.
 - **`badge_granted`**: its row and its toast open the player's own passport on Badges, at that badge
   (`badgeTarget`).
 - **`user_banned_from_scene`, `user_unbanned_from_scene`**: the scene's name over what changed; no click.
