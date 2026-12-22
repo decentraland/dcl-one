@@ -13,7 +13,7 @@ Paths are relative to `source/`; the pointer code is in `crates/scene_runner/src
 | Proximity reach | 3 m from the player, for a PROXIMITY entry that sets no distance | `PROXIMITY_DEFAULT_MAX_DISTANCE` |
 | Proximity cone | 120 degrees wide, horizontal, around the body's forward direction | `PROXIMITY_FOV_ANGLE_DEGREES` |
 | Scenes considered | The scenes within 16 m of the player (`get_area(player, PARCEL_SIZE)`) | `pointer_results.rs`, `update_pointer_target` |
-| Cursor ray | 100 m from the camera, cast against each scene considered only where that scene is drawn (over its parcels, up to their height limit) and against avatars: it ends at the first such hit, and the entry's distances decide whether that hit is in reach. Past 100 m nothing gets hover feedback or pointer events, whatever an entry's `max_distance` or `max_camera_distance` says; inside it the entry's distances apply as before | `CURSOR_RAY_MAX_DISTANCE` |
+| Cursor ray | 100 m from the camera, cast against each scene considered only where that scene is drawn (over its parcels, up to their height limit) and against avatars: it ends at the first such hit, and the entry's distances decide whether that hit is in reach. Past 100 m the cursor targets nothing, whatever an entry's `max_distance` or `max_camera_distance` says, and Point-at takes its no-hit fallback along the ray | `pointer_results.rs`, `CURSOR_RAY_MAX_DISTANCE` |
 
 ## Scene raycasts
 
