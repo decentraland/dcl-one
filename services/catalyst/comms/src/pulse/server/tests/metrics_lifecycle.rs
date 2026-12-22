@@ -655,6 +655,33 @@ impl AvatarAuthority for NobodyAdmitted {
 }
 
 #[tokio::test]
+async fn input_from_a_never_admitted_webtransport_peer_counts_under_webtransport() {
+    let (handle, _guard) = recorder();
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    // A WebTransport session refused in `on_connect` never enters `connection_transports`, but
+    // frames already in flight from it still arrive: its slot id starts at the ENet capacity.
+    let peer = crate::pulse::server::ENET_CAPACITY_U32;
+    let input = client_msg(client_message::Message::Input(PlayerStateInput {
+        state: Some(PlayerState::default()),
+        sample_ms: None,
+    }));
+    assert_eq!(
+        server.dispatch(peer, channel::UNRELIABLE_SEQUENCED, &input, 0, 0),
+        Action::Ignore
+    );
+    server.flush_metrics(&mut transports);
+
+    let rendered = handle.render();
+    for (transport, want) in [("webtransport", 1), ("enet", 0)] {
+        let series = format!(
+            "pulse_messages_ignored_total{{transport=\"{transport}\",reason=\"unauthenticated\"}}"
+        );
+        assert_eq!(reading(&rendered, &series), want, "{series}");
+    }
+}
+
+#[tokio::test]
 async fn every_ignored_reason_is_counted_where_the_server_ignores() {
     use crate::protocol::pulse::decentraland::pulse::{ApplicationJoin, SceneContentRegistration};
 

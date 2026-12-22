@@ -2473,7 +2473,10 @@ impl PulseServer {
     fn peer_transport(&self, peer: u32) -> Transport {
         self.connections
             .get(&peer)
-            .map_or(Transport::Enet, |connection| connection.transport)
+            .map_or_else(
+                || Transport::from_peer_id(peer),
+                |connection| connection.transport,
+            )
     }
 
     fn count_corrupted(&mut self, peer: u32) {

@@ -467,7 +467,7 @@ fn webtransport_queue_depth_reports_undrained_commands() {
         let rendered = handle.render();
         // The server reads no event here, so the depth only grows: the session may have produced
         // more than one event by the flush, and no more than are waiting after it.
-        let waiting = crate::casts::usize_u64(transports.wt_queue_depths().unwrap().0);
+        let waiting = crate::casts::len_u64(transports.wt_queue_depths().unwrap().0);
         let inbound = queue(&rendered, "in");
         assert!(
             (1..=waiting).contains(&inbound),

@@ -6,7 +6,7 @@ use dcl_metrics::{Descriptor, Unit, counter, gauge};
 use std::sync::atomic::Ordering;
 
 use super::labels::Transport;
-use super::tally::Tally;
+use super::tally::{CumulativeDeltas, Tally};
 use crate::pulse::hardening::DisconnectReason;
 use crate::pulse::listener_grant::GrantError;
 use crate::pulse::transport::webtransport::WtMetrics;
@@ -221,7 +221,7 @@ impl WtDrop {
 pub struct HardeningTallies {
     ignored: Tally<{ Transport::ALL.len() * IgnoredReason::ALL.len() }>,
     corrupted: Tally<{ Transport::ALL.len() }>,
-    wt_seen: [u64; WtDrop::ALL.len()],
+    wt_seen: CumulativeDeltas<{ WtDrop::ALL.len() }>,
 }
 
 impl HardeningTallies {
@@ -258,10 +258,8 @@ impl HardeningTallies {
         let Some(wt) = wt else {
             return;
         };
-        for (seen, kind) in self.wt_seen.iter_mut().zip(WtDrop::ALL) {
-            let total = kind.total(wt);
-            let delta = total.saturating_sub(*seen);
-            *seen = total;
+        let deltas = self.wt_seen.advance(WtDrop::ALL.map(|kind| kind.total(wt)));
+        for (kind, delta) in WtDrop::ALL.into_iter().zip(deltas) {
             if delta == 0 {
                 continue;
             }

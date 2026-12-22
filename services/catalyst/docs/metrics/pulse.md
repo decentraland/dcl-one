@@ -5,6 +5,11 @@ Pulse serves its series at `GET /metrics` on the address in `PULSE_METRICS_BIND`
 Every family on this page except `pulse_enet_socket_errors_total` (below) renders from start-up,
 before its first event. The largest is `pulse_peer_rtt_seconds`: 14 transport and region pairs of
 13 series each (182 series). The shared `process_*` families are extra.
+This page does not list every family Pulse registers. These have no section here:
+`pulse_avatar_admissions_total`, `pulse_cluster_lookups_total`,
+`pulse_scene_listener_aoi_clipped_total`, `pulse_scene_listener_parcels`,
+`pulse_statistics_members`, `pulse_statistics_members_change_bytes`,
+`pulse_statistics_checkpoint_bytes` and `pulse_statistics_forced_recoveries_total`.
 
 The C# server exported its series with a `dcl_pulse_` prefix. Every series here starts with
 `pulse_`: a query that selected `dcl_pulse_<name>` selects `pulse_<name>`, unless the table below
@@ -50,9 +55,9 @@ estimate of the connections the server did not choose to end; it is exact for no
 admission records `player_attempt` or `listener_attempt`. Most attempts then end in one of the
 outcomes below, but not all. A banned wallet, a replay-table duplicate (`handshake_replay_rejected`),
 an invalid initial state, a scene listener over its IP limit, a ban found when a held admission is
-released, and a handshake sent to a peer that is already authenticated or not awaiting
-authentication record no outcome. They appear only in
-`pulse_disconnects_total` or `pulse_messages_ignored_total`. So `attempt - accepted - sum of
+released, a peer that left before its admission was applied, and a handshake sent to a peer that
+is already authenticated or not awaiting authentication record no outcome. They appear, if
+anywhere, in `pulse_disconnects_total` or `pulse_messages_ignored_total`. So `attempt - accepted - sum of
 outcomes` is not zero. A repeated identical handshake from an admitted peer is answered again and is
 not a new acceptance.
 
@@ -66,7 +71,7 @@ not a new acceptance.
 | `replay_source_quota`, `replay_whitelisted_quota`, `replay_wallet_quota` | A replay-table quota refused the handshake. |
 | `listener_build_failed` | The scene listener's area of interest could not be built. |
 | `listener_not_allowed`, `grant_out_of_scope`, `grant_overlap_over_area`, `grant_malformed`, `grant_signature`, `grant_signer`, `grant_expired`, `grant_session`, `grant_session_expired` | A scene listener was refused or ended on its grant or allow list. |
-| `held_packets_overflow` | A peer sent too much while its handshake awaited the replay journal. The peer is then disconnected with `input_rate_exceeded`. |
+| `held_packets_overflow` | A peer sent too much while its handshake awaited the replay journal. The peer is then disconnected with `input_rate_exceeded`, or with `server_full` if the replay journal failed first (an admission then also records `replay_storage`). |
 
 `pulse_messages_ignored_total{transport,reason}` counts messages from a connected peer that the
 server dropped without a reply or a disconnect. `reason` is `unauthenticated`, `pending_disconnect`
@@ -119,7 +124,9 @@ WebTransport thread had stopped) or `application` (an application relay delivery
 could not be queued; counted once there, not again under another kind).
 
 A WebTransport peer that is leaving can add to two kinds. Frames still queued when its session
-closes, and a datagram sent to a session that is closing, are `rejected`. A send that finds no
+closes, a datagram sent to a session that is closing, and a reliable frame queued after its
+session has started closing, are `rejected`. On the application path that last case also makes
+the host close the session. A send that finds no
 session for the peer, because the host has already released it, is `unknown_peer`. ENet counts
 nothing for a player message to a peer that is not connected. A relay delivery to a peer that is
 not connected is counted as `application` on ENet. On WebTransport it is `application` when the
@@ -154,7 +161,7 @@ peer that is not connected, or that ENet refused, is not counted here (a refusal
 send failure). WebTransport takes a message when it is queued to the WebTransport thread, before that
 thread sends it, while `pulse_transport_sent_packets_total` counts the packet when its datagram is
 sent or its stream write completes. So a message to a peer whose session ended before the thread
-reached it counts here and also as an `unknown_peer` send failure. These rules hold for the player
+reached it counts here and also as an `unknown_peer` or `rejected` send failure. These rules hold for the player
 and the application paths alike. A batch is one message.
 
 `pulse_deltas_sent_total{tier}` counts the player state deltas sent, for each area-of-interest tier
@@ -178,7 +185,8 @@ All of these are recorded once per base tick.
 
 `pulse_peer_rtt_seconds{transport,region}` is a histogram of the round-trip time of a connected
 peer's transport connection. Every 5 seconds, each connected peer adds one sample, pending
-authentication or admitted. `transport` is `enet` or `webtransport`; `region` is the continent of
+authentication or admitted. A WebTransport peer adds none until the transport thread has an
+estimate for it. `transport` is `enet` or `webtransport`; `region` is the continent of
 the peer's address (`af`, `as`, `eu`, `na`, `oc`, `sa` or `unknown`), resolved once when the
 connection opens (see [peer region data](#peer-region-data)). All 14 series render at 0 from
 process start. Buckets are 15, 30, 50, 75, 100, 150, 200, 300, 500 and 1000 milliseconds, in
@@ -188,8 +196,9 @@ An ENet sample is ENet's smoothed round-trip time for the peer. A WebTransport s
 smoothed round-trip time of its QUIC connection as the WebTransport thread last read it, at most 5
 seconds old; the thread also reads it when the peer connects, so a first sample can be that
 connection-time estimate. ENet starts every peer at 500 milliseconds until its first reliable
-packet is acknowledged, so an ENet peer's first sample can carry that starting value. A connection
-that has ended is no longer sampled.
+packet is acknowledged, so an ENet peer's first sample can carry that starting value. Peers still
+pending authentication count, so during a storm of reconnects those 500 millisecond readings can
+lift the upper buckets. A connection that has ended is no longer sampled.
 
 ### Peer region data
 
