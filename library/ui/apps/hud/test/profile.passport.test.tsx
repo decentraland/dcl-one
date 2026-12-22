@@ -995,6 +995,38 @@ describe('passport equipped items', () => {
     expect(screen.queryByText('Base Female')).toBeNull()
   })
 
+  describe('when equipped items hide others', () => {
+    const HELMET: Wearable = { urn: 'urn:helmet', name: 'Space Helmet', rarity: 'epic', category: 'helmet', equipped: true, hides: ['hair', 'mask'] }
+    const MASK: Wearable = { urn: 'urn:mask', name: 'Fox Mask', rarity: 'rare', category: 'mask', equipped: true, hides: ['tiara'] }
+    const look = (forceRender: string[]): NonNullable<Profile['look']> => ({
+      bodyShape: BODY_SHAPE.urn, eyes: null, hair: null, skin: null, wearables: [], emotes: [], forceRender
+    })
+    const listed = (equippedWearables: Wearable[], forceRender?: string[]): string[] => {
+      const shown = { ...equippedProfile, equippedWearables, look: forceRender && look(forceRender) }
+      render(<ProfilePassport profile={shown} onClose={vi.fn()} />)
+      return [...equippedWearables, ...equippedProfile.equippedEmotes!].map((i) => i.name).filter((name) => screen.queryByText(name) != null)
+    }
+
+    it('leaves out the items of a hidden category, and keeps the hider and the emotes', () => {
+      expect(listed([BODY_SHAPE, BASE_HAIR, HELMET])).toEqual(['Space Helmet', 'Disco', 'Wave'])
+    })
+
+    it("keeps a hidden category the player's look forces to show", () => {
+      expect(listed([BASE_HAIR, MASK, HELMET], ['hair'])).toEqual(['Casual Hair', 'Space Helmet', 'Disco', 'Wave'])
+    })
+
+    it('ignores what a hidden item would hide', () => {
+      expect(listed([TIARA, MASK, HELMET], [])).toEqual(['Neon Tiara', 'Space Helmet', 'Disco', 'Wave'])
+    })
+
+    it('asks the catalogue about no hidden item', async () => {
+      const fetchMock = stubSales()
+      listed([TIARA, MASK], [])
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+      expect(new URL(String(fetchMock.mock.calls[0]![0])).searchParams.getAll('urn')).toEqual([DISCO.urn])
+    })
+  })
+
   // The same emote can sit in two wheel slots (the emote list isn't deduped, unlike the wearable
   // set). Both tiles render either way on the first pass, so the thing to pin is that they carry
   // DISTINCT keys — with a duplicate key React's reconciliation of this list is undefined.

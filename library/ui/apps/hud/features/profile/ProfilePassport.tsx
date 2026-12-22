@@ -49,6 +49,7 @@ import { nativeProfileImage } from '@hud-host'
 import { useRetriedPicture } from '../../design/Avatar'
 import { CategoryIcon } from '../backpack/categoryIcons'
 import { catalystThumbUrl, shortWallet, splitName, userColor } from '@explorer-core/lib/identity'
+import { hiddenBy } from '@explorer-core/engine/avatarHides'
 import type { Badge, BadgeTextures3d, Emote, PassportBackground, Profile, ProfileEdit, Wearable } from '@explorer-core/engine/protocol'
 import { PROFILE_FIELDS, fieldText, isValidLinkUrl } from '@explorer-core/features/profile/profileFields'
 import { pressedWith, type PressedWith } from '../../lib/pressedWith'
@@ -968,10 +969,11 @@ export function ProfilePassport({
   }, [editing])
   // (Escape is handled centrally by the popup stack — see popups.tsx.)
   const fields = PROFILE_FIELDS.filter(({ key }) => profile.info?.[key])
-  // The body shape isn't a collectible you can shop for — Unity skips it before filling the grid
-  // (EquippedItems_PassportModuleController.SetGridElements). It skips hidden categories too, but
-  // that needs each item's hides/replaces metadata, which the equipped set doesn't carry.
-  const wearables = (profile.equippedWearables ?? []).filter((w) => w.category !== 'body_shape')
+  // As unity-explorer's grid (EquippedItemsPassportModuleController.SetGridElements), leaves out the body
+  // shape, which isn't a collectible you can shop for, and what another equipped item hides on the avatar.
+  const equipped = profile.equippedWearables ?? []
+  const hidden = hiddenBy(equipped, profile.look?.forceRender ?? [])
+  const wearables = equipped.filter((w) => w.category !== 'body_shape' && !hidden.has(w.category))
   const hasWearables = wearables.length > 0
   const hasEmotes = (profile.equippedEmotes?.length ?? 0) > 0
   const hasEquipped = hasWearables || hasEmotes
