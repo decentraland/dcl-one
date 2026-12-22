@@ -1808,6 +1808,37 @@ mod tests {
     }
 
     #[test]
+    fn a_priced_acceptance_is_a_paid_call_and_its_cancelled_signature_is_not() {
+        use abi::trade_fixtures::{accept_of, leg, trade_of, wrap_combined};
+        let polygon_mana: Address = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4"
+            .parse()
+            .unwrap();
+        // A bid paying 2 MANA for a token: a sale, so it spends no free call.
+        let bid = trade_of(
+            vec![leg(
+                1,
+                polygon_mana,
+                U256::from(2_000_000_000_000_000_000u64),
+            )],
+            vec![leg(3, Address::repeat_byte(0xd1), U256::from(7u64))],
+        );
+        let hex_of = |calldata: Vec<u8>| format!("0x{}", hex::encode(calldata));
+        let mut settings = Settings::for_tests();
+        settings.min_sale_value_in_wei = "1000000000000000000".into();
+        let accept = bid_accept_tx(hex_of(accept_of(vec![bid.clone()])));
+        assert!(check_sale_price(&settings, &accept).is_ok());
+        assert!(is_paid_call(&settings, &accept));
+        // Cancelling the same signature sells nothing: a free call.
+        let cancel = alloy_sol_types::SolCall::abi_encode(&abi::offchain::cancelSignatureCall {
+            _trades: vec![bid],
+        });
+        assert!(!is_paid_call(
+            &settings,
+            &bid_accept_tx(hex_of(wrap_combined(cancel)))
+        ));
+    }
+
+    #[test]
     fn sale_price_floor_applies_to_the_registered_sale_targets_only() {
         use crate::evm::contracts_addrs::DclContracts;
         let settings = Settings::for_tests();
