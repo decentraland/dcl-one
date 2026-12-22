@@ -321,7 +321,7 @@ mod tests {
                 HeaderValue::from_str(&value).unwrap(),
             );
         }
-        let verified = crate::comms::gatekeeper::auth::verify_server_signed_fetch(
+        let verified = crate::comms::gatekeeper::auth::verify_server_adapter_signed_fetch(
             &headers,
             "post",
             &SignedPath::new(path, ADAPTER_PATH),
