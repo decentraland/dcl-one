@@ -28,14 +28,26 @@ pub struct Isolate {
 
 /// Spawns the built scene's server isolate; the harness reconnects until the
 /// door answers, so the preview may still be binding when this returns.
-pub fn spawn_isolate(root: &Path, preview: &str, room: &str) -> Result<Isolate> {
+/// `token` is the preview's capability token, which its storage routes ask
+/// of every writer; without one the isolate's storage writes are refused.
+pub fn spawn_isolate(
+    root: &Path,
+    preview: &str,
+    room: &str,
+    token: Option<&str>,
+) -> Result<Isolate> {
     let node = crate::build::require_node(
         "the authoritative-server isolate",
         "the host runs the scene under node",
     )?;
     crate::scene::write_driver(root, "host-storage.mjs", HOST_STORAGE_TEMPLATE)?;
     let harness = crate::scene::write_driver(root, "host-runtime.mjs", HOST_TEMPLATE)?;
-    let mut child = tokio::process::Command::new(&node)
+    let mut command = tokio::process::Command::new(&node);
+    match token {
+        Some(token) => command.env(crate::preview_token::TOKEN_ENV, token),
+        None => command.env_remove(crate::preview_token::TOKEN_ENV),
+    };
+    let mut child = command
         .arg(&harness)
         .arg(root)
         .arg(door_url(preview, room))
@@ -114,7 +126,15 @@ pub async fn host(opts: &HostOptions) -> Result<()> {
         opts.preview.trim_end_matches('/'),
         crate::storage::DB_FILE
     ));
-    let mut isolate = spawn_isolate(&project.root, &opts.preview, &opts.room)?;
+    let token = crate::preview_token::for_base(&project.root, &opts.preview);
+    if token.is_none() {
+        crate::ux::note(format!(
+            "no token of a preview at {} in this project's .dcl-one: storage writes will be \
+             refused (is dcl-scene-cli start running for this folder on that port?)",
+            opts.preview.trim_end_matches('/')
+        ));
+    }
+    let mut isolate = spawn_isolate(&project.root, &opts.preview, &opts.room, token.as_deref())?;
     let status = isolate
         .child
         .wait()

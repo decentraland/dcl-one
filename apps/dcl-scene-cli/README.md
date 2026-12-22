@@ -280,7 +280,7 @@ links, QR code) as the address each request arrived at, so one running `start` s
 
 | Reached as | What to do | Notes |
 | --- | --- | --- |
-| `http://127.0.0.1:8000`, `http://localhost:8000` | nothing | the only addresses that get the write token by page load, and a secure context for the web explorer |
+| `http://127.0.0.1:8000`, `http://localhost:8000` | open the `Edit:` link `start` prints to edit | the only addresses whose pages can get the write token ([Token](#token)), and a secure context for the web explorer |
 | `http://<LAN address>:8000` | nothing; `--mobile` prints the QR code | desktop and mobile clients join; the hosted web explorer cannot (below) |
 | `https://<your domain>` behind a reverse proxy | `--public-url https://<your domain>` (or `DCL_SCENE_CLI_PUBLIC_URL`) | prints that address's join links; voice needs `--livekit-url wss://…` |
 | a public URL with no proxy of your own | `--tunnel` ([Share it](#share-it)) | voice needs `--livekit-url` |
@@ -290,6 +290,14 @@ path, `X-Forwarded-Prefix` (the prefix stripped before forwarding) needs no flag
 covers the proxy that sends none of them: a request whose `Host` is that address is answered as that
 origin, scheme and path prefix included. Websockets (`/`, `/mini-comms/*`, `/data-layer`) must be
 proxied as upgrades.
+
+The preview has no login of its own: whoever reaches the proxy reads the preview, so put the access
+control you want on the proxy, or share with `--tunnel` ([Share it](#share-it)), which is the
+supported way to put a preview on the internet. A request that arrives with a proxy's headers
+(`Forwarded`, `Via`, `X-Forwarded-*`, `X-Real-IP`) is treated as remote: it can read and join, and
+cannot edit, write storage or publish (`--allow-remote-deploy` opens publishing only). `start` says
+so once when it sees such a request and no `--public-url` was given. Do not expose the port with a
+bare port forward (`ssh -R`, a router rule): that gives the same reach with no headers to tell it by.
 
 ```
 preview.example.com {
@@ -304,8 +312,9 @@ dcl-scene-cli start --public-url https://preview.example.com
 A browser lets a page served over https fetch plain http from loopback only. The hosted web explorer
 is https, so it plays a preview at `127.0.0.1`/`localhost` or one served over https, and is blocked
 on `http://<LAN address>`: the launch page says so in place of the hint and `/play` answers 409 with
-the same steps. Editing routes need the token, which a page gets only on loopback: edit from
-`http://127.0.0.1:<port>`, or send the `token` of the `start --json` `ready` event as a bearer.
+the same steps. Editing routes need the token, which a page gets only in a browser on this machine
+that opened the `Edit:` link: edit from there, or send the `token` of the `start --json` `ready`
+event as a bearer.
 
 ### Problems
 
@@ -343,9 +352,19 @@ redirects to the hosted web explorer (`DCL_SCENE_CLI_WEB_EXPLORER`) with this pr
 
 ### Token
 
-Each `start` mints a capability token. Writes (`/scene-json`, `/scene-thumbnail`,
-`/data-layer?token=`) need `Authorization: Bearer <token>`, else 401. Pages get it only by `<meta>`
-on a top-level loopback navigation; a program gets it from the `ready` event of `start --json`.
+Each `start` mints a capability token. Writes (`/scene-json`, `/scene-thumbnail`, the storage and
+env routes, `/data-layer?token=`) need `Authorization: Bearer <token>`, else 401, whoever sends
+them. A program gets it from the `ready` event of `start --json`. `dcl-scene-cli storage` and
+`dcl-scene-cli host` read it from `.dcl-one/preview-<port>.token` in the project folder, a file only
+its owner reads, there while the preview runs.
+
+A page gets it by `<meta>` only in a browser that opened the `Edit:` link `start` prints
+(`http://127.0.0.1:<port>/?edit=<key>`, `launchUrl` in the `ready` event). The link answers a
+direct request from this machine with a cookie no script reads and the same address without the
+key; a top-level loopback navigation with that cookie then carries the token. The same address
+without the link opens read-only, and so does every address after a restart until the new link is
+opened: the key is made for each run. A request through a proxy, the tunnel or from another machine
+never gets the token, whatever its headers say.
 With `--data-layer`, the editor's host listens on a loopback port of its own and admits only the
 relay of `/data-layer`, which carries a secret made for each launch of the host: an upgrade without
 it, or with an `Origin`, gets 403. The host gets the secret in its environment
@@ -370,13 +389,14 @@ Keys are camelCase and paths are absolute.
 `ready`, once, when the preview serves and its links are known:
 
 ```json
-{"event":"ready","port":8000,"url":"http://127.0.0.1:8000","editorUrl":"http://127.0.0.1:8000/inspector/","webUrl":"https://decentraland.org/bevy-web/?preview=true&realm=http://127.0.0.1:8000&position=0,0","deepLink":"decentraland://realm=http%3A%2F%2F127.0.0.1%3A8000&position=0%2C0&local-scene=true&dclenv=org&multi-instance=true&skip-auth-screen=true","dataLayerUrl":"ws://127.0.0.1:8000/data-layer","token":"…","clientsOpened":[]}
+{"event":"ready","port":8000,"url":"http://127.0.0.1:8000","launchUrl":"http://127.0.0.1:8000/?edit=…","editorUrl":"http://127.0.0.1:8000/inspector/?edit=…","webUrl":"https://decentraland.org/bevy-web/?preview=true&realm=http://127.0.0.1:8000&position=0,0","deepLink":"decentraland://realm=http%3A%2F%2F127.0.0.1%3A8000&position=0%2C0&local-scene=true&dclenv=org&multi-instance=true&skip-auth-screen=true","dataLayerUrl":"ws://127.0.0.1:8000/data-layer","token":"…","clientsOpened":[]}
 ```
 
 `deepLink` is the link of the `desktop:` row, with the flags of this run in it (`--skip-auth-screen`
 and `--multi-instance` included), and `webUrl` is the
-one `--web` opens. `dataLayerUrl` is `null` without `--data-layer`; `editorUrl` is `null` without
-`--data-layer` or with no `/inspector/*` UI installed. `clientsOpened` lists the clients
+one `--web` opens. `launchUrl` is `url` with the page key of [Token](#token): open it, not `url`,
+in the browser that edits. `dataLayerUrl` is `null` without `--data-layer`; `editorUrl` is `null` without
+`--data-layer` or with no `/inspector/*` UI installed, and carries the page key too. `clientsOpened` lists the clients
 (`desktop`, `web`) for which the opener of the system (`xdg-open`, `open` on macOS, `explorer` on
 Windows) started: the `desktop:` row prints on every run, so read this field, not the row, to know
 whether a client was started. It is `[]` when the run opened nothing, as with `--explorer-alpha
@@ -462,7 +482,8 @@ parse prints no event: the exit code is 2 and the usage text is on stderr.
 `deploy --json` and `deploy --programmatic` print the same `error` event when the run fails
 ([Driving a deploy from a program](#driving-a-deploy-from-a-program)).
 
-The token is in the `ready` event only: stderr does not carry it.
+The token and the page key (`launchUrl`, `editorUrl`) are in the `ready` event only: stderr does
+not carry them.
 
 ### Voice and multiplayer
 

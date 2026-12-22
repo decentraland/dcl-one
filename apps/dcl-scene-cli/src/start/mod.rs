@@ -320,10 +320,15 @@ pub(crate) struct AppState {
     /// The run's capability token: every mutating route wants it as
     /// `Authorization: Bearer` on top of the loopback and origin gates, so
     /// an origin on the allow-list is not enough to write. A page gets it
-    /// from the landing page's `<meta>` (served to top-level navigations
-    /// on a loopback Host only, see [`page_token`]); a program gets it from
+    /// from the landing page's `<meta>` (served to a browser on this
+    /// machine that opened the edit link, see [`page_token`]); a program gets it from
     /// the `ready` event of `start --json`. [`bearer_ok`] checks it.
     token: String,
+    /// What a browser on this machine shows to be given the token in a
+    /// page: it rides the edit link `start` prints ([`AppState::edit_url`])
+    /// and from then on a cookie no script reads. A request cannot make it
+    /// up, which every header of a request can be.
+    page_key: String,
 }
 
 impl AppState {
@@ -354,7 +359,19 @@ impl AppState {
             recent_requests: Mutex::new(VecDeque::new()),
             deploy: deploy_page::DeployState::default(),
             token: mint_token(),
+            page_key: mint_token(),
         }
+    }
+
+    /// The address that signs a browser on this machine in to edit: `path`
+    /// on this preview with the page key. Printed for the person at the
+    /// terminal and never rendered into a page.
+    pub(crate) fn edit_url(&self, origin: &str, path: &str) -> String {
+        format!("{origin}{path}?{PAGE_KEY_PARAM}={}", self.page_key)
+    }
+
+    fn page_key_cookie(&self) -> String {
+        format!("dcl_scene_cli_edit_{}", self.port)
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Vec<Project>> {
@@ -415,6 +432,27 @@ pub(crate) mod testkit {
         st
     }
 
+    /// The whole router of `st` on a loopback port, as `start` serves it.
+    pub(crate) async fn serve(st: &Arc<AppState>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let app = build_router(st.clone(), Arc::new(crate::comms::CommsState::default()));
+        let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        (addr, handle)
+    }
+
+    pub(crate) fn token(st: &AppState) -> &str {
+        &st.token
+    }
+
     pub(crate) struct Tmp(pub(crate) PathBuf);
 
     impl Tmp {
@@ -467,10 +505,131 @@ pub(crate) mod testkit {
 
 /// Refuses a mutating request whose peer is not this machine: a loopback
 /// socket that is a tunnel replay counts as remote (the agent stamps
-/// [`crate::tunnel::FORWARDED_HEADER`]).
+/// [`crate::tunnel::FORWARDED_HEADER`]), and so does one a reverse proxy
+/// relays ([`forwarded`]).
 fn remote_peer(allow_remote: bool, peer: SocketAddr, headers: &HeaderMap) -> bool {
-    !allow_remote
-        && (headers.contains_key(crate::tunnel::FORWARDED_HEADER) || !peer.ip().is_loopback())
+    !allow_remote && (forwarded(headers) || !peer.ip().is_loopback())
+}
+
+/// The headers a reverse proxy adds to what it relays. A request with any
+/// of them came from somewhere else, whatever socket delivered it.
+const PROXY_HEADERS: [&str; 7] = [
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-prefix",
+    "x-real-ip",
+];
+
+/// Whether a proxy relayed this request, without the tunnel agent's stamp.
+fn proxied(headers: &HeaderMap) -> bool {
+    !headers.contains_key(crate::tunnel::FORWARDED_HEADER)
+        && PROXY_HEADERS.iter().any(|name| headers.contains_key(*name))
+}
+
+/// Whether this request was relayed to the socket, by the tunnel agent or
+/// by a proxy, rather than sent by a program on this machine.
+fn forwarded(headers: &HeaderMap) -> bool {
+    headers.contains_key(crate::tunnel::FORWARDED_HEADER)
+        || PROXY_HEADERS.iter().any(|name| headers.contains_key(*name))
+}
+
+/// The query parameter of the edit link, and what the cookie it buys holds.
+const PAGE_KEY_PARAM: &str = "edit";
+
+fn cookies(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+}
+
+fn cookie_named(headers: &HeaderMap, name: &str) -> bool {
+    cookies(headers).any(|(k, _)| k == name)
+}
+
+/// Whether the request carries the page key in this run's cookie.
+fn holds_page_key(st: &AppState, headers: &HeaderMap) -> bool {
+    let name = st.page_key_cookie();
+    cookies(headers).any(|(k, v)| k == name && constant_time_eq(v, &st.page_key))
+}
+
+/// Said once: the preview is behind a reverse proxy that is not the tunnel.
+fn warn_proxied() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        ux::note_clocked(
+            "\u{26a0} this preview is being reached through a reverse proxy or port forward, \
+             not through --tunnel: whoever can reach that address can read the preview. \
+             Requests that arrive that way are treated as remote (they cannot edit, write storage \
+             or publish). To share the preview use --tunnel (dcl-scene-cli start --tunnel help)",
+        );
+    });
+}
+
+/// In front of every route. A request relayed by a proxy is said once
+/// ([`warn_proxied`]). A direct request from this machine that shows the
+/// page key in its query (the edit link) is answered with the cookie and
+/// the same address without the key; from anywhere else the key buys
+/// nothing, and a cookie that names it is not passed on.
+async fn page_key_gate(State(st): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    if proxied(headers) && PUBLIC_URL.get().is_none() {
+        warn_proxied();
+    }
+    let direct = !forwarded(headers)
+        && req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_some_and(|ConnectInfo(peer)| peer.ip().is_loopback())
+        && headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(loopback_host);
+    if !direct {
+        if cookie_named(headers, &st.page_key_cookie()) {
+            req.headers_mut().remove(header::COOKIE);
+        }
+    } else if req.method() == axum::http::Method::GET
+        && let Some(rest) = page_key_shown(&st, req.uri())
+    {
+        let cookie = format!(
+            "{}={}; Path=/; HttpOnly; SameSite=Strict",
+            st.page_key_cookie(),
+            st.page_key
+        );
+        return (
+            axum::http::StatusCode::SEE_OTHER,
+            [
+                (header::LOCATION, rest),
+                (header::SET_COOKIE, cookie),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+                (header::REFERRER_POLICY, "no-referrer".to_string()),
+            ],
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+/// When the query of `uri` holds the page key: the same address without it.
+fn page_key_shown(st: &AppState, uri: &axum::http::Uri) -> Option<String> {
+    let query = uri.query()?;
+    let pairs = || url::form_urlencoded::parse(query.as_bytes());
+    if !pairs().any(|(k, v)| k == PAGE_KEY_PARAM && constant_time_eq(&v, &st.page_key)) {
+        return None;
+    }
+    let rest = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs().filter(|(k, _)| k != PAGE_KEY_PARAM))
+        .finish();
+    Some(match rest.is_empty() {
+        true => uri.path().to_string(),
+        false => format!("{}?{rest}", uri.path()),
+    })
 }
 
 /// The same-origin half of the write gate, shared by every mutating route:
@@ -564,7 +723,7 @@ fn constant_time_eq(given: &str, expected: &str) -> bool {
             == 0
 }
 
-pub(super) const TOKEN_HINT: &str = "this write needs the preview's capability token: open the launch page at http://127.0.0.1:<port> on the machine running dcl-scene-cli start, or send Authorization: Bearer <token> with the token of the ready event of start --json";
+pub(super) const TOKEN_HINT: &str = "this write needs the preview's capability token: open the edit link dcl-scene-cli start printed (http://127.0.0.1:<port>/?edit=…) in this browser, on the machine running it, or send Authorization: Bearer <token> with the token of the ready event of start --json";
 
 fn unauthorized() -> Response {
     (
@@ -576,23 +735,21 @@ fn unauthorized() -> Response {
 
 /// The token, for a page that may carry it: a top-level navigation
 /// (`Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`, both
-/// present) with no `Origin` to a loopback `Host`, straight from the socket
-/// rather than through the tunnel or a proxy; or a request that already
+/// present) with no `Origin` to a loopback `Host`, not relayed by the
+/// tunnel or a proxy, from a browser that holds the page key
+/// ([`holds_page_key`]: it opened the edit link); or a request that already
 /// proves it holds the token as the bearer (a page re-fetching itself to
-/// redraw). Nothing else: `/` is CORS-readable, so a same-origin fetch
-/// would hand it to a scene in the embedded player, a header-less request
-/// to a scene in the native client, and a framed navigation
-/// (`Sec-Fetch-Dest: iframe`) to whoever framed the page. A client without
-/// Fetch Metadata gets the page without it.
+/// redraw). Nothing else. The headers alone are not enough, since whoever
+/// reaches the socket through a port forward writes them all; and the
+/// cookie alone is not either: `/` is CORS-readable, so a same-origin fetch
+/// would hand the token to a scene in the embedded player, and a framed
+/// navigation (`Sec-Fetch-Dest: iframe`) to whoever framed the page. A
+/// client without Fetch Metadata gets the page without it.
 fn page_token<'a>(st: &'a AppState, headers: &HeaderMap) -> Option<&'a str> {
     if bearer_ok(st, headers) {
         return Some(st.token.as_str());
     }
-    if headers.contains_key(header::ORIGIN)
-        || headers.contains_key(crate::tunnel::FORWARDED_HEADER)
-        || headers.contains_key("x-forwarded-for")
-        || headers.contains_key("x-forwarded-host")
-    {
+    if headers.contains_key(header::ORIGIN) || forwarded(headers) {
         return None;
     }
     let fetch_metadata = |name: &str, expected: &str| {
@@ -607,18 +764,7 @@ fn page_token<'a>(st: &'a AppState, headers: &HeaderMap) -> Option<&'a str> {
         return None;
     }
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok())?;
-    loopback_host(host).then_some(st.token.as_str())
-}
-
-/// Whether a browser sent this request: `Sec-Fetch-Site` rides every
-/// request a current browser makes, and `Origin` every one that is not a
-/// same-origin GET. A request with neither is a local process — the host
-/// isolate, the `storage` CLI, curl — which the loopback gate already
-/// trusts; one with either is a page, which must hold the token to write
-/// even from this origin, since the embedded player makes a scene
-/// same-origin with the editing routes.
-fn browser_marked(headers: &HeaderMap) -> bool {
-    headers.contains_key("sec-fetch-site") || headers.contains_key(header::ORIGIN)
+    (loopback_host(host) && holds_page_key(st, headers)).then_some(st.token.as_str())
 }
 
 /// Where a page, an editor or a script reads what is wrong with the running
@@ -846,6 +992,24 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         Err(e) => ux::report_watch(&e.context("reading the storage target")),
     }
 
+    // For this user's own tooling (`storage`, `host`), which the storage
+    // routes ask for the token like every other caller.
+    let _token_files: Vec<_> = workspace
+        .projects
+        .iter()
+        .filter_map(|project| {
+            crate::preview_token::write(&project.root, port, &state.token)
+                .map_err(|e| {
+                    ux::note(format!(
+                        "could not leave the preview's token in {}/.dcl-one ({e}): \
+                         dcl-scene-cli storage --target preview will be refused",
+                        project.root.display()
+                    ));
+                })
+                .ok()
+        })
+        .collect();
+
     state.follow_host(None);
 
     let mut sidecar = if opts.ab_sidecar {
@@ -926,6 +1090,22 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         for line in play_lines(port, netinfo::share_ip(&block.ifaces).is_some()) {
             ux::note_arrow(line);
         }
+        // Under `start --json` the links are in the `ready` event alone, as
+        // the token is: stderr is what ends up in logs.
+        if !ux::events() {
+            let local = format!("http://127.0.0.1:{port}");
+            ux::note_arrow(format!(
+                "Edit: {} (signs this browser in to edit the scene, its storage and publish; \
+                 the plain addresses open read-only)",
+                banner_state.edit_url(&local, "/")
+            ));
+            if block.editor {
+                ux::note_arrow(format!(
+                    "Editor: {}",
+                    banner_state.edit_url(&local, "/inspector/")
+                ));
+            }
+        }
         let mut launches = Vec::new();
         if launch_desktop {
             let link = block.local_desktop_link();
@@ -990,7 +1170,11 @@ struct ReadyEvent {
     event: &'static str,
     port: u16,
     url: String,
-    /// `None` without `--data-layer`, or with no editor UI installed.
+    /// The edit link of the launch page: `url` with the page key, which
+    /// signs the browser that opens it in to edit.
+    launch_url: String,
+    /// `None` without `--data-layer`, or with no editor UI installed. With
+    /// the page key, as the socket of the editor wants the token.
     editor_url: Option<String>,
     /// `None` when the web explorer address does not parse.
     web_url: Option<String>,
@@ -1068,11 +1252,12 @@ fn ready_event(block: &JoinBlock, st: &AppState, opened: [(bool, &'static str); 
     ReadyEvent {
         event: "ready",
         port,
+        launch_url: st.edit_url(&url, "/"),
         editor_url: st
             .data_layer
             .as_ref()
             .and_then(|dl| dl.public_dir.as_ref())
-            .map(|_| format!("{url}/inspector/")),
+            .map(|_| st.edit_url(&url, "/inspector/")),
         web_url: Some(block.local_web_url()).filter(|url| !url.is_empty()),
         deep_link: block.local_desktop_link(),
         data_layer_url: st
@@ -1190,8 +1375,14 @@ async fn serve_signing_on(
             .local_addr()
             .context("reading the address of the signing server")?,
     );
+    // The page key signs in a browser on this machine only, so the link a
+    // second device opens goes without it.
+    let page = match signing.remote {
+        true => format!("{origin}/deploy"),
+        false => state.edit_url(&origin, "/deploy"),
+    };
     let url = format!(
-        "{origin}/deploy{}",
+        "{page}{}",
         crate::linker::linker_fragment(signer.deploy_token())
     );
     if programmatic {
@@ -1360,6 +1551,7 @@ fn build_router(state: Arc<AppState>, comms_state: Arc<crate::comms::CommsState>
                 .with_state(state.clone()),
         )
         .merge(play_routes(state.clone()))
+        .layer(middleware::from_fn_with_state(state.clone(), page_key_gate))
         .layer(middleware::from_fn_with_state(state, access_log))
         .layer(compression_layer())
 }

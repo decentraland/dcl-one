@@ -261,7 +261,12 @@ function doorSend(bytes, to) {
 // this side is upstream's client semantics (host-storage.mjs), bound to the
 // preview the door URL names (its path prefix kept, the door suffix dropped)
 const previewBase = doorUrl.replace(/^ws/, 'http').replace(/\/mini-comms\/[^/]+\/host$/, '')
-const { Storage, EnvVar } = createServerModule({ baseUrl: previewBase })
+// the preview asks every storage writer for its capability token; whoever
+// started this isolate passes it in the environment
+const { Storage, EnvVar } = createServerModule({
+  baseUrl: previewBase,
+  token: process.env.DCL_SCENE_CLI_PREVIEW_TOKEN
+})
 
 // presence -> the sdk players lib, best effort: once the chunks are loaded the
 // registry hook exposes the bundle's engine, and joins/leaves become

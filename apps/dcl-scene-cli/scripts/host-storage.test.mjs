@@ -19,7 +19,7 @@ function serve() {
     let body = ''
     req.on('data', (c) => (body += c))
     req.on('end', () => {
-      log.push({ method: req.method, path: url.pathname + url.search, source: req.headers[SOURCE_HEADER], body })
+      log.push({ method: req.method, path: url.pathname + url.search, source: req.headers[SOURCE_HEADER], auth: req.headers.authorization, body })
       const json = (status, value) => {
         res.writeHead(status, { 'content-type': 'application/json' })
         res.end(value === undefined ? '' : JSON.stringify(value))
@@ -86,6 +86,24 @@ test('values round-trip as JSON, not strings', async () => {
     assert.equal(s.world.get('num'), 7, 'the server holds the number, not "7"')
     assert.equal(s.log[0].source, 'scene', 'requests name their writer')
     assert.deepEqual(JSON.parse(s.log[0].body), { value: { a: 1, b: [true, null] } })
+  } finally {
+    await s.close()
+  }
+})
+
+test('the preview token rides every request as the bearer, and none goes without one', async () => {
+  const s = await serve()
+  try {
+    const { Storage, EnvVar } = createServerModule({ baseUrl: s.base, token: 'run-token' })
+    await Storage.set('k', 1)
+    await Storage.get('k', { fresh: true })
+    await Storage.delete('k')
+    await EnvVar.get('FROM_SERVER')
+    assert.equal(s.log.length, 4)
+    for (const entry of s.log) assert.equal(entry.auth, 'Bearer run-token', `${entry.method} ${entry.path}`)
+    s.log.length = 0
+    await createServerModule({ baseUrl: s.base }).Storage.set('k', 2)
+    assert.equal(s.log[0].auth, undefined)
   } finally {
     await s.close()
   }
