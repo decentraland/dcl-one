@@ -10,15 +10,12 @@ export { engine_home_scene, engine_terms_accepted, engine_crash_event, engine_se
 
 // Spawns the render worker ahead of start(), so gpu_cache.js warms its device there (src/web.rs
 // engine_render_setup) while the user is still on the login screen; resolves once it has.
-// start() attaches the engine to that worker.
-export function prepareRender() {
-  return new Promise((resolve, reject) => {
+// start() attaches the engine to that worker. `onFailed` is called with the error when the worker
+// reports that it did not start, before its cache is warm (the GPU refused) or after (its surface).
+export function prepareRender(onFailed) {
+  return new Promise((resolve) => {
     window.__gpuCacheReady = resolve;
-    try {
-      engine_prepare_render(document.getElementById("mygame-canvas"), glueUrl);
-    } catch (e) {
-      reject(e);
-    }
+    workerReady(engine_prepare_render(document.getElementById("mygame-canvas"), glueUrl)).catch(onFailed);
   });
 }
 
@@ -175,7 +172,7 @@ async function fetchWithProgress(url, onProgress, expectedSize) {
  * @param {function} onDownloaded - Called once the last byte has arrived, before the compile tail
  * @returns {Promise<WebAssembly.Module>}
  */
-async function compileWasmWithProgress(url, expectedSize, onProgress, onDownloaded) {
+export async function compileWasmWithProgress(url, expectedSize, onProgress, onDownloaded) {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`WASM fetch failed: ${response.status} ${response.statusText}`);
@@ -347,9 +344,10 @@ export function applyOptionsToUrlParams(urlParams, options) {
  * launch parameter (LaunchOptions in crates/system_api_types/src/launch_options.rs: realm,
  * position, systemScene, portables, preview, editor, imposterSource, the service overrides). It comes from
  * boot.js's __bevyLaunch, fed by the React host. Absent keys take the engine's defaults; an
- * unknown key makes engine_run throw.
+ * unknown key makes engine_run throw. `onFailed` is called with the error when the engine worker
+ * reports that engine_run failed: that is after this has returned.
  */
-export function start(options = {}) {
+export function start(options = {}, onFailed) {
   // Launch at most once per page: a second engine_run re-runs init_runtime, whose OnceCell is
   // already set, and panics ("can't init wasm queue"). One engine per page — ignore re-entry.
   if (window.__bevyStarted) {
@@ -472,7 +470,7 @@ export function start(options = {}) {
   // worker is ready once engine_run has returned, having wired the command channel.
   workerReady(engineWorker).then(() => {
     window.engine_console_command = runConsoleCommand;
-  });
+  }, onFailed);
 
   let viewportActive = true;
   const updateViewport = () => engine_set_viewport_active(viewportActive && !document.hidden);

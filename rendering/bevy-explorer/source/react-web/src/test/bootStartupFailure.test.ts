@@ -12,13 +12,14 @@ import '../lib/baseDomain'
 
 const engine = vi.hoisted(() => ({
   init: (): Promise<void> => Promise.resolve(),
-  prepareRender: (): Promise<void> => new Promise(() => undefined)
+  prepareRender: (_onFailed: (e: unknown) => void): Promise<void> => new Promise(() => undefined),
+  start: vi.fn((_options: object, _onFailed: (e: unknown) => void) => undefined)
 }))
 
 vi.mock('../../../deploy/web/engine/engine.js', () => ({
   initEngine: () => engine.init(),
-  prepareRender: () => engine.prepareRender(),
-  start: vi.fn(),
+  prepareRender: (onFailed: (e: unknown) => void) => engine.prepareRender(onFailed),
+  start: engine.start,
   applyOptionsToUrlParams: vi.fn(),
   engine_home_scene: vi.fn(),
   engine_terms_accepted: vi.fn(),
@@ -32,6 +33,8 @@ vi.mock('../../../deploy/web/engine/engine.js', () => ({
 type PageWindow = Window & {
   __bevyBootFailure?: { message: string }
   __bevyReadyToLaunch?: boolean
+  __bevyLaunch?: (realm?: string) => void
+  __bevyBootRan?: boolean
   __engineHeartbeat?: () => void
   __engineFirstFrame?: boolean
   __bevyLoadProgress?: number
@@ -69,10 +72,36 @@ describe('a boot that fails before the engine runs', () => {
 
   it('tells the host when the GPU set-up is refused', async () => {
     engine.init = () => Promise.resolve()
-    engine.prepareRender = () => Promise.reject(new Error('Unable to find a GPU!'))
+    engine.prepareRender = (onFailed) => {
+      onFailed(new Error('Unable to find a GPU!'))
+      return new Promise(() => undefined)
+    }
     await boot()
     await vi.waitFor(() => expect(page.__bevyBootFailure).toBeDefined())
     expect(page.__bevyBootFailure?.message).toContain('Unable to find a GPU!')
+  })
+
+  it('tells the host when the launched engine does not start', async () => {
+    engine.init = () => Promise.resolve()
+    engine.prepareRender = () => Promise.resolve()
+    await boot()
+    await vi.waitFor(() => expect(page.__bevyReadyToLaunch).toBe(true))
+    page.__bevyLaunch?.('main')
+    expect(page.__bevyBootFailure).toBeUndefined()
+    engine.start.mock.lastCall?.[1](new Error('unknown option'))
+    expect(page.__bevyBootFailure).toEqual({ message: 'The engine could not start: unknown option' })
+  })
+
+  it('says that it ran, or not when one of its own statements throws', async () => {
+    engine.init = () => new Promise(() => undefined)
+    await boot()
+    expect(page.__bevyBootRan).toBe(true)
+    const host = window as unknown as { __serviceUrl?: unknown }
+    const serviceUrl = host.__serviceUrl
+    delete host.__serviceUrl
+    await expect(boot()).rejects.toThrow()
+    host.__serviceUrl = serviceUrl
+    expect(page.__bevyBootRan).toBe(false)
   })
 
   it('counts each report of the loader, also one that does not move the progress', async () => {
@@ -93,7 +122,7 @@ describe('a boot that fails before the engine runs', () => {
     await boot()
     await Promise.resolve()
     expect(page.__bevyBootFailure).toBeUndefined()
-    expect(page.__engineFirstFrame).toBeUndefined()
+    expect(page.__engineFirstFrame).toBe(false)
     page.__engineHeartbeat?.()
     expect(page.__engineFirstFrame).toBe(true)
   })

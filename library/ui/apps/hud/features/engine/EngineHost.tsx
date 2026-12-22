@@ -78,12 +78,14 @@ function injectEngine(): void {
   // Nothing of the engine's runs to report these, and its crash watchdog lives in this very module:
   // record them for the session's start-up watch (@explorer-core/engine/startupWatch), which shows
   // the start-up error. A module whose download failed, or one it imports, fires `error`; a module
-  // that downloaded and threw as it ran fires `load` without having published its boot progress.
+  // that downloaded and threw as it ran fires `load` with its __bevyBootRan still false, or not set at
+  // all. A cached older boot.js never sets it, but publishes its progress: no failure to report there.
   boot.addEventListener('error', () => {
     window.__bevyBootFailure ??= { message: "The engine's files could not be downloaded (engine/boot.js or a module it imports)." }
   })
   boot.addEventListener('load', () => {
-    if (window.__bevyLoadProgress === undefined) window.__bevyBootFailure ??= { message: "The engine's files were downloaded but did not run." }
+    const threw = window.__bevyBootRan === false || window.__bevyLoadProgress === undefined
+    if (threw) window.__bevyBootFailure ??= { message: "The engine's files were downloaded but did not run." }
   })
   document.head.appendChild(boot)
 }
@@ -101,10 +103,12 @@ declare global {
     // (deploy/web/engine/sandbox_host.js `sceneJs`).
     __bevySceneJs?: boolean
     __signMessage?: (signer: string, message: string) => Promise<string>
-    // The boot's failure before the engine could run, set here or by boot.js (engineRpc bootFailure).
+    // The engine's failure to start, set here or by boot.js (engineRpc bootFailure).
     __bevyBootFailure?: { message: string }
     // Published by boot.js as it is evaluated (engineRpc loadProgress).
     __bevyLoadProgress?: number
+    // False from boot.js's first statement, true from its last.
+    __bevyBootRan?: boolean
   }
 }
 

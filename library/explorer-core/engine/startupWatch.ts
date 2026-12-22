@@ -2,14 +2,15 @@
 // watchdog in deploy/web/engine/boot.js only arms on the engine's first heartbeat, so before that a
 // failure (the module not loading, its initialisation rejecting, the GPU refused, a silent stall)
 // had no one to report it and left the loading bar up for ever. The session checks this on its boot
-// poll and shows the start-up error ('launch' on the crash screen, with Reload) for what it returns.
+// poll and shows the start-up error ('launch' on the crash screen, with Reload) for what it returns:
+// a failure is final, a stall only until the engine moves again.
 
 /** How long the boot's loader may report nothing before it counts as stalled. The download reports
  *  every chunk it receives, so a slow one never gets near it. Only the steps that report nothing
  *  while they run can: the wasm compile, engine_init, and the render worker's GPU cache warm-up,
  *  which compiles every pipeline the cache holds. None is measured on a slow machine, so the limit
- *  is well past anything a working boot is expected to take: a false alarm stops a boot that would
- *  have finished, while a late one only keeps a dead bar up a little longer. */
+ *  is well past anything a working boot is expected to take, and the error it raises is withdrawn
+ *  when the boot moves after all. */
 export const ENGINE_BOOT_STALL_MS = 120_000
 
 /** How long a launched engine may take to draw its first frame (its first heartbeat). Building the
@@ -17,6 +18,11 @@ export const ENGINE_BOOT_STALL_MS = 120_000
  *  calls 16 s without a frame a hang. The first frame gets several times that, since it was not
  *  measured on a slow machine either. */
 export const ENGINE_FIRST_FRAME_MS = 60_000
+
+/** How long after its launch a panic still counts as the engine's start-up failing, when it drew its
+ *  first frame by then: the app's own set-up can panic a moment after launch() returned. Past it, or
+ *  once the world is reached, a panic is the crash watchdog's to report. */
+export const ENGINE_PANIC_WINDOW_MS = 6_000
 
 /** The longest gap between two checks that counts as waiting. A throttled background tab or a
  *  sleeping laptop leaves a long gap in which the engine could not run either: counting it whole
@@ -38,14 +44,22 @@ export interface StartupState {
   launched: boolean
   /** The engine drew its first frame (its first heartbeat). */
   firstFrame: boolean
+  /** The player is in the world. */
+  inWorld: boolean
   /** The page is shown: time while it is hidden is not counted. */
   visible: boolean
 }
 
+/** What is wrong with the start-up, as the text to show: a `failure` that something reported, which
+ *  ends it, or a `stall`, a limit that passed. A slow machine passes one too and then goes on, so a
+ *  stall lasts only as long as the checks return it. */
+export type StartupTrouble = { failure: string } | { stall: string }
+
 export interface StartupWatch {
-  /** The start-up error to show for `state` at `now` (ms), or null while the start-up is fine. */
-  check(state: StartupState, now: number): string | null
-  /** True once the start-up is over: the engine drew its first frame. */
+  /** What is wrong with the start-up at `now` (ms), or null while it is fine. */
+  check(state: StartupState, now: number): StartupTrouble | null
+  /** True once the start-up is over, as of the last check: the engine drew its first frame, and
+   *  reached the world or is past the time a panic still counts as its start-up's. */
   settled(state: StartupState): boolean
 }
 
@@ -55,28 +69,31 @@ export function createStartupWatch(): StartupWatch {
   // what the wait is measured against: the boot's last report, or the launch
   let mark: string | null = null
 
-  return {
-    settled: (state) => state.firstFrame,
-    check(state, now) {
-      if (state.firstFrame) return null
-      if (state.failure != null) return state.failure
-      if (state.panic != null) return state.panic
+  const settled = (state: StartupState): boolean =>
+    state.firstFrame && (state.inWorld || (state.launched && waited >= ENGINE_PANIC_WINDOW_MS))
 
+  return {
+    settled,
+    check(state, now) {
       const gap = lastCheck == null ? 0 : Math.min(Math.max(now - lastCheck, 0), MAX_COUNTED_GAP_MS)
       lastCheck = now
       const current = state.launched ? 'launched' : state.ready ? 'ready' : `boot:${state.step ?? ''}:${state.reports}`
       if (current !== mark) {
         mark = current
         waited = 0
-        return null
-      }
-      if (state.visible) waited += gap
+      } else if (state.visible) waited += gap
+
+      if (settled(state)) return null
+      // a panic first: it also traps the call it happened in, which reports only "unreachable"
+      if (state.panic != null) return { failure: state.panic }
+      if (state.firstFrame) return null
+      if (state.failure != null) return { failure: state.failure }
 
       if (state.launched) {
         if (waited >= ENGINE_FIRST_FRAME_MS)
-          return `The engine did not start drawing within ${ENGINE_FIRST_FRAME_MS / 1000} seconds of its launch.`
+          return { stall: `The engine did not start drawing within ${ENGINE_FIRST_FRAME_MS / 1000} seconds of its launch.` }
       } else if (!state.ready && waited >= ENGINE_BOOT_STALL_MS) {
-        return `The engine stopped loading: no progress for ${ENGINE_BOOT_STALL_MS / 1000} seconds${state.step != null ? ` (at its ${state.step} step)` : ''}.`
+        return { stall: `The engine stopped loading: no progress for ${ENGINE_BOOT_STALL_MS / 1000} seconds${state.step != null ? ` (at its ${state.step} step)` : ''}.` }
       }
       return null
     }

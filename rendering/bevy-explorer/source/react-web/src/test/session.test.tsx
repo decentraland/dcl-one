@@ -28,6 +28,12 @@ class LaunchRecordingDriver extends FakeDriver {
 class BootPanicDriver extends FakeDriver {
   throwOnLaunch = false
   panic: { message: string } | null = null
+  engineReady(): boolean {
+    return true
+  }
+  engineFirstFrame(): boolean {
+    return false
+  }
   launch(): void {
     if (this.throwOnLaunch) throw new Error('unreachable')
   }

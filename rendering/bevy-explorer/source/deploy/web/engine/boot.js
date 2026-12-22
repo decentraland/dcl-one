@@ -28,13 +28,15 @@
 //     __bevyReadyToLaunch / __bevyLaunch(realm?, position?, host?) — deferred engine_run; `host`
 //                            carries the host's own options (holdWorld, sessionId, campaignAnonUserId) for this launch
 //     __bevyPanic — readable Rust panic text (the JS throw is a generic "unreachable" trap)
-//     __bevyBootFailure — { message }, set when the boot fails before the engine can run: its
-//       initialisation or the render worker's GPU set-up rejected. The crash watchdog is not armed
-//       before the first heartbeat, so the host shows its start-up error for it
+//     __bevyBootFailure — { message }, set when the engine does not start: its initialisation
+//       rejected, or its render or engine worker reported that it did not start. The crash watchdog
+//       is not armed before the first heartbeat, so the host shows its start-up error for it
 //       (library/explorer-core/engine/startupWatch.ts); the host sets it too when this module does
 //       not load (EngineHost)
-//     __engineFirstFrame — true from the launched engine's first heartbeat: the host's sign of life
-//       after a launch
+//     __bevyBootRan — false from this module's first statement, true from its last: false once it
+//       loaded means that it threw as it ran
+//     __engineFirstFrame — false until the launched engine's first heartbeat, then true: the host's
+//       sign of life after a launch
 //     __perfAppend / __perfPanic / __perfEnd / __perfStream — the benchmark stream's page side,
 //       defined only when the host set window.__bevyPerfStream (above) with a path perf_stream.js
 //       accepts: the engine's log and CSV bytes go to the harness through it. The engine's panic
@@ -79,6 +81,9 @@
 //       unknown), so the host can hold a link's world for its welcome page; set alongside too
 import { initEngine, start, prepareRender, applyOptionsToUrlParams, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode } from './engine.js'
 import { createPerfStream } from './perf_stream.js'
+
+window.__bevyBootRan = false
+window.__engineFirstFrame = false
 
 // ---- boot progress (replaces ui.js's DOM loading steps) -----------------------------------------
 // Weight of each step in the overall bar (sums to 100). Step ids are read by the React login bar
@@ -518,6 +523,15 @@ window.__bevyExitFullscreen = () => {
 }
 
 // ---- boot: compile WASM + warm the GPU cache, then wait for the host to launch -------------------
+// The engine did not start. The watchdog is not armed before the first heartbeat, so the host shows
+// its start-up error for this.
+function bootFailed(e) {
+  console.error('[boot] the engine did not start', e)
+  window.reportEngineError?.(e, 'boot')
+  const why = typeof e === 'string' ? e : e?.message || String(e)
+  window.__bevyBootFailure ??= { message: `The engine could not start: ${why}` }
+}
+
 initEngine()
   .then(() => {
     // An invalid hash throws here and fails the boot, rather than the engine quietly connecting
@@ -549,13 +563,13 @@ initEngine()
     }
     window.setLoadingStepActive('gpu')
     // spawns the render worker; gpu_cache.js warms its device there before the launch
-    return prepareRender()
+    return prepareRender(bootFailed)
   })
   .then(() => {
     window.setLoadingStepCompleted('gpu')
     // Deferred launch: the host calls this once the user picks a destination — avoiding a wasted
     // default-realm load. One engine per page (see start()'s __bevyStarted guard).
-    window.__bevyLaunch = (realm, position, host) => start({ ...config, holdWorld: host?.holdWorld === true, sessionId: host?.sessionId, campaignAnonUserId: host?.campaignAnonUserId, realm, position })
+    window.__bevyLaunch = (realm, position, host) => start({ ...config, holdWorld: host?.holdWorld === true, sessionId: host?.sessionId, campaignAnonUserId: host?.campaignAnonUserId, realm, position }, bootFailed)
     // The home that applies at startup ({ realm (null = none pinned), parcel: "x,y", pinned }), valid once
     // engine_init has loaded the config — the host's places picker targets it from "Skip to
     // Home" before launching.
@@ -565,10 +579,6 @@ initEngine()
     window.__bevyTermsAccepted = () => { try { return engine_terms_accepted() } catch { return null } }
     window.__bevyReadyToLaunch = true
   })
-  .catch((e) => {
-    console.error('[boot] engine init failed', e)
-    window.reportEngineError?.(e, 'boot')
-    // the watchdog is not armed before the first heartbeat: the host shows its start-up error for this
-    const why = typeof e === 'string' ? e : e?.message || String(e)
-    window.__bevyBootFailure ??= { message: `The engine could not start: ${why}` }
-  })
+  .catch(bootFailed)
+
+window.__bevyBootRan = true

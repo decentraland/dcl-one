@@ -1,22 +1,22 @@
 // DOMAIN: the engine wasm's download (deploy/web/engine/engine.js) reports every chunk to the loader,
 // also when no manifest and no Content-Length tell its size. The start-up watch takes a loader that
-// reports nothing for a stalled boot, so a slow download must keep reporting. engine.js imports the
-// wasm-bindgen glue, which is built and not checked in, so its download functions run from its source.
+// reports nothing for a stalled boot, so a slow download must keep reporting.
 
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+
+// built with the wasm, and not checked in
+vi.mock('./pkg/webgpu_build.js', () => ({}))
+// the scene sandbox binds browser internals as it is evaluated, and nothing here starts a scene
+vi.mock('../../../deploy/web/engine/sandbox_host.js', () => ({ createSandboxHost: vi.fn() }))
 
 type Download = (url: string, expectedSize: number | null, onProgress: (percent: number) => void, onDownloaded: () => void) => Promise<unknown>
+let compileWasmWithProgress: Download
 
-function downloader(): Download {
-  const source = readFileSync(join(process.cwd(), '../deploy/web/engine/engine.js'), 'utf8')
-  const from = source.indexOf('/**\n * Fetches a URL with download progress tracking.')
-  const to = source.indexOf('/**\n * Initializes the WASM engine')
-  const percentOf = source.match(/^const percentOf = .*$/m)?.[0] ?? ''
-  if (from < 0 || to < from) throw new Error('engine.js no longer holds its download functions where this test reads them')
-  return new Function(`${percentOf}\n${source.slice(from, to)}\nreturn compileWasmWithProgress`)() as Download
-}
+beforeAll(async () => {
+  vi.stubGlobal('window', globalThis)
+  // @ts-expect-error TS7016: plain JS served as is by the engine page, so it has no declarations
+  ;({ compileWasmWithProgress } = await import('../../../deploy/web/engine/engine.js'))
+})
 
 const CHUNKS = 5
 const CHUNK_BYTES = 8
@@ -49,7 +49,7 @@ it.each([
   vi.stubGlobal('WebAssembly', { compileStreaming, compile: async () => ({}) })
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   const reports: number[] = []
-  await downloader()('https://cdn.example/engine.wasm', null, (percent) => reports.push(percent), () => undefined)
+  await compileWasmWithProgress('https://cdn.example/engine.wasm', null, (percent) => reports.push(percent), () => undefined)
   expect(reports.filter((percent) => percent === 0).length).toBeGreaterThanOrEqual(CHUNKS)
 })
 
@@ -57,6 +57,6 @@ it('reports the percentage of a wasm whose size the manifest tells', async () =>
   vi.stubGlobal('fetch', async () => unsized())
   vi.stubGlobal('WebAssembly', { compileStreaming: streamed })
   const reports: number[] = []
-  await downloader()('https://cdn.example/engine.wasm', CHUNKS * CHUNK_BYTES, (percent) => reports.push(percent), () => undefined)
+  await compileWasmWithProgress('https://cdn.example/engine.wasm', CHUNKS * CHUNK_BYTES, (percent) => reports.push(percent), () => undefined)
   expect(reports).toEqual([20, 40, 60, 80, 100, 100])
 })

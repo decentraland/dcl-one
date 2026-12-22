@@ -14,7 +14,7 @@ vi.mock('@hud-host', async (importOriginal) => ({
 
 const { EngineHost } = await import('../features/engine/EngineHost')
 
-type BootWindow = Window & { __bevyBootFailure?: { message: string }; __bevyLoadProgress?: number }
+type BootWindow = Window & { __bevyBootFailure?: { message: string }; __bevyLoadProgress?: number; __bevyBootRan?: boolean }
 const page = window as BootWindow
 
 function bootScript(): HTMLScriptElement {
@@ -44,12 +44,26 @@ describe('the engine boot module', () => {
     expect(rpc.bootFailure()).toMatch(/did not run/)
   })
 
-  it('is no failure when it ran', () => {
+  it('is a start-up failure when it throws after it published its progress', () => {
+    const rpc = new EngineRpc()
+    rpc.setWindow(window)
+    delete page.__bevyBootFailure
+    page.__bevyLoadProgress = 0
+    page.__bevyBootRan = false
+    bootScript().dispatchEvent(new Event('load'))
+    expect(rpc.bootFailure()).toMatch(/did not run/)
+  })
+
+  it.each([
+    ['it ran', true],
+    ['it is an older copy, which does not say that it ran', undefined]
+  ])('is no failure when %s', (_, ran) => {
     const rpc = new EngineRpc()
     rpc.setWindow(window)
     delete page.__bevyBootFailure
     // what boot.js publishes as it is evaluated
     page.__bevyLoadProgress = 0
+    page.__bevyBootRan = ran
     bootScript().dispatchEvent(new Event('load'))
     expect(rpc.bootFailure()).toBeNull()
   })

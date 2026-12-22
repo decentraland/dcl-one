@@ -17,8 +17,9 @@ const NODE_REALM = ['src/test/bridgeHashing.test.ts', 'src/test/editorScene.test
 export default defineConfig({
   plugins: [react(), {
     name: 'scene-system-modules',
-    // The scene runtime supplies the `~system/*` virtual modules. Tests provide their methods with vi.mock.
-    resolveId(id) { return id.startsWith('~system/') ? id : null }
+    // The scene runtime supplies the `~system/*` virtual modules, and the wasm build the engine's glue
+    // that engine.js imports. Tests provide their methods with vi.mock.
+    resolveId(id) { return id.startsWith('~system/') || id === './pkg/webgpu_build.js' ? id : null }
   }],
   resolve: { alias: SHARED_ALIASES, dedupe: SHARED_DEDUPE },
   // The shared sources live outside this app (vite.shared.ts), like in vite.config.ts.

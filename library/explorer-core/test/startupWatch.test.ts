@@ -2,7 +2,7 @@
 // it fails ends in an error the player can see; none of them leaves the loading bar up for ever.
 
 import { describe, expect, it } from 'vitest'
-import { createStartupWatch, ENGINE_BOOT_STALL_MS, ENGINE_FIRST_FRAME_MS, type StartupState } from '../engine/startupWatch'
+import { createStartupWatch, ENGINE_BOOT_STALL_MS, ENGINE_FIRST_FRAME_MS, ENGINE_PANIC_WINDOW_MS, type StartupState, type StartupTrouble } from '../engine/startupWatch'
 
 const booting = (over: Partial<StartupState> = {}): StartupState => ({
   failure: null,
@@ -12,17 +12,18 @@ const booting = (over: Partial<StartupState> = {}): StartupState => ({
   ready: false,
   launched: false,
   firstFrame: false,
+  inWorld: false,
   visible: true,
   ...over
 })
 
-/** Checks the state every `every` ms for `ms`, as the session's poll does; the first message it reports. */
-function run(watch: ReturnType<typeof createStartupWatch>, clock: { now: number }, ms: number, state: (t: number) => StartupState, every = 200): string | null {
+/** Checks the state every `every` ms for `ms`, as the session's poll does; the first trouble it reports. */
+function run(watch: ReturnType<typeof createStartupWatch>, clock: { now: number }, ms: number, state: (t: number) => StartupState, every = 200): StartupTrouble | null {
   const end = clock.now + ms
   while (clock.now < end) {
     clock.now += every
-    const message = watch.check(state(clock.now), clock.now)
-    if (message != null) return message
+    const trouble = watch.check(state(clock.now), clock.now)
+    if (trouble != null) return trouble
   }
   return null
 }
@@ -31,12 +32,15 @@ describe('the engine start-up watch', () => {
   it('reports a boot the page saw fail (the module did not load, or its initialisation rejected) at once', () => {
     const watch = createStartupWatch()
     const failure = "The engine's files could not be downloaded."
-    expect(watch.check(booting({ failure }), 0)).toBe(failure)
+    expect(watch.check(booting({ failure }), 0)).toEqual({ failure })
   })
 
   it('reports a panic before the first frame at once', () => {
     const watch = createStartupWatch()
-    expect(watch.check(booting({ panic: 'panicked at src/lib.rs:1:1:\nUnable to find a GPU!' }), 0)).toContain('Unable to find a GPU!')
+    const panic = 'panicked at src/lib.rs:1:1:\nUnable to find a GPU!'
+    expect(watch.check(booting({ panic }), 0)).toEqual({ failure: panic })
+    // the call it trapped fails too, with nothing but the trap's own text
+    expect(watch.check(booting({ panic, failure: 'The engine could not start: unreachable' }), 0)).toEqual({ failure: panic })
   })
 
   it('reports a boot that shows no progress for the limit', () => {
@@ -44,7 +48,7 @@ describe('the engine start-up watch', () => {
     const clock = { now: 0 }
     watch.check(booting(), clock.now)
     expect(run(watch, clock, ENGINE_BOOT_STALL_MS - 1000, () => booting())).toBeNull()
-    expect(run(watch, clock, 2000, () => booting())).toMatch(/stopped loading/)
+    expect(run(watch, clock, 2000, () => booting())).toEqual({ stall: expect.stringMatching(/stopped loading/) })
   })
 
   it('waits as long as the boot moves, however slowly', () => {
@@ -82,15 +86,47 @@ describe('the engine start-up watch', () => {
     run(watch, clock, ENGINE_FIRST_FRAME_MS * 2, () => booting({ ready: true, step: null }))
     const launched = () => booting({ ready: true, step: null, launched: true })
     expect(run(watch, clock, ENGINE_FIRST_FRAME_MS - 1000, launched)).toBeNull()
-    expect(run(watch, clock, 2000, launched)).toMatch(/did not start drawing/)
+    expect(run(watch, clock, 2000, launched)).toEqual({ stall: expect.stringMatching(/did not start drawing/) })
   })
 
-  it('stops watching once the first frame came', () => {
+  it.each([
+    ['the loader reports again', booting({ reports: 11 })],
+    ['the engine is ready', booting({ ready: true, step: null })]
+  ])('withdraws the stall of a slow boot once %s', (_, moved) => {
     const watch = createStartupWatch()
     const clock = { now: 0 }
-    const drawn = () => booting({ ready: true, step: null, launched: true, firstFrame: true })
-    expect(run(watch, clock, ENGINE_FIRST_FRAME_MS * 3, drawn)).toBeNull()
-    expect(watch.settled(drawn())).toBe(true)
+    expect(run(watch, clock, ENGINE_BOOT_STALL_MS + 1000, () => booting())).not.toBeNull()
+    expect(watch.check(booting(), (clock.now += 200))).not.toBeNull()
+    expect(watch.check(moved, (clock.now += 200))).toBeNull()
+  })
+
+  it('withdraws the stall of a slow launch once its first frame comes', () => {
+    const watch = createStartupWatch()
+    const clock = { now: 0 }
+    const launched = booting({ ready: true, step: null, launched: true })
+    expect(run(watch, clock, ENGINE_FIRST_FRAME_MS + 1000, () => launched)).not.toBeNull()
+    const drawn = { ...launched, firstFrame: true }
+    expect(watch.check(drawn, (clock.now += 200))).toBeNull()
+    expect(watch.settled(drawn)).toBe(true)
+  })
+
+  it('still reports a panic in the moment after the first frame, then stops watching', () => {
+    const watch = createStartupWatch()
+    const clock = { now: 0 }
+    const drawn = booting({ ready: true, step: null, launched: true, firstFrame: true })
+    expect(run(watch, clock, ENGINE_PANIC_WINDOW_MS - 1000, () => drawn)).toBeNull()
+    expect(watch.settled(drawn)).toBe(false)
+    expect(watch.check({ ...drawn, panic: 'panicked' }, clock.now)).toEqual({ failure: 'panicked' })
+    expect(run(watch, clock, 1200, () => drawn)).toBeNull()
+    expect(watch.settled(drawn)).toBe(true)
+    expect(watch.check({ ...drawn, panic: 'panicked' }, clock.now)).toBeNull()
+  })
+
+  it('stops watching once the world is reached', () => {
+    const watch = createStartupWatch()
+    const entered = booting({ ready: true, step: null, launched: true, firstFrame: true, inWorld: true })
+    expect(watch.check({ ...entered, panic: 'panicked' }, 0)).toBeNull()
+    expect(watch.settled(entered)).toBe(true)
     expect(watch.settled(booting())).toBe(false)
   })
 })

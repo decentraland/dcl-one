@@ -5,7 +5,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, waitFor } from '@testing-library/react'
-import { ENGINE_FIRST_FRAME_MS } from '@explorer-core/engine/startupWatch'
+import { ENGINE_BOOT_STALL_MS, ENGINE_FIRST_FRAME_MS } from '@explorer-core/engine/startupWatch'
 import { FakeDriver, renderSession } from '../harness'
 
 /** An engine whose boot the page reports failed, as boot.js or the HUD's injection of it does. */
@@ -24,12 +24,18 @@ class FailedBoot extends FakeDriver {
   }
 }
 
-/** An engine ready to launch that, once launched, draws (or never draws) a first frame. */
+/** An engine ready to launch (unless `ready` says not yet) that, once launched, draws (or never
+ *  draws) a first frame. */
 class Launching extends FakeDriver {
   launched = false
   drawn = false
+  ready = true
+  panic: string | null = null
   engineReady(): boolean {
-    return true
+    return this.ready
+  }
+  enginePanic(): { message: string } | null {
+    return this.panic == null ? null : { message: this.panic }
   }
   launch(): void {
     this.launched = true
@@ -71,6 +77,46 @@ describe('a web engine that fails to start', () => {
     act(() => vi.advanceTimersByTime(ENGINE_FIRST_FRAME_MS + 2000))
 
     expect(h.session().fatalError).toMatchObject({ source: 'launch', message: expect.stringMatching(/did not start drawing/) })
+  })
+
+  it('takes that error back when a slow engine draws its first frame after the limit', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const driver = new Launching()
+    const h = renderSession(undefined, driver)
+    await waitFor(() => expect(driver.launched).toBe(true))
+    act(() => vi.advanceTimersByTime(ENGINE_FIRST_FRAME_MS + 2000))
+    expect(h.session().fatalError).toMatchObject({ source: 'launch' })
+
+    driver.drawn = true
+    act(() => vi.advanceTimersByTime(400))
+
+    expect(h.session().fatalError).toBeNull()
+  })
+
+  it('takes the error of a stalled boot back when the engine gets ready, and launches it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const driver = new Launching()
+    driver.ready = false
+    const h = renderSession(undefined, driver)
+    act(() => vi.advanceTimersByTime(ENGINE_BOOT_STALL_MS + 2000))
+    expect(h.session().fatalError).toMatchObject({ source: 'launch', message: expect.stringMatching(/stopped loading/) })
+
+    driver.ready = true
+    act(() => vi.advanceTimersByTime(400))
+
+    expect(h.session().fatalError).toBeNull()
+    await waitFor(() => expect(driver.launched).toBe(true))
+  })
+
+  it('shows a panic of the launched engine over the crash that came with it', async () => {
+    const driver = new Launching()
+    const h = renderSession(undefined, driver)
+    await waitFor(() => expect(driver.launched).toBe(true))
+    act(() => {
+      ;(window as Window & { __onEngineCrash?: (message: string, source: string) => void }).__onEngineCrash?.('[gpu fatal] device lost', 'gpu')
+      driver.panic = 'panicked at src/lib.rs:1:1'
+    })
+    await waitFor(() => expect(h.session().fatalError).toEqual({ message: 'panicked at src/lib.rs:1:1', source: 'launch' }))
   })
 
   it('shows nothing for a launched engine that drew its first frame', async () => {

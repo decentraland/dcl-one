@@ -57,15 +57,16 @@ export class EngineRpc {
     return this.win?.__bevyPanic ?? null
   }
 
-  /** A start-up failure the page saw before the engine could run: the boot module not loading
-   *  (EngineHost), or its initialisation or the GPU set-up rejecting (boot.js). Null while none. */
+  /** A start-up failure the page saw: the boot module not loading (EngineHost), or the engine's
+   *  initialisation, its GPU set-up or its launched run failing to start (boot.js). Null while none. */
   bootFailure(): string | null {
     return this.win?.__bevyBootFailure?.message ?? null
   }
 
-  /** True once the launched engine drew its first frame (boot.js, on its first heartbeat). */
-  engineFirstFrame(): boolean {
-    return this.win?.__engineFirstFrame === true
+  /** Whether the launched engine drew its first frame (boot.js, on its first heartbeat). Undefined
+   *  until boot.js ran, and for good with one that does not tell: the browser may hold an older copy. */
+  engineFirstFrame(): boolean | undefined {
+    return this.win?.__engineFirstFrame
   }
 
   /** Drop the stashed panic once consumed — it's set on every "panicked at" log and never cleared by

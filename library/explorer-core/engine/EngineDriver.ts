@@ -161,7 +161,7 @@ export class EngineDriver implements LoginDriver {
     return this.rpc.bootFailure()
   }
 
-  engineFirstFrame(): boolean {
+  engineFirstFrame(): boolean | undefined {
     return this.rpc.engineFirstFrame()
   }
 

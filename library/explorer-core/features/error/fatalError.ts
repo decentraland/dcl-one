@@ -26,11 +26,23 @@ export const DIALOG_TITLE: Record<DialogSource, string> = {
   realm: 'World not found',
   bridge: 'HUD not connected'
 }
-/** The session's error once the engine's start-up failed: nothing runs behind it, so it takes the
- *  place of an error the player could dismiss, back to a loading bar that never ends. */
-export function startupFailure(prev: FatalError | null, message: string): FatalError {
-  return prev?.source === 'launch' || prev?.source === 'react' ? prev : { message, source: 'launch' }
-}
 export function isDialogSource(source: FatalError['source']): source is DialogSource {
   return source in DIALOG_TITLE
+}
+
+// How much of the session an error ends. After `launch` and `react` nothing runs behind the screen,
+// so neither gives way to an error the player could dismiss, back to a loading bar that never ends.
+const priority = {
+  bridge: 0,
+  realm: 1,
+  runtime: 2,
+  launch: 3,
+  react: 3
+} satisfies Record<FatalError['source'], number>
+/** The error to show when `next` comes while `previous` is up: the one that ends more; the first of
+ *  two alike, except that a newer realm or runtime error replaces its own kind. */
+export function preferFatalError(previous: FatalError | null, next: FatalError): FatalError {
+  if (!previous || priority[next.source] > priority[previous.source]) return next
+  if (next.source === previous.source && (next.source === 'runtime' || next.source === 'realm')) return next
+  return previous
 }
