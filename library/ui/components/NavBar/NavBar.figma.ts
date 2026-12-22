@@ -2,6 +2,7 @@
 // source=components/NavBar/NavBar.tsx
 // component=NavBar
 // contract=1
+// required=signed-in
 
 // Hand-written component: viewport is CSS media queries, so the mapping keeps only the properties that
 // change the API. Balances and the account come from the app's data.

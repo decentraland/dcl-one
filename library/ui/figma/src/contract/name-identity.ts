@@ -116,7 +116,6 @@ function nameCompatibility(
   // least one of them must be given.
   if (enums.size > 0 && !requested.some(([property]) => enums.has(property)))
     return { ok: false, reason: 'name-unconfirmed', reads: [...enums.keys()] }
-  if (requested.length === 0) return { ok: true }
   // A Figma BOOLEAN component property (booleanProperties) does not tell two components apart, so one the
   // mapping does not read is left to the unmapped-figma-property warning. One the mapping reads as a variant
   // is a different property, so it does not fit.
@@ -128,9 +127,13 @@ function nameCompatibility(
     const supported = enums.get(property)
     return supported && !supported.includes(value) ? [{ property, value, supported }] : []
   })
-  return unknown.length || unsupported.length
-    ? { ok: false, reason: 'name-incompatible', unknown, unsupported }
-    : { ok: true }
+  if (unknown.length || unsupported.length)
+    return { ok: false, reason: 'name-incompatible', unknown, unsupported }
+  // Without a required property the usage would miss a prop the component needs.
+  const missing = (mapping.header.required ?? []).filter(
+    (property) => !Object.hasOwn(variantProperties, property)
+  )
+  return missing.length ? { ok: false, reason: 'name-unconfirmed', reads: missing } : { ok: true }
 }
 
 // With a capture, several captured sets can share a name: the instance's variant properties may fit exactly

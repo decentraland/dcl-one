@@ -605,7 +605,7 @@
       },
       "files": {
         "library/ui/figma/MAINTENANCE.md": {
-          "sha256": "19447168e19fcfd4d2a10575738b633cc4431b3f0ae7036aeb8566a8544f131d",
+          "sha256": "7338c6321cf5c0e5dd42db7af1ef44c3036476f5e42348c9fcc988e06cd4ae22",
           "fds": null,
           "deviation": [
             "live-access-removed",
@@ -2685,7 +2685,7 @@
           ]
         },
         "library/ui/figma/src/contract/manifest-identity.test.ts": {
-          "sha256": "8667d1f113362c8c966d4667b65c05816297d682a5a2daf8061a73249a655074",
+          "sha256": "9325d5a46c0763d36dc24797133fe0b4fa40ba1574473a73b98050ee8d0e0164",
           "fds": null,
           "deviation": [
             "manifest-name-identity"
@@ -2706,18 +2706,19 @@
           ]
         },
         "library/ui/figma/src/contract/mapping-file.test.ts": {
-          "sha256": "f8b86fac208adcbe7c976f32d025642a95eae14c1b357cfbd560e000002c27e3",
+          "sha256": "e9c04bc4ce16b3a3a1c55633a3ab29fd698d3e258514430be59ea48045208fb3",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/mapping-file.test.ts",
             "sha256": "3fc7f835ac082aa0117c60440364287f96ee802971494dad338141f514b62413"
           },
           "deviation": [
             "capture-removed",
-            "resolver-followups"
+            "resolver-followups",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/src/contract/mapping-file.ts": {
-          "sha256": "5a48dde71632a3fd4bcac7f6fd034fbfb0275cc39130f55585ec45f19172d497",
+          "sha256": "5a46b258948959b65db446dc5995a72c4d43f21cbfccfc98f06e693e888764f5",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/mapping-file.ts",
             "sha256": "bac389ac52dfd780a0964aab671ffcccb69f59921d3aeaacef4ec3058d5e8b34"
@@ -2726,7 +2727,8 @@
             "note",
             "live-access-removed",
             "resolver-contract",
-            "resolver-followups"
+            "resolver-followups",
+            "manifest-name-identity"
           ],
           "note": "differed from figma-design-system before this pull request; this pull request removes its live Figma access"
         },
@@ -2746,7 +2748,7 @@
           ]
         },
         "library/ui/figma/src/contract/name-identity.ts": {
-          "sha256": "9380adb79248a4d0906e2e9d891dbf24ffc73ba616cfc52f8d48c82ab8478601",
+          "sha256": "8ccf77471bc52a39a1875a56a41a139ab67989e637d7d9ec9098d226025f8d21",
           "fds": null,
           "deviation": [
             "name-identity",
@@ -2757,7 +2759,7 @@
           ]
         },
         "library/ui/figma/src/contract/resolve.test.ts": {
-          "sha256": "74d4acae440d8c3b092993b849eee2912489415c80471c44f6f1d98562f1b1b6",
+          "sha256": "8bf51100098f126b764c5f9789d7df6c720a66040d8f2618daf6732b8d574236",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/resolve.test.ts",
             "sha256": "d1b50c99ff3cf99f3e7dd425facf4ba9ad171fd8cbe214df0bc3a34bc1ee3bc5"
@@ -2768,11 +2770,12 @@
             "name-identity",
             "accepted-limits",
             "skill-kit-followups",
-            "resolver-followups"
+            "resolver-followups",
+            "manifest-name-identity"
           ]
         },
         "library/ui/figma/src/contract/resolve.ts": {
-          "sha256": "8627a88659e58140e94429588dcf309b9ec49062fdbc4cb985f05d25e748d817",
+          "sha256": "98e2dd0dc9274ec8b0272767f0d00ed35ef9ab3c44bbcebe3cf8cb664e87721e",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/resolve.ts",
             "sha256": "cac48b26148bef9db5d087d2857a7e9eaf89ae33745125d47957678de71dc596"

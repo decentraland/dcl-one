@@ -472,6 +472,39 @@ describe("the library's own mapped sets", () => {
     expect(warning(result!, 'figma-identity-unverified')?.details?.notGiven).toEqual(['tab'])
   })
 
+  it.each<[string, Props, string]>([
+    ['segmented-switch-icon', { state: 'disabled' }, 'selected'],
+    ['segmented-switch-icon', { size: 'md', viewport: 'mobile' }, 'selected'],
+    ['segmented-switch-text', { state: 'disabled' }, 'selected'],
+    ['progress-bar', { size: 'sm' }, 'status'],
+    ['progress-bar', { size: 'sm', label: 'end' }, 'status'],
+    ['NavBar', { theme: 'light' }, 'signed-in']
+  ])('should ask %s with only %j for %s', async (name, variantProperties, missing) => {
+    const [result] = await all([{ name, variantProperties }])
+
+    expect(result!.ok ? [] : result!.errors).toMatchObject([
+      { code: 'identity-uncertain', details: { reason: 'name-unconfirmed', reads: [missing] } }
+    ])
+  })
+
+  it.each<[string, Props, string]>([
+    ['button-download', { viewport: 'mobile' }, '<ButtonDownload label="label" href={href} />'],
+    [
+      'jump-in-cta',
+      { viewport: 'mobile' },
+      '<JumpInCTA viewport="responsive" label="label" href={href} />'
+    ],
+    [
+      'segmented-switch-text',
+      { selected: 'second' },
+      '<SegmentedSwitchText aria-label={label} options={options} value={options[1].value} onChange={onChange} />'
+    ]
+  ])('should leave out of %s with only %j what was not given', async (name, props, usage) => {
+    const [result] = await all([{ name, variantProperties: props }])
+
+    expect(answer(result!).usage).toBe(usage)
+  })
+
   it('should report that show-icons of segmented-switch-icon is not read', async () => {
     const { props } = sets.find((set) => set.name === 'segmented-switch-icon')!.variants[0]!
     const [result] = await all([

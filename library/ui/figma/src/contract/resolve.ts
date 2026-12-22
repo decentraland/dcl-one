@@ -266,7 +266,21 @@ function renderUsage(
       values.set(local.local, (input.texts && own(input.texts, local.layer)) ?? local.layer)
     }
   }
-  const usage = mapping.example!.replace(/\$\{([^}]+)\}/g, (_, expression: string) => {
+  // An attribute whose variant property was not given is left out whole, never written with an empty value.
+  const example = mapping.locals.reduce(
+    (text, local) =>
+      local.kind === 'enum' && own(selection, local.figmaProperty) === undefined
+        ? text.replace(
+            new RegExp(
+              `\\s[\\w-]+=(?:"\\$\\{${local.local}\\}"|\\{\\$\\{${local.local}\\}\\}|\\$\\{${local.local}\\})`,
+              'g'
+            ),
+            ''
+          )
+        : text,
+    mapping.example!
+  )
+  const usage = example.replace(/\$\{([^}]+)\}/g, (_, expression: string) => {
     const value = values.get(expression.trim())
     if (value === undefined) {
       errors.push(

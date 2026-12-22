@@ -2,6 +2,7 @@
 // source=components/ProgressBar/ProgressBar.tsx
 // component=ProgressBar
 // contract=1
+// required=status
 import figma from 'figma'
 const instance = figma.selectedInstance
 

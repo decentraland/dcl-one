@@ -2,6 +2,7 @@
 // source=components/SegmentedSwitch/SegmentedSwitch.tsx
 // component=SegmentedSwitchText
 // contract=1
+// required=selected
 // states=first label#16810:0,second label#16810:43
 
 // Hand-written component: hover and pressed follow the browser, so of `state` only disabled is a prop.
