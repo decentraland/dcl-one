@@ -726,25 +726,19 @@ fn main() -> anyhow::Result<()> {
         .join()
         .map_err(|_| anyhow::anyhow!("CLI parser thread panicked"))?;
     let (mut cli, matches) = parsed.unwrap_or_else(|error| error.exit());
+    let env = |key: &str| std::env::var(key).ok();
+    if let Command::Serve(config) | Command::Index(config) | Command::ProfileImages(config) =
+        &mut cli.command
+    {
+        config.check_subcommand_args(&matches, &env)?;
+    }
     match &mut cli.command {
         Command::Serve(config) => {
-            if let Some(arguments) = matches.subcommand_matches("serve") {
-                config.refuse_argv_secrets(arguments)?;
-            }
-            serve_preflight(config, &|key: &str| std::env::var(key).ok())?;
+            serve_preflight(config, &env)?;
             catalyst::worlds::scene_state::jsruntime::ensure_v8_initialized();
         }
-        Command::Index(config) => {
-            if let Some(arguments) = matches.subcommand_matches("index") {
-                config.refuse_argv_secrets(arguments)?;
-            }
-            check_posture(config)?;
-        }
-        Command::ProfileImages(config) => {
-            if let Some(arguments) = matches.subcommand_matches("profile-images") {
-                config.refuse_argv_secrets(arguments)?;
-            }
-            check_posture(config)?;
+        Command::Index(config) | Command::ProfileImages(config) => {
+            posture::check(config, &env)?;
         }
         _ => {}
     }
@@ -753,11 +747,6 @@ fn main() -> anyhow::Result<()> {
         .build()
         .context("building the tokio runtime")?
         .block_on(run(cli))
-}
-
-/// The refusals of [`posture::check`] against this process's environment.
-fn check_posture(config: &Config) -> anyhow::Result<()> {
-    posture::check(config, &|key: &str| std::env::var(key).ok())
 }
 
 /// Checks Serve's configuration before initializing V8 or starting the runtime:

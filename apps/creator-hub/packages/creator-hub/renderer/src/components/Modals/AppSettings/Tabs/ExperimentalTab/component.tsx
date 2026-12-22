@@ -32,6 +32,12 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
     },
     [settings, updateSettings],
   );
+  const handleTerrainChange = useCallback(
+    (checked: boolean) => {
+      updateSettings({ ...settings, experimentalTerrain: checked });
+    },
+    [settings, updateSettings],
+  );
 
   const handleDclDevPlayChange = useCallback(
     (checked: boolean) => {
@@ -126,6 +132,22 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
             </Text>
           </div>
         </>
+      )}
+      {IS_NON_PRODUCTION_BUILD && (
+        <div className="ExperimentalField">
+          <ToggleRow
+            checked={!!settings.experimentalTerrain}
+            label={t('modal.app_settings.fields.experimental_terrain.toggle')}
+            onChange={handleTerrainChange}
+          />
+          <Text
+            variant="body2"
+            tone="secondary"
+            className="ExperimentalHint"
+          >
+            {t('modal.app_settings.fields.experimental_terrain.help')}
+          </Text>
+        </div>
       )}
     </div>
   );
