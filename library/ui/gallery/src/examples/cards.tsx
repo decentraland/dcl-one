@@ -274,7 +274,7 @@ function EventDetailPreview({ live = false }: { live?: boolean }) {
   )
 }
 
-function PlaceDetailPreview() {
+function PlaceDetailPreview({ showMobileBackLabel = false }: { showMobileBackLabel?: boolean }) {
   const [open, setOpen] = useState(false)
   return (
     <>
@@ -284,7 +284,8 @@ function PlaceDetailPreview() {
         layout="detail"
         title="Genesis Plaza"
         className={layout.placeDetails}
-        mobileBackLabel="Back to gallery"
+        mobileBackLabel={showMobileBackLabel ? 'Back to Places' : 'Back to gallery'}
+        showMobileBackLabel={showMobileBackLabel}
         onClose={() => setOpen(false)}
         image={
           <PlaceDetailPanel
@@ -946,7 +947,14 @@ export const cardEntries: GalleryEntry[] = [
     group: 'Cards',
     summary: 'A place’s live activity, actions and destination.',
     components: ['PlaceDetailPanel'],
-    examples: [{ id: 'details', title: 'Place details', render: () => <PlaceDetailPreview /> }]
+    examples: [
+      { id: 'details', title: 'Place details', render: () => <PlaceDetailPreview /> },
+      {
+        id: 'mobile-back-label',
+        title: 'Place details with a visible back label on phones',
+        render: () => <PlaceDetailPreview showMobileBackLabel />
+      }
+    ]
   },
   {
     name: 'PlaceCard',
