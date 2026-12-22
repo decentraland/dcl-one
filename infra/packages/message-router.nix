@@ -10,7 +10,29 @@ let
   inherit (cast-bot.libwebrtc) crane;
   patchedSource = import ./patched-source.nix { inherit pkgs; };
 
+  root = ../..;
+  backend = root + /services/catalyst;
+  library = root + /library;
+  src = catalyst.memberSource {
+    name = "catalyst-message-router-src";
+    inherit crane;
+    files = [
+      (backend + /message-router)
+      (backend + /config)
+      (backend + /db)
+      (backend + /shared)
+      (library + /dcl-auth)
+      (library + /dcl-http)
+      (library + /dcl-livekit-token)
+      (library + /dcl-metrics)
+      (library + /protocol/proto)
+      (lib.fileset.fileFilter (f: f.hasExt "json") (library + /catalyst-api/openapi))
+      (root + /schemas)
+    ];
+  };
+
   common = catalyst.workspace // {
+    inherit src;
     pname = "catalyst-message-router";
     strictDeps = true;
     doCheck = false;
@@ -27,13 +49,14 @@ let
   # series builds, checked against that rev, as cast-bot vendors them. Assumes the workspace's
   # only git dependency is the patched SDK; another one throws here.
   cargoVendorDir = crane.vendorCargoDeps (common // {
+    src = catalyst.manifests;
     inherit (catalyst.vendorGit) outputHashes;
     overrideVendorGitCheckout = packages: fetched:
       let source = (lib.head packages).source; in
       lib.throwIf (source != sdkSource) "message-router: ${source} is not the patched SDK (${sdkSource})"
         (patchedSource.vendoredCrates crane.craneUtils fetched sdk packages);
   });
-  cargoArtifacts = crane.buildDepsOnly (common // { inherit cargoVendorDir; cargoCheckCommand = "true"; });
+  cargoArtifacts = crane.buildDepsOnly (common // { src = catalyst.manifests; inherit cargoVendorDir; cargoCheckCommand = "true"; });
 in crane.buildPackage (common // {
   inherit cargoArtifacts cargoVendorDir;
   # As cast-bot: libwebrtc stays out of the runtime closure and its notices go beside the binary.
