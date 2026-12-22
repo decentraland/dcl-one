@@ -146,6 +146,11 @@ export function cancellationPending(account: string, id: string): boolean {
   return movingListings(account).some((m) => m.id === id && m.state === "sent");
 }
 
+/** Whether this old listing was seen to come down, here or in another tab: nothing is ever sent to take it down again. */
+export function seenDown(account: string, id: string): boolean {
+  return movingListings(account).some((m) => m.id === id && m.state === "removed");
+}
+
 /** The settled ones seen to come down that the server's list no longer holds: `ids`, as read at `readAt`. */
 export function forgetSettled(account: string, ids: readonly string[], readAt: number): void {
   const gone = movingListings(account).filter((m) => m.state === "removed" && m.told && m.downAt < readAt && !ids.includes(m.id));

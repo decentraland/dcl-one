@@ -507,17 +507,64 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       expect([vi.mocked(prepareImportRow).mock.calls.length, vi.mocked(importListing).mock.calls.length]).toEqual([2, 0]);
     });
 
-    it("reads the list again once the dialog closes, so a changed row opens next time as it is now", async () => {
-      const reads = importable([listing("o1", "Neon Jacket")], [listing("o1", "Neon Jacket", { manaWei: MANA(4) })]);
+    /** The list's reads in turn, each answered once the test releases it: a status or the rows. */
+    function importableHeld(...answers: (unknown[] | number)[]) {
+      const gates = answers.map(() => {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        return { held, release };
+      });
+      let reads = 0;
+      const shop = fakeShop([
+        {
+          method: "GET",
+          path: /^\/v3\/catalog\/importable$/,
+          reply: async () => {
+            const n = Math.min(reads++, answers.length - 1);
+            await gates[n]!.held;
+            const answer = answers[n]!;
+            return typeof answer === "number" ? { status: answer, body: { error: "down" } } : { body: { data: answer } };
+          },
+        },
+        { method: "POST", path: /^\/v1\/credit-quotes$/, reply: ({ body }) => ({ body: { amounts: ((body as { amounts?: string[] })?.amounts ?? []).map(() => "15") } }) },
+      ]);
+      setShopClient(shop.client);
+      onTestFinished(() => setShopClient(null));
+      gates[0]!.release();
+      return { release: (n: number) => act(async () => gates[n]!.release()), reads: () => reads };
+    }
+
+    it("reads the list again once the dialog closes, and opens nothing until that read is back", async () => {
+      const list = importableHeld([listing("o1", "Neon Jacket")], [listing("o1", "Neon Jacket", { manaWei: MANA(4) })]);
       vi.mocked(prepareImportRow).mockRejectedValueOnce(new OldListingChangedError()).mockImplementation(async (item) => read(item.oldTradeId));
       let dialog = await mount("web2");
       expect(await within(dialog).findByRole("alert")).toHaveTextContent(OLD_LISTING_CHANGED_MESSAGE);
-      expect(reads.reads()).toBe(1);
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-      await waitFor(() => expect(reads.reads()).toBe(2));
+      await waitFor(() => expect(list.reads()).toBe(2));
+      // The new read is out: the launcher waits for it instead of opening the list read before.
+      expect(screen.queryByRole("button", { name: "Review and list" })).toBeNull();
+      expect(screen.getByText("Looking for listings to move…")).toBeInTheDocument();
+      expect(prepareImportRow).toHaveBeenCalledTimes(1);
+      await list.release(1);
       fireEvent.click(await screen.findByRole("button", { name: "Review and list" }));
       dialog = screen.getByRole("dialog", { name: "Bring your listings into the Shop" });
       await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+      expect(vi.mocked(prepareImportRow).mock.calls.map(([item]) => item.manaWei)).toEqual([MANA(3), MANA(4)]);
+    });
+
+    it("offers to read the list again when the read after closing fails, and opens the rows it then gets", async () => {
+      const list = importableHeld([listing("o1", "Neon Jacket")], 503, [listing("o1", "Neon Jacket", { manaWei: MANA(4) })]);
+      vi.mocked(prepareImportRow).mockRejectedValueOnce(new OldListingChangedError()).mockImplementation(async (item) => read(item.oldTradeId));
+      const dialog = await mount("web2");
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(OLD_LISTING_CHANGED_MESSAGE);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(list.reads()).toBe(2));
+      await list.release(1);
+      expect(screen.queryByRole("button", { name: "Review and list" })).toBeNull();
+      await list.release(2);
+      fireEvent.click(await screen.findByRole("button", { name: /^(Try again|Retry)$/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Review and list" }));
+      await waitFor(() => expect(prepareImportRow).toHaveBeenCalledTimes(2));
       expect(vi.mocked(prepareImportRow).mock.calls.map(([item]) => item.manaWei)).toEqual([MANA(3), MANA(4)]);
     });
 
@@ -614,6 +661,43 @@ describe("the listing import keeps its outcome until the creator closes it", () 
         fireEvent.click(listButton(dialog, 2));
         await waitFor(() => expect(within(dialog).getAllByText(UNSURE_ROW)).toHaveLength(2));
         expect(vi.mocked(importListing).mock.calls.map(([item]) => item.oldTradeId)).toEqual(["o2"]);
+      });
+
+      it("neither cancels nor lists a row whose old listing another tab took down while the dialog is open", async () => {
+        const DOWN = "Its old listing was already removed, so it can't be listed here.";
+        importable([listing("o1", "Neon Jacket"), listing("o2", "Neon Boots")]);
+        vi.mocked(importListing).mockResolvedValue(undefined as never);
+        const account = fakeWallet().address;
+        const dialog = await mount("web2");
+        await waitFor(() => expect(listButton(dialog, 2)).toBeEnabled());
+        // Unsure first, then seen down by the tab that sent it; the second row goes straight from ready to down.
+        act(() => cancellationMayBeSent(account, "another tab's", jacket));
+        expect(await within(dialog).findByText(UNSURE_ROW)).toBeInTheDocument();
+        act(() => oldListingDown(account, jacket, true));
+        act(() => oldListingDown(account, { ...jacket, id: "o2", name: "Neon Boots" }, true));
+        expect(await within(dialog).findAllByText(DOWN)).toHaveLength(2);
+        for (const name of ["Neon Jacket", "Neon Boots"]) {
+          const box = within(dialog).getByRole("checkbox", { name: `Include ${name}` });
+          expect(box).toBeDisabled();
+          expect(box).not.toBeChecked();
+        }
+        expect(within(dialog).getByRole("button", { name: "List 0 items" })).toBeDisabled();
+        expect(importListing).not.toHaveBeenCalled();
+      });
+
+      it("skips a row at its turn when another tab took its old listing down while an earlier row was moving", async () => {
+        const DOWN = "Its old listing was already removed, so it can't be listed here.";
+        importable([listing("o1", "Neon Jacket"), listing("o2", "Neon Boots")]);
+        const account = fakeWallet().address;
+        vi.mocked(importListing).mockImplementation(async (item) => {
+          if (item.oldTradeId === "o1") oldListingDown(account, { ...jacket, id: "o2", name: "Neon Boots" }, true);
+          return undefined as never;
+        });
+        const dialog = await mount("web2");
+        await waitFor(() => expect(listButton(dialog, 2)).toBeEnabled());
+        fireEvent.click(listButton(dialog, 2));
+        expect(await within(dialog).findByText(DOWN)).toBeInTheDocument();
+        expect(vi.mocked(importListing).mock.calls.map(([item]) => item.oldTradeId)).toEqual(["o1"]);
       });
 
       it("lists a new listing of the same item, which is another old listing", async () => {
