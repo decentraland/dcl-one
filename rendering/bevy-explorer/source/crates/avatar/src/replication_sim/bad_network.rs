@@ -36,9 +36,9 @@ const HANG_S: f64 = 0.5;
 /// pelvis drop.
 const OFF_THE_GROUND_M: f32 = 0.15;
 /// How far past [`catch_up_bound`] a frame may read, as a share of it. The playback closes a
-/// correction on a steady run at that bound exactly, and a frame's step is read from `f32` positions some 650 m
-/// from the origin, a unit in the last place 6e-5 m, up to 0.2 % of a step at 144 frames a
-/// second, and against a speed read from the source's own `f32` positions.
+/// correction on a steady run at that bound exactly, and a frame's step is read from `f32`
+/// positions some 650 m from the origin, a unit in the last place 6e-5 m, up to 0.2 % of a step at
+/// 144 frames a second, and against a speed read from the source's own `f32` positions.
 const CATCH_UP_ROUNDING: f64 = 0.005;
 /// How far a listed measure may move from its recorded value, as a share of it, before the cell
 /// fails as worse.
@@ -224,8 +224,8 @@ macro_rules! bad_network_cells {
 // included. The model's server stamps a state with its arrival, so a queue on the sender's hop
 // packs a run of states close and their chords read faster than the sender went, and the path's
 // speed counts its height, where a cell measures the catch-up across the ground, so a jump's cap
-// is above it: the cells that list `CatchUp` list that. The Pulse server stamps a state with the sender's time, which
-// takes up to 250 ms of the queue back out. An avatar placed by a late teleport that the playhead
+// is above it: the cells that list `CatchUp` list that. The Pulse server stamps a state with the
+// sender's time, which takes up to 250 ms of the queue back out. An avatar placed by a late teleport that the playhead
 // then jumps past (N8, N10) runs to the path instead of snapping there
 // (`curve::crosses_teleport`). An avatar in the air through an outage (`jump_n9`) stays where its
 // run-on ends until states come again.

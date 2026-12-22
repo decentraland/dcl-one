@@ -1206,16 +1206,18 @@ impl Settling {
     }
 }
 
-/// How fast the path through `points` goes, m/s, as the caps read it: the fastest the sender says it
-/// moved at a point ([`sender_speed`]), and no less than its chords show, in three dimensions: a
-/// platform or a lift carries it further than the velocity it sends. A chord's speed is that of the
-/// middle one of three pairs in a row, which passes over a pair that alone jumps or is stamped
-/// close. A pair closer than the sender's regular spacing counts as that long: a queue on the
+/// How fast the path through `points` goes, m/s, as the caps read it: the fastest velocity
+/// sent over them, and no less than their chords show, in three dimensions: a platform or a lift
+/// carries the sender further than the velocity it sends. A chord's speed is that of the middle one
+/// of three pairs in a row, which passes over a pair that alone jumps or is stamped close: after a
+/// pause of the sender's uplink, one pair a third of a second long can cover the whole pause. A pair closer than the sender's regular spacing counts as that long: a queue on the
 /// sender's uplink longer than the server undoes still packs its states' stamps. A pair that is a
 /// snap moves nobody.
 fn path_speed(points: &[Point]) -> f32 {
-    let sent = (0..points.len())
-        .map(|i| sender_speed(points, i))
+    let sent = points
+        .iter()
+        .filter_map(|p| p.velocity)
+        .map(Vec3::length)
         .fold(0.0, f32::max);
     let chord = |a: &Point, b: &Point| {
         if b.snap {
@@ -3575,10 +3577,10 @@ mod tests {
     }
 
     #[test]
-    fn a_run_an_outage_hid_is_caught_up_at_its_pace() {
+    fn a_run_an_outage_hid_is_not_crawled_over() {
         // A sender that stands and still sends its states runs 8 m in a second while its states
-        // from 1.1 to 2.1 s are lost, and stands again. Every state is at rest, and only the gap's
-        // chord shows the run: the avatar runs it over at that pace, not at a crawl.
+        // from 1.1 to 2.1 s are lost, and stands again. Every state is at rest, so the avatar
+        // runs that way over as to a sender that stands, at the floor speed.
         let arrivals: Vec<Arrival> = (0..=60)
             .filter(|k| !(11..=21).contains(k))
             .map(|k| {
@@ -4102,18 +4104,19 @@ mod tests {
 
     /// A run along x at 8 m/s, sent every 100 ms and received 20 ms later, whose sender's uplink
     /// pauses from 1.0 s to `release` s and then lets everything through at once. The server
-    /// stamps what it gets with its own clock, so the first state the burst brings, where the
-    /// sender was 100 ms into the pause, comes stamped `release`, and the states after it,
+    /// places a state on the sender's time at most 250 ms before its arrival, so the first state
+    /// the burst brings, where the sender was 100 ms into the pause, comes stamped `early` seconds
+    /// before `release`, zero from a sender that tells no time of its own, and the states after it,
     /// 100 ms apart, show where the sender is by then, to 5 s. The sender stops dead at 4 s, at
     /// 32 m.
-    fn released_uplink(release: f64) -> Vec<Arrival> {
+    fn released_uplink(release: f64, early: f64) -> Vec<Arrival> {
         let truth = |s: f64| {
             let s = s.min(4.0) as f32;
             let v = if s < 4.0 { 8.0 } else { 0.0 };
             moving(Vec3::X * 8.0 * s, Vec3::X * v, true)
         };
         let before = (0..=10).map(|k| 0.1 * f64::from(k)).map(|s| (s, truth(s)));
-        let first = std::iter::once((release, truth(1.1)));
+        let first = std::iter::once((release - early, truth(1.1)));
         let after = (1..)
             .map(|k| release + 0.1 * f64::from(k))
             .take_while(|s| *s < 5.0)
@@ -4135,7 +4138,12 @@ mod tests {
         // first state of the burst, only 0.8 m past that one, put the path behind it. The avatar
         // waits there for the path instead, then runs on to where the sender is.
         for release in [1.5, 2.0, 3.0, 4.0] {
-            let frames = play_behind(Shaping::default(), &released_uplink(release), 10.0, 0.2);
+            let frames = play_behind(
+                Shaping::default(),
+                &released_uplink(release, 0.0),
+                10.0,
+                0.2,
+            );
             let mut furthest = f32::MIN;
             let mut back = 0.0f32;
             for (_, pose) in &frames {
@@ -4148,6 +4156,24 @@ mod tests {
                 (last.position.x - 32.0).abs() < 1e-2,
                 "release at {release} s: ends at {}",
                 last.position
+            );
+        }
+    }
+
+    #[test]
+    fn a_released_uplink_burst_is_run_over_no_faster_than_the_catch_up_times_the_run() {
+        // The burst's first state is stamped 250 ms before the release, so the pair after it covers
+        // the whole pause in 350 ms: 23 m/s after 1 s, 46 m/s after 2 s. The avatar is drawn no
+        // faster than 1.3 times the 8 m/s the sender runs at.
+        for release in [1.5, 2.0, 3.0] {
+            let arrivals = released_uplink(release, 0.25);
+            let fastest = drawn_velocities(&play_behind(Shaping::default(), &arrivals, 10.0, 0.2))
+                .iter()
+                .map(|(drawn, _)| drawn.length())
+                .fold(0.0, f32::max);
+            assert!(
+                fastest <= DRAWN_CATCH_UP as f32 * 8.0 + 1e-2,
+                "release at {release} s: drawn at {fastest} m/s"
             );
         }
     }
