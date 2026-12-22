@@ -69,12 +69,12 @@ final removal does not repeat it, because a replaced source stays replaced.
 Nothing is discarded on that evidence. The predecessor is still removed from its own room. With a
 self-hosted LiveKit the full token quarantine always applies to a removal the replaced Pulse
 left unconfirmed, because a receipt does not name its successor's room. One already confirmed is
-retired without it. Only a confirmed receipt is retired. A removal with an unknown outcome is still
-never repeated.
+retired without it. Only a confirmed receipt is retired. A removal with an unknown outcome is
+repeated only as the next amendment allows.
 
-## Proposed amendment: repeat an unknown removal of a replaced Pulse
+## Second amendment on 2026-12-22: repeat an unknown removal of a replaced Pulse
 
-Status: proposed. It reverses "an unknown outcome is never repeated" for one case.
+Status: accepted. It reverses "an unknown outcome is never repeated" for one case.
 
 The rule exists because an unknown removal can still arrive. LiveKit names a participant only by
 room and wallet, so a late removal could evict the wallet's new session from that same room. That
