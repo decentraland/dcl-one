@@ -824,8 +824,6 @@ pub(crate) struct PoseSampler {
     course_turn: f64,
     /// The angle from the sender's course to its yaw by the newest state with a course, radians.
     bearing: Option<f32>,
-    /// The fastest the sender crossed the ground since the offset across it last closed, m/s.
-    course_speed: f32,
     /// Playhead and buffer revision of the last frame drawn.
     last: Option<(f64, u64)>,
     /// The points the last frame was drawn from.
@@ -853,7 +851,6 @@ impl PoseSampler {
             heading: Settling::default(),
             course_turn: 0.0,
             bearing: None,
-            course_speed: 0.0,
             last: None,
             path: Vec::new(),
             blocked_at: None,
@@ -1074,15 +1071,17 @@ impl PoseSampler {
     /// Turns the body `dt` seconds' worth, at [`COURSE_TURN_RATE`], toward the sender's angle to
     /// its course, while a large correction closes: a sender that runs forward faces the way it is
     /// drawn moving, one that strafes or backs up strafes or backs along it. Otherwise back to
-    /// `heading`, the sent one. The angle is the `newest` state's; one without a course leaves the
-    /// angle before it for the length of the correction. `moved` is how far across the ground this
-    /// frame draws the avatar moving.
+    /// `heading`, the sent one. `moved` is how far across the ground this frame draws the avatar
+    /// moving.
+    ///
+    /// The angle is the `newest` state's. One without a course, a stop, leaves the angle before it
+    /// while the correction is large; with a smaller one it is forgotten, so an avatar that ran on
+    /// past a stop closes that backwards as sent.
     ///
     /// Large is longer than the run-on's reach at `speed`, the sender's across the ground, or at
     /// the closing floor for a slower one: the furthest a run-on alone leaves the avatar past a
-    /// stop, which it closes backwards. A reach set shorter than shipped does not lower it: small
-    /// corrections come with any jitter. The speed is held while the offset is open, since the
-    /// buffer drops the running points before such an overshoot is closed.
+    /// stop. A reach set shorter than shipped does not lower it: small corrections come with any
+    /// jitter.
     fn turn_to_course(
         &mut self,
         newest: Option<&Point>,
@@ -1092,13 +1091,8 @@ impl PoseSampler {
         dt: f64,
     ) {
         let offset = self.across.offset.length();
-        self.course_speed = if offset < OFFSET_NEGLIGIBLE {
-            speed
-        } else {
-            self.course_speed.max(speed)
-        };
         let reach = self.shaping.reach.max(EXTRAPOLATE_REACH_SECS);
-        let large = offset > reach * f64::from(self.course_speed).max(self.shaping.closing_floor);
+        let large = offset > reach * f64::from(speed).max(self.shaping.closing_floor);
         let sent = newest.and_then(|p| Some(p.yaw - course(p.velocity?)?));
         self.bearing = sent.or(self.bearing.filter(|_| large));
         let target = self
