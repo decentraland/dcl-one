@@ -333,8 +333,9 @@ impl Guards {
         !(awaiting && !retried && cap > 1 && total + 1 >= cap)
     }
 
-    /// A create can finish out of order or after its start expired. Only starts
-    /// with the same expiry and retry status are interchangeable.
+    /// Refunds a failed create using the exact instant and retry flag passed to
+    /// `take_start`. Creates can finish out of order. Once the original start
+    /// leaves the window, its refund does nothing.
     pub fn return_start(&self, started_at: Instant, retry: bool) {
         let mut starts = self.starts.lock();
         if let Some(i) = starts.iter().position(|s| *s == (started_at, retry)) {
