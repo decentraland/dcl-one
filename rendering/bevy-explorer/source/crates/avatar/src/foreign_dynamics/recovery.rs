@@ -11,13 +11,16 @@ use bevy::prelude::*;
 use comms::pulse::REST_SPEED;
 
 use super::RemoteTimeline;
-use crate::remote_timeline::{buffer::Point, curve::RenderedPose};
+use crate::remote_timeline::{
+    buffer::Point,
+    curve::{carried, RenderedPose},
+};
 
-/// A correction longer than this across the ground starts a recovery, m. A shorter one with no
-/// run-on before it is a late state's, closed within a few steps.
-const START_OFFSET: f32 = 1.0;
 /// A recovery ends once the correction left across the ground is this short, m.
 const END_OFFSET: f32 = 0.05;
+/// A sender that sends standing still with more speed than this is moved by the ground, m/s: the
+/// slowest walk sent as standing still is slower.
+const GROUND_SPEED: f32 = 2.0 * REST_SPEED;
 
 /// Set while the avatar recovers: the speed across the ground, m/s, its sender had at the state
 /// whose gait and clip are due. `None` on the timeline of received states, where they play as sent.
@@ -28,55 +31,69 @@ pub struct RemoteRecovery(pub(crate) Option<f32>);
 #[derive(Default)]
 pub(super) struct Recovery {
     active: bool,
-    /// Where the last frame drew the avatar.
-    drawn: Option<Vec3>,
-    /// The velocity across the ground this frame's step was drawn at, m/s.
-    velocity: Vec3,
-}
-
-/// What a frame's step of the recovery reads.
-pub(super) struct Frame<'a> {
-    pub(super) pose: &'a RenderedPose,
-    pub(super) points: &'a [Point],
-    pub(super) t_play: f64,
-    pub(super) dt: f64,
-    /// The pose was cut to its place this frame, so its step is no motion.
-    pub(super) snapped: bool,
-    /// The gait sent for the playhead is not standing still.
-    pub(super) sent_moving: bool,
-    /// How long past the newest state the path runs at the sent velocity, seconds.
-    pub(super) steady: f64,
+    /// The sender stands on ground that moves it.
+    carried: bool,
 }
 
 impl Recovery {
-    /// A recovery starts where the run-on past a moving newest state begins to slow, or at a
-    /// correction past [`START_OFFSET`]. It lasts until the correction is closed and the playhead
-    /// is between two states of the regular stream, or at one that stands.
-    pub(super) fn step(&mut self, frame: Frame) {
-        let Frame { pose, points, .. } = frame;
-        let from = self.drawn.replace(pose.position);
-        let Some(from) = from.filter(|_| !frame.snapped && frame.dt > 0.0) else {
+    /// Steps the recovery to the `pose` drawn at `t_play` on the path through `points`.
+    /// `sent_moving`: the gait sent for it is not standing still. `steady`: how long past the
+    /// newest state the path runs at the sent velocity, seconds, unless its sender was braking.
+    ///
+    /// A recovery starts where that time ends, past a moving newest state, or at a large
+    /// correction. It lasts until the correction is closed and the playhead is between two states
+    /// of the regular stream, or at one that stands. A sender that stands on moving ground stands
+    /// through it: the speed drawn is the ground's.
+    pub(super) fn step(
+        &mut self,
+        pose: &RenderedPose,
+        points: &[Point],
+        t_play: f64,
+        sent_moving: bool,
+        steady: f64,
+    ) {
+        let next = points.partition_point(|point| point.s <= t_play);
+        self.carried = !sent_moving && self.on_moving_ground(points, next);
+        if self.carried || pose.drawn_velocity.is_none() {
             self.active = false;
             return;
-        };
-        self.velocity = ((pose.position - from) / frame.dt as f32).with_y(0.0);
-        let offset = pose.offset.with_y(0.0).length();
-        let runs_on = pose.extrapolating && frame.sent_moving;
-        let past = points.last().map_or(0.0, |last| frame.t_play - last.s);
+        }
+        let runs_on = pose.extrapolating && sent_moving;
+        let past = points.last().map_or(0.0, |last| t_play - last.s);
         // The pair played spans the loss: the states say where it ends, not how it went.
-        let in_gap = points
-            .get(points.partition_point(|point| point.s <= frame.t_play))
-            .is_some_and(|next| !next.continuous);
-        self.active = (runs_on && past > frame.steady)
-            || offset > START_OFFSET
+        let in_gap = points.get(next).is_some_and(|next| !next.continuous);
+        let offset = pose.offset.with_y(0.0).length();
+        self.active = (runs_on && past > steady)
+            || pose.offset_large
             || (self.active && (runs_on || in_gap || offset > END_OFFSET));
+    }
+
+    /// Whether the ground moves a standing sender at the state before `next`: it sends that
+    /// velocity, or its positions show it ([`carried`]). Across a loss the positions do not tell
+    /// for two states; until then the ground does what it did.
+    fn on_moving_ground(&self, points: &[Point], next: usize) -> bool {
+        let Some(at) = next.checked_sub(1) else {
+            return self.carried;
+        };
+        let sent = points[at].velocity.unwrap_or_default().with_y(0.0).length();
+        if sent > GROUND_SPEED {
+            return true;
+        }
+        let regular = at >= 2 && points[at - 1].continuous && points[at].continuous;
+        if regular {
+            carried(points, at)
+        } else {
+            self.carried
+        }
     }
 }
 
 impl RemoteTimeline {
     /// While the avatar recovers, the velocity it is drawn at across the ground, m/s.
     pub(super) fn drawn_velocity(&self) -> Option<Vec3> {
-        self.recovery.active.then_some(self.recovery.velocity)
+        self.pose
+            .and_then(|pose| pose.drawn_velocity)
+            .filter(|_| self.recovery.active)
     }
 
     /// This frame's [`RemoteRecovery`].
@@ -135,6 +152,8 @@ mod tests {
         lossless: bool,
         /// The ground carries it at [`SPEED`]: it stands on it, and sends that it does.
         carried: bool,
+        /// The speed it plays its scene's clips at.
+        clip_speed: f32,
     }
 
     impl Default for Sender {
@@ -144,6 +163,7 @@ mod tests {
                 scene: false,
                 lossless: false,
                 carried: false,
+                clip_speed: 1.0,
             }
         }
     }
@@ -158,7 +178,7 @@ mod tests {
                     if runs { Clip::Run } else { Clip::Idle }.scene_name()
                 ),
                 r#loop: true,
-                speed: 1.0,
+                speed: self.clip_speed,
                 idle: !runs,
                 transition_seconds: 0.2,
                 ..Default::default()
@@ -401,18 +421,65 @@ mod tests {
         }
     }
 
-    /// A sender that stands on moving ground stands on it through the run-on of a loss too.
+    /// A sender that stands on moving ground stands on it through a loss: the run-on, and the
+    /// catch-up to where the ground took it.
     #[test]
-    fn a_carried_avatar_stands_while_its_run_on_slows() {
+    fn a_carried_avatar_stands_through_a_loss() {
         let drawn = play(
             Sender {
                 carried: true,
                 ..Default::default()
             },
-            RESUMED,
+            7.0,
         );
-        for d in between(&drawn, 1.0, RESUMED) {
+        assert!(catch_up(&drawn, 3.5).len() > 20);
+        for d in between(&drawn, 1.0, 7.0) {
             assert_eq!(d.clip, Clip::Idle, "{d:?}");
         }
+    }
+
+    /// The stop comes just after the last state before the loss: the run-on goes past it, and the
+    /// avatar steps back to it, its clip in reverse, instead of sliding there in idle.
+    #[test]
+    fn a_run_on_past_a_lost_stop_steps_back_to_it() {
+        let stop = 1.95;
+        let drawn = play(
+            Sender {
+                stop,
+                ..Default::default()
+            },
+            6.0,
+        );
+        let end = SPEED * stop as f32;
+        let halted = between(&drawn, HALTED, RESUMED)[0];
+        assert!(halted.north > end + 0.5, "no overshoot: {halted:?}");
+        let back = between(&drawn, RESUMED, 5.0);
+        assert!(
+            back.iter()
+                .any(|d| d.clip != Clip::Idle && d.clip_speed < 0.0),
+            "{back:?}"
+        );
+        for d in between(&drawn, 5.0, 6.0) {
+            assert_eq!(d.clip, Clip::Idle, "{d:?}");
+            assert!((d.north - end).abs() < 0.05, "{d:?}");
+        }
+    }
+
+    /// A peer's clip at the largest speed a number holds stays a number while a catch-up hurries
+    /// it: the clip player panics on an infinite one.
+    #[test]
+    fn a_catch_up_hurries_no_clip_to_an_infinite_speed() {
+        let drawn = play(
+            Sender {
+                scene: true,
+                clip_speed: f32::MAX,
+                ..Default::default()
+            },
+            7.0,
+        );
+        assert!(catch_up(&drawn, SPEED + 1.0)
+            .iter()
+            .any(|d| d.source == ActiveEmoteSource::SceneMovementAnim));
+        assert!(drawn.iter().all(|d| d.clip_speed.is_finite()));
     }
 }

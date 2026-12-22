@@ -164,8 +164,8 @@ pub(crate) fn fallback_gait(damped_speed: f32) -> MoveKind {
 /// How far past a threshold of [`fallback_gait`] the speed goes before a recovering avatar changes
 /// its gait, m/s, so a speed near one does not flicker between two gaits.
 const RECOVERY_GAIT_BAND: f32 = 0.3;
-/// The most a recovering avatar hurries the clip its sender plays. Path and correction together
-/// are drawn at most 1.7 times the sender's speed; a state sent as it sped up reads more.
+/// The most a recovering avatar hurries the clip its sender plays. A catch-up is drawn below that,
+/// but a state sent as its sender sped up can read any share of the speed drawn.
 const RECOVERY_PACE_MAX: f32 = 2.0;
 
 /// The gait of a remote avatar recovering from lost states, by the damped speed it is drawn at:
@@ -1517,7 +1517,8 @@ pub fn animate(
                     restart: is_new_anim,
                     ..Default::default()
                 },
-                speed: req.usable_speed() * pace,
+                // A peer's speed can be any finite number: hurried, it stays one.
+                speed: (req.usable_speed() * pace).clamp(f32::MIN, f32::MAX),
                 transition_seconds: req.usable_transition_seconds(),
                 initial_audio_mark: None,
                 overridable: req.idle,

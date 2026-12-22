@@ -47,7 +47,7 @@ use crate::{
     remote_timeline::{
         buffer::{Inserted, SampleBuffer, NOMINAL_INTERVAL_SECS},
         clock::{ClockFloor, CLOCK_ROLLBACK_SECS},
-        curve::{EdgeMode, PoseSampler, RenderedPose, RunOn},
+        curve::{steady_secs, EdgeMode, PoseSampler, RenderedPose, RunOn},
         delay::{DelayController, PlayheadStep},
         legacy_animation::{Announced, Locomotion, StateSampler},
         Pose, Sample, SampleKind,
@@ -550,7 +550,6 @@ impl RemoteTimeline {
                 let shaping = *self.sampler.shaping();
                 self.sampler = new_sampler();
                 self.sampler.tune(shaping);
-                self.recovery = recovery::Recovery::default();
             }
         }
         let clock = if sample.clock_epoch == SENDER_CLOCK_EPOCH {
@@ -614,7 +613,6 @@ impl RemoteTimeline {
     /// `in_view` tells whether an avatar standing at a position is in the camera's view.
     fn sample(&mut self, dt_real: f64, dt: f64, now: f64, in_view: impl Fn(Vec3) -> bool) {
         let Some(step) = self.step else { return };
-        let snaps = self.sampler.snaps();
         self.pose = self
             .sampler
             .sample_on(&self.buffer, &step, dt_real, in_view, self.blocked);
@@ -623,15 +621,13 @@ impl RemoteTimeline {
             .advance(self.buffer.points(), &step, dt_real.min(dt), now);
         if let Some(pose) = &self.pose {
             let sent = RemoteGait(self.locomotion.and_then(|state| state.movement_blend));
-            self.recovery.step(recovery::Frame {
+            self.recovery.step(
                 pose,
-                points: self.buffer.points(),
-                t_play: step.t_play,
-                dt: dt_real,
-                snapped: self.sampler.snaps() != snaps,
-                sent_moving: sent.move_kind() != Some(MoveKind::Idle),
-                steady: self.sampler.shaping().reach / 2.0,
-            });
+                self.buffer.points(),
+                step.t_play,
+                sent.move_kind() != Some(MoveKind::Idle),
+                steady_secs(self.sampler.shaping().reach),
+            );
         }
         self.buffer.prune(step.t_play - PRUNE_MARGIN_SECS);
     }
