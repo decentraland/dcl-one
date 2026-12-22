@@ -108,3 +108,12 @@ describe("root document head", () => {
     consoleError.mockRestore();
   });
 });
+
+it("publishes the deployment settlement in the play document", () => {
+  const Stub = createRoutesStub([{ id: "root", path: "*", Component: () => <Layout>{null}</Layout> }]);
+  const root = { shopChainId: "80002", shopCreditsManager: `0x${"a1".repeat(20)}` };
+  const html = renderToString(<Stub initialEntries={["/play/"]} hydrationData={{ loaderData: { root } }} />);
+  const head = html.slice(html.indexOf("<head>"), html.indexOf("</head>")).replaceAll("&quot;", '"');
+  const config = head.match(/window\.__DCL_PUBLIC__=(\{[^<]*?\})/)?.[1];
+  expect(JSON.parse(config ?? "{}")).toMatchObject(root);
+});

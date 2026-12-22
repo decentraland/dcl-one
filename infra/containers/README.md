@@ -243,7 +243,20 @@ are external. Explorer images: pipeline.
   See [Rolling a Catalyst API](#rolling-a-catalyst-api) for separate connector routing.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
-- `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+- `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` defaults to the registry manager. The Polygon variant is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+
+## Shop settlement
+
+Set `SHOP_CHAIN_ID` on the Sites server to `137` for Polygon or `80002` for Amoy.
+Set `SHOP_CREDITS_MANAGER` alongside it to use the address configured as the API's
+`CREDITS_MANAGER_CONTRACT`. Use a nonzero 0x-prefixed 20-byte hexadecimal address.
+With only a runtime chain, the Shop uses that chain's registry manager. The deployment
+pair replaces the entire build pair. Omit both settings to keep the image defaults.
+An invalid chain, empty setting, malformed address or manager without a chain fails
+the root loader. Restart Sites and refresh cached documents after changing the settings.
+
+The root document supplies these public settings to the web checkout and the play
+shell. The image labels and `/shop-settlement.json` describe build defaults only.
 
 ## Rolling a Catalyst API
 

@@ -352,7 +352,7 @@ export type ContractAbi<N extends ContractName> = (typeof REGISTRY)[N]['abi']
 
 /**
  * @throws when the contract is not deployed on `chainId`
- * @returns for CreditsManager, the manager `VITE_SHOP_CREDITS_MANAGER` settles through where it names one for
+ * @returns for CreditsManager, the manager selected by the deployment or build for
  *   `chainId`, under the registry manager's EIP-712 domain, which the same contract hashes; the registry
  *   deployment otherwise
  */

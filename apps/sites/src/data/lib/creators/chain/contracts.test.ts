@@ -459,6 +459,18 @@ describe('the CreditsManager each environment settles a publication fee through'
     })
   })
 
+  it('uses the runtime manager for publication only on its settlement chain', () => {
+    vi.stubEnv('VITE_SHOP_CHAIN_ID', '137')
+    vi.stubEnv('VITE_SHOP_CREDITS_MANAGER', OWN)
+    try {
+      window.__DCL_PUBLIC__ = { shopChainId: '80002', shopCreditsManager: OWN }
+      expect(getContract(ContractName.CreditsManager, 80002).address).toBe(OWN.toLowerCase())
+      expect(getContract(ContractName.CreditsManager, 137).address).toBe(DECENTRALAND_POLYGON)
+    } finally {
+      delete window.__DCL_PUBLIC__
+    }
+  })
+
   describe('and the build settles credits through its own manager', () => {
     it('should name it on the chain the build settles on, with the registry manager EIP-712 domain', () => {
       vi.stubEnv('VITE_SHOP_CHAIN_ID', '137')
