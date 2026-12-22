@@ -273,9 +273,22 @@ describe("when an email account takes its listing down on the web Shop", () => {
     relayOk = false;
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("The listing couldn't be removed with no network fee right now. Neon Jacket is still for sale.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Removing it with no network fee isn't available right now. Neon Jacket is still for sale.");
     expect(screen.queryByTestId("shop-remove-pays")).toBeNull();
     expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("should send it to My items, not to a wallet's activity, when it can't tell whether the listing came down", async () => {
+    const { wallet, host } = emailAccount();
+    onRelay = () => {
+      throw new TypeError("Failed to fetch");
+    };
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
+    await remove();
+    const unknown = await screen.findByTestId("shop-remove-unknown");
+    expect(unknown).toHaveTextContent("We couldn't tell whether the listing of Neon Jacket was taken down. Check My items before you try again.");
+    expect(unknown).not.toHaveTextContent(/wallet/i);
+    expect(screen.getByTestId("shop-remove")).toHaveTextContent("Check your listing");
   });
 
   it("should cancel nothing at another price than its list shows", async () => {
@@ -284,7 +297,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
     const listed = { ...row, order: { ...row.order!, price: MANA(2) } };
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), book(listed as typeof row), await oldTrade(wallet)] });
     await remove();
-    expect(await dialog().findByRole("alert")).toHaveTextContent("This listing isn't the one shown here, so nothing was removed.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("This listing isn't the one shown here. Open it again to see how it is now.");
     expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
   });
 

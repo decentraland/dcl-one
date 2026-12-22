@@ -95,10 +95,10 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly = false): 
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
   if (error instanceof EmailTradingOffError) return { kind: "error", retry: false, message: <>Removing listings from this account isn&apos;t available right now. {stillOnSale}</> };
-  if (error instanceof ListingNotShownError) return { kind: "error", retry: false, message: <>This listing isn&apos;t the one shown here, so nothing was removed. Open it again to see how it is now.</> };
+  if (error instanceof ListingNotShownError) return { kind: "error", retry: false, message: <>This listing isn&apos;t the one shown here. Open it again to see how it is now.</> };
   const throttle = relayThrottleText(error);
   if (throttle) return { kind: "error", retry: true, message: throttle };
-  if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: <>The listing couldn&apos;t be removed with no network fee right now. {stillOnSale}</> };
+  if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: <>Removing it with no network fee isn&apos;t available right now. {stillOnSale}</> };
   if (error instanceof MetaTransactionError) return { kind: "pays" };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };
   // What a contract rejects is most often a listing already sold or removed: paying for another try would lose the fee.
@@ -265,7 +265,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
   const status: Partial<Record<Phase["kind"], string>> = {
     working,
     pending: `${network} hasn't confirmed the cancellation yet.`,
-    unknown: "We couldn't tell whether the cancellation went out.",
+    unknown: managed ? "We couldn't tell whether the listing was taken down." : "We couldn't tell whether the cancellation went out.",
     done: phase.kind === "done" && phase.remaining?.length ? `Listing removed. ${name} is still for sale.` : `Listing removed for ${name}.`,
   };
   const asset = <TokenAsset token={token} price={token.isOnSale && !multiple && !recovery ? listingLabel(token) : null} />;
@@ -355,7 +355,18 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
       ) : null}
 
       {phase.kind === "unknown" ? (
-        <PendingBody wait={phase.wait} testId="shop-remove-unknown" text={<>We couldn&apos;t tell whether the cancellation of {named} went out. Check your wallet&apos;s activity before you try again.</>}>
+        <PendingBody
+          wait={phase.wait}
+          testId="shop-remove-unknown"
+          text={
+            managed ? (
+              // An email account has no wallet activity to check: My items shows whether it is still for sale.
+              <>We couldn&apos;t tell whether the listing of {named} was taken down. Check My items before you try again.</>
+            ) : (
+              <>We couldn&apos;t tell whether the cancellation of {named} went out. Check your wallet&apos;s activity before you try again.</>
+            )
+          }
+        >
           <DialogCtas>
             <DialogButton variant="primary" onClick={onClose}>
               Close
