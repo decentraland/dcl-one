@@ -383,15 +383,14 @@ their faces.
   the scene's limits and leads with the count nearest its own. The creator docs give 200 files
   a parcel; the content server in this repository caps a deployment at 3,000 files.
 - **Clean-up:** the files of replaced and deleted blocks stay on disk while an undo can point
-  back at them. They are deleted when a scene is next opened: by the tool while the host has no
-  undo history, and by Creator Hub before it starts a Bevy scene host, since that host counts
-  loading the scene as a step to undo. A block file stays while an entity shows it, or while
-  the scene's code, a composite, a custom item or any JSON file names it; a texture stays while
-  a model that stays shows it. When something can't be read, nothing is deleted. A tool learns
-  which of its own files are named through `files.unnamed` and is not given the files that name
-  them.
+  back at them. Creator Hub deletes them when it next opens the scene, before the editor has an
+  undo history. The tool cannot do it: the scene host counts loading the scene as a step to
+  undo. A block file stays while the scene's code, a composite, a custom item or any JSON file
+  names it; a texture stays while a model that stays shows it. When something can't be read,
+  nothing is deleted. Files saved in the last minute wait for the next time.
 - **Deployment:** Creator Hub lists the unused files in the scene's `.dclignore` for the time
-  of a deploy, so a deploy in the same session does not upload them.
+  of a deploy, so a deploy in the same session does not upload them. When a file that can name
+  one was saved meanwhile, it collects the files again with nothing left out.
 - **Edit shape:** a tool can offer a way in from an entity's model (`EditorTool.editModel`).
   The inspector shows its button on the entity's GLTF section.
 

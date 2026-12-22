@@ -1,13 +1,14 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   clearUnusedLevelFiles,
   deleteUnusedLevelFiles,
   ignoreUnusedLevelFiles,
   unusedLevelFiles,
+  withoutUnusedLevelFiles,
 } from '../src/modules/level-files';
 
 const hash = (n: number) => String(n).padStart(16, '0');
@@ -80,5 +81,42 @@ describe('when a scene has none', () => {
     fs.rmSync(path.join(dir, 'assets/level'), { recursive: true });
     ignoreUnusedLevelFiles(dir);
     expect(dclignore()).toBe('.*\n*.md');
+  });
+});
+
+describe('when a deploy collects the files of a scene', () => {
+  const discard = vi.fn(async () => {});
+  const ignored = () => dclignore().includes(block(4));
+  beforeEach(() => discard.mockClear());
+
+  it('should leave the unused ones out only while it collects', async () => {
+    const collect = vi.fn(async () => ignored());
+    await expect(withoutUnusedLevelFiles(dir, collect, discard)).resolves.toBe(true);
+    expect(collect).toHaveBeenCalledTimes(1);
+    expect(discard).not.toHaveBeenCalled();
+    expect(ignored()).toBe(false);
+  });
+
+  it('should collect again with nothing left out when an edit saved then brings one back', async () => {
+    const collect = vi.fn(async () => {
+      const without = ignored();
+      if (without) write('assets/scene/main.composite', `{"src":"${block(4)}"}`);
+      return without ? 'first' : 'second';
+    });
+    await expect(withoutUnusedLevelFiles(dir, collect, discard)).resolves.toBe('second');
+    expect(discard).toHaveBeenCalledWith('first');
+    expect(collect).toHaveBeenCalledTimes(2);
+  });
+
+  it('should collect once when the build writes its own output', async () => {
+    const collect = vi.fn(async () => write('bin/index.js', 'built'));
+    await withoutUnusedLevelFiles(dir, collect, discard);
+    expect(collect).toHaveBeenCalledTimes(1);
+  });
+
+  it('should restore .dclignore when the collection fails', async () => {
+    const failing = withoutUnusedLevelFiles(dir, () => Promise.reject(new Error('build')), discard);
+    await expect(failing).rejects.toThrow('build');
+    expect(ignored()).toBe(false);
   });
 });

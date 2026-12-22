@@ -1,14 +1,6 @@
 import { readGlbJson } from '../terrain/glb';
 import type { Block } from './block';
-import {
-  bakeBlock,
-  blockMesh,
-  blockPath,
-  canonicalBlock,
-  isBlockPath,
-  modelTextures,
-  readBlock,
-} from './block';
+import { bakeBlock, blockMesh, blockPath, canonicalBlock, isBlockPath, readBlock } from './block';
 import type { Placement } from './place';
 import { closestOnAxis, toLocal, toScene } from './place';
 import type { Vec3 } from './solid';
@@ -47,7 +39,8 @@ describe('when saving a block as a model', () => {
   });
 
   it('should name its texture by file, once', () => {
-    expect(modelTextures(bakeBlock(twoColours()))).toEqual(['brick-0123456789abcdef.jpg']);
+    const json = readGlbJson(bakeBlock(twoColours())) as any;
+    expect(json.images.map((i: any) => i.uri)).toEqual(['brick-0123456789abcdef.jpg']);
   });
 
   it('should make the same file for a shape reached another way', () => {

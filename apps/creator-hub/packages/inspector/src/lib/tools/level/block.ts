@@ -22,6 +22,8 @@ export type Shape = { solid: Solid; stairs?: Rise };
 export type Block = { shapes: Shape[]; materials: Record<string, BlockMaterial> };
 
 export const LEVEL_DIR = 'assets/level';
+
+export const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const EXTRAS_KEY = 'dclLevel';
 const SOURCE_VERSION = 2;
 const RISES: Rise[] = ['x+', 'x-', 'z+', 'z-'];
@@ -202,12 +204,6 @@ export function readBlock(bytes: Uint8Array): Block | null {
   }
   const read = shapes.map(shape => readShape(shape, materials));
   return read.every(shape => shape !== null) ? { shapes: read, materials } : null;
-}
-
-/** File names of the textures a block's model file shows. */
-export function modelTextures(bytes: Uint8Array): string[] {
-  const images = (readGlbJson(bytes) as { images?: Array<{ uri?: unknown }> } | null)?.images;
-  return (images ?? []).flatMap(image => (typeof image.uri === 'string' ? image.uri : []));
 }
 
 async function digest(bytes: Uint8Array): Promise<string> {

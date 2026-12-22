@@ -4,6 +4,7 @@
 // or here under Bevy, whose scene host counts loading the scene as a step to undo.
 import fs from 'fs';
 import path from 'path';
+import log from 'electron-log/main';
 
 const LEVEL_DIR = 'assets/level';
 const LEVEL_FILE = /-[0-9a-f]{16}\.(glb|png|jpg)$/;
@@ -66,13 +67,74 @@ export function clearUnusedLevelFiles(dir: string): void {
   fs.writeFileSync(dclignore, content.slice(0, start) + rest);
 }
 
-/** List the unused files in the scene's `.dclignore`, which has to exist. */
-export function ignoreUnusedLevelFiles(dir: string): void {
+/** List the unused files in the scene's `.dclignore`, which has to exist, and return them. */
+export function ignoreUnusedLevelFiles(dir: string): string[] {
   clearUnusedLevelFiles(dir);
   const unused = unusedLevelFiles(dir);
-  if (unused.length === 0) return;
+  if (unused.length === 0) return [];
   const dclignore = path.join(dir, '.dclignore');
   const content = fs.readFileSync(dclignore, 'utf8');
   const head = content === '' || content.endsWith('\n') ? content : `${content}\n`;
   fs.writeFileSync(dclignore, `${head}${[SECTION_START, ...unused, SECTION_END].join('\n')}\n`);
+  return unused;
+}
+
+/** Changes whenever a file that can name a block file is saved, even with the same content. */
+function textFilesStamp(dir: string): string {
+  return sceneFiles(dir)
+    .filter(file => TEXT_FILE.test(file))
+    .map(file => {
+      const { mtimeMs, size } = fs.statSync(path.join(dir, file));
+      return `${file}:${mtimeMs}:${size}`;
+    })
+    .sort()
+    .join('\n');
+}
+
+/**
+ * Run a deploy's file collection with the unused files left out. The editor can still save while
+ * the scene builds, and an undo or a redrawn shape can bring a left-out file back into the scene.
+ * So when a file that can name one was saved meanwhile, the collection is dropped with `discard`
+ * and done again with nothing left out. Not being able to tell what is unused leaves nothing out.
+ */
+export async function withoutUnusedLevelFiles<T>(
+  dir: string,
+  collect: () => Promise<T>,
+  discard: (collected: T) => Promise<unknown>,
+): Promise<T> {
+  let before = '';
+  let left: string[] = [];
+  try {
+    before = textFilesStamp(dir);
+    left = ignoreUnusedLevelFiles(dir);
+  } catch (error) {
+    log.warn('[LevelFiles] Could not leave out the unused files', { dir, error });
+  }
+  let collected: T;
+  try {
+    collected = await collect();
+  } finally {
+    restoreLevelFiles(dir);
+  }
+  if (left.length === 0 || !savedSince(dir, before)) return collected;
+  log.info('[LevelFiles] The scene was saved while it was collected; collecting it again');
+  await discard(collected);
+  return collect();
+}
+
+function savedSince(dir: string, stamp: string): boolean {
+  try {
+    return textFilesStamp(dir) !== stamp;
+  } catch {
+    return true;
+  }
+}
+
+/** `clearUnusedLevelFiles` for callers that go on without it. */
+export function restoreLevelFiles(dir: string): void {
+  try {
+    clearUnusedLevelFiles(dir);
+  } catch (error) {
+    log.warn('[LevelFiles] Could not restore .dclignore', { dir, error });
+  }
 }

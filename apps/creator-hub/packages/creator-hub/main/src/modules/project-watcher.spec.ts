@@ -170,6 +170,30 @@ describe('startProjectWatcher', () => {
     vi.mocked(watch).mockClear();
   });
 
+  describe('when the project has a level editor file that nothing shows', () => {
+    const old = 'assets/level/block-00000000000000aa.glb';
+
+    beforeEach(() => {
+      fs.mkdirSync(path.join(project, 'assets/level'));
+      fs.writeFileSync(path.join(project, 'src/index.ts'), '');
+      fs.writeFileSync(path.join(project, old), 'model');
+      fs.utimesSync(path.join(project, old), 0, 0);
+    });
+
+    it('should delete it as the editor opens', () => {
+      startProjectWatcher(project);
+      expect(fs.existsSync(path.join(project, old))).toBe(false);
+    });
+
+    it('should keep one that goes unused while the editor is open', () => {
+      fs.writeFileSync(path.join(project, 'src/index.ts'), `'${old}'`);
+      startProjectWatcher(project);
+      fs.writeFileSync(path.join(project, 'src/index.ts'), '');
+      startProjectWatcher(project);
+      expect(fs.existsSync(path.join(project, old))).toBe(true);
+    });
+  });
+
   describe('when the project has folders that the watcher ignores', () => {
     it('should watch the other folders only', async () => {
       startProjectWatcher(project);

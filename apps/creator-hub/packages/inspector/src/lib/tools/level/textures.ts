@@ -1,8 +1,7 @@
 import type { ToolContext } from '../types';
 import { fitTexture, readImageInfo, textureProblem } from '../terrain/image';
 import { BUILTIN_TEXTURES, starterTextureBytes } from '../terrain/layers';
-import { LEVEL_DIR, imageType, textureName } from './block';
-import { baseName } from './stale';
+import { LEVEL_DIR, baseName, imageType, textureName } from './block';
 
 /** A texture to put on a face: one the editor ships, an image of the scene, or a file picked. */
 export type TextureChoice =

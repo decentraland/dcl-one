@@ -7,6 +7,7 @@ import type { EcsEdit, ToolContext, ToolSession } from '../types';
 import type { Block } from './block';
 import {
   LEVEL_DIR,
+  baseName,
   bakeBlock,
   blockMesh,
   blockPath,
@@ -38,7 +39,6 @@ import {
   raycastSolid,
   solidEdges,
 } from './solid';
-import { baseName, staleLevelFiles } from './stale';
 import type { BlockMaterial } from './surface';
 import { DEFAULT_COLOR, DEFAULT_UV, fitUv, materialName, plainMaterial } from './surface';
 import type { TextureChoice } from './textures';
@@ -141,9 +141,6 @@ const at = (x: number, y: number, z: number): TransformType => ({
   scale: { x: 1, y: 1, z: 1 } as TransformType['scale'],
   parent: 0 as Entity,
 });
-
-/** Block files are swept once per editor load: later, an undo may still want them. */
-let swept = false;
 
 export async function startLevelSession(
   ctx: ToolContext,
@@ -932,18 +929,13 @@ export async function startLevelSession(
     void enqueue(sync);
   }
 
-  /** Count the scene's other files, and delete block files that nothing shows any more. */
-  const tidyFiles = async () => {
+  /** Count the scene's files that are not blocks. */
+  const countFiles = async () => {
     const listed = await Promise.all(['assets', 'custom'].map(ctx.files.list));
     const published = (path: string) =>
       !/\.(ts|tsx|md)$/.test(path) && !path.startsWith('assets/terrain/src/');
     otherFiles = listed.flat().filter(path => published(path) && !isLevelFile(path)).length;
     measure();
-    if (swept) return;
-    swept = true;
-    const shown = (await ctx.scene.query<GltfValue>(GLTF)).map(m => m.value.src);
-    const gone = await staleLevelFiles(ctx.files, shown);
-    if (gone.length > 0) await ctx.files.removeUntracked(gone);
   };
 
   const stops = [
@@ -953,7 +945,7 @@ export async function startLevelSession(
   ];
   surface?.capturePointer(true);
   await enqueue(sync);
-  void enqueue(() => tidyFiles().catch(e => console.warn('Could not tidy the block files', e)));
+  void enqueue(() => countFiles().catch(e => console.warn('Could not count the scene files', e)));
 
   return {
     getState: () => state,

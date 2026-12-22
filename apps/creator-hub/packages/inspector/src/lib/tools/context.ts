@@ -9,7 +9,6 @@ import { resolveActiveSceneComponent } from '../sdk/components/scene-metadata-ve
 import type { RendererToolSurface } from '../renderer/types';
 import type { ToolManifest } from './manifest';
 import { onHistoryApplied } from './history';
-import { filesNamedByScene } from './named-files';
 import {
   assertComponentAllowed,
   assertFileAllowed,
@@ -244,11 +243,6 @@ export function createToolContext(options: {
         } catch {
           return [];
         }
-      },
-      async unnamed(paths) {
-        const own = paths.map(p => assertFileAllowed(manifest, p));
-        const named = await filesNamedByScene(dataLayer, own);
-        return named ? own.filter(p => !named.has(p)) : [];
       },
       async writeUntracked(files) {
         const entries = Object.entries(files).map(

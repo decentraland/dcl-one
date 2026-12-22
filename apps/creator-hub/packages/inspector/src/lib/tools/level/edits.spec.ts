@@ -3,6 +3,7 @@ import { mergeBlocks, paint } from './edits';
 import { outsideScene, sceneBudget } from './limits';
 import type { Placement } from './place';
 import { toScene } from './place';
+import { stairsRamp, stairsSolid } from './shapes';
 import type { Vec3 } from './solid';
 import { boxSolid, findFace, isSound, volume } from './solid';
 import { faceUvs, fitUv, plainMaterial } from './surface';
@@ -47,6 +48,22 @@ describe('when merging blocks', () => {
       });
     }
     expect(volume(moved.solid)).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['as they stand', placed(5, [1, 1, 1]), 'x+'],
+    ['turned', placed(5, [1, 1, 1], true), 'z-'],
+    ['mirrored', placed(5, [-1, 1, 1]), 'x-'],
+  ])('should keep stairs smooth to walk up, %s', (_, there, rise) => {
+    const solid = stairsSolid({ x: 4, y: 2, z: 1 }, 'x+', 'a');
+    const stairs: Block = { shapes: [{ solid, stairs: 'x+' }], materials: box().materials };
+    const merged = mergeBlocks([
+      { block: box(), placement: placed(1, [1, 1, 1]) },
+      { block: stairs, placement: there },
+    ]);
+    const moved = merged.shapes[1];
+    expect(moved.stairs).toBe(rise);
+    expect(stairsRamp(moved.solid, moved.stairs!)).not.toBeNull();
   });
 });
 
