@@ -79,13 +79,13 @@ describe("the managed wallet's signing seam for the Shop", () => {
     const collection = "0x00000000000000000000000000000000000000c0";
     const friend = "0x00000000000000000000000000000000000000f1";
     const transfer = (to: string) =>
-      manaMetaTx(collection, 137, encodeFunctionData({ abi: erc721Abi, functionName: "transferFrom", args: [ACCOUNT.toLowerCase() as `0x${string}`, to as `0x${string}`, 42n] }));
+      manaMetaTx(collection, 137, encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [ACCOUNT.toLowerCase() as `0x${string}`, to as `0x${string}`, 42n] }));
     const request = (wallet: typeof provider, typed: unknown) => wallet.request({ method: "eth_signTypedData_v4", params: [ACCOUNT, JSON.stringify(typed)] });
     // A plain request: refused whatever it moves, before the page-wide check or the signer see it.
     await expect(request(provider, transfer(friend))).rejects.toMatchObject({ code: 4100 });
     await expect(request(provider, { types: {}, domain: {}, primaryType: "Trade", message: {} })).rejects.toMatchObject({ code: 4100 });
     expect(check).not.toHaveBeenCalled();
-    const confirmed: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: 137, contract: collection, tokenId: 42n, to: friend };
+    const confirmed: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: 137, contract: collection, tokenId: 42n, to: friend, call: "safeTransferFrom" };
     // An intent the screen didn't confirm signs nothing, even with the right terms.
     await expect(request(intentProvider(provider, confirmed as never, () => true), transfer(friend))).rejects.toMatchObject({ code: 4100 });
     const bound = intentProvider(provider, confirmIntent(confirmed), () => true);
@@ -94,7 +94,8 @@ describe("the managed wallet's signing seam for the Shop", () => {
     await expect(request(bound, transfer(friend))).resolves.toBe("0xsigned");
     // The page-wide check still runs on what the intent let through.
     expect(check).toHaveBeenCalledTimes(1);
-    expect(sign).toHaveBeenCalledWith(transfer(friend), ACCOUNT.toLowerCase());
+    // With the confirmation and the sign-in it began under (none here: the signer is a stand-in), read again by the signer.
+    expect(sign).toHaveBeenCalledWith(transfer(friend), ACCOUNT.toLowerCase(), expect.any(Function), null);
     // Once: the same confirmation never signs a second time.
     await expect(request(bound, transfer(friend))).rejects.toMatchObject({ code: 4100 });
     expect(sign).toHaveBeenCalledTimes(1);
@@ -122,7 +123,7 @@ describe("the managed wallet's signing seam for the Shop", () => {
     const request = (wallet: typeof provider, call: string) => wallet.request({ method: "eth_signTypedData_v4", params: [ACCOUNT, JSON.stringify(manaMetaTx(venue, 137, call))] });
     for (const call of calls) await expect(request(provider, call)).rejects.toMatchObject({ code: 4100 });
     expect(check).not.toHaveBeenCalled();
-    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: 137, contract: nft, tokenId: 42n, to: "0x00000000000000000000000000000000000000f1" };
+    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: 137, contract: nft, tokenId: 42n, to: "0x00000000000000000000000000000000000000f1", call: "safeTransferFrom" };
     for (const call of calls) await expect(request(intentProvider(provider, confirmIntent(transfer), () => true), call)).rejects.toMatchObject({ code: 4100 });
     expect(sign).not.toHaveBeenCalled();
   });

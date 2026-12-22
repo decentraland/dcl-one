@@ -1,9 +1,11 @@
+import { ReviewEndedError } from "@shop/model/review";
+
 import {
   getThirdwebSession,
   proxySignTypedData,
   type Eip712TypedData,
 } from "./thirdweb";
-import { magicClient, magicSigningKeyFor, requireMagicAccount } from "./magic-session";
+import { magicClient, magicSessionMark, magicSigningKeyFor, requireMagicAccount } from "./magic-session";
 import { signTypedData as walletSignTypedData, WalletError } from "./wallet";
 
 type TypedDataInput = {
@@ -57,10 +59,55 @@ export function signWithInAppSession(
   );
 }
 
+/**
+ * The managed sign-in that signs for `from` now: its thirdweb session, else its Magic one, each as that sign-in began (the
+ * session's token, Magic's mark). Null when it has neither. Held in memory only, to compare.
+ */
+export type ManagedSignIn = { readonly kind: "thirdweb"; readonly token: string } | { readonly kind: "magic"; readonly key: string; readonly mark: string };
+
+export function managedSignIn(from: string): ManagedSignIn | null {
+  const tw = getThirdwebSession();
+  if (tw && tw.address.toLowerCase() === from.toLowerCase()) return { kind: "thirdweb", token: tw.token };
+  const key = magicSigningKeyFor(from);
+  const mark = key ? magicSessionMark() : null;
+  return key && mark ? { kind: "magic", key, mark } : null;
+}
+
+/** Whether two reads are the same sign-in: a sign-out and a new sign-in of the same account are not. */
+export function sameSignIn(a: ManagedSignIn | null, b: ManagedSignIn | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.kind === "thirdweb") return b.kind === "thirdweb" && a.token === b.token;
+  return b.kind === "magic" && a.key === b.key && a.mark === b.mark;
+}
+
+/**
+ * Holds while `from`'s managed sign-in is the one it is now: none stays none (a browser wallet's account), and a new sign-in
+ * of the same account is another. A screen's review takes it with the confirmation, so nothing confirmed under one sign-in
+ * is signed, or handed to the relay, under the next.
+ */
+export function signedInAs(from: string): () => boolean {
+  const now = managedSignIn(from);
+  // Once another, for good: the same sign-in back later (a stale session restored) doesn't bring it back.
+  let held = true;
+  return () => (held &&= sameSignIn(managedSignIn(from), now));
+}
+
+const SIGN_IN_ENDED = "Your wallet sign-in has ended. Sign in again.";
+
+/**
+ * Signs with `from`'s managed sign-in: its thirdweb session, else its Magic one. With `signIn` (a confirmed operation's
+ * signature), only that sign-in signs: none, another or a new one of the same account refuses, and so does the end of
+ * `live`, the confirmation the signature is for. Both are read before the signer is asked, after each wait (Magic's client
+ * and its login proof), and once more before the signature is handed back.
+ */
 export async function signTypedData(
   typedData: TypedDataInput,
   from: string,
+  live?: () => boolean,
+  signIn?: ManagedSignIn | null,
 ): Promise<string> {
+  if (signIn !== undefined) return signAs(typedData, from, signIn, live);
+  if (live && !live()) throw new ReviewEndedError();
   const inApp = signWithInAppSession(typedData, from);
   if (inApp) return inApp;
   const key = magicSigningKeyFor(from);
@@ -75,4 +122,27 @@ export async function signTypedData(
     if (dev) return dev;
   }
   throw new WalletError("Your wallet sign-in has ended. Sign in again.", 4100);
+}
+
+async function signAs(typedData: TypedDataInput, from: string, signIn: ManagedSignIn | null, live: (() => boolean) | undefined): Promise<string> {
+  const held = (): ManagedSignIn => {
+    if (live && !live()) throw new ReviewEndedError();
+    if (signIn === null || !sameSignIn(managedSignIn(from), signIn)) throw new WalletError(SIGN_IN_ENDED, 4100);
+    return signIn;
+  };
+  let signature: string;
+  if (held().kind === "thirdweb") {
+    // Read and asked in one step: the session the request carries is the one just compared.
+    const inApp = signWithInAppSession(typedData, from);
+    if (!inApp) throw new WalletError(SIGN_IN_ENDED, 4100);
+    signature = await inApp;
+  } else {
+    const { key } = signIn as Extract<ManagedSignIn, { kind: "magic" }>;
+    const magic = await magicClient(key);
+    await requireMagicAccount(magic, from);
+    held();
+    signature = await walletSignTypedData(typedData, from, magic.rpcProvider);
+  }
+  held();
+  return signature;
 }

@@ -422,6 +422,8 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     reader: input.reader,
     onStage: input.onStage,
     wait: input.wait,
+    // The send after it reads within the same limit.
+    readTimeoutMs: input.wait?.readTimeoutMs ?? READ_TIMEOUT_MS,
     review,
     beforePrompt: async () => {
       await rentable("Nothing was sent.");

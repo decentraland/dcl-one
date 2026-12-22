@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { decodeFunctionData, encodeFunctionData, getAddress, type Hex } from "viem";
-import { reviewAttempt } from "@shop/model/review";
+import { ReviewEndedError, reviewAttempt } from "@shop/model/review";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CHAIN, type ChainId } from "@shop/model/chain";
@@ -23,12 +23,16 @@ import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./execut
 import { resetSentForTests } from "@shop/market/lib/sent";
 import { ensureManaAllowance, resetUnconfirmedApprovalsForTests } from "../lib/mana";
 import { MetaTransactionError, metaTransactionTypedData } from "../lib/metaTx";
+import { RpcError } from "../lib/rpc";
 import { APPROVAL_REVERTED, purchaseFailure, TxPendingError, TxRevertedError, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import { confirmIntent, intentProvider, registerBoundSigner, type ConfirmedIntent } from "@shop/market/lib/intentProvider";
+import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/market/lib/intentReports";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { OutcomeUnknownError } from "./outcome";
-import { transferItem, transferProblem } from "./transfer";
+import { readRecipient } from "./recipient";
+import { RecipientRefusesError, transferItem, transferProblem } from "./transfer";
 
 const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
 const lower = (args: readonly unknown[] | undefined) => (args ?? []).map((a) => (typeof a === "string" ? a.toLowerCase() : a));
@@ -518,11 +522,12 @@ describe("bids are MANA only", () => {
 
     /**
      * The owner accepts an 8 MANA offer made for `market`, whose trade the node answers as `over` makes it. `approved` are
-     * the marketplaces the owner let move these tokens already. `onRead`: the approval was read.
+     * the marketplaces the owner let move these tokens already. `onRead`: the approval was read. `signIn`: the owner's
+     * sign-in as the attempt starts; `onTradeRead`: the node is answering the trade.
      */
     async function accept(
       over: (trade: Trade) => unknown,
-      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend }: { chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown } = {},
+      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend, bound, signIn, onTradeRead }: { chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown; bound?: (intent: ConfirmedIntent) => void; signIn?: (owner: string) => void; onTradeRead?: (owner: string) => void } = {},
     ) {
       const asked: string[] = [];
       relayed = [];
@@ -552,9 +557,12 @@ describe("bids are MANA only", () => {
       const trade: Trade = { ...signed, id: "t-9", contract: market };
       const { setShopClient } = await import("@play/shop/api");
       const { fakeShop } = await import("../testing");
-      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => (over(trade) === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: over(trade) } }) }]).client);
+      setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => (onTradeRead?.(owner.address), over(trade) === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: over(trade) } }) }]).client);
       // Each request the owner's wallet is asked, as it starts.
       const provider: Eip1193Provider = { request: (request) => (onWallet?.(request.method), owner.request(request)) };
+      // `bound`: a wallet with a bound entry, as the in-app one has, which only a confirmed operation reaches.
+      if (bound) registerBoundSigner(provider, async (from, typed, intent) => (bound(intent), (await owner.request({ method: "eth_signTypedData_v4", params: [from, JSON.stringify(typed)] })) as string));
+      signIn?.(owner.address);
       const hash = await acceptBid({ review: reviewAttempt(), approvalShown: true, provider, account: owner.address, bid: offer, token: { ...TOKEN, chainId }, wait: noWait, onStep: (step) => steps?.push(step) })
         .then((h) => ({ hash: h }), (error: unknown) => ({ error }))
         .finally(() => setShopClient(null));
@@ -761,10 +769,43 @@ describe("bids are MANA only", () => {
       expect([owner.sent, owner.signed, relayed]).toEqual([[], [], []]);
     });
 
+    it("asks the permission of the marketplace the offer names, as its owner confirmed it", async () => {
+      for (const market of [NEWEST, OLDER]) {
+        const intents: unknown[] = [];
+        const done = await accept((t) => t, { market, approved: [], bound: (intent) => void intents.push({ ...intent }) });
+        expect(done).not.toHaveProperty("error");
+        expect(intents).toEqual([{ kind: "operatorGrant", account: expect.stringMatching(/^0x/), chainId: CHAIN.POLYGON, registry: BOOK.collection.toLowerCase(), operator: market }]);
+        expect(done.approvals).toEqual([[market, true]]);
+      }
+    });
+
+    it("signs and sends nothing of it once its owner signed in again while the offer was read, holding the permission or not", async () => {
+      onTestFinished(() => setThirdwebSession(null));
+      const session = (token: string) => (address: string) => setThirdwebSession({ token, address });
+      for (const approved of [[], [NEWEST]]) {
+        const intents: unknown[] = [];
+        const done = await accept((t) => t, { approved, bound: (intent) => void intents.push(intent), signIn: session("example-session-1"), onTradeRead: session("example-session-2") });
+        expect((done as { error?: unknown }).error, `holding ${approved.length}`).toBeInstanceOf(ReviewEndedError);
+        expect([intents, done.signs, done.sends, done.approvals], `holding ${approved.length}`).toEqual([[], 0, 0, []]);
+      }
+      // The sign-in it began under, still there as the offer is read: the owner accepts it.
+      const kept = await accept((t) => t, { approved: [], bound: () => {}, signIn: session("example-session-1"), onTradeRead: session("example-session-1") });
+      expect(kept).not.toHaveProperty("error");
+      expect([kept.approvals, kept.acceptedOn]).toEqual([[[NEWEST, true]], [NEWEST]]);
+      const held = await accept((t) => t, { approved: [NEWEST], bound: () => {}, signIn: session("example-session-1"), onTradeRead: session("example-session-1") });
+      expect(held).not.toHaveProperty("error");
+      expect([held.approvals, held.acceptedOn]).toEqual([[], [NEWEST]]);
+    });
+
     it("asks about, approves and accepts on the marketplace an older offer was signed for", async () => {
+      // The permission the owner confirmed is that marketplace's: a browser wallet asked for it reports no mismatch.
+      const reports: IntentMismatchReport[] = [];
+      setIntentMismatchReporter((report) => void reports.push(report));
+      onTestFinished(() => setIntentMismatchReporter(null));
       // Letting the newest one move the tokens is no use to it.
       const done = await accept((t) => t, { market: OLDER, approved: [NEWEST] });
       expect(done).not.toHaveProperty("error");
+      expect(reports).toEqual([]);
       expect(done.asked).toEqual([OLDER]);
       expect(done.approvals).toEqual([[OLDER, true]]);
       expect(done.acceptedOn).toEqual([OLDER]);
@@ -880,26 +921,131 @@ describe("transfers", () => {
     expect(transferProblem(BOOK.reseller, BOOK.buyer)).toBeNull();
   });
 
+  it("tells a mistyped address by its capitals, when it has any to tell by", () => {
+    const address = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+    expect(transferProblem(address, null)).toBeNull();
+    expect(transferProblem(` ${address.replace("F3E9", "F3E8")} `, null)).toBe("mistyped");
+    expect(transferProblem(address.replace("0x5aA", "0x5AA"), null)).toBe("mistyped");
+    // All in one case says nothing of itself.
+    expect(transferProblem(address.toLowerCase().replace("f3e9", "f3e8"), null)).toBeNull();
+    expect(transferProblem(`0x${address.slice(2).toUpperCase()}`, null)).toBeNull();
+  });
+
   it("relays a Polygon collection transfer; sends a NAME on Ethereum from the wallet, on its chain only", async () => {
     const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
     restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
-    await transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: BOOK.reseller, wait: noWait });
-    const inner = decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]!.params[1] }).args![1] as Hex;
-    expect(lower(decodeFunctionData({ abi: ERC721_ABI, data: inner }).args)).toEqual([wallet.address, BOOK.reseller, 42n]);
+    await transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: BOOK.reseller, wait: noWait });
+    const inner = decodeFunctionData({ abi: ERC721_ABI, data: decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]!.params[1] }).args![1] as Hex });
+    expect([inner.functionName, ...(lower(inner.args) as unknown[])]).toEqual(["safeTransferFrom", wallet.address, BOOK.reseller, 42n]);
     expect(wallet.sent).toHaveLength(0);
 
     await expect(
-      transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.registrar.contract, chainId: CHAIN.ETHEREUM, tokenId: "42", to: BOOK.reseller, collection: false, wait: noWait }),
+      transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.registrar.contract, chainId: CHAIN.ETHEREUM, tokenId: "42", to: BOOK.reseller, collection: false, wait: noWait }),
     ).rejects.toBeInstanceOf(WrongNetworkError);
     wallet.chainId = CHAIN.ETHEREUM;
-    await transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.registrar.contract, chainId: CHAIN.ETHEREUM, tokenId: "42", to: BOOK.reseller, collection: false, wait: noWait });
-    expect(decodeFunctionData({ abi: ERC721_ABI, data: wallet.sent[0]!.data }).functionName).toBe("transferFrom");
+    await transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.registrar.contract, chainId: CHAIN.ETHEREUM, tokenId: "42", to: BOOK.reseller, collection: false, wait: noWait });
+    expect(decodeFunctionData({ abi: ERC721_ABI, data: wallet.sent[0]!.data }).functionName).toBe("safeTransferFrom");
+  });
+});
+
+/** Another account the wallet may switch to. */
+const FRIEND_ELSE = `0x${"6f".repeat(20)}`;
+
+describe("what is at the address a token goes to", () => {
+  const TO = BOOK.reseller;
+  const terms = { chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, tokenId: "42", from: BOOK.buyer, to: TO };
+  const reverts = () => {
+    throw new RpcError("execution reverted: ERC721: transfer to non ERC721Receiver implementer", 3);
+  };
+  /** A collection that answers each transfer as told, with `code` at the recipient. */
+  /** `code`: what is at the recipient; null for a chain that doesn't answer it. */
+  const collection = (answers: { safe?: () => unknown; plain?: () => unknown; code?: Hex | null }) =>
+    (restore = fakeChain({
+      ...(answers.code === null ? {} : { code: answers.code ? { [TO.toLowerCase()]: answers.code } : {} }),
+      contracts: { [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "safeTransferFrom" ? answers.safe?.() : fn === "transferFrom" ? answers.plain?.() : 0n) } },
+    }));
+
+  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null }]>([
+    ["an account", {}, { contract: false, refuses: false }],
+    ["a contract that takes it", { code: "0x6001" }, { contract: true, refuses: false }],
+    ["a contract that can't", { code: "0x6001", safe: reverts }, { contract: true, refuses: true }],
+    ["an account that borrows code", { code: `0xEF0100${"11".repeat(20)}` as Hex }, { contract: false, refuses: false }],
+    ["an account whose borrowed code can't take it", { code: `0xef0100${"11".repeat(20)}`, safe: reverts }, { contract: false, refuses: true }],
+    // Neither call goes: it is the token, or who has it.
+    ["a contract, for a token that can't move", { code: "0x6001", safe: reverts, plain: reverts }, { contract: true, refuses: false }],
+  ])("tells %s", async (_, answers, expected) => {
+    collection(answers);
+    expect(await readRecipient(terms)).toEqual(expected);
+  });
+
+  const down = () => {
+    throw new RpcError("RPC eth_call answered 502", 502);
+  };
+  it.each<[string, Parameters<typeof collection>[0], { contract: boolean | null; refuses: boolean | null }]>([
+    ["the code, and still tells a refusal", { code: null, safe: reverts }, { contract: null, refuses: true }],
+    ["the code, and still tells it takes it", { code: null }, { contract: null, refuses: false }],
+    ["the calls, and still tells a contract", { code: "0x6001", safe: down, plain: down }, { contract: true, refuses: null }],
+    ["the safe call alone", { code: "0x6001", safe: down }, { contract: true, refuses: null }],
+    ["the plain call, after the safe one reverted", { code: "0x6001", safe: reverts, plain: down }, { contract: true, refuses: null }],
+    ["anything", { code: null, safe: down, plain: down }, { contract: null, refuses: null }],
+  ])("tells what it read when the chain doesn't answer %s", async (_, answers, expected) => {
+    collection(answers);
+    expect(await readRecipient(terms)).toEqual(expected);
+  });
+
+  it("asks nobody to sign for a recipient that refuses it, though its code wasn't read", async () => {
+    collection({ code: null, safe: reverts });
+    const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
+    await expect(transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: TO, wait: noWait })).rejects.toBeInstanceOf(RecipientRefusesError);
+    expect([wallet.signed, wallet.sent, relayed]).toEqual([[], [], []]);
+  });
+
+  it.each<[string, number, boolean]>([
+    ["the relay on Polygon", CHAIN.POLYGON, true],
+    ["the wallet on Polygon", CHAIN.POLYGON, false],
+    ["the wallet on Ethereum", CHAIN.ETHEREUM, false],
+  ])("asks nothing of %s once the wallet switched accounts while the recipient was read", async (_, chainId, gasless) => {
+    collection({ code: "0x" });
+    const wallet = fakeWallet({ chainId });
+    const ask = wallet.request.bind(wallet);
+    let asked = 0;
+    // The first answer is the account the transfer was made for; the wallet answers another one after that.
+    wallet.request = async (request: { method: string; params?: unknown }) => (request.method === "eth_accounts" && asked++ > 0 ? [FRIEND_ELSE] : ask(request as never));
+    await expect(transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: chainId as never, tokenId: "42", to: TO, gasless, collection: true, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect([wallet.signed, wallet.sent, relayed]).toEqual([[], [], []]);
+  });
+
+  it.each<[string, number, boolean]>([
+    ["the relay on Polygon", CHAIN.POLYGON, true],
+    ["the wallet on Polygon", CHAIN.POLYGON, false],
+    ["the wallet on Ethereum", CHAIN.ETHEREUM, false],
+  ])("asks nothing of %s when the wallet answers another account than the reviewed one from its first read", async (_, chainId, gasless) => {
+    collection({ code: "0x" });
+    const wallet = fakeWallet({ chainId });
+    await expect(transferItem({ review: reviewAttempt(), account: FRIEND_ELSE, provider: wallet, contractAddress: BOOK.collection, chainId: chainId as never, tokenId: "42", to: TO, gasless, collection: true, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect([wallet.signed, wallet.sent, relayed]).toEqual([[], [], []]);
+  });
+
+  it("asks nobody to sign a transfer the recipient refuses, by the relay or from the wallet", async () => {
+    collection({ code: "0x6001", safe: reverts });
+    const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
+    for (const gasless of [true, false]) {
+      await expect(transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: TO, gasless, wait: noWait })).rejects.toBeInstanceOf(RecipientRefusesError);
+    }
+    expect([wallet.signed, wallet.sent, relayed]).toEqual([[], [], []]);
+  });
+
+  it("goes on when nobody says what is there: the collection asks it again", async () => {
+    collection({ safe: () => { throw new RpcError("RPC eth_call answered 502", 502); } });
+    const wallet = fakeWallet({ chainId: CHAIN.POLYGON });
+    await transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: TO, wait: noWait });
+    expect(relayed).toHaveLength(1);
   });
 });
 
 describe("a relayed transfer that fails", () => {
   const send = (wallet: ReturnType<typeof fakeWallet>, relayOnly = false) =>
-    transferItem({ review: reviewAttempt(), provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: BOOK.reseller, relayOnly, wait: noWait });
+    transferItem({ review: reviewAttempt(), account: wallet.address, provider: wallet, contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "42", to: BOOK.reseller, relayOnly, wait: noWait });
   const relay = (answer: () => Response | Promise<Response>) => {
     const before = globalThis.fetch;
     globalThis.fetch = (async () => answer()) as typeof fetch;

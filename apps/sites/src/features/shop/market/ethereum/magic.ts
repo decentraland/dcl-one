@@ -69,8 +69,9 @@ function chainIdOf(answer: unknown): number {
 /** The client must still be logged in as `account`, on `chainId`. */
 async function prove(client: MagicClient, account: string, chainId: EthereumChainId): Promise<void> {
   // Only Magic's plain answer that the account isn't logged in ends the sign-in. An answer that says neither refuses as
-  // the wallet's failure, and a read that failed stays as it came.
-  const state = await magicAccountState(client, account);
+  // the wallet's failure, and a read that failed stays as it came. A transaction here moves the account's own funds, so
+  // only a login answer of exactly `true` proves the login.
+  const state = await magicAccountState(client, account, { literal: true });
   if (state === "ended") throw new SignInEndedError("Magic's sign-in for this account ended.");
   if (state !== "current") throw unavailable("Magic's answer about this account's login couldn't be read.");
   if (chainIdOf(await client.rpcProvider.request({ method: "eth_chainId" })) !== chainId) throw unavailable("Magic answered for another chain.");

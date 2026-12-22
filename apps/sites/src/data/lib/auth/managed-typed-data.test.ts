@@ -1,6 +1,8 @@
 import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi } from "viem";
 import { describe, expect, it } from "vitest";
 
+import { deployedOffChainMarketplaces } from "@shop/market/lib/contracts";
+
 import type { RpcCall } from "../creators/chain/collectionFactories";
 import { ContractName, getContract } from "../creators/chain/contracts";
 
@@ -384,5 +386,53 @@ describe("the typed data an email account's in-app wallet signs", () => {
     await expect(check(metaTx({ ...base, chainId: 1, salt: salt(137) }, both))).rejects.toEqual(refused(/Polygon/));
     await expect(check(metaTx({ ...base, chainId: 137, salt: salt(1) }, both))).rejects.toEqual(refused(/Polygon/));
     await expect(check(metaTx({ ...base, chainId: 137, salt: salt(137) }, both))).resolves.toBeUndefined();
+  });
+});
+
+describe("a grant of every NFT of a collection", () => {
+  const grant = (operator: string) => encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [operator as Address, true] });
+  const onContract = (address: string, chainId = 137) => ({ name: "Decentraland Collection", version: "2", verifyingContract: address, salt: salt(chainId) });
+
+  it("is signed only to the chain's current marketplace: an older one is refused before the chain is asked", async () => {
+    const { asked, rpc } = node();
+    const check = managedTypedDataCheck(rpc);
+    const older = deployedOffChainMarketplaces(137).filter((m) => m.address.toLowerCase() !== POLYGON_MARKETPLACE_V3);
+    expect(older.length).toBeGreaterThan(0);
+    for (const { address } of older) await expect(check(metaTx(onContract(COLLECTION), SALTED, grant(address)))).rejects.toEqual(refused(/approves only Decentraland's contracts/));
+    expect(asked).toEqual([]);
+    await expect(check(metaTx(onContract(COLLECTION), SALTED, grant(POLYGON_MARKETPLACE_V3)))).resolves.toBeUndefined();
+  });
+
+  it("is signed only on a collection a factory deployed, even at the address of another Decentraland contract", async () => {
+    const store = getContract(ContractName.CollectionStore, 137).address;
+    const manager = getContract(ContractName.CollectionManager, 137).address;
+    for (const address of [POLYGON_MARKETPLACE_V3, store, manager]) {
+      const { asked, rpc } = node(FALSE);
+      await expect(managedTypedDataCheck(rpc)(metaTx(onContract(address), SALTED, grant(POLYGON_MARKETPLACE_V3))), address).rejects.toEqual(
+        refused(/Decentraland's contracts/),
+      );
+      expect(asked.length, address).toBeGreaterThan(0);
+    }
+    // Under the contract's own domain, which is no collection's, it isn't asked at all.
+    const { asked, rpc } = node(TRUE);
+    const own = metaTx({ name: "DecentralandMarketplacePolygon", version: "1.0.0", verifyingContract: POLYGON_MARKETPLACE_V3, salt: salt(137) }, SALTED, grant(POLYGON_MARKETPLACE_V3));
+    await expect(managedTypedDataCheck(rpc)(own)).rejects.toEqual(refused(/Decentraland's contracts/));
+    expect(asked).toEqual([]);
+  });
+
+  it("is refused while no factory says it deployed the collection, or none can be read", async () => {
+    await expect(managedTypedDataCheck(node(FALSE).rpc)(metaTx(onContract(COLLECTION), SALTED, grant(POLYGON_MARKETPLACE_V3)))).rejects.toEqual(
+      refused(/Decentraland's contracts/),
+    );
+    await expect(
+      managedTypedDataCheck(node(new Error("The RPC answered 503")).rpc)(metaTx(onContract(COLLECTION), SALTED, grant(POLYGON_MARKETPLACE_V3))),
+    ).rejects.toEqual(refused(/couldn't check/));
+  });
+
+  it("is withdrawn anywhere without a lookup: a revocation grants nothing", async () => {
+    const { asked, rpc } = node(FALSE);
+    const revoke = encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [STRANGER, false] });
+    await expect(managedTypedDataCheck(rpc)(metaTx({ name: "DecentralandMarketplacePolygon", version: "1.0.0", verifyingContract: POLYGON_MARKETPLACE_V3, salt: salt(137) }, SALTED, revoke))).resolves.toBeUndefined();
+    expect(asked).toEqual([]);
   });
 });
