@@ -273,7 +273,7 @@ describe("a transfer", () => {
   const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, to: FRIEND, call: "safeTransferFrom" };
   const call = (from = ACCOUNT, recipient = FRIEND, tokenId = 42n, functionName: TransferIntent["call"] = "safeTransferFrom") =>
     encodeFunctionData({ abi: ERC721, functionName, args: [from as `0x${string}`, recipient as `0x${string}`, tokenId] });
-  const metaTx = (data: string, opts: { field?: string; contract?: string; from?: string; salt?: string } = {}) => ({
+  const metaTx = (data: string, opts: { field?: string; contract?: string; from?: string; salt?: string } = {}): Json => ({
     types: {
       EIP712Domain: TYPES.EIP712Domain,
       MetaTransaction: [
@@ -289,7 +289,22 @@ describe("a transfer", () => {
 
   it("signs exactly the confirmed token to the confirmed recipient", () => {
     ok(transfer, metaTx(call()));
-    ok(transfer, metaTx(call(), { field: "functionData" }));
+    // The domain's type left out, for the wallet to derive.
+    const { EIP712Domain: _declared, ...derived } = metaTx(call()).types;
+    ok(transfer, { ...metaTx(call()), types: derived });
+  });
+
+  it("is read as the collection's own meta-transaction, as the purchases' and grants' are", () => {
+    const typed = metaTx(call());
+    // A collection takes its call under `functionSignature`; `functionData` is a marketplace's.
+    expect(reason(transfer, metaTx(call(), { field: "functionData" }))).toBe("types");
+    expect(reason(transfer, { ...typed, domain: { ...typed.domain, name: "Decentraland Collection V3" } })).toBe("domain");
+    expect(reason(transfer, { ...typed, domain: { ...typed.domain, version: "1" } })).toBe("domain");
+    expect(reason(transfer, { ...typed, types: { ...typed.types, Other: [{ name: "a", type: "uint256" }] } })).toBe("types");
+    expect(reason(transfer, { ...typed, types: { ...typed.types, EIP712Domain: typed.types.EIP712Domain.slice(0, 3) } })).toBe("types");
+    expect(reason(transfer, { ...typed, message: { ...typed.message, extra: "1" } })).toBe("message");
+    expect(reason(transfer, { ...typed, message: { ...typed.message, nonce: (2n ** 256n).toString() } })).toBe("message");
+    expect(reason({ ...transfer, contract: "not-an-address" }, typed)).toBe("intent");
   });
 
   it("refuses another recipient, token, sender, collection or chain", () => {
