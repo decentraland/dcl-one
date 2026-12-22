@@ -12472,9 +12472,11 @@ and the item's first listing for `newest`, and the item's sale time for
 and fetches complete legacy listing values for the page keys.
 
 When reading trades directly, these pages read open item orders and NFT
-orders separately. The item arm already selects only public item orders,
-so the creator and collection minter checks are unconditional there.
-This lets PostgreSQL plan both checks as semi-joins.
+orders separately. Only the ranked sale page makes the creator and
+collection minter checks unconditional in its item arm, which already
+selects only public item orders. This lets PostgreSQL plan both checks
+as semi-joins. Per-item reads, grouped reads and the versioned item
+offers decision retain their conditional checks.
 A wearable or emote subcategory restricts item orders
 to the contract and canonical item ID pairs of approved items in that
 subcategory. The pair can match several networks. The page checks the
