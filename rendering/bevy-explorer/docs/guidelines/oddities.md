@@ -66,12 +66,12 @@ than once. Check here before correcting something surprising.
   content map before parsing as an emote URN, because `EmoteUrn::new("models/foo.glb")`
   succeeds (zero colons gets the base-collection prefix), so URN-first swallows every
   scene-file emote.
-- **Entity-targeted pointer results are stricter than Unity's.** Bevy writes an
-  entity-targeted result only for a declared matching entry (event type, button, distance).
-  Unity writes every button transition to a hovered entity with any `PointerEvents`, gated by
-  the last entry's distance. A scene that registers only `PET_DOWN` and polls `PET_UP` on the
-  entity works on Unity and not here. Unity's behaviour is considered wrong; the scene fix is
-  to declare the entry.
+- **The entity under the cursor gets every button.** While the cursor reaches one of an
+  entity's entries, a press or release that no entity takes with a matching entry is written to
+  that entity, whatever button its entries name, and not to its scene's root. Scenes written
+  against unity-explorer rely on it: one that declares only `PET_DOWN` reads `PET_UP` on the
+  entity, and `inputSystem.isTriggered(button, type, entity)` answers for a button the entity
+  does not declare. See [interaction](interaction.md#where-a-press-goes).
 - **`restricted_actions.proto` is a dead mirror.** The RestrictedActions interface is
   hand-wired JS plus ops, not protobuf-decoded; editing that proto here changes nothing.
 - **A scene built with SDK 7.22.3 has no particles where they burst.** That release writes

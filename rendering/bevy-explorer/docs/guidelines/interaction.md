@@ -15,6 +15,31 @@ Paths are relative to `source/`; the pointer code is in `crates/scene_runner/src
 | Scenes considered | The scenes within 16 m of the player (`get_area(player, PARCEL_SIZE)`) | `pointer_results.rs`, `update_pointer_target` |
 | Cursor ray | Unbounded, and cast against each scene considered only where that scene is drawn (over its parcels, up to their height limit): it ends at the first such hit, and the entry's distances decide whether that hit is in reach | `pointer_results.rs`, `update_pointer_target` |
 
+## Where a press goes
+
+Each button that goes down or up in a frame is written to one place in each scene
+(`pointer_results.rs`, `send_action_events`):
+
+1. **An entity that listens for it.** An entity whose entry for the edge (`PetDown`, `PetDrag` or
+   `PetDragLocked` for a press, `PetUp` or `PetDragEnd` for a release) names the button, or no
+   button (`IA_ANY`), and is in reach, under the cursor or among the proximity candidates. Of
+   several, the highest `priority` wins, then the cursor over proximity, then the nearest. It gets
+   one result per matching `PetDown` or `PetUp` entry; an entity that listens only for drags gets
+   none, and the edge goes on to the next rule.
+2. **Otherwise, the entity under the cursor**, a scene entity or a player, when the cursor reaches
+   one of its entries: a cursor entry within its distances, on a target in a scene the player
+   stands in, the gate of its hover feedback. It gets the edge whatever button its entries name,
+   an entity with only hover entries included. A scene UI target does not take it, so a key pressed
+   while the mouse rests on scene UI stays the root's.
+3. **Otherwise, the scene root.**
+
+The scene roots that hear an edge are those of the scenes within 16 m of the player, less the
+scene whose entity took it: an entity's edge is not repeated at its own scene's root. A release
+is placed by the same rules when it happens, so the release of a press an entity took reaches the
+root when the pointer has left the entity, and the reverse. A drag's `PetDrag`, `PetDragLocked`
+and `PetDragEnd` go to the entity that captured the press. The walk key is the exception at the
+root: entities hear the key, roots hear walking start and stop (see [Decisions](decisions.md)).
+
 ## Scene raycasts
 
 Scene raycast requests run in two tiers each frame (`update_scene/raycast_budget.rs`,

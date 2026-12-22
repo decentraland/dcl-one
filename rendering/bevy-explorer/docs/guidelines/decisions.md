@@ -998,8 +998,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   does not see `IaWalk` held, and a scene left behind does not get its up. A scene that reads
   `IA_WALK` at its root as a button (its down events) sees a down only on every second tap. The
   SDK's `isPressed` takes the latest down or up from the scene's root and its entities together, so
-  in a scene with an entity that listens for the up of `IA_WALK` (or of any button), the up of a
-  tap reads the key let go while walking stays toggled on. The scene roots get the toggle's down
+  when an entity gets the up of `IA_WALK` (one that listens for it or for any button, or the
+  entity under the cursor), the up of a tap reads the key let go while walking stays toggled on. The scene roots get the toggle's down
   and up whatever entity took the key, so in such a scene a hold's down and up each come twice,
   once at the root and once at the entity. The toggle alone does not remove the hazard: a tap of
   Ctrl to stop walking while W is held is still Ctrl+W. So on the web, while a bound Ctrl is held
