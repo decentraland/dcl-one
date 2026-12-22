@@ -13,9 +13,10 @@ import {
   parsePosition,
   parseSize
 } from './utils'
-import type { UiTransformProps } from './types'
+import type { ScrollVisibleType, UiTransformProps } from './types'
 import {
   PointerFilterMode,
+  ShowScrollBar,
   YGAlign,
   YGDisplay,
   YGFlexDirection,
@@ -30,6 +31,13 @@ import type { PBUiTransform } from '@dcl/ecs/dist/components'
  * @internal
  */
 export const CANVAS_ROOT_ENTITY = 0
+
+const scrollBars: Record<ScrollVisibleType, ShowScrollBar> = {
+  both: ShowScrollBar.SSB_BOTH,
+  hidden: ShowScrollBar.SSB_HIDDEN,
+  horizontal: ShowScrollBar.SSB_ONLY_HORIZONTAL,
+  vertical: ShowScrollBar.SSB_ONLY_VERTICAL
+}
 
 const defaultUiTransform: PBUiTransform = {
   overflow: YGOverflow.YGO_VISIBLE,
@@ -102,6 +110,8 @@ export function parseUiTransform(props: UiTransformProps = {}): PBUiTransform {
     borderRadius,
     borderWidth,
     borderColor,
+    scrollPosition,
+    scrollVisible,
     ...otherProps
   } = props
 
@@ -124,6 +134,15 @@ export function parseUiTransform(props: UiTransformProps = {}): PBUiTransform {
     ...getOverflow(props.overflow),
     ...getPointerFilter(props.pointerFilter),
     ...getPositionType(props.positionType),
+    ...(scrollVisible !== undefined && { scrollVisible: scrollBars[scrollVisible] }),
+    ...(scrollPosition !== undefined && {
+      scrollPosition: {
+        value:
+          typeof scrollPosition === 'string'
+            ? { $case: 'reference', reference: scrollPosition }
+            : { $case: 'position', position: scrollPosition }
+      }
+    }),
     // Optional values
     ...(alignContent && getAlign('alignContent', alignContent)),
     ...(alignItems && getAlign('alignItems', alignItems)),
