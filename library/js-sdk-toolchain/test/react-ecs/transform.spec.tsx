@@ -13,11 +13,29 @@ import {
 import { components } from '../../packages/@dcl/ecs/src'
 import type { BorderRadius, Position, PositionUnit, UiTransformProps } from '../../packages/@dcl/react-ecs/src'
 import { ReactEcs, UiEntity } from '../../packages/@dcl/react-ecs/src'
-import { CANVAS_ROOT_ENTITY } from '../../packages/@dcl/react-ecs/src/components/uiTransform'
+import { CANVAS_ROOT_ENTITY, parseUiTransform } from '../../packages/@dcl/react-ecs/src/components/uiTransform'
 import { Color4 } from '../../packages/@dcl/sdk/math'
 import { setupEngine, WHOLE_SCREEN } from './utils'
 
 describe('UiTransform React Ecs', () => {
+  it('preserves a scroll target and its element id', () => {
+    expect(parseUiTransform({ elementId: 'entry' }).elementId).toBe('entry')
+    expect(parseUiTransform({ overflow: 'scroll', scrollPosition: 'entry', scrollVisible: 'vertical' })).toMatchObject({
+      scrollPosition: { value: { $case: 'reference', reference: 'entry' } },
+      scrollVisible: 1
+    })
+  })
+
+  it('accepts pixel offsets and leaves unset scroll fields alone', () => {
+    const position = { x: 3, y: 5 }
+    expect(parseUiTransform({ scrollPosition: position, scrollVisible: 'both' })).toMatchObject({
+      scrollPosition: { value: { $case: 'position', position } },
+      scrollVisible: 0
+    })
+    expect(parseUiTransform().scrollPosition).toBeUndefined()
+    expect(parseUiTransform().scrollVisible).toBeUndefined()
+  })
+
   it('should send empty object if uiTransform is undefined', async () => {
     const { engine, uiRenderer } = setupEngine()
     const UiTransform = components.UiTransform(engine)

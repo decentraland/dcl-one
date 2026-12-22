@@ -93,6 +93,10 @@ npm install \
 Install the exact version; the tag moves to the last PR published. Those packages are previews
 only: any branch of this repository can publish to them. Fork pull requests publish nothing.
 
+This branch includes Bevy scene components for avatar movement, global lighting, glTF nodes,
+UI canvases and scroll results alongside `Skybox`, `Sun` and `EnvironmentFog`. React ECS accepts
+`elementId`, `scrollPosition` and `scrollVisible` on UI transforms. Rendering depends on client support.
+
 **`next`, `auth-server` and releases** (`.github/workflows/sdk-release.yml`) publish the `@dcl/*`
 names. Its publish job uses the `npm-release` environment, which only `main` and `auth-server` may
 deploy to, and the `@dcl` trusted publishers require that environment, so another branch or a pull

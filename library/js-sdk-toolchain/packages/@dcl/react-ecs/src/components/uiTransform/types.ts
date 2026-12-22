@@ -1,4 +1,5 @@
 import type { Color4 } from '@dcl/ecs/dist/components/generated/pb/decentraland/common/colors.gen'
+import type { Vector2 } from '@dcl/ecs/dist/components/generated/pb/decentraland/common/vectors.gen'
 import type { ScaleUnit } from '../types'
 
 /**
@@ -148,4 +149,12 @@ export interface UiTransformProps {
   opacity?: number
   /** default 0 */
   zIndex?: number
+  /** A reference for scrolling to this element or focusing it. */
+  elementId?: string
+  /** A pixel offset or the elementId of a child to scroll to. */
+  scrollPosition?: Vector2 | string
+  scrollVisible?: ScrollVisibleType
 }
+
+/** @public */
+export type ScrollVisibleType = 'horizontal' | 'vertical' | 'both' | 'hidden'
