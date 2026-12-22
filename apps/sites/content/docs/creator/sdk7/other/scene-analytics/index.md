@@ -18,7 +18,7 @@ The [Creator Hub](https://decentraland.org/create) includes an **Analytics** sec
 ## View your scene's analytics
 
 1. Open the Creator Hub and sign in with your account.
-2. Select **Places** on the top navigation bar. You'll see a list of all the published scenes you own or operate, with last week's visitors for each.
+2. Select **Places** in the sidebar. You'll see a list of all the published scenes you own or operate, with last week's visitors for each.
 3. Click on a scene to open its page, then select **Analytics** under **Performance** for the full set of metrics, organized into tabs.
 
 Data is tracked per scene. If a World contains multiple scenes, each scene appears as a separate entry in the list, with its own metrics.
