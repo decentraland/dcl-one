@@ -25,6 +25,7 @@ import {
   LATEST_CLOSED,
   OLDEST_CLOSED,
   RUNNING,
+  cycleMetrics,
   exampleWorld,
   fail,
   metricsBatch,
@@ -211,30 +212,139 @@ describe('MyPlacesTab', () => {
     });
   });
 
-  describe.each([['closed', 'Oct 1 - Oct 15, 2026', () => OLDEST_CLOSED]])(
-    'when a %s cycle is chosen',
-    (_status, label, target) => {
-      it('should list the places with no metric cards, no metrics request and no last update', async () => {
-        vi.mocked(api.getPlaces).mockImplementation(async cycle =>
-          ok(myPlaces(PLACES, cycle === target().id ? target() : RUNNING)),
-        );
-        renderTab();
-        await screen.findByText(/^Last updated /);
-        vi.mocked(metricsApi.fetchMetrics).mockClear();
+  describe('when a closed cycle is chosen', () => {
+    const CLOSED_PLACES = [
+      place('a', { cycle_metrics: cycleMetrics() }),
+      exampleWorld('b', { status: 'not_eligible', reasons: ['content_policy'] }),
+    ];
 
-        await chooseCycle(label);
+    async function openClosedCycle(places: typeof CLOSED_PLACES = CLOSED_PLACES) {
+      vi.mocked(api.getPlaces).mockImplementation(async cycle =>
+        ok(cycle === OLDEST_CLOSED.id ? myPlaces(places, OLDEST_CLOSED) : myPlaces(PLACES)),
+      );
+      const view = renderTab();
+      await screen.findByText(/^Last updated /);
+      vi.mocked(metricsApi.fetchMetrics).mockClear();
 
-        await waitFor(() => expect(api.getPlaces).toHaveBeenLastCalledWith(target().id));
-        const entry = await screen.findByRole('article', { name: 'Example Place a' });
-        expect(within(entry).getByText('In program')).toBeTruthy();
-        expect(within(entry).getByText('5,7')).toBeTruthy();
-        expect(within(entry).queryByText('New Players Attributable')).toBeNull();
-        expect(entry.querySelector('dl')).toBeNull();
-        expect(metricsApi.fetchMetrics).not.toHaveBeenCalled();
-        expect(screen.queryByText(/^Last updated /)).toBeNull();
-      });
-    },
-  );
+      await chooseCycle('Oct 1 - Oct 15, 2026');
+
+      await waitFor(() => expect(api.getPlaces).toHaveBeenLastCalledWith(OLDEST_CLOSED.id));
+      return view;
+    }
+
+    it("should show each place's totals the service kept for the cycle, without asking the analytics API", async () => {
+      await openClosedCycle();
+
+      const entry = await screen.findByRole('article', { name: 'Example Place a' });
+      expect(within(entry).getByText('In program')).toBeTruthy();
+      expect(await within(entry).findByText('321')).toBeTruthy();
+      expect(within(entry).getByText('25%')).toBeTruthy();
+      expect(within(entry).getByText('1,020 minutes')).toBeTruthy();
+      expect(metricsApi.fetchMetrics).not.toHaveBeenCalled();
+    });
+
+    it('should give a place that was not eligible in the cycle no stats', async () => {
+      await openClosedCycle();
+
+      const entry = await screen.findByRole('article', { name: 'Example World b' });
+      expect(entry.querySelector('dl')).toBeNull();
+    });
+
+    it('should keep the stats of a place that was replaced', async () => {
+      await openClosedCycle([
+        place('r', {
+          status: 'replaced',
+          cycle_metrics: cycleMetrics({ new_decentraland_players: 77 }),
+        }),
+      ]);
+
+      const entry = await screen.findByRole('article', { name: 'Example Place r' });
+      expect(within(entry).getByText('Replaced')).toBeTruthy();
+      expect(await within(entry).findByText('77')).toBeTruthy();
+      expect(within(entry).getByText('25%')).toBeTruthy();
+      expect(within(entry).getByText('1,020 minutes')).toBeTruthy();
+    });
+
+    it('should show "No data" for totals the service summed over other days than the cycle\'s', async () => {
+      await openClosedCycle([
+        place('a', {
+          cycle_metrics: cycleMetrics({ from: '2026-10-16', to: '2026-10-31', final: false }),
+        }),
+      ]);
+
+      const entry = await screen.findByRole('article', { name: 'Example Place a' });
+      expect(within(entry).getAllByText('No data')).toHaveLength(3);
+      expect(within(entry).queryByText('321')).toBeNull();
+      expect(screen.queryByText(/^Last updated /)).toBeNull();
+    });
+
+    it('should show no last update once every total is final', async () => {
+      await openClosedCycle();
+
+      await screen.findByText('321');
+      expect(screen.queryByText(/^Last updated /)).toBeNull();
+    });
+
+    it('should date the last update while a total can still change', async () => {
+      await openClosedCycle([place('a', { cycle_metrics: cycleMetrics({ final: false }) })]);
+
+      expect(await screen.findByText('Last updated Oct 20, 2026')).toBeTruthy();
+    });
+
+    it('should date the last update by the latest of several totals that can still change, whatever their format', async () => {
+      await openClosedCycle([
+        place('a', {
+          cycle_metrics: cycleMetrics({ final: false, exported_at: '2026-10-21T06:00:00.5Z' }),
+        }),
+        // The latest instant, though it sorts before the next one as text.
+        place('c', {
+          cycle_metrics: cycleMetrics({ final: false, exported_at: '2026-10-23T00:30:00Z' }),
+        }),
+        // 20:00 UTC on Oct 22.
+        place('d', {
+          cycle_metrics: cycleMetrics({ final: false, exported_at: '2026-10-23T01:00:00+05:00' }),
+        }),
+        place('e', { cycle_metrics: cycleMetrics({ exported_at: '2026-10-25T06:00:00Z' }) }),
+      ]);
+
+      expect(await screen.findByText('Last updated Oct 23, 2026')).toBeTruthy();
+    });
+
+    it('should show "No data" for every metric when the service kept nothing for the place', async () => {
+      await openClosedCycle([place('a', { cycle_metrics: null }), place('c')]);
+
+      for (const name of ['Example Place a', 'Example Place c']) {
+        const entry = await screen.findByRole('article', { name });
+        expect(within(entry).getAllByText('No data')).toHaveLength(3);
+      }
+    });
+
+    it('should explain that New Players Attributable covers the whole cycle', async () => {
+      const { container } = await openClosedCycle();
+      await screen.findByText('321');
+      const info = within(container).getByLabelText('About New Players Attributable');
+
+      fireEvent.mouseEnter(info);
+
+      await expectTooltip(
+        info,
+        'Wallets new to Decentraland whose first day was spent mostly in your place during this cycle.',
+      );
+    });
+
+    it('should explain that Active Playtime covers the whole cycle', async () => {
+      const { container } = await openClosedCycle();
+      await screen.findByText('321');
+      const info = within(container).getByLabelText('About Active Playtime');
+
+      fireEvent.mouseEnter(info);
+
+      await expectTooltip(
+        info,
+        'Time players spent in your place during this cycle, not counting AFK.',
+      );
+    });
+  });
 
   describe.each([
     ['only closed cycles exist', ['closed']],

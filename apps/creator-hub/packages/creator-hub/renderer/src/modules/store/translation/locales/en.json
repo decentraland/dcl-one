@@ -1997,11 +1997,13 @@
         "metrics": {
           "new_players": "New Players Attributable",
           "new_players_info": "Wallets new to Decentraland whose first day was spent mostly in your place, so far this cycle.",
+          "new_players_info_closed": "Wallets new to Decentraland whose first day was spent mostly in your place during this cycle.",
           "new_players_info_label": "About New Players Attributable",
           "d3_retention": "D3 Retention",
           "d3_retention_info_label": "About D3 Retention",
           "playtime": "Active Playtime",
           "playtime_info": "Time players spent in your place so far this cycle, not counting AFK.",
+          "playtime_info_closed": "Time players spent in your place during this cycle, not counting AFK.",
           "playtime_info_label": "About Active Playtime",
           "minutes": "{value} {minutes, plural, one {minute} other {minutes}}",
           "no_data": "No data"
