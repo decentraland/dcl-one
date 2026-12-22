@@ -681,6 +681,16 @@ fn path_course(points: &[Point], t: f64, reach: f64) -> Option<DVec3> {
     (way.length() >= least).then(|| way.as_dvec3().normalize())
 }
 
+/// Whether the path is on the ground at the playhead `t`: both points around `t` are, or past the
+/// newest point that one is.
+fn on_ground(points: &[Point], t: f64) -> bool {
+    let passed = points.partition_point(|p| p.s <= t);
+    points[passed.saturating_sub(1)..]
+        .iter()
+        .take(2)
+        .all(|p| p.grounded)
+}
+
 fn horizontal(velocity: Vec3) -> Vec3 {
     Vec3::new(velocity.x, 0.0, velocity.z)
 }
@@ -1033,10 +1043,10 @@ impl PoseSampler {
         if let Some(drawn) = self.drawn.filter(|_| shaping.spring && !snapped) {
             // The path itself may run faster than the cap: a playhead closing on its goal, a start
             // after a gap, two states stamped close. What the frame would move across the ground
-            // past the cap stays behind as an offset, back along the path's slope, so that an
-            // avatar on a ramp stays on it. The slope counts up to 45°: a lift or a fall is steeper
-            // than what the avatar walks on. The cap does not limit the height otherwise, because a
-            // fall is faster than the walk it interrupts.
+            // past the cap stays behind as an offset, back along the slope of the ground, so that an
+            // avatar on a ramp stays on it. The slope counts up to 45°: a lift is steeper than what
+            // the avatar walks on. In the air the cap leaves the height alone: a jump keeps its
+            // arc, and a fall is faster than the walk it interrupts.
             //
             // A correction does not draw the avatar back along its path either. An avatar ahead of
             // its path (a run-on past the next state, a playhead set back) halts until the path
@@ -1053,26 +1063,32 @@ impl PoseSampler {
             };
             let path = now.velocity.as_dvec3().dot(course) * step.rate;
             let mut kept = whole;
-            // The path's own travel over the frame. After a turn within the frame it runs against
-            // the new course, and the avatar goes with it.
-            let t_before = step.t_play - step.rate * dt_real;
-            let went = self
-                .evaluate(&shaping, points, t_before, Vec3::ZERO)
-                .map_or(DVec3::ZERO, |before| {
-                    (now.position - before.position).as_dvec3()
-                });
-            let back = whole.dot(course) - went.dot(course).min(0.0);
-            if back < 0.0 {
-                kept -= course * back;
-                let along = self.offset.velocity.dot(course);
-                self.offset.velocity += course * (-path.max(0.0) - along).max(0.0);
+            if whole.dot(course) < 0.0 {
+                // The path's own travel over the frame. After a turn within the frame it runs
+                // against the new course, and the avatar goes with it.
+                let t_before = step.t_play - step.rate * dt_real;
+                let went = self
+                    .evaluate(&shaping, points, t_before, Vec3::ZERO)
+                    .map_or(DVec3::ZERO, |before| {
+                        (now.position - before.position).as_dvec3()
+                    });
+                let back = whole.dot(course) - went.dot(course).min(0.0);
+                if back < 0.0 {
+                    kept -= course * back;
+                    let along = self.offset.velocity.dot(course);
+                    self.offset.velocity += course * (-path.max(0.0) - along).max(0.0);
+                }
             }
             let cap = self.cap(speeds.ground, self.pace.ground, shaping.catch_up);
             let level = DVec3::new(1.0, 0.0, 1.0);
             let ground = kept * level;
             let held = ground - ground.clamp_length_max(cap * dt_real);
             let along = course * level;
-            let slope = (course.y / along.length().max(f64::EPSILON)).clamp(-1.0, 1.0);
+            let slope = if on_ground(points, step.t_play) {
+                (course.y / along.length().max(f64::EPSILON)).clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
             kept -= held + DVec3::Y * held.dot(along.normalize_or_zero()) * slope;
             self.offset.offset -= whole - kept;
         }
@@ -1259,13 +1275,18 @@ fn pair_secs(a: &Point, b: &Point) -> f32 {
 /// the sender further than the velocity it sends. A chord's speed is the middle one of three pairs
 /// in a row, so that a single pair that jumps or is stamped close does not raise it: after a pause
 /// of the sender's uplink, one pair can cover the whole pause. Three pairs with one under
-/// [`CHORD_PAIR_MIN_SECS`] show no speed. A pair that is a snap moves nobody.
+/// [`CHORD_PAIR_MIN_SECS`] show no speed. A pair that is a snap moves nobody. A sender whose
+/// velocity is how the body moves ([`Point::full_velocity`]) already includes the ground in it, so
+/// its chords are not read.
 fn path_speed(points: &[Point], part: impl Fn(Vec3) -> Vec3) -> f32 {
     let sent = points
         .iter()
         .filter_map(|p| p.velocity)
         .map(|v| part(v).length())
         .fold(0.0, f32::max);
+    if points.iter().any(|p| p.full_velocity) {
+        return sent;
+    }
     let chord = |a: &Point, b: &Point| {
         if b.snap {
             0.0
@@ -4246,8 +4267,13 @@ mod tests {
     fn a_draining_uplink_queue_does_not_let_the_avatar_dash() {
         // A run at 8 m/s, sent every 100 ms, whose uplink holds the states from 1.0 s on for a
         // stall and drains them at several times real time. The server takes the newest state in on
-        // each 50 ms tick and stamps it at most 250 ms before its arrival.
-        for (stall, rate) in [(0.8, 4.0), (1.5, 4.0), (1.5, 8.0)] {
+        // each of its ticks and stamps it at most 250 ms before its arrival. On the slower tiers a
+        // chord still reads the queue, so there the sender's velocity is how the body moves.
+        let cases = [(0.05, false), (0.05, true), (0.1, true), (0.2, true)]
+            .into_iter()
+            .flat_map(|tier| [(0.8, 4.0), (1.5, 4.0), (1.5, 8.0)].map(|queue| (tier, queue)))
+            .flat_map(|(tier, queue)| [0.2, 0.7].map(|phase| (tier, queue, phase)));
+        for ((tick, full_velocity), (stall, rate), phase) in cases {
             let reached = |s: f64| {
                 if s > 1.01 {
                     s.max(1.0 + stall + (s - 1.0) / rate)
@@ -4258,32 +4284,69 @@ mod tests {
             let sent: Vec<f64> = (0..=60).map(|k| 0.1 * f64::from(k)).collect();
             let mut arrivals: Vec<Arrival> = Vec::new();
             let mut taken = 0;
-            for tick in (0..=120).map(|k| 0.05 * f64::from(k) + 0.01) {
-                let newest = sent.partition_point(|s| reached(*s) <= tick);
+            for k in 0..=(6.0 / tick) as u32 {
+                let now = tick * (f64::from(k) + phase);
+                let newest = sent.partition_point(|s| reached(*s) <= now);
                 if newest == taken {
                     continue;
                 }
                 taken = newest;
                 let s = sent[newest - 1];
                 let stamp = s.max(reached(s) - 0.25);
+                let pose = Pose {
+                    full_velocity,
+                    ..moving(Vec3::X * 8.0 * s as f32, Vec3::X * 8.0, true)
+                };
                 arrivals.push(Arrival {
-                    r: tick + 0.02,
-                    sample: sample(
-                        stamp,
-                        SampleKind::Delta,
-                        moving(Vec3::X * 8.0 * s as f32, Vec3::X * 8.0, true),
-                    ),
+                    r: now + 0.02,
+                    sample: sample(stamp, SampleKind::Delta, pose),
                 });
             }
-            let fastest = drawn_velocities(&play_behind(Shaping::default(), &arrivals, 5.9, 0.35))
+            let frames = play_behind(Shaping::default(), &arrivals, 5.9, 0.25 + tick);
+            let fastest = drawn_velocities(&frames)
                 .iter()
                 .map(|(drawn, _)| drawn.length())
                 .fold(0.0, f32::max);
             assert!(
                 fastest <= DRAWN_CATCH_UP as f32 * 8.0 + 1e-2,
-                "{stall} s at {rate} times: drawn at {fastest} m/s"
+                "a {tick} s tick at {phase}, {stall} s at {rate} times: drawn at {fastest} m/s"
             );
         }
+    }
+
+    #[test]
+    fn a_jump_during_a_catch_up_keeps_its_height() {
+        // A run at 8 m/s on flat ground whose states from 1.1 to 1.9 s are lost. It jumps at 2.3 s,
+        // while the avatar still catches up.
+        let arrivals: Vec<Arrival> = (0..=50)
+            .map(|k| 0.1 * f64::from(k))
+            .filter(|s| *s < 1.05 || *s > 1.95)
+            .map(|s| {
+                let run = Vec3::X * 8.0;
+                let (position, velocity) = ballistic(s - 2.3, run * 2.3, Vec3::new(8.0, 6.0, 0.0));
+                let pose = if s > 2.35 && position.y > 0.01 {
+                    airborne(position, velocity, 1)
+                } else {
+                    Pose {
+                        jump_count: u32::from(s > 2.35),
+                        ..moving(run * s as f32, run, true)
+                    }
+                };
+                Arrival {
+                    r: s + 0.02,
+                    sample: sample(s, SampleKind::Delta, pose),
+                }
+            })
+            .collect();
+        let frames = play_behind(Shaping::default(), &arrivals, 4.9, 0.2);
+        let behind = frames.iter().find(|(now, _)| *now >= 2.6).unwrap().1;
+        assert!(behind.offset.x < -0.5, "caught up already: {behind:?}");
+        let off = frames
+            .iter()
+            .filter(|(now, _)| *now >= 2.4)
+            .map(|(_, pose)| pose.offset.y.abs())
+            .fold(0.0, f32::max);
+        assert!(off < 0.05, "{off} m off its arc");
     }
 
     #[test]
