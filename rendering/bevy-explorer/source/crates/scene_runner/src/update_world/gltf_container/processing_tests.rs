@@ -676,6 +676,41 @@ fn removing_one_of_two_models_waiting_for_a_shape_leaves_the_other_its_collider(
     assert!(collider_shape_of(&app, primitive).as_trimesh().is_some());
 }
 
+#[test]
+fn a_model_whose_shape_is_built_finishes_before_one_with_nodes_left() {
+    let mut app = app();
+    let (large_scene, scene) = (scene_root(&mut app), scene_root(&mut app));
+    let (large, _) = spawn_container(&mut app, large_scene, &["top", "a", "b", "c"]);
+    let mesh = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(large_mesh());
+    let waiting = spawn_collider_model(&mut app, scene, &mesh);
+    // the large model starts first, then stands still while the other gets to wait for its shape
+    one_node_per_frame(&mut app);
+    give_context(&mut app, large_scene);
+    app.update();
+    app.world_mut()
+        .entity_mut(large_scene)
+        .remove::<RendererSceneContext>();
+    app.insert_resource(ProcessingDeadline(None));
+    give_context(&mut app, scene);
+    app.update();
+    assert!(!is_processed(&app, waiting));
+    app.world_mut()
+        .resource_scope(|world, mut shapes: Mut<ColliderShapes>| {
+            shapes.unscaled_shape(mesh.id(), world.resource::<Assets<Mesh>>())
+        })
+        .expect("a shape");
+
+    one_node_per_frame(&mut app);
+    give_context(&mut app, large_scene);
+    app.update();
+
+    assert!(is_processed(&app, waiting));
+    assert!(!is_processed(&app, large));
+}
+
 /// What an animated model leaves on its container.
 fn animated(app: &mut App, container: Entity) {
     app.world_mut().entity_mut(container).insert((
@@ -1845,6 +1880,25 @@ fn masks_changed_while_the_model_is_processed_load_it_again() {
 
     assert!(loads_again(&app, root, container));
     // the model that was being processed is gone, not shown half made
+    assert!(!has_node(&mut app, PRIMITIVE));
+}
+
+#[test]
+fn masks_changed_while_the_model_waits_for_a_shape_load_it_again() {
+    let mut app = written_app();
+    let (root, container) = spawn_written(&mut app, "floor_collider");
+    let mesh = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(large_mesh());
+    let primitive = node(&mut app, PRIMITIVE);
+    app.world_mut().entity_mut(primitive).insert(Mesh3d(mesh));
+    process_loaded(&mut app, root, container);
+    assert!(app.world().get::<PendingCollider>(primitive).is_some());
+
+    write_masks(&mut app, root, container, None, Some(POINTER));
+
+    assert!(loads_again(&app, root, container));
     assert!(!has_node(&mut app, PRIMITIVE));
 }
 

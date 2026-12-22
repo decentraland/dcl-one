@@ -1750,8 +1750,9 @@ pub(crate) fn update_ready_gltfs(
     };
     let mut processed_any = false;
 
-    // models already in progress first
-    'outer: for in_progress in [true, false] {
+    // models left waiting for a shape first: a large one in progress would take their turn every
+    // frame. Then those in progress, then new ones
+    'outer: for (waits, in_progress) in [(true, true), (false, true), (false, false)] {
         for (
             bevy_scene_entity,
             dcl_scene_entity,
@@ -1763,7 +1764,7 @@ pub(crate) fn update_ready_gltfs(
         ) in models.iter_mut()
         {
             let part = part.copied();
-            if (processing.next > 0) != in_progress {
+            if (processing.next == usize::MAX) != waits || (processing.next > 0) != in_progress {
                 continue;
             }
             let Some(instance) = loaded.0 else {

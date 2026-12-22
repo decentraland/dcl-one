@@ -277,8 +277,8 @@ fn start_build((positions, indices): ColliderShapeInput<'_>) -> ShapeBuild {
     let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
         // Web workers detach queued tasks. Skip builds abandoned before the worker starts.
         complete_build(built, || {
-            // a build that panicked would leave its model hidden for good. Native only: the web build
-            // aborts on panic, and the page's crash watchdog reports it
+            // a build that panicked would leave its model hidden for good. Native only: on web the
+            // worker aborts, and the page's crash watchdog reports it lost
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 build_collider_shape((&positions, indices))
             }))
@@ -3483,10 +3483,13 @@ pub(crate) mod scaled_shape_tests {
         let mut shapes = ColliderShapes::default();
 
         let first = building(shapes.request(h_mesh.id(), &meshes));
+        let started = shapes.building[&h_mesh.id()].clone();
         let second = requested_shape(&mut shapes, h_mesh.id(), &meshes);
-        let first = wait_until_built(&mut shapes, h_mesh.id(), &first);
+        let first_shape = wait_until_built(&mut shapes, h_mesh.id(), &first);
 
-        assert!(Arc::ptr_eq(&first.0, &second.0));
+        assert!(Arc::ptr_eq(&first_shape.0, &second.0));
+        // and no second build was started for it
+        assert!(shapes.building[&h_mesh.id()].ptr_eq(&started));
     }
 
     #[test]
