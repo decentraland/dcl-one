@@ -17,6 +17,7 @@ import {
   ProfileMenuAction,
   type ProfileShellTab,
   type TabsLinkProps,
+  useProfileCopy,
 } from "@dcl/one-ui";
 
 import { SHOP_BASE } from "@/core/lib/shop/redirects";
@@ -80,6 +81,7 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
   const { identity, disconnect } = useAuth();
   const dialog = useContext(ProfileDialogNavigation);
   const location = useLocation();
+  const copy = useProfileCopy();
   const menuHref = profileHref(profile.address);
   // The server never sees the fragment, so the first render matches it and the fragment counts once mounted.
   const [mounted, setMounted] = useState(false);
@@ -94,11 +96,11 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
     <>
       {profile.hasClaimedName ? (
         <Button href={MANAGE_WORLD_HREF} size="md">
-          Manage World
+          {copy.manageWorld}
         </Button>
       ) : (
         <Button href={GET_A_NAME_HREF} size="md">
-          Get a Unique Name
+          {copy.getUniqueName}
         </Button>
       )}
       <ProfileFriendsCount address={profile.address} />
@@ -137,7 +139,7 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
         title: activeTab?.label ?? "",
         menuHref,
         onMenu: () => dialog?.showMenu(),
-        footer: own ? <ProfileMenuAction label="Logout" onClick={() => void disconnect()} /> : undefined,
+        footer: own ? <ProfileMenuAction label={copy.logout} onClick={() => void disconnect()} /> : undefined,
       }}
       aside={aside}
       header={
