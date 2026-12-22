@@ -127,7 +127,9 @@ rows or merging the lists. A later poll starts its own GET, which replaces
 the pending one for the polls after it. A stalled source therefore holds
 only the polls of its first second, for up to 2 seconds of slot wait and
 30 seconds of fetch plus local work. Overlapping reads can finish out of
-order, as independent polls can.
+order, as independent polls can. Under continuous polling a source that
+stalls until its timeout can hold about 30 reads of one key, out of the 64
+backend requests the gateway allows at once.
 
 The router distinguishes the two paths, GET and HEAD, and three Accept choices
 (absent, application/json and */*). These twelve keys bound the number of
