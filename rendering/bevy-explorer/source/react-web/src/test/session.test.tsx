@@ -348,6 +348,20 @@ describe('session domain', () => {
     )
   })
 
+  it('a panic stashed just before the launch is raised as fatal launch, and nothing is launched', async () => {
+    const driver = new BootPanicDriver()
+    // The panic comes with the answer that starts the launch: after the start-up watch's first poll,
+    // which runs as the session mounts, and before its next.
+    driver.getPreviousLogin = async () => {
+      await Promise.resolve()
+      driver.panic = { message: 'panicked at render_device: lost' }
+      return { userId: null }
+    }
+    const h = renderSession({ userId: null }, driver)
+    await waitFor(() => expect(h.session().fatalError).toEqual({ message: 'panicked at render_device: lost', source: 'launch' }), { timeout: 2000 })
+    expect(driver.launched).toBe(false)
+  })
+
   it('a nearby-avatar click (avatarClick) opens the profile-card popup at the cursor', async () => {
     vi.mocked(openProfileCard).mockClear()
     const h = renderSession({ userId: null })

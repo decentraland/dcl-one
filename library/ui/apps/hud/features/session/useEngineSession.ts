@@ -4779,12 +4779,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       })
   }, [])
 
-  // Boots the engine (once per page). False when launch threw; a panic that surfaces a moment after
-  // it returned is the start-up watch's to report (the boot poll above).
+  // Boots the engine (once per page). False when it has panicked already or launch threw; a panic that
+  // surfaces a moment after it returned is the start-up watch's to report (the boot poll above).
   const launchEngine = useCallback(
     (driver: NonNullable<typeof driverRef.current>, realm: string, position?: string, host?: LaunchHostOptions): boolean => {
       bootPollStop.current = false
-      driver.clearEnginePanic?.() // start clean so only THIS launch's panic is read
+      // Nothing ran on this page before the start-up, so a panic stashed by now is the start-up's: the
+      // render worker can panic after the last poll. The engine is dead, so there is nothing to launch.
+      const stashed = driver.enginePanic?.()?.message
+      if (stashed != null) {
+        setFatalError((prev) => preferFatalError(prev, { message: stashed, source: 'launch' }))
+        setBusy(false)
+        return false
+      }
       try {
         driver.launch?.(realm, position, host)
       } catch (e) {
@@ -6225,11 +6232,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [phase, busy, welcomeSaving, hudLoginTick, pickDestination, settleHudLogin])
 
   // A pending /hud_login is answered at once with the error (the launch and realm-check failures
-  // have answered theirs by the time this runs). Only a failed launch leaves no engine to answer
-  // the sign-in, so only then does its stored sign-in go back here: a boot panic the poll reports
-  // after launch() returned (a launch that throws has put it back already). The bridge's dialog
-  // leaves the world running, and the watchdog's stall may pass, so the engine can still land or
-  // refuse the sign-in, and its answer decides (runPendingLogin). So may the start-up's stall.
+  // have answered theirs by the time this runs). Only a failed start-up leaves no engine to answer
+  // the sign-in, so only then does its stored sign-in go back here: a boot that failed before any
+  // launch, or a panic the poll reports after launch() returned (a launch that did not go through
+  // has put it back already). The bridge's dialog leaves the world running, and the watchdog's stall
+  // may pass, so the engine can still land or refuse the sign-in, and its answer decides
+  // (runPendingLogin). So may the start-up's stall.
   useEffect(() => {
     if (fatalError == null) return
     if (raisedError?.source === 'launch') restoreHudSignIn()
