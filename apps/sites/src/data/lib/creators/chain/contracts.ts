@@ -1,7 +1,8 @@
 // The contracts this app calls, per chain, with their EIP-712 domain and only the ABI functions used here.
 // Values from decentraland-transactions@3.3.0 (Apache-2.0).
 import { encodeFunctionData, parseAbi, type Abi } from 'viem'
-import { configuredCreditsManager } from '@web-core/shop-chain-env'
+import { previousManagerAddresses } from '@shop/checkout/chain/selection'
+import { buildCreditsManager, configuredCreditsManager } from '@web-core/shop-chain-env'
 
 /** How a contract's `executeMetaTransaction` takes the call: r/s/v split, or one signature blob. */
 export type MetaTransactionStyle = 'functionSignature' | 'functionData'
@@ -363,21 +364,17 @@ export function getContract<N extends ContractName>(name: N, chainId: number): C
   return { ...deployment, address: settled ?? deployment.address, chainId, abi: REGISTRY[name].abi }
 }
 
-/**
- * The chain's registry CreditsManager where the build settles through another one.
- * @returns that address, lowercased; null where the build settles through the registry manager itself
- */
-export function replacedCreditsManager(chainId: number): string | null {
+// Keep every displaced manager recognizable when reviewing signatures.
+export function replacedCreditsManagers(chainId: number): string[] {
   const on: Partial<Record<number, Deployment>> = REGISTRY.CreditsManager.on
-  const registry = on[chainId]?.address.toLowerCase() ?? null
-  const settled = configuredCreditsManager(chainId)
-  return registry && settled && settled !== registry ? registry : null
+  const registry = on[chainId]?.address
+  if (!registry) return []
+  return previousManagerAddresses(registry, buildCreditsManager(chainId), configuredCreditsManager(chainId) ?? registry)
 }
 
-/** Whether `address` is one of the registry's contracts on `chainId`: the CreditsManager settled through, or the one it replaced, included. */
 export function isRegistryContract(chainId: number, address: string): boolean {
   const wanted = address.toLowerCase()
-  if (replacedCreditsManager(chainId) === wanted) return true
+  if (replacedCreditsManagers(chainId).includes(wanted)) return true
   return (Object.keys(REGISTRY) as ContractName[]).some(name => {
     try {
       return getContract(name, chainId).address.toLowerCase() === wanted

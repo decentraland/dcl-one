@@ -44,7 +44,13 @@ describe("Shop settlement deployment", () => {
     expect(configuredCreditsManager(137)).toBeNull();
   });
 
-  it.each(["", "0", "1", "11155111", "0x89", "137.0", "1e2", " 137"])("rejects unsupported chain %j", (id) => {
+  it("treats an empty setting as absent without inheriting a manager across pairs", () => {
+    expect(runtimeShopConfig("", "")).toBeUndefined();
+    expect(runtimeShopConfig("80002", "")).toEqual({ shopChainId: "80002" });
+    expect(() => runtimeShopConfig("", polygon)).toThrow("SHOP_CHAIN_ID");
+  });
+
+  it.each([" ", "0", "1", "11155111", "0x89", "137.0", "1e2", " 137"])("rejects unsupported chain %j", (id) => {
     expect(() => runtimeShopConfig(id, undefined)).toThrow("SHOP_CHAIN_ID");
   });
 
@@ -52,7 +58,7 @@ describe("Shop settlement deployment", () => {
     expect(() => runtimeShopConfig(undefined, polygon)).toThrow("SHOP_CHAIN_ID");
   });
 
-  it.each(["", "0x1234", `0x${"00".repeat(20)}`, `${amoy}a`])("refuses invalid manager %j before checkout", (manager) => {
+  it.each([" ", "0x1234", `0x${"00".repeat(20)}`, `${amoy}a`])("refuses invalid manager %j before checkout", (manager) => {
     window.__DCL_PUBLIC__ = { shopChainId: "137", shopCreditsManager: manager };
     expect(() => configuredCreditsManager(137)).toThrow("SHOP_CREDITS_MANAGER");
   });

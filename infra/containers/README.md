@@ -252,11 +252,16 @@ Set `SHOP_CREDITS_MANAGER` alongside it to use the address configured as the API
 `CREDITS_MANAGER_CONTRACT`. Use a nonzero 0x-prefixed 20-byte hexadecimal address.
 With only a runtime chain, the Shop uses that chain's registry manager. The deployment
 pair replaces the entire build pair. Omit both settings to keep the image defaults.
-An invalid chain, empty setting, malformed address or manager without a chain fails
+Empty strings count as omitted. An invalid chain, malformed address or manager without a chain fails
 the root loader. Restart Sites and refresh cached documents after changing the settings.
 
 The root document supplies these public settings to the web checkout and the play
-shell. The image labels and `/shop-settlement.json` describe build defaults only.
+shell, including visits that begin on a missing page. The auth page checks Credits
+purchases against the deployed chain. With no runtime chain it keeps the existing
+host selection. Gifts and tips keep their own relay configuration. Previous build
+and registry managers remain recognizable for revocation and signature checks.
+
+The image labels and `/shop-settlement.json` describe build defaults only.
 
 ## Rolling a Catalyst API
 

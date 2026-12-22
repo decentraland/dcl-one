@@ -9,7 +9,7 @@ import {
   getCouponManager,
   getMarketplaceName,
   MARKETPLACES,
-  replacedCreditsManager,
+  replacedCreditsManagers,
   type ContractData
 } from './contracts'
 import dev from '../config/env/dev.json'
@@ -455,7 +455,7 @@ describe('the CreditsManager each environment settles a publication fee through'
     })
 
     it('should name no replaced manager', () => {
-      expect([replacedCreditsManager(137), replacedCreditsManager(80002)]).toEqual([null, null])
+      expect([replacedCreditsManagers(137), replacedCreditsManagers(80002)]).toEqual([[], []])
     })
   })
 
@@ -465,6 +465,8 @@ describe('the CreditsManager each environment settles a publication fee through'
     try {
       window.__DCL_PUBLIC__ = { shopChainId: '80002', shopCreditsManager: OWN }
       expect(getContract(ContractName.CreditsManager, 80002).address).toBe(OWN.toLowerCase())
+      expect(replacedCreditsManagers(137)).toEqual([OWN.toLowerCase()])
+      expect(replacedCreditsManagers(80002)).toEqual([DECENTRALAND_AMOY])
       expect(getContract(ContractName.CreditsManager, 137).address).toBe(DECENTRALAND_POLYGON)
     } finally {
       delete window.__DCL_PUBLIC__
@@ -488,14 +490,14 @@ describe('the CreditsManager each environment settles a publication fee through'
     it('should name the registry manager it replaced, which this build never spends through', () => {
       vi.stubEnv('VITE_SHOP_CHAIN_ID', '137')
       vi.stubEnv('VITE_SHOP_CREDITS_MANAGER', OWN)
-      expect(replacedCreditsManager(137)).toBe(DECENTRALAND_POLYGON)
+      expect(replacedCreditsManagers(137)).toEqual([DECENTRALAND_POLYGON])
     })
 
     it('should leave the other network alone', () => {
       vi.stubEnv('VITE_SHOP_CHAIN_ID', '137')
       vi.stubEnv('VITE_SHOP_CREDITS_MANAGER', OWN)
       expect(getContract(ContractName.CreditsManager, 80002).address).toBe(DECENTRALAND_AMOY)
-      expect(replacedCreditsManager(80002)).toBeNull()
+      expect(replacedCreditsManagers(80002)).toEqual([])
     })
 
     it('should leave every other contract of the settlement chain alone', () => {
