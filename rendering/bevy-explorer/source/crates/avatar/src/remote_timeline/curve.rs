@@ -78,6 +78,9 @@ const OFFSET_NEGLIGIBLE: f64 = 1e-6;
 /// Slower than this across the ground, m/s, a motion sent or drawn has no course to read: a slow
 /// walk's pace.
 const COURSE_SPEED_MIN: f32 = 1.0;
+/// A sender whose velocity across the ground changes faster than this, m/s², is turning, starting or
+/// stopping: its body turns sooner than its velocity, so the angle between them is none it holds.
+const COURSE_ACCELERATION_MAX: f32 = 10.0;
 /// How much longer than a run-on's reach an offset is before it is a large correction, m: a stop
 /// decodes a few centimetres off the running states before it, by the grid it is sent on.
 const COURSE_OFFSET_MARGIN: f64 = 0.1;
@@ -825,7 +828,7 @@ pub(crate) struct PoseSampler {
     heading: Settling,
     /// The turn off the heading, radians in `[−π, π)` ([`Self::turn_to_course`]).
     course_turn: f64,
-    /// The angle from the sender's course to its yaw by the newest state with a course, radians.
+    /// The angle from the sender's course to its yaw, radians ([`sent_bearing`]).
     bearing: Option<f32>,
     /// The fastest the sender crossed the ground since the offset across it last closed, m/s.
     course_speed: f32,
@@ -1062,7 +1065,7 @@ impl PoseSampler {
             .replace(drawn)
             .map_or(Vec3::ZERO, |last| horizontal(drawn - last));
         let heading = now.yaw + self.heading.offset.x as f32;
-        self.turn_to_course(points.last(), speeds.across, moved, heading, dt_real);
+        self.turn_to_course(points, speeds.across, moved, heading, dt_real);
         let yaw_offset = wrap_angle((self.heading.offset.x + self.course_turn) as f32);
         Some(RenderedPose {
             position: drawn,
@@ -1080,23 +1083,16 @@ impl PoseSampler {
     /// `heading`, the sent one. `moved` is how far across the ground this frame draws the avatar
     /// moving.
     ///
-    /// The angle is the `newest` state's. One without a course, a stop, leaves the angle before it
-    /// while the correction is large; with a smaller one it is forgotten, so an avatar that ran on
-    /// past a stop closes that backwards as sent.
+    /// The angle is the newest state's ([`sent_bearing`]). One before a stop stays while the
+    /// correction is large; with a smaller one it is forgotten, so an avatar that ran on past a stop
+    /// closes that backwards as sent.
     ///
     /// Large is longer than the run-on's reach at `speed`, the sender's across the ground, or at
     /// the closing floor for a slower one: the furthest a run-on alone leaves the avatar past a
     /// stop, and [`COURSE_OFFSET_MARGIN`] more. The speed is held while the offset is open, since
     /// the buffer drops the running points before such an overshoot is closed. A reach set shorter
     /// than shipped does not lower it: small corrections come with any jitter.
-    fn turn_to_course(
-        &mut self,
-        newest: Option<&Point>,
-        speed: f32,
-        moved: Vec3,
-        heading: f32,
-        dt: f64,
-    ) {
+    fn turn_to_course(&mut self, points: &[Point], speed: f32, moved: Vec3, heading: f32, dt: f64) {
         let offset = self.across.offset.length();
         self.course_speed = if offset < OFFSET_NEGLIGIBLE {
             speed
@@ -1106,8 +1102,7 @@ impl PoseSampler {
         let reach = self.shaping.reach.max(EXTRAPOLATE_REACH_SECS);
         let run_on = reach * f64::from(self.course_speed).max(self.shaping.closing_floor);
         let large = offset > run_on + COURSE_OFFSET_MARGIN;
-        let sent = newest.and_then(|p| Some(p.yaw - course(p.velocity?)?));
-        self.bearing = sent.or(self.bearing.filter(|_| large));
+        self.bearing = sent_bearing(points, self.bearing.filter(|_| large));
         let target = self
             .bearing
             .filter(|_| large)
@@ -1184,6 +1179,23 @@ impl PoseSampler {
 /// than [`COURSE_SPEED_MIN`].
 fn course(velocity: Vec3) -> Option<f32> {
     (horizontal(velocity).length() > COURSE_SPEED_MIN).then(|| (-velocity.x).atan2(-velocity.z))
+}
+
+/// The angle from the sender's course to its yaw at the newest of `points`, radians: `held`, the one
+/// before, while the sender has no course or its velocity changes ([`COURSE_ACCELERATION_MAX`]), and
+/// `None` at the first state after a pause or a loss, which does not show whether it does.
+fn sent_bearing(points: &[Point], held: Option<f32>) -> Option<f32> {
+    let newest = points.last()?;
+    let Some(course) = newest.velocity.and_then(course) else {
+        return held;
+    };
+    let before = points.iter().nth_back(1).filter(|_| newest.continuous)?;
+    let change = horizontal(newest.velocity? - before.velocity?).length();
+    if change > COURSE_ACCELERATION_MAX * (newest.s - before.s) as f32 {
+        held
+    } else {
+        Some(newest.yaw - course)
+    }
 }
 
 /// The steps a settle of `dt` seconds takes: while the cap may hold (`capped`), steps of at most
@@ -3633,12 +3645,16 @@ mod tests {
     /// The states of a sender that moves and faces as `motion` says at each time.
     fn states(motion: impl Fn(f64) -> (Vec3, f32)) -> Vec<(f64, Pose)> {
         let mut position = Vec3::ZERO;
+        let mut last = motion(0.0).0;
         (0..=100)
             .map(|k| {
                 let s = 0.1 * f64::from(k);
                 let (velocity, yaw) = motion(s);
+                if k > 0 {
+                    position += (last + velocity) * 0.05;
+                }
+                last = velocity;
                 let pose = moving(position, velocity, true);
-                position += velocity * 0.1;
                 (s, Pose { yaw, ..pose })
             })
             .collect()
@@ -3709,6 +3725,71 @@ mod tests {
             assert!(pose.offset.length() > 1.5, "{t}: {pose:?}");
             assert!(pose.yaw.abs() < 0.02, "{t}: {pose:?}");
         }
+    }
+
+    #[test]
+    fn a_runner_that_turns_in_a_catch_up_is_turned_no_further_than_it_turned() {
+        // Runs east, its states back at 2.5 s, that turn at 2.75 s with the correction open: the
+        // body at 10 rad/s, the velocity at 20 m/s², so a reversal looks like backing up at first.
+        for (speed, to, turn) in [
+            (6.0, Vec3::NEG_X, PI),
+            (10.0, Vec3::NEG_X, PI),
+            (6.0, Vec3::NEG_Z, FRAC_PI_2),
+            (10.0, Vec3::NEG_Z, FRAC_PI_2),
+        ] {
+            let (from, to) = (Vec3::X * speed, to * speed);
+            let samples = states(|s| {
+                let since = (s - 2.75).max(0.0) as f32;
+                let share = (20.0 * since / (to - from).length()).min(1.0);
+                let yaw = (10.0 * since).min(turn) - FRAC_PI_2;
+                (from.lerp(to, share), wrap_angle(yaw))
+            });
+            let (frames, sampler, _) = play_jump(&with_a_gap(samples), in_view);
+            assert_eq!(sampler.snaps(), 0);
+            let travel: f32 = frames
+                .windows(2)
+                .map(|w| wrap_angle(w[1].1.yaw - w[0].1.yaw).abs())
+                .sum();
+            assert!(travel < turn + 0.3, "{to}: turned {travel} rad in all");
+        }
+    }
+
+    #[test]
+    fn a_teleport_ends_the_turn_of_a_catch_up() {
+        // The avatar is turned off the yaw sent when the playhead passes a teleport at 3.0 s: it
+        // stands there at the yaw sent from the first frame.
+        let samples = with_a_gap(states(|s| {
+            if s < 2.25 {
+                (Vec3::X * 6.0, -FRAC_PI_2)
+            } else {
+                (Vec3::NEG_Z * 6.0, 0.0)
+            }
+        }));
+        let there = moving(Vec3::X * 60.0, Vec3::ZERO, true);
+        let mut pending = samples
+            .into_iter()
+            .take_while(|(s, _)| *s < 2.95)
+            .map(|(s, pose)| sample(s, SampleKind::Delta, pose))
+            .chain([sample(3.0, SampleKind::Teleport, there)])
+            .peekable();
+        let mut buffer = SampleBuffer::new();
+        let mut sampler = PoseSampler::new(EdgeMode::default());
+        let mut turned = 0.0f32;
+        for k in 0..180 {
+            let t = 0.5 + f64::from(k) / 60.0;
+            while let Some(next) = pending.next_if(|next| next.server_secs <= t + 0.15) {
+                buffer.insert(next);
+            }
+            let pose = sampler
+                .sample(&buffer, &step(t, false), 1.0 / 60.0, in_view)
+                .unwrap();
+            if t < 2.99 {
+                turned = pose.yaw_offset;
+            } else if t > 3.0 {
+                assert_eq!((pose.position, pose.yaw), (there.position, 0.0), "{t}");
+            }
+        }
+        assert!(turned.abs() > 0.4, "{turned} rad");
     }
 
     #[test]
