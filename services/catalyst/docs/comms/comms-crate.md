@@ -860,6 +860,9 @@ SQL transaction ends. Short transactions lock wallet before assignment/intent ro
 there is no NATS or SFU await while SQL locks are held. The primary's island subscriber
 dispatches Pulse takeover cleanup. The holder of the `comms-livekit-ban-removal` lease
 processes queued moderation removals, including those enqueued by connected-wallet ban checks.
+One claim of a removal reads rooms for about six seconds and saves its place. A platform ban or
+operator block keeps the rooms it could not read for a retry and goes on with the others. An
+operator block is stored in the same transaction as its removal.
 Every island removal, including connector and moderation enforcement, uses this same
 wallet safety with real operation/intent provenance; enforcement never fabricates a Pulse
 operation or completion. Lift/delete/claim expiry and room closure do not delete hazards.
