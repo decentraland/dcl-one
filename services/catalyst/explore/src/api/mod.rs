@@ -242,7 +242,7 @@ pub struct Settings {
     /// Every host this node answers at (`content::own_hosts`); a source on
     /// one of them is a mirror feeding itself.
     pub own_hosts: Vec<String>,
-    /// `EXPLORER_MIRRORS_ENABLED`: whether `spawn_jobs` starts the four
+    /// `EXPLORER_MIRRORS_ENABLED`: whether `spawn_jobs` starts the configured
     /// mirrors. The sources are validated either way (the Registry gateway
     /// uses its on demand).
     pub mirrors_enabled: bool,
@@ -292,9 +292,6 @@ pub struct Settings {
     /// `SATELLITE_OUTPUT_ENTRIES` (encoded tiles), the old map service's caches.
     pub satellite_source_budget_bytes: usize,
     pub satellite_output_entries: usize,
-    /// `WORLD_MANIFEST_UPSTREAM_URL` / `WORLD_MANIFEST_MIRROR_INTERVAL_SECS`.
-    pub world_manifest_upstream: String,
-    pub world_manifest_interval: Duration,
     /// `world_manifest::native::MIN_PUBLISH_INTERVAL`; a field so tests can
     /// publish back to back.
     pub world_manifest_min_publish_interval: Duration,
@@ -400,10 +397,6 @@ impl Settings {
             ab_cdn_results_wait: ab_cdn::RESULT_ANSWER_WAIT,
             satellite_source_budget_bytes: satellite::DEFAULT_SOURCE_BUDGET_BYTES,
             satellite_output_entries: satellite::DEFAULT_OUTPUT_ENTRIES,
-            world_manifest_upstream: config.explore.world_manifest_upstream().to_string(),
-            world_manifest_interval: Duration::from_secs(
-                config.explore.world_manifest_mirror_interval_secs.max(60),
-            ),
             world_manifest_min_publish_interval: world_manifest::native::MIN_PUBLISH_INTERVAL,
             world_manifest_shrink_hold: world_manifest::native::SHRINK_HOLD,
             content_sync_enabled: config.node.sync_enabled,
@@ -460,15 +453,6 @@ impl Settings {
         }
     }
 
-    /// Whether the world manifest is the copy of `WORLD_MANIFEST_UPSTREAM_URL`.
-    /// A node that names an upstream keeps the copy, whatever the mirrors
-    /// switch says, and only compares the manifest it computes with it; a
-    /// node that names none writes and serves the computed one
-    /// ([`world_manifest::native`]).
-    pub fn world_manifest_copied(&self) -> bool {
-        !self.world_manifest_upstream.is_empty()
-    }
-
     pub fn for_tests(sources: Sources) -> Self {
         Self {
             sources,
@@ -506,8 +490,6 @@ impl Settings {
             ab_cdn_results_wait: ab_cdn::RESULT_ANSWER_WAIT,
             satellite_source_budget_bytes: 64 << 20,
             satellite_output_entries: 256,
-            world_manifest_upstream: String::new(),
-            world_manifest_interval: world_manifest::DEFAULT_INTERVAL,
             world_manifest_min_publish_interval: Duration::ZERO,
             world_manifest_shrink_hold: world_manifest::native::SHRINK_HOLD,
             content_sync_enabled: false,
@@ -580,10 +562,6 @@ impl Settings {
         let base_sample = self.satellite_maps_base.sample_url();
         let statics = [
             (satellite_maps::BaseSource::URL_KEY, base_sample.as_deref()),
-            (
-                "WORLD_MANIFEST_UPSTREAM_URL",
-                Some(self.world_manifest_upstream.as_str()).filter(|u| !u.is_empty()),
-            ),
             (
                 "EVENTS_POSTER_UPSTREAM_URL",
                 self.poster_upstream.as_deref(),
@@ -867,12 +845,9 @@ impl State {
 
     /// `EXPLORER_MIRRORS_ENABLED` starts the configured upstream mirrors
     /// in `explorer-mirrors`. Each keeps its own lease and pass marker.
-    /// Failed passes back off up to an hour for upstream requests and
-    /// five minutes for the grouped comparison of a copied manifest.
-    /// The comparer wakes on a copy reload hint and checks at least every
-    /// five minutes. Native publishers check on input hints, with a
-    /// minute recovery deadline while idle. Each process independently
-    /// reloads its local projections after publication.
+    /// Failed upstream requests back off up to an hour. Map and manifest
+    /// publishers use input hints and a one-minute recovery deadline when
+    /// idle. Each replica independently reloads its local projections.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         auth_api::register_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
@@ -900,22 +875,17 @@ impl State {
             let signal = map_inputs.clone();
             async move { map::watch(&s, &ctx, signal.as_deref()).await }
         });
-        // Computed from this node's own rows, like the grid: above the
-        // mirrors gate, so a node with no upstream serves one.
-        if !self.settings.world_manifest_copied() || !self.settings.mirrors_enabled {
-            let s = self.clone();
-            let scenes = inputs(&[wake::SCENE]);
-            jobs.spawn_leased(world_manifest::native::JOB, move |ctx| {
-                let s = s.clone();
-                let signal = scenes.clone();
-                async move { world_manifest::native::watch(&s, &ctx, signal.as_deref()).await }
-            });
-        }
+        let s = self.clone();
+        let scenes = inputs(&[wake::SCENE]);
+        jobs.spawn_leased(world_manifest::native::JOB, move |ctx| {
+            let s = s.clone();
+            let signal = scenes.clone();
+            async move { world_manifest::native::watch(&s, &ctx, signal.as_deref()).await }
+        });
         ab_cdn::spawn_jobs(self, jobs);
         if !self.settings.mirrors_enabled {
             tracing::info!(
-                "EXPLORER_MIRRORS_ENABLED=false: no explorer mirrors; banned names, the denylist, the feature \
-                 flags and a copied world manifest stay at their last mirrored state"
+                "EXPLORER_MIRRORS_ENABLED=false: banned names, the denylist and explorer flags stay at their last mirrored state"
             );
             return;
         }
@@ -960,42 +930,6 @@ impl State {
                 let s = s.clone();
                 async move { denylist::run_pass(&s, &ctx).await }
             });
-        }
-        if named(
-            "WORLD_MANIFEST_UPSTREAM_URL",
-            &self.settings.world_manifest_upstream,
-            "explorer-world-manifest-mirror",
-        ) {
-            let interval = self
-                .settings
-                .world_manifest_interval
-                .max(Duration::from_secs(60));
-            let s = self.clone();
-            group.register(
-                "explorer-world-manifest-mirror",
-                cfg(interval.as_secs(), 60),
-                move |ctx| {
-                    let s = s.clone();
-                    async move { world_manifest::run_pass(&s, &ctx).await }
-                },
-            );
-            // A copied manifest is served solely by the mirror. Compare on
-            // publication, and periodically repair missed hints and local
-            // scene changes under the original independent lease.
-            let s = self.clone();
-            let watcher = Arc::new(tokio::sync::Mutex::new(
-                world_manifest::native::Watcher::default(),
-            ));
-            group.register(
-                world_manifest::native::JOB,
-                PeriodicCfg::every(interval.min(world_manifest::native::RECOMPUTE_INTERVAL))
-                    .with_error_backoff(world_manifest::native::RETRY_MAX)
-                    .with_wake("explorer-manifest-reload"),
-                move |ctx| {
-                    let (s, watcher) = (s.clone(), watcher.clone());
-                    async move { watcher.lock().await.compare_latest(&s, &ctx).await }
-                },
-            );
         }
     }
 }

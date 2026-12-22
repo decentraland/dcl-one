@@ -424,7 +424,6 @@ const ROWS: &[Row] = &[
         "DISPOSABLE_EMAIL_DOMAINS_URL",
         "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/main/disposable_email_blocklist.conf",
     ),
-    same("mirrors", "WORLD_MANIFEST_UPSTREAM_URL", ""),
     upstream(
         "mirrors",
         "TRADES_SYNC_UPSTREAM_URL",
@@ -989,12 +988,32 @@ pub const RETIRED_SATELLITE_SETTINGS: &[&str] = &[
 /// Require operators to acknowledge every retired option, even an interval
 /// or private-source setting that could never start a download on its own.
 pub fn refuse_satellite_mirror(env: &Lookup) -> anyhow::Result<()> {
-    for &name in RETIRED_SATELLITE_SETTINGS {
+    refuse_retired_settings(
+        env,
+        RETIRED_SATELLITE_SETTINGS,
+        "Satellite region downloads are retired. /satellite renders only stored regions and the local parcel grid",
+    )
+}
+
+/// A configured copy source gave a different job ownership of the row.
+/// Refuse an implicit handover, including when the mirrors are disabled.
+pub fn refuse_manifest_copy(env: &Lookup) -> anyhow::Result<()> {
+    refuse_retired_settings(
+        env,
+        &[
+            "WORLD_MANIFEST_UPSTREAM_URL",
+            "WORLD_MANIFEST_MIRROR_INTERVAL_SECS",
+        ],
+        "Stop all manifest copy jobs and remove the copy settings from every replica before starting the native publisher",
+    )
+}
+
+fn refuse_retired_settings(env: &Lookup, names: &[&str], reason: &str) -> anyhow::Result<()> {
+    for &name in names {
         for key in [name.to_owned(), format!("{name}_FILE")] {
             anyhow::ensure!(
                 set(env, &key).is_none(),
-                "remove {key} before starting serve. Satellite region downloads are retired. \
-                 /satellite renders only stored regions and the local parcel grid"
+                "remove retired setting {key} before starting serve. {reason}"
             );
         }
     }
@@ -1114,23 +1133,6 @@ pub fn unscored_votes(config: &Config) -> anyhow::Result<Option<&'static str>> {
         );
     }
     Ok(Some(UNSCORED_VOTES))
-}
-
-const UNMIRRORED_WORLD_MANIFEST: &str = "WORLD_MANIFEST_UPSTREAM_URL is set but \
-     EXPLORER_MIRRORS_ENABLED=false: the world manifest is copied only with the explorer mirrors, \
-     and while that URL is set this node only compares the manifest it computes with a copy, so \
-     /world-manifest.json serves the copy an earlier pass stored, or answers 503 without one. \
-     Set EXPLORER_MIRRORS_ENABLED=true, or unset WORLD_MANIFEST_UPSTREAM_URL to serve the \
-     computed manifest";
-
-/// Naming a world manifest copy hands the route to the copy, but only the
-/// explorer mirrors fetch it; with them off the route answers 503 (as the
-/// world manifest ADR records), so that combination is warned about at
-/// startup.
-pub fn unmirrored_world_manifest(config: &Config) -> Option<&'static str> {
-    (!config.explore.world_manifest_upstream().is_empty()
-        && !config.explore.explorer_mirrors_enabled)
-        .then_some(UNMIRRORED_WORLD_MANIFEST)
 }
 
 /// Wearable and emote ownership is read from the nft index alone, which a

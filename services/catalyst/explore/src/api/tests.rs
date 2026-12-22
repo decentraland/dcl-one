@@ -6456,7 +6456,6 @@ async fn registers_a_file_sweep_instead_of_a_standalone_job() {
 #[tokio::test]
 async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     let mut settings = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));
-    settings.world_manifest_upstream = "http://127.0.0.1:1/WorldManifest.json".to_string();
     settings.events_flags_url = "http://127.0.0.1:1".to_string();
     let node = node_without_db(settings).await;
     let jobs = Jobs::new();
@@ -6479,6 +6478,7 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "job-wakes",
             "explorer-mirrors",
             "explorer-map-grid",
+            "explorer-world-manifest",
             "expiry-dispatch",
         ]
         .into_iter()
@@ -6492,17 +6492,44 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             .iter()
             .map(|r| r.name.as_str())
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from([
-            "explorer-denylist-mirror",
-            "explorer-lists-mirror",
-            "explorer-world-manifest",
-            "explorer-world-manifest-mirror",
-        ])
+        BTreeSet::from(["explorer-denylist-mirror", "explorer-lists-mirror",])
     );
     assert!(
         jobs.shutdown(Duration::from_secs(5)).await.is_empty(),
         "every mirror loop yields to shutdown"
     );
+}
+
+#[tokio::test]
+async fn world_manifest_registers_once_as_a_fleet_job_with_mirrors_disabled() {
+    let config = crate::config::Config::parse_for_tests(&[
+        "x",
+        "--database-url",
+        "postgres:///catalyst",
+        "--explorer-mirrors-enabled",
+        "false",
+    ])
+    .unwrap();
+    let settings = Settings::from_config(&config, Sources::from_config(&config));
+    assert!(!settings.mirrors_enabled);
+    assert!(settings.sources.all().iter().all(|(_, url)| url.is_empty()));
+    let node = node_without_db(settings).await;
+    let jobs = Jobs::new();
+    node.state.spawn_jobs(&jobs);
+
+    let reports = jobs.report();
+    let mut publishers = reports
+        .iter()
+        .filter(|job| job.name == world_manifest::native::JOB);
+    assert!(
+        publishers
+            .next()
+            .expect("the manifest publisher is registered")
+            .fleet_wide
+    );
+    assert!(publishers.next().is_none(), "only one publisher per node");
+    assert!(!reports.iter().any(|job| job.name == "explorer-mirrors"));
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
 }
 
 /// With the mirrors on but no source named (no posture, or an island), no
@@ -6545,7 +6572,6 @@ async fn blank_sources_spawn_no_mirror_and_read_no_builtin_upstream() {
         "{sources:?}"
     );
     let settings = Settings::from_config(&config, sources);
-    assert_eq!(settings.world_manifest_upstream, "");
     assert_eq!(settings.poster_upstream, None);
     assert_eq!(settings.opensea.fallback, None);
     assert!(settings.opensea.ipfs_gateways.is_empty());
