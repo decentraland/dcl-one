@@ -31,10 +31,11 @@ pub enum IgnoredReason {
     SceneContentRate,
     AvatarNotAdmitted,
     EmptyMessage,
+    InputRate,
 }
 
 impl IgnoredReason {
-    pub const ALL: [IgnoredReason; 9] = [
+    pub const ALL: [IgnoredReason; 10] = [
         IgnoredReason::Unauthenticated,
         IgnoredReason::PendingDisconnect,
         IgnoredReason::RelayNotEnabled,
@@ -44,6 +45,7 @@ impl IgnoredReason {
         IgnoredReason::SceneContentRate,
         IgnoredReason::AvatarNotAdmitted,
         IgnoredReason::EmptyMessage,
+        IgnoredReason::InputRate,
     ];
 
     pub fn label(self) -> &'static str {
@@ -57,6 +59,7 @@ impl IgnoredReason {
             IgnoredReason::SceneContentRate => "scene_content_rate",
             IgnoredReason::AvatarNotAdmitted => "avatar_not_admitted",
             IgnoredReason::EmptyMessage => "empty_message",
+            IgnoredReason::InputRate => "input_rate",
         }
     }
 
@@ -72,6 +75,7 @@ impl IgnoredReason {
             IgnoredReason::SceneContentRate => 6,
             IgnoredReason::AvatarNotAdmitted => 7,
             IgnoredReason::EmptyMessage => 8,
+            IgnoredReason::InputRate => 9,
         }
     }
 }

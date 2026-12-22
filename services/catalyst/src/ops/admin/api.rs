@@ -225,8 +225,9 @@ pub async fn flush_cache(session: AdminSession, State(state): State<SharedState>
         Ok(epoch) => {
             state.content.cache_epoch.observe(epoch);
             state.content.deployments_cache.clear();
+            crate::jobs::hint(&state.content.pool, "content-cache-epoch");
             AdminEnvelope::success(json!({ "cleared": true, "entries": entries,
-                "entriesScope": "local", "epoch": epoch, "scope": "fleet-background-refresh", "propagationTargetSecs": 5 }))
+                "entriesScope": "local", "epoch": epoch, "scope": "fleet-background-refresh", "propagationTargetSecs": 11 }))
         }
         Err(error) => control_error("cache-control-unavailable", error, "/admin/api/jobs"),
     }
@@ -355,6 +356,7 @@ struct PeerCursor {
 /// the counts scan the bounded retry backlog, not a history table).
 pub async fn sync(_session: AdminSession, State(state): State<SharedState>) -> Response {
     let status = &state.content.sync;
+    status.refresh().await;
     let (sync_state, ready_types) = match status.state() {
         SyncState::PartiallySynced { ready_types } => ("PartiallySynced", Some(ready_types)),
         SyncState::Bootstrapping => ("Bootstrapping", None),

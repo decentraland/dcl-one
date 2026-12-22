@@ -36,9 +36,20 @@ export class MetaTransactionError extends Error {
     readonly refusal: RelayRefusal = {},
     /** The relay says that nothing was broadcast (`refusedBeforeBroadcast`). Any other answer may have sent it. */
     readonly notSent = false,
+    /** The relay's detail of the refusal, such as `stale_meta_transaction_nonce`. */
+    readonly reason?: string,
   ) {
     super(message);
   }
+}
+
+/**
+ * The relay's word that the call itself would fail on chain (its simulation reverted, as an offer already accepted or
+ * cancelled would), so sending it another way would fail too. A signed nonce that went stale, a relayer that refused to
+ * sign, a contract the relay doesn't take or its own limits say nothing of the call.
+ */
+export function relayRejectsCall(error: MetaTransactionError): boolean {
+  return error.code === "invalid_transaction" && error.reason !== "stale_meta_transaction_nonce";
 }
 
 /**
@@ -92,9 +103,9 @@ export function executeMetaTransactionData(kind: MetaTxKind, from: string, signa
 }
 
 /** The contract's meta-transaction nonce for `from`: the one its next meta-transaction signs. */
-export async function readNonce(contract: ContractData, from: string): Promise<bigint> {
+export async function readNonce(contract: ContractData, from: string, block?: bigint): Promise<bigint> {
   const data = encodeFunctionData({ abi: NONCE_ABI, functionName: "getNonce", args: [from as `0x${string}`] });
-  const raw = await rpc<string>(contract.chainId, "eth_call", [{ to: contract.address, data }, "latest"]);
+  const raw = await rpc<string>(contract.chainId, "eth_call", [{ to: contract.address, data }, block === undefined ? "latest" : `0x${block.toString(16)}`]);
   return BigInt(raw);
 }
 
@@ -142,12 +153,13 @@ export async function sendMetaTransaction(opts: {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ transactionData: { from, params: [opts.contract.address, txData] } }),
   });
-  const body = (await res.json().catch(() => null)) as { ok?: boolean; txHash?: string; message?: string; code?: string; error?: unknown } | null;
+  const body = (await res.json().catch(() => null)) as { ok?: boolean; txHash?: string; message?: string; code?: string; error?: unknown; reason?: unknown } | null;
   if (!body || body.ok === false || !body.txHash) {
     // The refusal's code: `code` (the upstream transactions-server's, which dcl-one's relay also answers), else
     // dcl-one's own `error` (its only one before), else the status.
     const code = relayRefusal(body).error ?? String(res.status);
-    throw new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, relayRefusal(body), refusedBeforeBroadcast(body));
+    const reason = typeof body?.reason === "string" ? body.reason : undefined;
+    throw new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, relayRefusal(body), refusedBeforeBroadcast(body), reason);
   }
   return body.txHash;
 }

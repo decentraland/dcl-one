@@ -2,8 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-11-19
-- Amended by: [Preview read grants](2026-12-08-builder-preview-read-grants.md) (a grant reads a collection's files for its signer without a signature)
-  and [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md)
+- Amended by: [Preview read grants](2026-12-08-builder-preview-read-grants.md) (a grant reads a collection's files for its signer without a signature),
+  [Everyone with a role on a Builder collection reads its latest items and files](2026-12-15-builder-roles-read-the-latest-state.md)
+  and [A published item's changes stay private until its creator sends them to review](2026-12-16-builder-unsent-files-stay-private.md)
 
 ## Context
 
@@ -178,12 +179,13 @@ The builder answers items as `github.com/decentraland/builder-server` at
   to a bucket. A request without a
   signature reads a file only while a published item names it in a name
   that counts. A standard item is published once its collection is; a
-  third-party item once it has an item curation. A signed request also reads a
-  file its signer holds an upload record for, and a file that an item the
-  signer owns, or a third-party item whose collection the signer manages,
-  names in a name that counts. On-chain managers, the committee and other
-  wallets read what an unsigned request reads; a collection with on-chain managers is
-  published. A preview grant reads, at its own route, the files of one
+  third-party item once it has an item curation. A file its creator hasn't
+  sent to review stays private, and a file of an active wearable or emote is
+  public, as on the content server. A signed request
+  also reads a file its signer holds an upload record for, and a file that an
+  item of a collection the signer has a role on, or a loose item it owns,
+  names in a name that counts. The committee, minters and other
+  wallets read what an unsigned request reads. A preview grant reads, at its own route, the files of one
   collection by its signer's role on it ([preview read grants](2026-12-08-builder-preview-read-grants.md)).
   `access::read_file` (`services/catalyst/builder/src/access.rs`) decides;
   the table `tests/item_files.rs` holds it.
@@ -224,7 +226,8 @@ The builder answers items as `github.com/decentraland/builder-server` at
   named it stays where it was cached. A record that no item names, such as an imported record whose
   item is gone or a blob of a retired scene project, stays readable by its
   uploader alone.
-- The decision reads no committee and no fresh chain fact. The chain copy
+- The decision reads no committee, and a fresh chain fact only for a creator
+  or manager of a file that isn't public. The chain copy
   never removes a collection, so a stale copy, or one without a complete
   pass, can only leave a collection the node holds no record of unpublished
   a while longer.

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "components": [
     {
       "name": "core::Animator",
@@ -32,7 +32,7 @@
               {
                 "path": "{assetPath}/SocialLink.ts",
                 "priority": 0,
-                "layout": "{\"params\":{\"url\":{\"type\":\"string\",\"optional\":true,\"value\":\"https://decentraland.org\",\"tooltip\":\"URL opened when the item is clicked.\"},\"hoverText\":{\"type\":\"string\",\"optional\":true,\"value\":\"Website Link\",\"tooltip\":\"Text shown when the player points at the item.\"}},\"actions\":[{\"methodName\":\"openLink\",\"description\":\"Opens the link in the player's browser\",\"params\":{}}]}"
+                "layout": "{\"params\":{\"url\":{\"type\":\"string\",\"optional\":true,\"value\":\"https://decentraland.org\",\"tooltip\":\"URL opened when the item is clicked.\"},\"hoverText\":{\"type\":\"string\",\"optional\":true,\"value\":\"Website Link\",\"tooltip\":\"Text shown when the player points at the item.\"}}}"
               }
             ]
           }
@@ -45,23 +45,6 @@
         "0": {
           "json": {
             "value": "Generic Button Link"
-          }
-        }
-      }
-    },
-    {
-      "name": "asset-packs::Actions",
-      "data": {
-        "0": {
-          "json": {
-            "id": "{self}",
-            "value": [
-              {
-                "type": "call_script_method",
-                "name": "Open Link",
-                "jsonPayload": "{\"scriptPath\":\"{assetPath}/SocialLink.ts\",\"methodName\":\"openLink\",\"params\":{}}"
-              }
-            ]
           }
         }
       }

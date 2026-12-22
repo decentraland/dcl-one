@@ -79,8 +79,12 @@ The interpreter guest has a native core that an SDK built from `library/js-sdk-t
 hands its components, stores and user interface to. A deployed scene carries its own copy of
 an older SDK's engine, which the guest would interpret. Where the rewrite
 (`../scene-runtime/scene_rewrite`) has a table for that SDK build, the scene's engine is
-replaced as it starts by a library that works with the core; any other scene runs as it is.
-Each scene logs which it was. The rewrite parses what a scene ships, so both hosts run it as a
+replaced as it starts by a library that works with the core. A scene of an SDK that hands its
+engine the core itself keeps its engine, and only has the core told the shapes its SDK has its
+components in; any other scene runs as it is. Each scene logs which it was. A scene whose SDK
+has a component otherwise than the engine runs all the same, and the player is told
+([which those are](../../scene-runtime/README.md#the-components-of-a-scenes-sdk)). The rewrite
+parses what a scene ships, so both hosts run it as a
 wasm module of its own (`scene_rewrite.wasm`), a fresh instance per scene held to 512 MiB and
 5 s natively: a bundle that makes it fail runs as it is.
 
@@ -213,11 +217,11 @@ hosts, deployed or in preview, and costs nothing while no one asks.
   (`../scene-runtime/js-guest/src/profile.rs`), so the times are the guest's, not V8's: they
   are what the scene costs where it runs.
 - The build to profile is one that keeps its names, made with the SDK in this repository:
-  `sdk-commands build` without `--production`, or a preview. It runs as it was built and
-  carries its source map, so a place in it is named by the file it was built from
+  `sdk-commands build` without `--production`, or a preview. It keeps the lines it was built as
+  and carries its source map, so a place in it is named by the file it was built from
   (`src/systems/doors.ts:12:5`; `crates/dcl_js/src/source_places.rs` reads the map).
 - Any other bundle's places are places in the bundle as it runs (`scene.js:13:73614`). A
-  production build has the minified names and no map. A bundle that was rewritten begins with
+  production build has the minified names and no map. A bundle whose engine was replaced begins with
   the rewrite's library and is not the lines it was built as, so its map is not used.
 - A function is its name and file. One with no name counts as one function for each place
   it made a call from.

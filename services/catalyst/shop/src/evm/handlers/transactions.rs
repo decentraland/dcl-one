@@ -1,3 +1,6 @@
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::Extension;
 use axum::Json;
 use axum::body::Bytes;
@@ -7,14 +10,16 @@ use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use crate::evm::SharedState;
 use crate::evm::errors::ApiError;
+use crate::evm::replay::{Admission, Previous, SignedCall};
 use crate::evm::transaction::{
     MetaTxSender, ReservationDisposition, TransactionData, TransactionRow, VerifiedSignature,
     confirm_reservation_with, is_paid_call, meta_tx_inner_call, parse_send_transaction_request,
     reservation_disposition,
 };
 use crate::evm::upstream::UpstreamForwarder;
+use crate::evm::{SharedState, metrics};
+use crate::shared::auth_relays::recovery::{self, ClaimRef, Evidence};
 use crate::shared::auth_relays::{
     self, Claim, Lookup, Refusal, RelayClaim, RelayState, RelayedCall, Settled,
 };
@@ -44,13 +49,9 @@ pub async fn send_transaction(
             .as_secs()
             .saturating_add(u64::from(wait.subsec_nanos() != 0))
             .max(1);
-        // A named request may already have been sent by another post. Throttling
-        // does not read its claim and therefore cannot promise it was not sent.
-        let mut response = if headers.contains_key(auth_relays::HEADER) {
-            ApiError::RateLimited.into_response()
-        } else {
-            ApiError::RateLimited.into_not_sent_response()
-        };
+        // Throttling precedes parsing and cannot rule out an earlier relay,
+        // even when the request carries no approval ID.
+        let mut response = ApiError::RateLimited.into_response();
         response
             .headers_mut()
             .insert(header::RETRY_AFTER, retry.into());
@@ -104,17 +105,38 @@ async fn relay(
         return answer;
     }
 
-    // A named post that fails the checks of the chain's current state may have lost to another
-    // device that claimed and sent the request meanwhile (spending the nonce, changing what gas
-    // or the guard see): it is answered from that claim, not `not_sent`, when it is the same
-    // reviewed call by the same sender.
-    let (sender, verified) = match state
+    let sender = match state.transaction.check_envelope(&tx) {
+        Ok(sender) => sender,
+        Err(err) if named.is_some() => {
+            return reconciled(state, named.as_deref(), &tx, None, err).await;
+        }
+        Err(err) => return Err(NotSent(err)),
+    };
+    // Checkout or an intermediary can retry a signed execution.
+    // Recover it before mutable checks, including the chain nonce and quota.
+    let replay = if named.is_none() {
+        match SignedCall::begin(
+            &state.pool,
+            state.settings.collections_chain_id,
+            &tx,
+            state.transaction.has_chain(),
+        )
+        .await
+        .map_err(|e| Failure::MaybeSent(e.into()))?
+        {
+            Admission::Replay(previous) => return previous_answer(previous),
+            Admission::Validate(call) => Some(call),
+        }
+    } else {
+        None
+    };
+    let verified = match state
         .transaction
-        .check_data(&state.settings, &state.contracts, &tx)
+        .check_data(&state.settings, &state.contracts, &tx, &sender)
         .await
     {
-        Ok(checked) => checked,
-        Err(err) => return reconciled(state, named.as_deref(), &tx, err).await,
+        Ok(verified) => verified,
+        Err(err) => return reconciled(state, named.as_deref(), &tx, replay, err).await,
     };
 
     if let Err(err) = crate::guards::relay::guard_meta_transaction(
@@ -126,16 +148,16 @@ async fn relay(
     )
     .await
     {
-        return reconciled(state, named.as_deref(), &tx, err).await;
+        return reconciled(state, named.as_deref(), &tx, replay, err).await;
     }
 
     let authorized = match state.transaction.authorize_relay().await {
         Ok(authorized) => authorized,
-        Err(err) => return reconciled(state, named.as_deref(), &tx, err).await,
+        Err(err) => return reconciled(state, named.as_deref(), &tx, replay, err).await,
     };
     if let Err(err) = state.transaction.check_transaction(&tx, &authorized).await {
         super::super::metrics::validation("simulation");
-        return reconciled(state, named.as_deref(), &tx, err).await;
+        return reconciled(state, named.as_deref(), &tx, replay, err).await;
     }
 
     let session_id = uuid::Uuid::new_v4().to_string();
@@ -154,33 +176,25 @@ async fn relay(
     let claim = claim.as_ref();
 
     // Sales and credits spends are never held back by the free-call budget.
-    let reserved = if is_paid_call(&state.settings, &tx) {
-        state
-            .transaction
-            .reserve_quota(
-                state.settings.max_transactions_per_day,
-                &sender,
-                &session_id,
-                state.settings.collections_chain_id,
-                &tx.params[0],
-                crate::evm::now(),
-            )
-            .await
-    } else {
-        state
-            .transaction
-            .reserve_free_call(
-                state.settings.max_transactions_per_day,
-                state.settings.max_relayed_transactions_per_day,
-                &sender,
-                &session_id,
-                state.settings.collections_chain_id,
-                &tx.params[0],
-                crate::evm::now(),
-            )
-            .await
-    };
-    if let Err(err) = reserved {
+    let free_budget = (!is_paid_call(&state.settings, &tx))
+        .then_some(state.settings.max_relayed_transactions_per_day);
+    if let Err(err) = state
+        .transaction
+        .reserve(
+            state.settings.max_transactions_per_day,
+            free_budget,
+            &sender,
+            &session_id,
+            state.settings.collections_chain_id,
+            &tx.params[0],
+            crate::evm::now(),
+            replay.as_ref(),
+        )
+        .await
+    {
+        if claim.is_none() {
+            return reconciled(state, None, &tx, replay, err).await;
+        }
         settle_claim(state, claim, Settled::Released).await;
         return Err(NotSent(err));
     }
@@ -190,7 +204,16 @@ async fn relay(
             .await;
     }
 
-    let tx_hash = match authorized.send(&tx).await {
+    use super::super::recovery::Checkpoint;
+    let checkpoint = match claim {
+        None => Checkpoint::Reservation(&state.pool, &session_id),
+        Some(claim) => Checkpoint::Approval(ClaimRef {
+            pool: &state.pool,
+            request_id: &claim.request_id,
+            token: &claim.token,
+        }),
+    };
+    let tx_hash = match authorized.send(&tx, Some(checkpoint)).await {
         Ok(hash) => hash,
         Err(err) => return Err(failed_send(state, &session_id, &sender, claim, err).await),
     };
@@ -270,6 +293,18 @@ fn held_answer(request_id: &str, held: RelayClaim, call_hash: &str) -> Result<Re
     }
 }
 
+fn previous_answer(previous: Previous) -> Result<Response, Failure> {
+    match previous {
+        Previous::Sent(hash) => Ok(Json(json!({
+            "ok": true, "txHash": hash, "deduplicated": true, "same_call": true,
+        }))
+        .into_response()),
+        Previous::Unknown => Err(Failure::MaybeSent(ApiError::RelayUnknown(
+            "An earlier post of this signed call has no confirmed result.".into(),
+        ))),
+    }
+}
+
 /// A post refused by a check before any claim (`err`, proving nothing of this post went out):
 /// for a named request, answered from the request's claim if another post holds it for this same
 /// call ([`recovered`]), read once the request row's lock is held ([`ClaimRead::Settled`]), so a
@@ -280,10 +315,18 @@ async fn reconciled(
     state: &SharedState,
     named: Option<&str>,
     tx: &TransactionData,
+    replay: Option<SignedCall>,
     err: ApiError,
 ) -> Result<Response, Failure> {
+    if let Some(call) = replay {
+        return match call.refused(&state.pool).await {
+            Ok(Some(previous)) => previous_answer(previous),
+            Ok(None) => Err(Failure::NotSent(err)),
+            Err(unread) => Err(Failure::MaybeSent(unread.into())),
+        };
+    }
     let Some(request_id) = named else {
-        return Err(Failure::NotSent(err));
+        return Err(Failure::MaybeSent(err));
     };
     match recovered(state, request_id, tx, ClaimRead::Settled).await {
         Ok(Recovered::Answer(answer)) => answer,
@@ -403,7 +446,7 @@ async fn claim_request(
              for an approval request."
                 .into(),
         );
-        return reconciled(state, Some(&request_id), tx, refused)
+        return reconciled(state, Some(&request_id), tx, None, refused)
             .await
             .map(Claimed::Answer);
     };
@@ -477,6 +520,11 @@ async fn settle_claim(state: &SharedState, claim: Option<&RequestClaim>, settled
             error = %err,
             "auth relay: could not settle the approval request's claim"
         );
+    } else if !matches!(settled, Settled::Released) {
+        crate::jobs::hint(
+            &state.pool,
+            crate::shared::notifications::wake::AUTH_OUTCOMES,
+        );
     }
 }
 
@@ -495,16 +543,24 @@ async fn record_relay_hash(
         settle_named_sent(&state.pool, session_id, claim, &hash).await;
         return;
     }
-    confirm_reservation_hash(state, session_id, tx_hash).await;
+    if claim.is_none() {
+        super::super::recovery::record_response(&state.pool, session_id, tx_hash).await;
+    }
+    confirm_reservation_hash(state, session_id, tx_hash, true).await;
     settle_sent(state, claim, Some(tx_hash)).await;
 }
 
 /// Records `tx_hash`, the hash a relayer observed, on the quota reservation, which still counts
 /// toward the buyer's quota if this fails.
-async fn confirm_reservation_hash(state: &SharedState, session_id: &str, tx_hash: &str) {
+async fn confirm_reservation_hash(
+    state: &SharedState,
+    session_id: &str,
+    tx_hash: &str,
+    accepted: bool,
+) {
     if let Err(err) = state
         .transaction
-        .confirm_reservation(session_id, tx_hash)
+        .confirm_reservation(session_id, tx_hash, accepted)
         .await
     {
         tracing::error!(
@@ -552,6 +608,23 @@ async fn settle_named_sent(
     claim: &RequestClaim,
     hash: &str,
 ) {
+    // A provider response is independent of the final multi-table write.
+    // Retain its validated result if that write or this process fails.
+    let checkpoint = ClaimRef {
+        pool,
+        request_id: &claim.request_id,
+        token: &claim.token,
+    };
+    if !matches!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            checkpoint.save(Evidence::Accepted(hash))
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!(request_id = %claim.request_id, "could not checkpoint an observed approval result");
+    }
     for attempt in 0..SETTLE_ATTEMPTS {
         match try_settle_named_sent(pool, session_id, claim, hash).await {
             Ok(()) => {
@@ -650,14 +723,200 @@ async fn try_settle_named_sent(
 ) -> sqlx::Result<()> {
     let mut settlement =
         auth_relays::begin_settlement(pool, &claim.request_id, &claim.token).await?;
-    confirm_reservation_with(settlement.conn(), session_id, hash).await?;
+    confirm_reservation_with(settlement.conn(), session_id, hash, true).await?;
     // A failure between the confirmation and the settlement drops the transaction: neither
     // commits.
     #[cfg(test)]
     if failpoint::fails(&claim.request_id) {
         return Err(sqlx::Error::PoolTimedOut);
     }
-    settlement.finish(Settled::Sent(hash)).await
+    settlement.finish(Settled::Sent(hash)).await?;
+    crate::jobs::hint(pool, crate::shared::notifications::wake::AUTH_OUTCOMES);
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct DueQueues {
+    named: bool,
+    unnamed: bool,
+    replay: bool,
+}
+
+impl DueQueues {
+    const ALL: Self = Self {
+        named: true,
+        unnamed: true,
+        replay: true,
+    };
+}
+
+#[derive(Clone, Copy)]
+enum Probe {
+    All,
+    AfterNamed,
+}
+
+impl Probe {
+    async fn read(
+        self,
+        state: &SharedState,
+        ctx: &crate::jobs::JobContext,
+    ) -> anyhow::Result<DueQueues> {
+        // Include checkout in the budget. The fallback must still be able
+        // to use the pool when the worker has only a single connection.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+        let poll = async {
+            // A checkout timeout also consumes the poll budget and triggers fallback.
+            metrics::recovery_check(match self {
+                Self::All => "probe",
+                Self::AfterNamed => "remaining",
+            });
+            let conn = tokio::time::timeout_at(deadline, state.pool.acquire())
+                .await
+                .map_err(|_| sqlx::Error::PoolTimedOut)??;
+            self.query(conn, deadline).await
+        };
+        Ok(ctx.interruptible(poll).await?.unwrap_or_else(|error| {
+            tracing::warn!(%error, "relay queue poll failed, checking remaining queues");
+            DueQueues::ALL
+        }))
+    }
+
+    async fn query(
+        self,
+        mut conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
+        deadline: tokio::time::Instant,
+    ) -> sqlx::Result<DueQueues> {
+        // Send the local limits and the read in one simple-query message.
+        // PostgreSQL rolls both settings back at the end of this implicit
+        // transaction, even if the client disconnects during a migration.
+        static SQL: LazyLock<[String; 2]> = LazyLock::new(|| {
+            [recovery::DUE_SQL, "false"].map(|named| {
+                format!(
+                    "SET LOCAL lock_timeout = '400ms';
+                 SET LOCAL statement_timeout = '450ms';
+                 SELECT {named} AS named,
+                    EXISTS (SELECT 1 FROM economy.relay_recovery
+                            WHERE next_attempt <= timezone('UTC', now())) AS unnamed,
+                    EXISTS (SELECT 1 FROM economy.relay_requests
+                            WHERE expires_at <= timezone('UTC', now())) AS replay",
+                )
+            })
+        });
+        let statement = match self {
+            Self::All => &SQL[0],
+            Self::AfterNamed => &SQL[1],
+        };
+        let poll = sqlx::raw_sql(statement.as_str()).fetch_all(&mut *conn);
+        match tokio::time::timeout_at(deadline, poll).await {
+            Ok(result) => {
+                let row = result?.pop().ok_or(sqlx::Error::RowNotFound)?;
+                sqlx::FromRow::from_row(&row)
+            }
+            Err(_) => {
+                conn.close_on_drop();
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "relay queue poll exceeded its client deadline",
+                )
+                .into())
+            }
+        }
+    }
+}
+
+/// Resume only the database side of a relay. A full page goes straight
+/// back to the claims on the next pass, bypassing the idle poll.
+pub(crate) async fn recover_approvals(
+    state: &SharedState,
+    ctx: &crate::jobs::JobContext,
+    catch_up: &AtomicBool,
+) -> anyhow::Result<std::time::Duration> {
+    use std::time::Duration;
+    let due = if catch_up.swap(false, Ordering::Relaxed) {
+        DueQueues::ALL
+    } else {
+        Probe::All.read(state, ctx).await?
+    };
+    let pending = if due.named {
+        let providers = state
+            .transaction
+            .recovery_providers(state.settings.collections_chain_id);
+        metrics::recovery_check("named");
+        recovery::take_due(&state.pool, providers).await?
+    } else {
+        Vec::new()
+    };
+    for item in &pending {
+        metrics::recovery_claim("named", item.claimed_at);
+    }
+    let mut unresolved = 0;
+    let mut oldest = 0;
+    for item in &pending {
+        let attempt = async {
+            let Some(hash) = state.transaction.recovery_hash(item).await else {
+                return Ok(false);
+            };
+            let mut settlement =
+                auth_relays::begin_settlement(&state.pool, &item.request_id, &item.token).await?;
+            if !settlement.owns_unsettled() || !item.current(&mut settlement).await? {
+                return Ok(true);
+            }
+            if !confirm_reservation_with(settlement.conn(), &item.token, &hash, true).await? {
+                // E.g. a terminal OZ failure already consumed the reservation.
+                item.retire(settlement).await?;
+                return Ok(true);
+            }
+            settlement.finish(Settled::Sent(&hash)).await?;
+            crate::jobs::hint(
+                &state.pool,
+                crate::shared::notifications::wake::AUTH_OUTCOMES,
+            );
+            Ok::<_, sqlx::Error>(true)
+        };
+        let result = tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => break,
+            result = tokio::time::timeout(Duration::from_secs(4), attempt) => result,
+        };
+        if !matches!(result, Ok(Ok(true))) {
+            unresolved += 1;
+            let age = (chrono::Utc::now().naive_utc() - item.claimed_at).num_seconds();
+            oldest = oldest.max(age);
+            if item.attempts == 1 || item.attempts % 10 == 0 {
+                tracing::warn!(request_id = %item.request_id, age, attempts = item.attempts, "approval settlement unresolved, will retry without sending");
+            }
+        }
+    }
+    // Work can become due during provider reads. Refresh both negative
+    // hints together after a sparse named claim. Busy passes and failed
+    // probes keep checking the remaining queues directly.
+    let remaining = if pending.is_empty() {
+        due
+    } else if pending.len() < recovery::LIMIT && !due.unnamed && !due.replay {
+        Probe::AfterNamed.read(state, ctx).await?
+    } else {
+        DueQueues::ALL
+    };
+    let extra = if remaining.unnamed {
+        metrics::recovery_check("unnamed");
+        super::super::recovery::recover(state, ctx).await?
+    } else {
+        0
+    };
+    let sweep_full = if remaining.replay || extra > 0 {
+        metrics::recovery_check("sweep");
+        super::super::replay::sweep(&state.pool).await?
+    } else {
+        false
+    };
+    ctx.progress(format!(
+        "checked {}, unresolved {unresolved}, oldest unresolved {oldest}s, unnamed claimed {extra}",
+        pending.len()
+    ));
+    let full = pending.len() == recovery::LIMIT || extra == recovery::LIMIT || sweep_full;
+    catch_up.store(full, Ordering::Relaxed);
+    Ok(Duration::from_secs(if full { 1 } else { 15 }))
 }
 
 /// Transient settlement failures a test injects, per approval request.
@@ -758,15 +1017,19 @@ async fn failed_send(
     err: ApiError,
 ) -> Failure {
     if let ApiError::BroadcastFailed { tx_hash, .. } = &err {
-        confirm_reservation_hash(state, session_id, tx_hash).await;
+        confirm_reservation_hash(state, session_id, tx_hash, false).await;
         settle_claim(state, claim, Settled::Unknown).await;
         return Failure::MaybeSent(err);
     }
     match reservation_disposition(&err) {
         ReservationDisposition::Release => {
-            release_quota_slot(state, session_id, sender).await;
+            let first = release_quota_slot(state, session_id, sender).await;
             settle_claim(state, claim, Settled::Released).await;
-            Failure::NotSent(err)
+            if claim.is_some() || first {
+                Failure::NotSent(err)
+            } else {
+                Failure::MaybeSent(err)
+            }
         }
         ReservationDisposition::Keep => {
             settle_claim(state, claim, Settled::Unknown).await;
@@ -812,47 +1075,21 @@ async fn forward_upstream(
         }
     };
 
-    // An approval request's call the upstream reports relayed, with a valid hash: its quota
-    // confirmation, the claim and the app's outcome commit together, retried as a local send's
-    // are ([`settle_named_sent`]).
-    if let (Some(claim), Some(hash)) = (
-        claim,
-        forwarded
-            .relayed_hash()
-            .as_deref()
-            .and_then(auth_relays::tx_hash),
-    ) {
-        settle_named_sent(&state.pool, session_id, claim, &hash).await;
-        return Ok(forwarded.into_response());
-    }
-
-    if forwarded.is_success() {
-        match forwarded.tx_hash() {
-            Some(hash) => {
-                if let Err(e) = state
-                    .transaction
-                    .confirm_reservation(session_id, &hash)
-                    .await
-                {
-                    tracing::error!(
-                        session_id = %session_id,
-                        user_address = %sender.as_str(),
-                        error = %e,
-                        "failed to confirm reservation after an upstream broadcast"
-                    );
-                }
-            }
-            None => {
-                tracing::warn!(
-                    session_id = %session_id,
-                    user_address = %sender.as_str(),
-                    "upstream 2xx response carries no txHash; the quota slot stays consumed"
-                );
-            }
-        }
-        // Sent only on an answer that says so with a hash: a 2xx `ok: false`, or a malformed
-        // or missing hash, leaves the claim unknown.
-        settle_sent(state, claim, forwarded.relayed_hash().as_deref()).await;
+    // A 2xx response alone does not prove a broadcast. Use the same validated
+    // result for the checkpoint, the quota reservation and any named claim.
+    if let Some(hash) = forwarded
+        .relayed_hash()
+        .as_deref()
+        .and_then(auth_relays::tx_hash)
+    {
+        record_relay_hash(state, session_id, claim, &hash).await;
+    } else if forwarded.is_success() {
+        tracing::warn!(
+            session_id = %session_id,
+            user_address = %sender.as_str(),
+            "upstream 2xx response lacks a confirmed transaction hash, keeping the quota slot"
+        );
+        settle_claim(state, claim, Settled::Unknown).await;
     } else if refunds_quota_slot(forwarded.status()) {
         release_quota_slot(state, session_id, sender).await;
         settle_claim(state, claim, Settled::Released).await;
@@ -887,14 +1124,18 @@ fn refunds_quota_slot(status: u16) -> bool {
     (400..500).contains(&status) && !crate::evm::relayer::a_hop_gave_up(status)
 }
 
-async fn release_quota_slot(state: &SharedState, session_id: &str, sender: &MetaTxSender) {
-    if let Err(release_err) = state.transaction.release_reservation(session_id).await {
-        tracing::error!(
-            session_id = %session_id,
-            user_address = %sender.as_str(),
-            error = %release_err,
-            "failed to release reservation after a pre-broadcast failure"
-        );
+async fn release_quota_slot(state: &SharedState, session_id: &str, sender: &MetaTxSender) -> bool {
+    match state.transaction.release_reservation(session_id).await {
+        Ok(first) => first,
+        Err(release_err) => {
+            tracing::error!(
+                session_id = %session_id,
+                user_address = %sender.as_str(),
+                error = %release_err,
+                "failed to release reservation after a pre-broadcast failure"
+            );
+            false
+        }
     }
 }
 
@@ -911,7 +1152,72 @@ pub async fn get_user_transactions(
 
 #[cfg(test)]
 mod tests {
-    use super::refunds_quota_slot;
+    use super::{Probe, refunds_quota_slot};
+    use tokio::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn queue_poll_times_out_on_the_server_and_restores_the_worker_session() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut migration = pool.begin().await.unwrap();
+        let session = || {
+            sqlx::query_as::<_, (i32, String, String)>(
+            "SELECT pg_backend_pid(), current_setting('lock_timeout'), current_setting('statement_timeout')",
+        ).fetch_one(&pool)
+        };
+        let before = session().await.unwrap();
+        let probe = || async {
+            Probe::All
+                .query(
+                    pool.acquire().await.unwrap(),
+                    Instant::now() + Duration::from_secs(10),
+                )
+                .await
+        };
+        probe().await.unwrap();
+        assert_eq!(session().await.unwrap(), before);
+        sqlx::query("LOCK TABLE economy.relay_requests IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *migration)
+            .await
+            .unwrap();
+        let error = probe().await.err().expect("lock timeout");
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("55P03")
+        );
+        assert_eq!(session().await.unwrap(), before);
+        migration.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_client_timeout_discards_the_connection_with_an_unfinished_queue_poll() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut migration = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE economy.relay_requests IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *migration)
+            .await
+            .unwrap();
+        let mut worker = pool.acquire().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *worker)
+            .await
+            .unwrap();
+        let error = Probe::AfterNamed
+            .query(worker, Instant::now())
+            .await
+            .err()
+            .expect("client deadline");
+        assert!(matches!(error, sqlx::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut));
+        let next: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_ne!(pid, next);
+        migration.rollback().await.unwrap();
+    }
 
     #[test]
     fn a_4xx_upstream_status_refunds_the_quota_slot_except_a_timeout_or_a_dropped_request() {

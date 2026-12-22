@@ -387,6 +387,7 @@ fn scene_listener_forbidden_messages_are_dropped_and_counted() {
     let forbidden: Vec<Vec<u8>> = vec![
         client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(3)),
+            sample_ms: None,
         })),
         client_msg(client_message::Message::Teleport(teleport_request(
             3, "realm-a",
@@ -485,6 +486,7 @@ fn scene_listener_application_dispatch_keeps_avatar_state_read_only() {
     );
     let input = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(3)),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &input, 0, 0),
@@ -550,6 +552,7 @@ fn scene_listener_choke_never_gates_players_or_unknown_peers() {
     authed(&mut srv, 8, "0xplayer");
     let input = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(3)),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(8, channel::UNRELIABLE_SEQUENCED, &input, 0, 0),

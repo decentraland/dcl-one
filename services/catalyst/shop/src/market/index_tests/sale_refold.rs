@@ -948,3 +948,78 @@ async fn conflicting_inputs_at_a_pruned_height_and_at_the_tip_match_full_replay(
         candidate.drop().await;
     }
 }
+
+/// Hold the first accounting RPC until the listing drain completes another
+/// pass. Only those two operations are eligible on this replica.
+#[tokio::test]
+async fn listings_advance_while_rpc_calls_stall_sales_accounting() {
+    use crate::jobs::{Jobs, LeaseSettings};
+    use std::time::Duration;
+    use tokio::sync::{Notify, Semaphore};
+
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let first = Deployments::mainnet(ChainNet::Matic).start + 1000;
+    let chain = FakeChain::new(first + 8, vec![], 1000, 100);
+    seed(&db.pool, &chain, first, 4).await;
+    let waiting = Arc::new(Notify::new());
+    let gate = Arc::new(Semaphore::new(0));
+    let pause = {
+        let waiting = waiting.clone();
+        let gate = gate.clone();
+        axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let waiting = waiting.clone();
+                let gate = gate.clone();
+                async move {
+                    waiting.notify_one();
+                    drop(gate.acquire().await.unwrap());
+                    next.run(req).await
+                }
+            },
+        )
+    };
+    let app = Router::new()
+        .route("/", post(rpc))
+        .layer(pause)
+        .with_state(chain);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut settings = index_settings(100, 100);
+    settings.sales_enabled = true;
+    let state = state_over(db.pool.clone(), &url, settings, false);
+    let jobs = Jobs::with_leases(db.pool.clone(), LeaseSettings::default())
+        .with_fleet_jobs(false)
+        .with_standby_jobs(&["trade-listing-legs", "sales-accounting-matic"])
+        .with_first_pass_now(true);
+    crate::market::chain_jobs::spawn_jobs(&state, &jobs, None);
+    let passes = |name: &str| {
+        let op = jobs
+            .group_reports()
+            .into_iter()
+            .find(|op| op.name == name)
+            .unwrap();
+        assert!(op.last_error.is_none(), "{op:?}");
+        op.passes
+    };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        waiting.notified().await;
+        let before = passes("trade-listing-legs");
+        while passes("trade-listing-legs") == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(passes("sales-accounting-matic"), 0);
+        gate.add_permits(1);
+        while passes("sales-accounting-matic") == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(economic_rows(&db.pool, "sale_payment").await.len(), 4);
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    server.abort();
+    db.drop().await;
+}

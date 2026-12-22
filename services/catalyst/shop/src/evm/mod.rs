@@ -42,8 +42,9 @@
 //!   before any broadcast) + chain, behind the admin bearer
 //!   (`CATALYRST_ECONOMY_ADMIN_TOKEN`; the old loopback exemption is gone
 //!   with the per-service listener) and the write gate.
-//! - `broker-reconcile` job: the two NAME ledgers' unsettled rows -> receipts.
-//! - `relayer-accounts` job (every process): the OZ relayer's account list,
+//! - `broker-reconcile` in `transaction-reconciliation` checks receipts
+//!   for the two NAME ledgers.
+//! - `relayer-accounts` job on relay writers: the OZ relayer's account list,
 //!   which `POST /v1/transactions` refuses as the user.
 //!
 //! Every write is local authority behind `DATA_WRITES_ENABLED`
@@ -63,7 +64,9 @@ pub mod handlers;
 pub mod meta_tx;
 pub mod metrics;
 pub mod oracle;
+mod recovery;
 pub mod relayer;
+mod replay;
 mod request_limit;
 pub mod rpc;
 pub mod signer;
@@ -305,6 +308,15 @@ impl Settings {
         o.as_deref().is_some_and(|s| !s.trim().is_empty())
     }
 
+    /// Shared by relay admission and the local account-list refresh.
+    fn relay_writes_enabled(&self) -> bool {
+        if self.trial_mode {
+            self.ops_writes_enabled
+        } else {
+            self.data_writes_enabled
+        }
+    }
+
     pub fn has_relayer(&self) -> bool {
         Self::has(&self.oz_relayer_url)
             && Self::has(&self.oz_relayer_id)
@@ -479,14 +491,27 @@ pub struct State {
 
 pub type SharedState = Arc<State>;
 
-/// Starts this process's `relayer-accounts` job, which keeps the OZ relayer's account list (the
-/// accounts a relay refuses as the user) current, so a relay request never waits for that read.
+/// Register settlement recovery even on readers. Only configured relay
+/// writers refresh the list of relayer accounts forbidden as senders.
 pub fn spawn_jobs(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    if !state.transaction.has_oz_relayer() {
+    // Recovery can finish a provider-confirmed result even after the relay
+    // is disabled. It never submits a transaction or reads a signing key.
+    let recovery = state.clone();
+    let catch_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    jobs.register_claimed_delivery(
+        "approval-settlement-recovery",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(15)),
+        move |ctx| {
+            let state = recovery.clone();
+            let catch_up = catch_up.clone();
+            async move { handlers::transactions::recover_approvals(&state, &ctx, &catch_up).await }
+        },
+    );
+    if !state.settings.relay_writes_enabled() || !state.transaction.has_oz_relayer() {
         return;
     }
     let state = state.clone();
-    jobs.spawn_periodic(
+    jobs.spawn_periodic_with_delay(
         "relayer-accounts",
         crate::jobs::PeriodicCfg::every(relayer::ACCOUNTS_RETRY),
         move |_ctx| {
@@ -691,11 +716,8 @@ impl State {
 pub fn router(state: SharedState) -> Router {
     let settings = &state.settings;
     let gate = crate::shared::writes::Gate {
-        enabled: if settings.trial_mode {
-            settings.ops_writes_enabled
-        } else {
-            settings.data_writes_enabled
-        },
+        enabled: settings.relay_writes_enabled(),
+        // Emergency controls stay reachable even on a read-only node.
         open_while_disabled: RELAYER_CONTROLS,
         refuse: if settings.trial_mode {
             || writes_disabled(crate::shared::writes::WRITES_DISABLED_MESSAGE)

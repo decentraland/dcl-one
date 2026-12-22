@@ -95,6 +95,12 @@ export const IMAGE_WEARABLE_METRICS: ItemMetrics = {
   entities: 1
 }
 
+/**
+ * What the node answers of changes not sent to review: the changes themselves, to who edits the item; to everyone
+ * else the approved version, or, for an item never approved, its name with no files (`withheld`).
+ */
+export type UnsentChanges = 'visible' | 'approved' | 'withheld'
+
 export type Item = {
   id: string
   name: string
@@ -125,12 +131,27 @@ export type Item = {
   isMappingComplete?: boolean
   /** Linked items only: the content hash of the entity the Catalyst holds, once approved. */
   catalystContentHash?: string
+  /** Set on a published item with changes its creator hasn't sent to review: which version this is. */
+  unsentChanges?: UnsentChanges
+  /** The content hash of the approved version's thumbnail, while `unsentChanges` is `visible`. */
+  approvedThumbnail?: string
   type: ItemType
   data: ItemData
   metrics?: ItemMetrics
   contents: Record<string, string>
   createdAt: number
   updatedAt: number
+}
+
+/** What decides who reads an item's stored files. */
+export type ItemFileAccess = Pick<Item, 'isPublished' | 'unsentChanges'>
+
+/**
+ * Whether only a read signed by the session gets an item's files: the node keeps a draft's private until it is
+ * published, and an unsent change's until it is sent to review.
+ */
+export function isPrivateDraft(item: ItemFileAccess): boolean {
+  return !item.isPublished || item.unsentChanges === 'visible'
 }
 
 /** All distinct body shapes across an item's representations. */
