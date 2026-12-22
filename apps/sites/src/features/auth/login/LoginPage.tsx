@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 
 
 import { readStoredReferrer, storeReferrer } from "@/core/lib/referrer";
+import { setAuthAttribution } from "@/core/lib/telemetry/track";
 import { checkClockSync } from "@/data/lib/auth/clock-sync";
 import { useAuth } from "@/data/lib/auth/context";
 import { isIdentityExpired } from "@/data/lib/auth/expiry";
@@ -331,7 +332,16 @@ export default function LoginPage({
   }, []);
   useEffect(() => {
     if (referrer) storeReferrer(referrer);
-  }, [referrer]);
+    // The invite this sign-in comes from, on its events (the referral funnel's steps). The app's sign-in carries its ids
+    // and the stored invite, the one MobileHandoff credits.
+    if (!handoff) setAuthAttribution({ referrer: referrer ?? readStoredReferrer() });
+    else
+      setAuthAttribution({
+        mobileUserId: handoff.mobile.userId,
+        mobileSessionId: handoff.mobile.sessionId,
+        referrer: readStoredReferrer(),
+      });
+  }, [referrer, handoff]);
   // A returning session follows the same profile check as a newly signed one.
   // The store is read directly: during hydration `useAuth` still reports the server's empty session.
   useEffect(() => {
@@ -421,7 +431,8 @@ export default function LoginPage({
   );
 
   const connect = useCallback(
-    async (option: ConnectionOption | null, walletRdns?: string) => {
+    // `automatic`: started for the reader (the method the mobile app picked), not by a click, so no click is counted.
+    async (option: ConnectionOption | null, walletRdns?: string, automatic = false) => {
       if (redirect.current) return;
       if (option === "email") {
         const input = document.getElementById("dcl-email-input");
@@ -432,13 +443,15 @@ export default function LoginPage({
       const mine = ++attempt.current;
       const live = () => attempt.current === mine;
       setPending({ option, walletRdns });
-      if (option) tracker.loginClick(option, SOCIAL_OPTIONS.includes(option) ? "web2" : "web3");
+      if (option && !automatic) tracker.loginClick(option, SOCIAL_OPTIONS.includes(option) ? "web2" : "web3");
       const method: ConnectionOption = option ?? "metamask";
       walletConnect.current?.abort();
 
       if (option && SOCIAL_OPTIONS.includes(option)) {
         if (!magicApiKey) {
-          setModal({ state: "error-generic", detail: "Social sign-in is not configured on this site.", pairing: null });
+          const detail = "Social sign-in is not configured on this site.";
+          tracker.loginError(new Error(detail), "Social sign-in");
+          setModal({ state: "error-generic", detail, pairing: null });
           return;
         }
         setModal({ state: "redirecting", detail: null, pairing: null });
@@ -539,8 +552,10 @@ export default function LoginPage({
     const signer = walletSwitch ? getSuspendedWalletSigner() : null;
     const walletRdns = signer && browserWalletRdnsFor(signer);
     if (typeof walletRdns === "string") void connect(null, walletRdns);
-    else if (loginMethod && loginMethod !== "email" && layoutOffers(layout, loginMethod)) void connect(loginMethod);
-  }, [client, layout, loginMethod, walletSwitch, connect]);
+    // The mobile app's pick launches by itself, which upstream's mobile page never counted as a click; the Explorer's
+    // is the reader's click there, carried here.
+    else if (loginMethod && loginMethod !== "email" && layoutOffers(layout, loginMethod)) void connect(loginMethod, undefined, !!handoff);
+  }, [client, layout, loginMethod, walletSwitch, connect, handoff]);
 
   const closeModal = useCallback(() => {
     attempt.current++;
@@ -564,6 +579,7 @@ export default function LoginPage({
         setTestAuthEmail(viaTestAuth);
         setOtpEmail(email);
       } catch (err) {
+        tracker.loginError(err, "Email code request");
         const message = err instanceof Error ? err.message : "";
         if (message === "Failed to fetch" || message.toLowerCase().includes("network")) setEmailError(t("login.errors.network_error"));
         else if (message.toLowerCase().includes("invalid email")) setEmailError(t("login.errors.invalid_email"));
@@ -582,7 +598,13 @@ export default function LoginPage({
       const mine = attempt.current;
       if (testAuthEmail && handoff?.testAuth) {
         // The BFF answers the code with the test account's identity, signed on its side; nothing is kept here.
-        const identity = await verifyTestAuthCode(otpEmail, code, handoff.testAuth);
+        let identity: AuthIdentity;
+        try {
+          identity = await verifyTestAuthCode(otpEmail, code, handoff.testAuth);
+        } catch (err) {
+          tracker.otpFailed(err);
+          throw err;
+        }
         if (attempt.current !== mine) return;
         tracker.otpVerified();
         signedIn(identity, "web2", "email");
@@ -591,16 +613,26 @@ export default function LoginPage({
         return;
       }
       // The failure itself reaches the modal, which words a network drop or a refused code apart.
+      // The code's result is counted when the code is checked (upstream's verify): a good code whose session then fails
+      // to sign is a failed sign-in, not a refused code.
+      let accepted = false;
       let identity: AuthIdentity | null;
       try {
-        identity = await auth.verifyEmailSignIn(otpEmail, code, { expirationMs: sessionMs, rethrow: true });
+        identity = await auth.verifyEmailSignIn(otpEmail, code, {
+          expirationMs: sessionMs,
+          rethrow: true,
+          onCodeAccepted: () => {
+            accepted = true;
+            tracker.otpVerified();
+          },
+        });
         if (attempt.current !== mine) return;
         if (!identity) throw new Error(t("email_login_modal.invalid_or_expired"));
       } catch (err) {
-        tracker.otpFailed(err);
+        if (accepted) tracker.loginError(err, "Email code sign-in");
+        else tracker.otpFailed(err);
         throw err;
       }
-      tracker.otpVerified();
       signedIn(identity, "web2", "email");
       rememberEmail(otpEmail);
       setOtpEmail(null);
@@ -611,13 +643,18 @@ export default function LoginPage({
 
   const resendCode = useCallback(async () => {
     if (!otpEmail) return;
-    // A test account's code comes from the BFF, which is also what checks it.
-    if (testAuthEmail && handoff?.testAuth) {
-      if (!(await sendTestAuthCode(otpEmail, handoff.testAuth))) throw new Error(t("email_login_modal.failed_resend"));
-      return;
+    try {
+      // A test account's code comes from the BFF, which is also what checks it.
+      if (testAuthEmail && handoff?.testAuth) {
+        if (!(await sendTestAuthCode(otpEmail, handoff.testAuth))) throw new Error(t("email_login_modal.failed_resend"));
+        return;
+      }
+      await auth.startEmailSignIn(otpEmail);
+    } catch (err) {
+      tracker.loginError(err, "Email code resend");
+      throw err;
     }
-    await auth.startEmailSignIn(otpEmail);
-  }, [auth, handoff, otpEmail, testAuthEmail]);
+  }, [auth, handoff, otpEmail, testAuthEmail, tracker]);
 
   const busy = pending !== null && modal !== null;
 

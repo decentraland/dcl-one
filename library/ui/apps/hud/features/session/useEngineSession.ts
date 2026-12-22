@@ -1653,6 +1653,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const storedRef = useRef<StoredLogin | null>(null)
   storedRef.current = stored
   const welcomeRef = useRef<{ terms: boolean; newProfile: boolean } | null>(null)
+  // the name the welcome page's accept deployed, for "Terms of service success"
+  const welcomeName = useRef<string | undefined>(undefined)
+  // the starting look last worn by the new account (1-4 body type A, 5-8 B), for "Avatar Edit Success"
+  const welcomeLook = useRef<number | undefined>(undefined)
   // A /hud_login's pick (name and look) went in with its sign-in and stands for the new account's
   // look, name and terms screens, so the welcome page is answered instead of shown.
   const guestPick = useRef<GuestPick | null>(null)
@@ -3334,6 +3338,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             driver.send({ kind: 'getProfile' })
           }
           welcomeRef.current = { terms: msg.terms, newProfile: msg.newProfile }
+          // the page wears its look from here on; an earlier setup's look is not this one's
+          welcomeLook.current = undefined
           if (!msg.terms) termsOk.current = true
           // with the name, so the engine deploys the new profile it holds for the welcome page
           if (chosen != null) {
@@ -3341,6 +3347,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             setWelcomeError(null)
             // the name is a new profile's (the page's own accept passes one only then): an
             // existing account's profile keeps its name and is not deployed again
+            welcomeName.current = msg.newProfile ? chosen.name : undefined
             driver.send({ kind: 'acceptWelcome', name: msg.newProfile ? chosen.name : undefined })
             break
           }
@@ -3363,6 +3370,23 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             // an accept answered for the player (a /hud_login's pick) failed: the page shows, with the error
             if (welcomeRef.current != null) setWelcome((w) => w ?? welcomeRef.current)
             break
+          }
+          // the old sign-in site's event, sent as it was once a new account's setup (its name and the
+          // terms box) is saved; an existing account's terms are answered for it, with no screen. The
+          // engine adds the wallet as it does to every event. The email stays out: it is personal data.
+          if (welcomeRef.current?.newProfile) {
+            track('Terms of service success', {
+              is_guest: lastLoginType.current === 'guest',
+              ...(welcomeName.current != null && { name: welcomeName.current })
+            })
+            // and its avatar, deployed with the name: the look it picked, as the old site's preset
+            const look = welcomeLook.current
+            track('Avatar Edit Success', {
+              is_guest: lastLoginType.current === 'guest',
+              ...(welcomeName.current != null && { profile: welcomeName.current }),
+              ...(look != null && { body_type: look <= 4 ? 'male' : 'female', preset_slot: (look - 1) % 4 }),
+              skipped: false
+            })
           }
           releaseLinkRef.current()
           termsOk.current = true
@@ -5891,11 +5915,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
 
   // a look on the new account's avatar (its starting look, deployed on accept)
   const showLook = useCallback((look: number, avatar: AvatarLook) => {
+    welcomeLook.current = look
     driverRef.current?.send({ kind: 'showLook', look, avatar })
   }, [])
   const openLegal = useCallback((doc: 'terms' | 'privacy') => driverRef.current?.send({ kind: 'openLegal', doc }), [])
   const acceptWelcome = useCallback((name?: string, newsletter?: boolean) => {
     clickButton('LETS_GO', welcomeRef.current?.newProfile ? 'AVATAR_NAMING' : 'WELCOME')
+    // the old sign-in site's click on its profile form's submit
+    if (welcomeRef.current?.newProfile) track('Click Button', { action: 'Submit profile' })
     // the newsletter opt-in goes with the accept, best effort: the sign-up never waits on it
     if (newsletter === true && signInEmail != null) {
       void fetch(`${serviceUrl('builderApi')}/v1/newsletter`, {
@@ -5911,6 +5938,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     }
     setWelcomeSaving(true)
     setWelcomeError(null)
+    welcomeName.current = name
     driverRef.current?.send({ kind: 'acceptWelcome', name })
   }, [signInEmail])
 

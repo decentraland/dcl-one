@@ -30,6 +30,7 @@ import {
 } from "@dcl/one-ui";
 
 import { QUERY_CLIENT_CONFIG } from "@/core/lib/query/defaults";
+import { reportedPageUrl } from "@/core/lib/telemetry/track";
 import ChromeAuthBridge from "@/features/components/chrome/ChromeAuthBridge";
 import ChromeNavBridge from "@/features/components/chrome/ChromeNavBridge";
 import RoutePending, { NAV_PENDING_SCRIPT } from "@/features/components/chrome/RoutePending";
@@ -337,7 +338,7 @@ function installClientErrorReporter(): () => void {
           message,
           name,
           stack,
-          url: window.location.href,
+          url: reportedPageUrl(window.location.href),
           ua: navigator.userAgent,
           ts: new Date(now).toISOString(),
         }),
@@ -514,7 +515,7 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
           message,
           name,
           stack,
-          url: window.location.href,
+          url: reportedPageUrl(window.location.href),
           ua: navigator.userAgent,
           ts: new Date().toISOString(),
         }),

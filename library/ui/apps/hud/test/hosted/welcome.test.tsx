@@ -3,6 +3,8 @@ import { act, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { FakeDriver, renderSession, type Harness } from '../harness'
+import { pending, sessionId } from '@explorer-core/lib/analytics'
+import { PRESETS } from '../../features/startup/presets'
 
 // The web engine: launched by the page, which reads the terms state before it does.
 class LaunchRecordingDriver extends FakeDriver {
@@ -67,7 +69,12 @@ describe('welcome page', () => {
     expect(h.driver.last('acceptWelcome')).toEqual({ kind: 'acceptWelcome', name: 'NewName' })
     expect(h.session().welcome.saving).toBe(true)
 
+    const from = pending().length
     h.driver.emit({ kind: 'welcomeAccepted', ok: true })
+    // the old sign-in site's event, with the deployed name; the engine adds the wallet
+    expect(pending().slice(from).filter((e) => e.event === 'Terms of service success').map((e) => e.properties)).toEqual([
+      { is_guest: true, name: 'NewName', session_id: sessionId() }
+    ])
     // a new account made here skips the lobby: it travels to its home (Genesis Plaza) at once
     await waitFor(() => expect(h.session().phase).toBe('entering'))
     expect(h.driver.last('teleport')).toMatchObject({ x: 0, y: 0 })
@@ -132,14 +139,58 @@ describe('welcome page', () => {
   it('stays on the page with the error when the save fails', async () => {
     const h = renderSession(undefined, manual())
     await signIn(h)
-    h.driver.emit({ kind: 'welcome', terms: false, newProfile: true })
+    h.driver.emit({ kind: 'welcome', terms: true, newProfile: true })
     await waitFor(() => expect(h.session().phase).toBe('welcome'))
 
     act(() => h.session().welcome.accept('NewName'))
+    const from = pending().length
+    const successes = () => pending().slice(from).filter((e) => e.event === 'Terms of service success')
     h.driver.emit({ kind: 'welcomeAccepted', ok: false, error: 'failed to deploy to server.' })
     await waitFor(() => expect(h.session().welcome.error).toBe('failed to deploy to server.'))
     expect(h.session().welcome.saving).toBe(false)
     expect(h.session().phase).toBe('welcome')
+    // nothing was saved: no terms event; the retry that saves sends one
+    expect(successes()).toEqual([])
+    act(() => h.session().welcome.accept('OtherName'))
+    h.driver.emit({ kind: 'welcomeAccepted', ok: true })
+    await waitFor(() => expect(successes()).toHaveLength(1))
+    expect(successes()[0].properties).toEqual({ is_guest: true, name: 'OtherName', session_id: sessionId() })
+  })
+
+  it("reports the new account's profile submit and its avatar, with the look it picked", async () => {
+    const h = renderSession(undefined, manual())
+    await signIn(h)
+    h.driver.emit({ kind: 'welcome', terms: true, newProfile: true })
+    await waitFor(() => expect(h.session().phase).toBe('welcome'))
+    const from = pending().length
+    const named = (name: string) => pending().slice(from).filter((e) => e.event === name).map((e) => e.properties)
+    // the look screen's seventh look: body type B's third
+    act(() => h.session().welcome.showLook(7, PRESETS.b[2].look))
+    act(() => h.session().welcome.accept('NewName'))
+    // beside the Explorer's own LETS_GO click, the old site's, with its action
+    expect(named('Click Button').filter((p) => p.action != null)).toEqual([{ action: 'Submit profile', session_id: sessionId() }])
+    h.driver.emit({ kind: 'welcomeAccepted', ok: false, error: 'failed to deploy to server.' })
+    await waitFor(() => expect(h.session().welcome.error).toBe('failed to deploy to server.'))
+    // nothing saved, no avatar yet
+    expect(named('Avatar Edit Success')).toEqual([])
+    act(() => h.session().welcome.accept('NewName'))
+    h.driver.emit({ kind: 'welcomeAccepted', ok: true })
+    await waitFor(() => expect(h.session().phase).toBe('entering'))
+    expect(named('Avatar Edit Success')).toEqual([
+      { is_guest: true, profile: 'NewName', body_type: 'female', preset_slot: 2, skipped: false, session_id: sessionId() }
+    ])
+  })
+
+  it('a new account on a device whose terms are saved still reports its setup', async () => {
+    const h = renderSession(undefined, manual())
+    await signIn(h)
+    h.driver.emit({ kind: 'welcome', terms: false, newProfile: true })
+    await waitFor(() => expect(h.session().phase).toBe('welcome'))
+    act(() => h.session().welcome.accept('NewName'))
+    const from = pending().length
+    h.driver.emit({ kind: 'welcomeAccepted', ok: true })
+    await waitFor(() => expect(h.session().phase).toBe('entering'))
+    expect(pending().slice(from).filter((e) => e.event === 'Terms of service success').map((e) => e.properties.name)).toEqual(['NewName'])
   })
 
   it('shows the lobby once there is nothing to accept', async () => {
@@ -159,9 +210,12 @@ describe('welcome page', () => {
       await waitFor(() => expect(h.driver.last('acceptWelcome')).toEqual({ kind: 'acceptWelcome', name: undefined }))
       expect(h.session().welcome.newProfile).toBe(false)
       expect(h.driver.sentOf('getProfile')).toHaveLength(0)
+      const from = pending().length
       h.driver.emit({ kind: 'welcomeAccepted', ok: true })
       await waitFor(() => expect(h.session().phase).toBe('entering'))
       expect(h.driver.last('teleport')).toMatchObject({ realm: 'foo.dcl.eth', x: 3, y: 4 })
+      // no setup screen showed: no terms event
+      expect(pending().slice(from).filter((e) => e.event === 'Terms of service success')).toEqual([])
     })
   })
 

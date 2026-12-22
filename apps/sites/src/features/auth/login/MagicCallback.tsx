@@ -8,6 +8,7 @@ import { profileTarget } from "./profile-target";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { readStoredReferrer, signInReferrer } from "@/core/lib/referrer";
+import { setAuthAttribution } from "@/core/lib/telemetry/track";
 import { setIdentity } from "@/data/lib/auth/session";
 import { useAuthTracker } from "../telemetry";
 import type { AuthIdentity } from "@/data/lib/auth/types";
@@ -74,6 +75,15 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
     referrer.current = signInReferrer(params, referrerFromState(params.get("state"))) ?? readStoredReferrer();
     const fromState = mobileHandoff ? mobileSignInFromState(params.get("state")) : null;
     mobile.current = fromState === "malformed" ? null : fromState;
+    // What the sign-in carried through the provider goes on its events here too: the app's ids with the stored invite
+    // (the one MobileHandoff credits), or the invite.
+    if (mobile.current) {
+      setAuthAttribution({
+        mobileUserId: mobile.current.userId,
+        mobileSessionId: mobile.current.sessionId,
+        referrer: readStoredReferrer(),
+      });
+    } else setAuthAttribution({ referrer: referrer.current });
     const error = params.get("error");
     // Only the return of a sign-in this tab started finishes, once. Anything else (a cancel at the provider, a bookmark,
     // the history, a crafted link) must not sign in whatever Magic session this browser still holds.
@@ -94,13 +104,18 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
       setState("error-generic");
       return;
     }
+    // A provider's failure, or no Magic here, is a failed sign-in, counted by its category (a cancel went back above,
+    // uncounted). The provider's own description stays in the page.
     if (error) {
+      tracker.loginError(error, "Social sign-in return");
       setDetail(params.get("error_description") || null);
       setState("error-generic");
       return;
     }
     if (!magicApiKey) {
-      setDetail("Social sign-in is not configured on this site.");
+      const detail = "Social sign-in is not configured on this site.";
+      tracker.loginError(new Error(detail), "Social sign-in return");
+      setDetail(detail);
       setState("error-generic");
       return;
     }
@@ -124,7 +139,7 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
           backToSignIn();
           return;
         }
-        tracker.loginError(err instanceof Error ? err.message : "Unknown error", "Social sign-in return");
+        tracker.loginError(err, "Social sign-in return");
         setDetail(err instanceof Error ? err.message : null);
         setState("error-generic");
       }

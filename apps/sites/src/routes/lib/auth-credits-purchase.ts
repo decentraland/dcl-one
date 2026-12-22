@@ -149,6 +149,30 @@ export function checkCreditsMetaTransaction(
   method = "eth_signTypedData_v4",
   nowSeconds: number = Date.now() / 1000,
 ): DecodedCall | null {
+  const call = readCreditsMetaTransaction(param, signer, chainId, method);
+  if (!call) return null;
+  const manager = creditsManager(chainId);
+  const recognition = recognizeCreditsPurchase(manager?.address ?? "", call, { signer, chainId, nowSeconds });
+  if (recognition.status !== "recognized") {
+    throw new RefusedDecentralandCall(
+      "unrelayed_call",
+      `The "${method}" request's useCredits call is not a purchase this page signs (${recognition.reason})`,
+    );
+  }
+  return call;
+}
+
+/**
+ * {@link checkCreditsMetaTransaction} up to the purchase: the canonical `useCredits` call of a MetaTransaction exactly
+ * as the CreditsManager on `chainId` hashes it, for `signer`, whatever purchase it makes; null when the typed data is
+ * aimed at no CreditsManager. Throws {@link RefusedDecentralandCall} on any other deviation, as the check does.
+ */
+export function readCreditsMetaTransaction(
+  param: unknown,
+  signer: string,
+  chainId: number,
+  method = "eth_signTypedData_v4",
+): DecodedCall | null {
   let typedData: unknown = param;
   if (typeof param === "string") {
     try {
@@ -230,13 +254,6 @@ export function checkCreditsMetaTransaction(
   }
   const call = decodeCanonicalCall(CREDITS_MANAGER_ABI, functionData);
   if (!call) throw malformed("the calldata is not a canonical useCredits call");
-  const recognition = recognizeCreditsPurchase(manager.address, call, { signer, chainId, nowSeconds });
-  if (recognition.status !== "recognized") {
-    throw new RefusedDecentralandCall(
-      "unrelayed_call",
-      `The "${method}" request's useCredits call is not a purchase this page signs (${recognition.reason})`,
-    );
-  }
   return call;
 }
 

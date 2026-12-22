@@ -57,7 +57,7 @@ describe("a relayed request's owner", () => {
     tell(true);
     await vi.waitFor(() => expect(owner.view().delivery).toBe("delivered"));
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: { result: HASH }, delivered: true });
-    expect(deliver).toHaveBeenCalledWith(SENDER, { result: HASH });
+    expect(deliver).toHaveBeenCalledWith(SENDER, { result: HASH }, false);
     expect(submissionOwner(REQUEST)).toBeNull();
   });
 
@@ -79,7 +79,7 @@ describe("a relayed request's owner", () => {
     owner.deliver();
     await vi.waitFor(() => expect(owner.view().delivery).toBe("delivered"));
     await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
-    expect(deliver).toHaveBeenLastCalledWith(SENDER, { result: HASH });
+    expect(deliver).toHaveBeenLastCalledWith(SENDER, { result: HASH }, false);
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: true });
     expect(views.map((view) => view.delivery)).toEqual(["pending", "delivering", "failed", "delivering", "delivered"]);
   });
