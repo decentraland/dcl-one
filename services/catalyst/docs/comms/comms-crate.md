@@ -193,7 +193,8 @@ setting. Then it waits, retrying about every three seconds, while the database c
 be reached or another process holds the lease. It logs the reason when it changes and
 once a minute. Until it holds the lease and has committed its generation it binds
 neither `/metrics` nor a player port. A refused login, a missing database or table and
-a certificate error end the process, and so does losing the lease later. Apply the
+a certificate error end the process, and so does losing the lease later. It reads its
+WebTransport certificate again after the wait. Apply the
 schema first. The dev launcher supplies the
 same local database/audience and waits for the schema-ready API. Stop admissions
 and upgrade all incompatible writers together: older binaries lack generation guards.

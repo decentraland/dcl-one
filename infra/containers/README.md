@@ -1135,8 +1135,10 @@ While the database cannot be reached or another Pulse holds the lease, a startin
 stays up and retries about every three seconds. It logs `Pulse is waiting to start` with
 the reason. It answers `/metrics` only once it holds the lease, so use that port for
 readiness. A liveness or startup probe on it would restart a process that is only waiting.
-Wrong settings, a refused login and a missing database or table still end the process, and
-so does losing the lease.
+Wrong settings, a refused login or server certificate and a missing database or table still
+end the process, and so does losing the lease. Two outages look like one of these and end it
+too, so its supervisor must restart it: a stopped PostgreSQL reached over a Unix socket, and a
+pooler such as PgBouncer that cannot reach its server.
 
 The local development launcher waits for the schema-ready API before starting Pulse.
 

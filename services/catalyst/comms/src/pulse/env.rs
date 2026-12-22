@@ -344,7 +344,6 @@ pub struct Startup {
     ban_poller: super::bans::BanPoller,
     metrics_bind: std::net::SocketAddr,
     bind: std::net::SocketAddr,
-    wt: Option<WtConfig>,
     aoi: SpatialAreaOfInterestOptions,
     geo_dir: Option<std::path::PathBuf>,
     avatar_authority: Option<super::server::HttpAvatarAuthority>,
@@ -383,7 +382,8 @@ impl Startup {
         let bind = std::env::var("PULSE_BIND")
             .unwrap_or_else(|_| DEFAULT_BIND.to_string())
             .parse()?;
-        let wt = webtransport_config_from_env()?;
+        // Only a check: `run` reads the certificate again, since it can be renewed during the wait.
+        webtransport_config_from_env()?;
         let aoi = aoi_options_from_env()?;
         let avatar_authority = match env_value(
             "PULSE_AVATAR_ADMISSION_URL",
@@ -423,7 +423,6 @@ impl Startup {
             ban_poller,
             metrics_bind,
             bind,
-            wt,
             aoi,
             geo_dir: geo_dir_from(std::env::var("PULSE_GEO_DB_DIR")),
             avatar_authority,
@@ -484,6 +483,7 @@ impl Startup {
             );
         }
         let (metrics_bind, aoi) = (self.metrics_bind, self.aoi);
+        let wt = webtransport_config_from_env()?;
         crate::metrics::install_prometheus_exporter(metrics_bind)?;
         super::metrics::register_all_series();
         super::metrics::nats_connected(false);
@@ -552,7 +552,7 @@ impl Startup {
                 Ok(feed.map(|options| population_feed(options, generation.clone())))
             })?;
         let publisher = cluster_publisher.or_else(|| server.population.clone());
-        let run = server.run_with_webtransport_until(self.bind, tick_ms, self.wt, shutdown);
+        let run = server.run_with_webtransport_until(self.bind, tick_ms, wt, shutdown);
         let result = if let Some(authority) = &generation {
             tokio::select! {
                 biased;

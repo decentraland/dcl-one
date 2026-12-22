@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use catalyst::comms::interfaces::PulseGeneration;
 use catalyst::pulse_generation::HeldPulseGeneration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, ChildStdout, Command};
 use tokio::time::timeout;
@@ -42,6 +42,10 @@ fn audience() -> String {
 
 impl Pulse {
     fn start(database: &str, audience: &str, bind: &str) -> Self {
+        Self::start_with(database, audience, bind, &[])
+    }
+
+    fn start_with(database: &str, audience: &str, bind: &str, more: &[(&str, &str)]) -> Self {
         let dir = std::env::temp_dir().join(audience);
         std::fs::create_dir_all(&dir).unwrap();
         let metrics = free_port();
@@ -58,6 +62,7 @@ impl Pulse {
             .env("PULSE_REPLAY_STATE_PATH", dir.join("replay.tsv"))
             .env("RUST_LOG", "info")
             .env("NO_COLOR", "1")
+            .envs(more.iter().copied())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -215,7 +220,82 @@ async fn a_second_pulse_waits_for_the_lease_and_starts_under_a_later_generation(
 }
 
 #[tokio::test]
+async fn pulse_reads_its_certificate_again_after_the_wait() {
+    let Some(database) = database_url().await else {
+        return;
+    };
+    let port = free_port();
+    let mut away = database.clone();
+    away.set_host(Some("127.0.0.1")).unwrap();
+    away.set_port(Some(port)).unwrap();
+    let audience = audience();
+    let (cert, key) = (
+        std::env::temp_dir().join(format!("{audience}.crt")),
+        std::env::temp_dir().join(format!("{audience}.key")),
+    );
+    std::fs::write(&cert, "old").unwrap();
+    std::fs::write(&key, "old").unwrap();
+    let mut pulse = Pulse::start_with(
+        away.as_str(),
+        &audience,
+        "127.0.0.1:0",
+        &[
+            ("PULSE_WT_ENABLED", "true"),
+            ("PULSE_WT_BIND", "127.0.0.1:0"),
+            ("PULSE_WT_CERT_PATH", cert.to_str().unwrap()),
+            ("PULSE_WT_KEY_PATH", key.to_str().unwrap()),
+        ],
+    );
+    pulse.logs(WAITING).await;
+    std::fs::remove_file(&cert).unwrap();
+    let _back = database_at(port, &database).await;
+    let (status, error) = pulse.exits().await;
+    std::fs::remove_file(&key).unwrap();
+    assert!(!status.success());
+    assert!(error.contains("reading PULSE_WT_CERT_PATH"), "{error}");
+}
+
+/// A PostgreSQL that accepts TLS with a certificate no client trusts.
+async fn untrusted_database() -> u16 {
+    let signed = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let key =
+        rustls::pki_types::PrivateKeyDer::try_from(signed.signing_key.serialize_der()).unwrap();
+    let provider = rustls::crypto::ring::default_provider().into();
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![signed.cert.der().clone()], key)
+        .unwrap();
+    let tls = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut request = [0; 8];
+            client.read_exact(&mut request).await.unwrap();
+            client.write_all(b"S").await.unwrap();
+            let _ = tls.accept(client).await;
+        }
+    });
+    port
+}
+
+#[tokio::test]
 async fn pulse_exits_at_once_on_a_setting_that_waiting_cannot_fix() {
+    let mut untrusted = Pulse::start(
+        &format!(
+            "postgres://postgres@localhost:{}/postgres?sslmode=verify-full",
+            untrusted_database().await
+        ),
+        &audience(),
+        "127.0.0.1:0",
+    );
+    let (status, error) = untrusted.exits().await;
+    assert!(!status.success());
+    assert!(error.contains("certificate"), "{error}");
+
     let Some(mut database) = database_url().await else {
         return;
     };

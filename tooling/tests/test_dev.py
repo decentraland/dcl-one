@@ -1556,7 +1556,8 @@ class DevTest(unittest.TestCase):
     def test_pulse_comes_back_with_a_fresh_generation_after_losing_its_lease(self):
         processes = dev.project(self.config)['processes']
         policy = processes['pulse']['availability']
-        self.assertEqual(policy['restart'], 'on_failure')
+        # A Pulse stopped while it waits for its database exits 0.
+        self.assertEqual(policy['restart'], 'always')
         # Unlimited: the supervisor never resets the count, and a lease can be lost many times over a stack's life.
         self.assertEqual(policy['max_restarts'], 0)
         self.assertGreaterEqual(policy['backoff_seconds'], 1)

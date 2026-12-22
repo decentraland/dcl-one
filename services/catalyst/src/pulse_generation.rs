@@ -161,7 +161,9 @@ pub fn lease_settings(
 }
 
 /// Whether waiting can clear a startup failure: the database is unreachable, full, starting or
-/// stopping. A refused login, a missing database or table and a bad certificate stay errors.
+/// stopping. A refused login, a missing database or table and a bad certificate stay errors. So
+/// do two outages that look like one of those: a stopped PostgreSQL behind a Unix socket (no such
+/// file) and a pooler that cannot reach its server (`08P01`).
 fn clears_with_time(error: &anyhow::Error) -> bool {
     let error = match error.downcast_ref::<crate::db::PoolError>() {
         Some(crate::db::PoolError::Connect(error)) => error,
@@ -173,10 +175,13 @@ fn clears_with_time(error: &anyhow::Error) -> bool {
     };
     match error {
         sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => true,
-        // A certificate file that cannot be read is an I/O error too.
+        // A certificate file that cannot be read is an I/O error too, and a server certificate
+        // that is refused is `InvalidData`.
         sqlx::Error::Io(error) => !matches!(
             error.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            std::io::ErrorKind::NotFound
+                | std::io::ErrorKind::PermissionDenied
+                | std::io::ErrorKind::InvalidData
         ),
         // Connection failure, insufficient resources, operator intervention, lock timeout. A
         // pooler reports a refused login as 08P01.
