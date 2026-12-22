@@ -691,7 +691,8 @@ describe("Place a bid: MANA only", () => {
     const wallet = fakeWallet();
     chain();
     const trade = await createBidTrade({ provider: wallet, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "77" }, priceWei: 3n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
-    const made = MADE_BIDS.map((b) => ({ ...b, bidder: wallet.address }));
+    // The row as the node lists that bid: the in-app wallet cancels only the offer the row shows.
+    const made = MADE_BIDS.map((b) => ({ ...b, bidder: wallet.address, expiresAt: trade.checks.expiration }));
     mountShop({
       path: "/shop/my-items?section=bids",
       who: "web2",
@@ -725,7 +726,8 @@ describe("Place a bid: MANA only", () => {
     const wallet = fakeWallet();
     chain({ pending: true });
     const trade = await createBidTrade({ provider: wallet, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "77" }, priceWei: 3n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
-    const made = MADE_BIDS.map((b) => ({ ...b, bidder: wallet.address }));
+    // The row as the node lists that bid: the in-app wallet cancels only the offer the row shows.
+    const made = MADE_BIDS.map((b) => ({ ...b, bidder: wallet.address, expiresAt: trade.checks.expiration }));
     const open = () =>
       mountShop({
         path: "/shop/my-items?section=bids",

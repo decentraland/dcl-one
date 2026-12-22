@@ -1,18 +1,24 @@
 // @vitest-environment jsdom
 import './test/setup'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Network, TradeAssetType, TradeType, type Trade } from '@dcl/schemas'
 import { ContractName, getContract } from './chain/contracts'
 import { numberToHex, zeroAddress } from 'viem'
 import { TEST_SIGNER, signTypedDataWithTestKey, toTransaction } from './test/chain'
 import { managedShopProvider } from '../auth/shop-wallet'
-import { confirmIntent, intentProvider } from '@shop/market/lib/intentProvider'
-import type { ListingIntent } from '@shop/market/lib/signingIntent'
+import { confirmIntent, intentProvider, IntentRefusedError } from '@shop/market/lib/intentProvider'
+import type { ListingIntent, TradeCancelIntent } from '@shop/market/lib/signingIntent'
+import type { OnChainTrade } from '@shop/market/lib/sendIntent'
+import { ReviewEndedError } from '@shop/model/review'
 import { signTypedData } from './auth'
+import { encodeContractCall } from './chain/contracts'
+import { MetaTransactionError, sendMetaTransaction } from './chain/metaTransaction'
+import type { ItemListing } from './listings'
 import {
   OFFCHAIN_MARKETPLACE_TYPES,
   TradeConflictError,
   TradeNotFoundError,
+  toOnChainTrade,
   toTradeTypedValues,
   tradeSigner
 } from './trades'
@@ -48,7 +54,9 @@ import {
   isSalesEnabled,
   isSellingOnOlderMarketplace,
   isValidAddress,
+  ListingChangedError,
   minExpirationDate,
+  prepareOrderCancel,
   parseExpirationDate,
   sellItem,
   toSellItemError,
@@ -787,6 +795,182 @@ describe("a creator's order signed by the in-app wallet", () => {
     await expect(sign(listingIntent(params), { ...params, price: { kind: 'credits', credits: 1 } })).rejects.toThrow()
     await expect(sign(listingIntent(params), { ...params, item: { ...item, tokenId: '4' } })).rejects.toThrow()
     expect(signed).toHaveLength(3)
+  })
+})
+
+describe("an email account's prepared order", () => {
+  const shown: ItemListing = { itemId: '3', tradeId: 'trade-1', currency: 'credits', credits: 50 }
+  const prepare = (trade: Trade, listing: ItemListing = shown, address = SIGNER) =>
+    prepareOrderCancel(REF, listing, address, CHAIN_ID, { fetchTrade: async () => trade })
+  const resigned = (over: Partial<Trade>) => signedByCreator({ ...storedTrade, ...over })
+
+  it('is the order the page shows, frozen, for a sale in credits, in MANA or a giveaway', async () => {
+    const order = await signedByCreator(storedTrade)
+    const prepared = await prepare(order, { ...shown, tradeContract: MARKETPLACE_V2 })
+    expect(prepared).toEqual({ trade: order, address: SIGNER, chainId: CHAIN_ID })
+    expect(Object.isFrozen(prepared.trade.received[0])).toBe(true)
+    expect(() => ((prepared.trade.checks as { expiration: number }).expiration = 1)).toThrow()
+    for (const price of [{ kind: 'mana', manaWei: 10n ** 18n } as const, { kind: 'free' } as const]) {
+      const built = buildItemOrder({ ...params, price }, indexes, SALT, 1000)
+      const listing: ItemListing = { itemId: '3', tradeId: 'trade-1', currency: 'mana', manaWei: price.kind === 'mana' ? price.manaWei : 0n }
+      await expect(prepare(await resigned(built), listing)).resolves.toMatchObject({ address: SIGNER })
+    }
+  })
+
+  it.each<[string, (trade: Trade) => Partial<Trade>, ItemListing?]>([
+    ['another id', () => ({ id: 'trade-9' })],
+    ['another chain', () => ({ chainId: 137 })],
+    ['another kind of order', () => ({ type: TradeType.BID })],
+    ['another marketplace than the listing names', () => ({}), { ...shown, tradeContract: MARKETPLACE_V3 }],
+    ['an unknown marketplace', () => ({ contract: '0x00000000000000000000000000000000000000dd' })],
+    ['another item', trade => ({ sent: [{ ...trade.sent[0], itemId: '4' } as Trade['sent'][number]] })],
+    ['another collection', trade => ({ sent: [{ ...trade.sent[0], contractAddress: BENEFICIARY }] })],
+    ['two items', trade => ({ sent: [trade.sent[0], trade.sent[0]] })],
+    ['two prices', trade => ({ received: [trade.received[0], trade.received[0]] })],
+    ['another amount', trade => ({ received: [{ ...trade.received[0], amount: creditsToUsdWei(51) } as Trade['received'][number]] })],
+    ['another currency', () => ({}), { itemId: '3', tradeId: 'trade-1', currency: 'mana', manaWei: BigInt(creditsToUsdWei(50)) }],
+    ['no expiry', trade => ({ checks: { ...trade.checks, expiration: 0 } })]
+  ])('is refused when the stored order has %s', async (_what, over, listing) => {
+    await expect(prepare(await resigned(over(storedTrade)), listing)).rejects.toBeInstanceOf(ListingChangedError)
+  })
+
+  it('is refused when a giveaway on screen pays somebody', async () => {
+    const free = buildItemOrder({ ...params, price: { kind: 'free' } }, indexes, SALT, 1000)
+    const paying = await resigned({ ...free, received: [{ ...free.received[0], beneficiary: BENEFICIARY }] })
+    const listing: ItemListing = { itemId: '3', tradeId: 'trade-1', currency: 'mana', manaWei: 0n }
+    await expect(prepare(paying, listing)).rejects.toBeInstanceOf(ListingChangedError)
+  })
+
+  it("is refused when the account didn't sign it, or signed other terms", async () => {
+    await expect(prepare(storedTrade)).rejects.toBeInstanceOf(ListingChangedError)
+    await expect(prepare(await signedByCreator(storedTrade), shown, ADDRESS)).rejects.toBeInstanceOf(ListingChangedError)
+    const order = await signedByCreator(storedTrade)
+    await expect(prepare({ ...order, checks: { ...order.checks, salt: '0x' + '22'.repeat(32) } })).rejects.toBeInstanceOf(
+      ListingChangedError
+    )
+  })
+
+  it('tells an order that is gone apart from one that could not be read, and never reads another in its place', async () => {
+    const fetchItemTradeId = vi.fn()
+    await expect(
+      prepareOrderCancel(REF, shown, SIGNER, CHAIN_ID, {
+        fetchTrade: async () => {
+          throw new TradeNotFoundError('trade-1')
+        }
+      })
+    ).rejects.toMatchObject({ reason: 'not_listed' })
+    const down = new Error('marketplace-server trade trade-1 unavailable (500)')
+    await expect(
+      prepareOrderCancel(REF, shown, SIGNER, CHAIN_ID, {
+        fetchTrade: async () => {
+          throw down
+        }
+      })
+    ).rejects.toBe(down)
+    expect(fetchItemTradeId).not.toHaveBeenCalled()
+  })
+
+  const cancelDeps = () => ({
+    fetchTrade: vi.fn(),
+    fetchItemTradeId: vi.fn(),
+    sendTransaction: vi.fn(),
+    sendCancel: vi.fn().mockResolvedValue('0xhash'),
+    waitForTransaction: vi.fn().mockResolvedValue(true),
+    fetchSignatureIndexes: vi.fn().mockResolvedValue(indexes),
+    signTrade: vi.fn().mockResolvedValue('0xnewsig'),
+    createTrade: vi.fn().mockResolvedValue('trade-2'),
+    onSigned: vi.fn(),
+    onCancelled: vi.fn()
+  })
+
+  it('is taken down as confirmed: that order, on the marketplace it was signed for, read nowhere else', async () => {
+    const prepared = await prepare(await signedByCreator(storedTrade))
+    const deps = cancelDeps()
+    await removeListing(REF, deps, prepared)
+    expect([deps.fetchTrade, deps.fetchItemTradeId, deps.sendTransaction].map(f => f.mock.calls.length)).toEqual([0, 0, 0])
+    const [call, intent] = deps.sendCancel.mock.calls[0]
+    expect(call).toEqual(buildCancelListingCall(prepared.trade))
+    expect(intent).toEqual({
+      kind: 'tradeCancel',
+      account: SIGNER,
+      chainId: CHAIN_ID,
+      venue: MARKETPLACE_V2.toLowerCase(),
+      trade: toOnChainTrade(prepared.trade)
+    })
+    // Nothing to send it with: refused, not sent another way.
+    await expect(removeListing(REF, { ...deps, sendCancel: undefined }, prepared)).rejects.toBeInstanceOf(SellItemError)
+    expect(deps.sendTransaction).not.toHaveBeenCalled()
+  })
+
+  it('is re-priced on its own terms, and refused for another listing or account', async () => {
+    const prepared = await prepare(await signedByCreator(storedTrade))
+    const deps = cancelDeps()
+    const repriced = { address: SIGNER, chainId: CHAIN_ID, collection, item, tradeId: 'trade-1', price: { kind: 'credits', credits: 80 } as const }
+    await updatePrice(repriced, { ...deps, signsWithoutAsking: true }, prepared)
+    expect([deps.fetchTrade.mock.calls.length, deps.sendCancel.mock.calls.length, deps.createTrade.mock.calls.length]).toEqual([0, 1, 1])
+    expect(deps.signTrade.mock.calls[0][0].received[0]).toMatchObject({ beneficiary: BENEFICIARY })
+    for (const other of [{ ...repriced, tradeId: 'trade-9' }, { ...repriced, address: ADDRESS }]) {
+      const fresh = cancelDeps()
+      await expect(updatePrice(other, { ...fresh, signsWithoutAsking: true }, prepared)).rejects.toBeInstanceOf(SellItemError)
+      expect([fresh.sendCancel, fresh.sendTransaction, fresh.signTrade].map(f => f.mock.calls.length)).toEqual([0, 0, 0])
+    }
+  })
+})
+
+describe("a prepared order's cancellation, signed by the in-app wallet", () => {
+  const relay = vi.fn()
+  beforeEach(() => {
+    relay.mockReset().mockResolvedValue(new Response(JSON.stringify({ ok: true, txHash: '0x' + 'd'.repeat(64) })))
+    vi.stubGlobal('fetch', relay)
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  /** The creators' relayed send of `call`, signed through `provider`, while `live` holds. */
+  const send = (provider: { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> }, call: ReturnType<typeof buildCancelListingCall>, live = () => true) =>
+    sendMetaTransaction(
+      {
+        code: async () => '0x',
+        signTypedData: async (address, typedData) => (await provider.request({ method: 'eth_signTypedData_v4', params: [address, typedData] })) as string
+      },
+      SIGNER,
+      async () => '0x' + '0'.repeat(64),
+      encodeContractCall(call),
+      call.contract,
+      'https://relay.example',
+      { live }
+    )
+
+  it('signs and posts only the cancellation confirmed, once, and nothing once the review ended', async () => {
+    const signed: unknown[] = []
+    const managed = managedShopProvider(SIGNER, async typed => (signed.push(typed), '0x' + '1'.repeat(128) + '1b'), async () => undefined)
+    const order = await signedByCreator(storedTrade)
+    const intent: TradeCancelIntent = {
+      kind: 'tradeCancel',
+      account: SIGNER,
+      chainId: CHAIN_ID,
+      venue: MARKETPLACE_V2.toLowerCase(),
+      trade: toOnChainTrade(order) as unknown as OnChainTrade
+    }
+    const confirmed = confirmIntent(intent)
+    await expect(send(intentProvider(managed, confirmed, () => true), buildCancelListingCall(order))).resolves.toBe('0x' + 'd'.repeat(64))
+    expect([signed.length, relay.mock.calls.length]).toEqual([1, 1])
+    // Once only; never on a plain request; never another order.
+    await expect(send(intentProvider(managed, confirmed, () => true), buildCancelListingCall(order))).rejects.toMatchObject({
+      cause: expect.any(IntentRefusedError)
+    })
+    await expect(send(managed, buildCancelListingCall(order))).rejects.toMatchObject({ cause: expect.objectContaining({ code: 4100 }) })
+    const other = { ...order, checks: { ...order.checks, salt: '0x' + '22'.repeat(32) } }
+    await expect(send(intentProvider(managed, confirmIntent(intent), () => true), buildCancelListingCall(other))).rejects.toMatchObject({
+      cause: expect.any(IntentRefusedError)
+    })
+    expect([signed.length, relay.mock.calls.length]).toEqual([1, 1])
+    // A review that ended by the time the call is signed: the signed call is never posted, and counts as unsent.
+    const ended = send(intentProvider(managed, confirmIntent(intent), () => true), buildCancelListingCall(order), () => false)
+    const failure = await ended.catch(error => error)
+    expect(failure).toBeInstanceOf(MetaTransactionError)
+    expect((failure as MetaTransactionError).cause).toBeInstanceOf(ReviewEndedError)
+    expect((failure as MetaTransactionError).indeterminate).toBe(false)
+    expect([signed.length, relay.mock.calls.length]).toEqual([2, 1])
   })
 })
 

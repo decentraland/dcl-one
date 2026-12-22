@@ -1,7 +1,9 @@
 import { privateKey } from '@/data/lib/creators/queryKeys'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TradeCreation } from '@dcl/schemas'
 import {
+  heldSignIn,
   identityOf,
   readContract,
   sendContractTransaction,
@@ -11,7 +13,8 @@ import {
   type Session
 } from '@/data/lib/creators/auth'
 import { intentProvider, type ConfirmedIntent } from '@shop/market/lib/intentProvider'
-import type { ListingIntent } from '@shop/market/lib/signingIntent'
+import type { ListingIntent, TradeCancelIntent } from '@shop/market/lib/signingIntent'
+import { assertReviewLive, type ReviewToken } from '@shop/model/review'
 import { errorCode, track } from '@/data/lib/creators/analytics'
 import type { Collection } from '@/data/lib/creators/collections'
 import { allCollectionItemsKey } from './useCollection'
@@ -32,6 +35,8 @@ import { getMaticChainId } from '@/data/lib/creators/publishCollection'
 import {
   buildEnableSalesCall,
   isSalesEnabled,
+  ListingChangedError,
+  prepareOrderCancel,
   removeListing,
   removeStoreListing,
   sellItem,
@@ -40,6 +45,7 @@ import {
   withSalesEnabled,
   type ListingTerms,
   type PricedSale,
+  type ReviewedOrder,
   type SalePrice
 } from '@/data/lib/creators/sales'
 import { createTrade, fetchSignatureIndexes, fetchTrade, tradeSigner, type UnsignedTrade } from '@/data/lib/creators/trades'
@@ -90,26 +96,104 @@ export type SellItemVariables = {
   expiresAt: number
   /** The wallet prompt is over; the order is being stored. */
   onSigned?: () => void
+  /** The review of a prepared order this listing replaces: it is signed and stored only while that lasts. */
+  review?: ReviewToken
 }
 
-// The wallet-facing half of signing and storing an order, shared by selling and re-pricing.
-function orderDeps(session: Session, chainId: number) {
+/**
+ * The wallet-facing half of signing and storing an order, shared by selling and re-pricing. With `review` (a prepared
+ * order's), every step of it (the old order's cancellation, the new order's signature and its storing, retries included)
+ * happens only while that review lasts: an email account's sign-in that ended, or was replaced by a new one of the same
+ * account, stops it before the next one.
+ */
+function orderDeps(session: Session, chainId: number, review?: ReviewToken) {
+  const live = () => identityOf(session.address) !== null && (review?.live() ?? true)
   return {
     fetchTrade,
     fetchItemTradeId,
     fetchSignatureIndexes,
     sendTransaction: (call: ContractCall) => sendContractTransaction(session, call),
+    // The wallet signs a prepared order's cancellation only as the creator confirmed it (`intent`).
+    sendCancel: (call: ContractCall, intent: ConfirmedIntent<TradeCancelIntent>) =>
+      sendContractTransaction({ ...session, provider: intentProvider(session.provider, intent, live) }, call, { live }),
     waitForTransaction: (hash: string) => waitForTransaction(chainId, hash),
     // The wallet signs the order only as the creator confirmed it (`listingIntent`), while they are still signed in.
     signTrade: (trade: UnsignedTrade, intent: ConfirmedIntent<ListingIntent>) => {
-      const bound = { ...session, provider: intentProvider(session.provider, intent, () => identityOf(session.address) !== null) }
+      const bound = { ...session, provider: intentProvider(session.provider, intent, live) }
       return tradeSigner(
         (domain, types, primaryType, value) => signTypedData(bound, domain, types, primaryType, value),
         chainId
       )(trade)
     },
-    createTrade: (trade: TradeCreation) => createTrade(session.address, trade)
+    createTrade: (trade: TradeCreation) => {
+      if (review) assertReviewLive({ live })
+      return createTrade(session.address, trade)
+    }
   }
+}
+
+/** The state of a listing's order an email account is about to take down or re-price (`usePreparedOrder`). */
+export type PreparedOrder =
+  | { kind: 'off' }
+  | { kind: 'reading' }
+  | { kind: 'ready'; order: ReviewedOrder; review: ReviewToken }
+  /** It couldn't be read: reading again may work. */
+  | { kind: 'unread' }
+  /** It isn't the order the page shows. */
+  | { kind: 'changed' }
+  /** It isn't on sale any more. */
+  | { kind: 'gone' }
+
+/**
+ * An email or social account's listing order, read and matched to the listing shown as its dialog opens
+ * (`prepareOrderCancel`), before the creator confirms anything. Its in-app wallet then cancels only that order, and only
+ * while the sign-in it was read under lasts (`review`); an answer read under another sign-in is read again. Anything that
+ * changes what the listing shows reads it again (`again` too), and a late answer for what it showed before is dropped. A
+ * browser wallet's dialog reads nothing here: it shows its user what it signs.
+ */
+export function usePreparedOrder(
+  session: Session | null,
+  collection: Collection,
+  listing: ItemListing,
+  again = 0
+): PreparedOrder {
+  const chainId = getMaticChainId()
+  const on = session?.kind === 'managed' && !!listing.tradeId && !!collection.contractAddress
+  const [state, setState] = useState<PreparedOrder>({ kind: 'reading' })
+  const [reread, setReread] = useState(0)
+  const address = session?.address
+  const shown = listing.currency === 'credits' ? `credits:${listing.credits}` : `mana:${listing.manaWei}`
+  useEffect(() => {
+    if (!on || !session) return
+    let current = true
+    // The sign-in is taken before the read, so an answer read under another one is never ready.
+    const held = heldSignIn(session)
+    setState({ kind: 'reading' })
+    const ref = { tradeId: listing.tradeId!, contractAddress: collection.contractAddress!, itemId: listing.itemId }
+    const settle = (next: PreparedOrder) => {
+      if (!current) return
+      if (held()) return setState(next)
+      // Signed in anew: read it again for this sign-in. Signed out: nothing can be cancelled.
+      if (identityOf(session.address)) setReread(n => n + 1)
+      else setState({ kind: 'unread' })
+    }
+    prepareOrderCancel(ref, listing, session.address, chainId, { fetchTrade }).then(
+      order => settle({ kind: 'ready', order, review: { live: held } }),
+      error =>
+        settle(
+          error instanceof ListingChangedError
+            ? { kind: 'changed' }
+            : error instanceof SellItemError && error.reason === 'not_listed'
+              ? { kind: 'gone' }
+              : { kind: 'unread' }
+        )
+    )
+    return () => {
+      current = false
+    }
+    // The listing is read by what it shows, not by its object: a refetch of the same listing reads nothing again.
+  }, [on, address, listing.tradeId, listing.tradeContract, listing.itemId, shown, collection.contractAddress, chainId, again, reread])
+  return on ? state : { kind: 'off' }
 }
 
 /** Signs the item's primary order and stores it; the collection's listings pick it up right away. */
@@ -119,7 +203,8 @@ export function useSellItem(session: Session | null) {
   return useMutation({
     mutationFn: async ({ onSigned, ...variables }: SellItemVariables): Promise<ItemListing> => {
       if (!session) throw new Error('Wallet disconnected')
-      return sellItem({ ...variables, address: session.address, chainId }, { ...orderDeps(session, chainId), onSigned })
+      const { review, ...params } = variables
+      return sellItem({ ...params, address: session.address, chainId }, { ...orderDeps(session, chainId, review), onSigned })
     },
     onSuccess: (listing, { collection, item, price }) => {
       track(LISTING_EVENT, { ...listingProps(collection, item, price), is_update: false })
@@ -172,6 +257,8 @@ export type RemoveListingVariables = {
   listing: ItemListing
   /** The wallet prompt is over; the cancellation is mining. */
   onSigned?: () => void
+  /** An email account's prepared order (`usePreparedOrder`): the only one it cancels, while `review` lasts. */
+  prepared?: { order: ReviewedOrder; review: ReviewToken }
 }
 
 /**
@@ -182,14 +269,17 @@ export function useRemoveListing(session: Session | null) {
   const queryClient = useQueryClient()
   const chainId = getMaticChainId()
   return useMutation({
-    mutationFn: async ({ collection, item, listing, onSigned }: RemoveListingVariables): Promise<void> => {
+    mutationFn: async ({ collection, item, listing, onSigned, prepared }: RemoveListingVariables): Promise<void> => {
       if (!session) throw new Error('Wallet disconnected')
       if (!collection.contractAddress) throw new SellItemError('not_published', 'The collection has no contract')
-      const deps = { ...orderDeps(session, chainId), onSigned }
+      const deps = { ...orderDeps(session, chainId, prepared?.review), onSigned }
       if (!listing.tradeId) return removeStoreListing(collection, item, chainId, { ...deps, readContract })
+      // An in-app wallet cancels only an order read and matched before the creator confirmed.
+      if (session.kind === 'managed' && !prepared) throw new SellItemError('generic', 'The listing was not read before')
       return removeListing(
         { tradeId: listing.tradeId, contractAddress: collection.contractAddress, itemId: listing.itemId },
-        deps
+        deps,
+        prepared?.order
       )
     },
     onSuccess: (_, { collection, item, listing }) => {
@@ -212,6 +302,8 @@ export type UpdatePriceVariables = {
   price: PricedSale
   onSigned?: (step: 'cancel' | 'sign') => void
   onCancelled?: (terms: ListingTerms) => void
+  /** An email account's prepared order (`usePreparedOrder`): the only one it cancels and re-prices, while `review` lasts. */
+  prepared?: { order: ReviewedOrder; review: ReviewToken }
 }
 
 /** Cancels the current order and signs a new one at the given price, keeping beneficiary and expiration. */
@@ -219,12 +311,14 @@ export function useUpdatePrice(session: Session | null) {
   const queryClient = useQueryClient()
   const chainId = getMaticChainId()
   return useMutation({
-    mutationFn: async ({ onSigned, onCancelled, ...variables }: UpdatePriceVariables): Promise<ItemListing> => {
+    mutationFn: async ({ onSigned, onCancelled, prepared, ...variables }: UpdatePriceVariables): Promise<ItemListing> => {
       if (!session) throw new Error('Wallet disconnected')
+      // An in-app wallet cancels only an order read and matched before the creator confirmed.
+      if (session.kind === 'managed' && !prepared) throw new SellItemError('generic', 'The listing was not read before')
       return updatePrice(
         { ...variables, address: session.address, chainId },
         {
-          ...orderDeps(session, chainId),
+          ...orderDeps(session, chainId, prepared?.review),
           // A managed session signs through the in-app wallet, which signs the new order without asking: the old one must
           // be provably the account's own. A web3 session's browser wallet shows the new order to its user.
           signsWithoutAsking: session.kind === 'managed',
@@ -234,7 +328,8 @@ export function useUpdatePrice(session: Session | null) {
             removeListingFromCache(queryClient, variables.collection, variables.item.tokenId!)
             onCancelled?.(terms)
           }
-        }
+        },
+        prepared?.order
       )
     },
     onSuccess: (listing, { collection, item, price }) => {

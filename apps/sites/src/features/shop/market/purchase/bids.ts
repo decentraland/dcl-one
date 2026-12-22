@@ -17,7 +17,7 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { ZERO_ADDRESS } from "@shop/market/lib/intentParts";
 import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
-import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
+import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, frozen, postTrade, signedBySigner, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readContract } from "../lib/rpc";
 import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { signedInAs } from "@/data/lib/auth/typed-data";
@@ -108,6 +108,17 @@ export class OfferMismatchError extends Error {
   override name = "OfferMismatchError";
   constructor() {
     super("This offer isn't the one you confirmed, so nothing was sent. Go back and review it again.");
+  }
+}
+
+/**
+ * The signed offer isn't the one its row shows any more (another amount, date, token or signature under the same id), or
+ * can't be shown exactly: found while its cancellation is prepared, before anything is confirmed or asked of the wallet.
+ */
+export class OfferChangedError extends Error {
+  override name = "OfferChangedError";
+  constructor() {
+    super("This offer changed since this page loaded. Refresh to see it as it is now.");
   }
 }
 
@@ -379,18 +390,67 @@ function isOffersTrade(trade: Trade, bid: Bid): boolean {
 }
 
 /**
+ * Whether `trade` is exactly the signed offer `bid` shows `account`, its bidder, on a Polygon chain: the one MANA amount the
+ * row shows, the token or item, the date, who gets it and an Estate's fingerprint, at the marketplace the row names, signed
+ * by `account` for that marketplace. An email account's in-app wallet cancels only such a trade, as nobody is asked
+ * again; unlike `isOffersTrade`, a row whose amount can't be read matches none.
+ */
+async function isExactOffer(trade: Trade, bid: Bid, account: string): Promise<boolean> {
+  const shown = bidPrice(bid);
+  const [paid, ...morePaid] = trade.sent;
+  const [given, ...moreGiven] = trade.received;
+  if (!isPolygon(trade.chainId) || !isOffersTrade(trade, bid) || !sameAddress(trade.signer, account) || shown === null) return false;
+  if (!paid || morePaid.length > 0 || paid.assetType !== TRADE_ASSET.ERC20 || parseManaWei(paid.amount) !== shown) return false;
+  if (!given || moreGiven.length > 0) return false;
+  // What the contract holds is whole seconds: the row's date is the one signed when they are the same second.
+  if (!Number.isSafeInteger(trade.checks.expiration) || wholeSeconds(trade.checks.expiration) !== wholeSeconds(bid.expiresAt)) return false;
+  // An Estate's offer carries the fingerprint the row shows; any other none.
+  const fingerprint = given.assetType === TRADE_ASSET.ERC721 ? bid.fingerprint || "0x" : "0x";
+  if ((given.extra || "0x").toLowerCase() !== fingerprint.toLowerCase()) return false;
+  // Without a beneficiary the marketplace gives it to the signer.
+  if (given.beneficiary && !sameAddress(given.beneficiary, ZERO_ADDRESS) && !sameAddress(given.beneficiary, account)) return false;
+  return signedBySigner(trade);
+}
+
+/**
+ * An email account's cancellation of its signed offer on Polygon, prepared as its dialog opens, before anything is
+ * confirmed: the trade read and matched to exactly the row shown (`isExactOffer`), frozen. That trade is what the account
+ * confirms, and the only one its in-app wallet then cancels. Throws `OfferClosedError` when the offer is gone,
+ * `OfferChangedError` when it isn't the row's, and the read's own error when it can't be read.
+ */
+export async function prepareOfferCancel(bid: Bid, account: string): Promise<Trade> {
+  if (!isBidTrade(bid)) throw new OfferChangedError();
+  const trade = await fetchTrade(bid.tradeId!).catch((e: unknown) => {
+    throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
+  });
+  if (!(await isExactOffer(trade, bid, account))) throw new OfferChangedError();
+  return frozen(trade);
+}
+
+/**
  * CANCEL_BID: the bidder's own offer. A signed one's signature is invalidated on the marketplace: `gasless-only` does it
  * through the relay alone, `direct` from the wallet, for its fee. A legacy one lives on the Bid contract, so it is always the
  * wallet's to send. Failures read as `guardStep` says.
  */
-export async function cancelBid(opts: { provider: Eip1193Provider; review: ReviewToken; bid: Bid; mode: Exclude<CancelMode, "auto">; onAnswered?: () => void; wait?: WaitOptions }): Promise<string> {
+export async function cancelBid(opts: {
+  provider: Eip1193Provider;
+  review: ReviewToken;
+  bid: Bid;
+  mode: Exclude<CancelMode, "auto">;
+  /** The trade prepared and confirmed (`prepareOfferCancel`): cancelled as it is, never read again in its place. */
+  reviewed?: Trade;
+  onAnswered?: () => void;
+  wait?: WaitOptions;
+}): Promise<string> {
   const { bid } = opts;
   const bidder = await bounded(walletAccount(opts.provider), opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
   if (bidder !== bid.bidder.toLowerCase()) throw new Error("Only the account that placed this bid can cancel it.");
   if (isBidTrade(bid)) {
-    const trade = await fetchTrade(bid.tradeId!).catch((e: unknown) => {
-      throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
-    });
+    const trade =
+      opts.reviewed ??
+      (await fetchTrade(bid.tradeId!).catch((e: unknown) => {
+        throw e instanceof TradeNotFoundError ? new OfferClosedError() : e;
+      }));
     if (!isOffersTrade(trade, bid)) throw new OfferMismatchError();
     return guardStep(opts.provider, (to) => cancelTrade({ ...to, review: opts.review, trade, mode: opts.mode, wait: opts.wait }), opts.onAnswered);
   }

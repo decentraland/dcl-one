@@ -21,9 +21,11 @@ import {
   createPrimaryUsdPeggedListing,
   ensureMinter,
   fetchTrade,
+  frozen,
   hasApproval,
   isMarketplaceMinter,
   postTrade,
+  signedBySigner,
   TRADE_ASSET,
   TradeNotFoundError,
   type Trade,
@@ -223,6 +225,26 @@ function isTheRow(old: Trade, item: ImportItem): boolean {
   return received.assetType === TRADE_ASSET.ERC20 && sameAddress(received.contractAddress, manaToken(old.chainId).address) && BigInt(received.amount) === BigInt(item.manaWei);
 }
 
+/**
+ * An email account's import row, prepared as the dialog opens, before anything is confirmed: the old listing read by the
+ * row's id (never another in its place), matched to exactly the row (`isTheRow`), on Polygon, signed by `account` for the
+ * marketplace it names (its signature recovered under that deployment), frozen. Its in-app signer then cancels only that
+ * order. Throws `OldListingChangedError` when it isn't the row, and when it is gone: a missing listing is never taken as
+ * down. Any other failure is the read's own, to read again.
+ */
+export async function prepareImportRow(item: ImportItem, account: string): Promise<Trade> {
+  if (item.listingType !== "primary" || !item.itemId) throw new ImportRestrictedError();
+  let old: Trade;
+  try {
+    old = await fetchTrade(item.oldTradeId);
+  } catch (e) {
+    if (e instanceof TradeNotFoundError) throw new OldListingChangedError();
+    throw e;
+  }
+  if (!isPolygon(old.chainId) || !isTheRow(old, item) || !sameAddress(old.signer, account) || !(await signedBySigner(old))) throw new OldListingChangedError();
+  return frozen(old);
+}
+
 /** The old listing was taken down but the new one did not post: the item is now unlisted. */
 /** What a creator is told when the old listing is gone but the Shop listing failed. */
 export const RELIST_FAILED_MESSAGE = "Your old listing was removed, but listing it in the Shop failed. List it again from My Store.";
@@ -284,6 +306,11 @@ export async function importListing(
     onPhase?: (phase: ImportPhase) => void;
     /** What is known of the old listing's cancellation, as it happens. */
     onCancellation?: (step: CancellationStep) => void;
+    /**
+     * An email account's old listing as prepared (`prepareImportRow`): cancelled as it is, never read again, through
+     * `provider`, bound to that one cancellation. `opts.provider` is bound to the new listing alone.
+     */
+    prepared?: { trade: Trade; provider: Eip1193Provider };
     now?: () => number;
     wait?: WaitOptions;
     sleep?: (ms: number) => Promise<void>;
@@ -296,14 +323,17 @@ export async function importListing(
   if (opts.relayOnly && !isPolygon(chainId)) throw new Error("Moving a listing in with no fee works only on Polygon.");
   let removedOld = false;
   if (opts.cancelOld !== false) {
-    const old = await fetchTrade(item.oldTradeId).catch((e: unknown) => {
-      if (e instanceof TradeNotFoundError) return null;
-      throw e;
-    });
+    const old = opts.prepared
+      ? opts.prepared.trade
+      : await fetchTrade(item.oldTradeId).catch((e: unknown) => {
+          if (e instanceof TradeNotFoundError) return null;
+          throw e;
+        });
     if (old && !isTheRow(old, item)) throw new OldListingChangedError();
     if (old) {
       opts.onPhase?.({ step: "cancelling" });
-      const watch = watched(opts.provider, (step) => opts.onCancellation?.(step));
+      // Watched outside the cancellation's own binding: what it tells is what the bound signer did.
+      const watch = watched(opts.prepared?.provider ?? opts.provider, (step) => opts.onCancellation?.(step));
       const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, mode: opts.relayOnly ? "gasless-only" : "auto", wait: opts.wait });
       opts.onPhase?.({ step: "confirming-cancel" });
       try {

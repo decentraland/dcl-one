@@ -4,6 +4,7 @@ import { signEntityId } from '../../catalyst/deployment'
 import { getIdentity, subscribe } from '../../auth/session'
 import { isIdentityExpired } from '../../auth/expiry'
 import { browserProvider, currentWalletKind, managedShopProvider } from '../../auth/shop-wallet'
+import { signedInAs } from '../../auth/typed-data'
 import type { AuthIdentity, AuthLink } from '../../auth/types'
 import { WalletError, type Eip1193Provider } from '../../auth/wallet'
 import { signAuthChain } from '@web-core/auth/signerCore'
@@ -52,6 +53,17 @@ export const subscribeSession = subscribe
 
 export function isSocialLogin(session: Pick<Session, 'kind'>): boolean {
   return session.kind === 'managed'
+}
+
+/**
+ * Holds while `session`'s sign-in is the one it is now. For an email or social account a sign-out and a new sign-in of
+ * the same account end it too, which the identity alone can't tell; it never comes back once ended.
+ */
+export function heldSignIn(session: Pick<Session, 'address' | 'kind'>): () => boolean {
+  const identity = () => identityOf(session.address) !== null
+  if (session.kind !== 'managed') return identity
+  const same = signedInAs(session.address)
+  return () => same() && identity()
 }
 
 /** Signs `payload` (an entity id) with the account's identity, as the content servers expect a deployment signed. */

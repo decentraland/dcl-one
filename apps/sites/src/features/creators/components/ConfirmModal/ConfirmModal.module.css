@@ -54,6 +54,13 @@
   }
 }
 
+.status {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--dcl-neutrals-gray);
+}
+
 .actions[data-spread] {
   justify-content: space-between;
 

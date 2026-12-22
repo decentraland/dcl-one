@@ -14,7 +14,11 @@ import { fakeShop, fakeWallet } from "@/features/shop/market/testing";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { TxPendingError } from "@/features/shop/market/lib/tx";
 import ImportListings from "@/features/shop/seller/components/ImportListings";
-import { importListing, RelistFailedError } from "@/features/shop/seller/lib/import";
+import { importListing, OLD_LISTING_CHANGED_MESSAGE, OldListingChangedError, prepareImportRow, RelistFailedError } from "@/features/shop/seller/lib/import";
+import type { Trade } from "@/features/shop/market/lib/trades";
+import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { CHAIN } from "@shop/model/chain";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
 import { cancellationMayBeSent, movingListings, oldListingDown, type OldListing } from "@/features/shop/seller/lib/movingListings";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { StoryShell, testIdentity } from "./market-test-harness";
@@ -22,7 +26,7 @@ import { StoryShell, testIdentity } from "./market-test-harness";
 // The import itself (wallet prompts, the relay) is outside these tests: each one says how an item's import ends.
 vi.mock("@/features/shop/seller/lib/import", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/features/shop/seller/lib/import")>();
-  return { ...actual, importListing: vi.fn(), countConfirmations: vi.fn(async () => null) };
+  return { ...actual, importListing: vi.fn(), prepareImportRow: vi.fn(), countConfirmations: vi.fn(async () => null) };
 });
 
 const listing = (oldTradeId: string, name: string, over: Record<string, unknown> = {}) => ({
@@ -55,11 +59,12 @@ function importable(...answers: unknown[][]) {
   return { reads: () => reads };
 }
 
-async function mount() {
+async function mount(who: "web3" | "web2" = "web3") {
+  const wallet = fakeWallet();
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
-        <StoryShell who="web3">
+        <StoryShell who={who} wallet={wallet} host={who === "web2" ? { provider: () => wallet } : undefined}>
           <ImportListings />
         </StoryShell>
       </MemoryRouter>
@@ -73,6 +78,8 @@ const UNLISTED = "Your old listing was removed, but listing it in the Shop faile
 
 afterEach(() => {
   vi.mocked(importListing).mockReset();
+  vi.mocked(prepareImportRow).mockReset();
+  setThirdwebSession(null);
   localStorage.clear();
 });
 
@@ -431,6 +438,123 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       fireEvent.click(within(dialog).getByRole("button", { name: "List 1 item" }));
       expect(await within(dialog).findByText("Listed in the Shop")).toBeInTheDocument();
       expect(vi.mocked(importListing).mock.calls.map(([, , opts]) => opts.cancelOld)).toEqual([true, true]);
+    });
+  });
+
+  describe("an email account's import", () => {
+    /** An old listing as read for a row: the import cancels only that one. */
+    const read = (id: string): Trade => ({
+      id,
+      contract: latestOffChainMarketplace(CHAIN.POLYGON).address,
+      chainId: CHAIN.POLYGON,
+      network: "MATIC",
+      type: "public_item_order",
+      signer: BOOK.reseller,
+      signature: `0x${"ab".repeat(65)}`,
+      checks: { uses: 25, expiration: 1, effective: 0, salt: `0x${"11".repeat(32)}`, contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+      sent: [],
+      received: [],
+    });
+    const listButton = (dialog: HTMLElement, n: number) => within(dialog).getByRole("button", { name: `List ${n} ${n === 1 ? "item" : "items"}` });
+
+    it("reads each row's old listing first, lists nothing until all are read, then cancels each as read", async () => {
+      importable([listing("o1", "Neon Jacket"), listing("o2", "Neon Boots")]);
+      const reads = new Map<string, (trade: Trade) => void>();
+      vi.mocked(prepareImportRow).mockImplementation((item) => new Promise((resolve) => reads.set(item.oldTradeId, resolve)));
+      vi.mocked(importListing).mockResolvedValue(undefined as never);
+      const dialog = await mount("web2");
+      expect(within(dialog).getAllByText("Checking your listing…")).toHaveLength(2);
+      expect(listButton(dialog, 2)).toBeDisabled();
+      await act(async () => reads.get("o1")!(read("o1")));
+      expect(listButton(dialog, 2)).toBeDisabled();
+      await act(async () => reads.get("o2")!(read("o2")));
+      fireEvent.click(listButton(dialog, 2));
+      await waitFor(() => expect(within(dialog).getAllByText("Listed in the Shop")).toHaveLength(2));
+      const calls = vi.mocked(importListing).mock.calls;
+      expect(calls.map(([item, , opts]) => [item.oldTradeId, opts.prepared?.trade.id])).toEqual([
+        ["o1", "o1"],
+        ["o2", "o2"],
+      ]);
+      // Each cancellation under a binding of its own, apart from the listing's.
+      expect(calls[0]![2].prepared!.provider).not.toBe(calls[0]![2].provider);
+      expect(calls[0]![2].prepared!.provider).not.toBe(calls[1]![2].prepared!.provider);
+    });
+
+    it("sends nothing for a row whose old listing changed or is gone, and lists the others once it is left out", async () => {
+      importable([listing("o1", "Neon Jacket"), listing("o2", "Neon Boots")]);
+      vi.mocked(prepareImportRow).mockImplementation(async (item) => {
+        if (item.oldTradeId === "o1") throw new OldListingChangedError();
+        return read(item.oldTradeId);
+      });
+      vi.mocked(importListing).mockResolvedValue(undefined as never);
+      const dialog = await mount("web2");
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(OLD_LISTING_CHANGED_MESSAGE);
+      expect(listButton(dialog, 2)).toBeDisabled();
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" }));
+      fireEvent.click(listButton(dialog, 1));
+      await waitFor(() => expect(importListing).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(importListing).mock.calls[0]![0].oldTradeId).toBe("o2");
+    });
+
+    it("reads a listing that couldn't be read again when asked, and nothing else", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(prepareImportRow).mockRejectedValueOnce(new Error("unavailable (500)")).mockResolvedValueOnce(read("o1"));
+      const dialog = await mount("web2");
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("This listing couldn't be read, so nothing was sent.");
+      expect(listButton(dialog, 1)).toBeDisabled();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+      expect([vi.mocked(prepareImportRow).mock.calls.length, vi.mocked(importListing).mock.calls.length]).toEqual([2, 0]);
+    });
+
+    it("reads the rows again for a new sign-in of the same account, and lists under that one", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      let first = true;
+      vi.mocked(prepareImportRow).mockImplementation(async (item, account) => {
+        if (first) setThirdwebSession({ token: "example-session-2", address: account });
+        first = false;
+        return read(item.oldTradeId);
+      });
+      vi.mocked(importListing).mockResolvedValue(undefined as never);
+      const dialog = await mount("web2");
+      await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+      expect(prepareImportRow).toHaveBeenCalledTimes(2);
+      fireEvent.click(listButton(dialog, 1));
+      await waitFor(() => expect(importListing).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(importListing).mock.calls[0]![2].review.live()).toBe(true);
+    });
+
+    it("sends nothing more for a row whose cancellation may have gone out with no word of how it ended", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(prepareImportRow).mockImplementation(async (item) => read(item.oldTradeId));
+      vi.mocked(importListing).mockImplementationOnce(async (_item, _price, opts) => {
+        opts.onCancellation?.("may-be-sent");
+        throw new Error("The relay didn't answer.");
+      });
+      const dialog = await mount("web2");
+      await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+      fireEvent.click(listButton(dialog, 1));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("The relay didn't answer.");
+      expect(within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeDisabled();
+      expect(within(dialog).getByRole("button", { name: "List 0 items" })).toBeDisabled();
+      expect(importListing).toHaveBeenCalledTimes(1);
+    });
+
+    it("lists again with no cancellation once the old listing is down, whatever its read says now", async () => {
+      importable([listing("o1", "Neon Jacket")]);
+      vi.mocked(prepareImportRow).mockResolvedValueOnce(read("o1")).mockRejectedValue(new OldListingChangedError());
+      vi.mocked(importListing).mockRejectedValueOnce(new RelistFailedError(new Error("relay down"))).mockResolvedValueOnce(undefined as never);
+      const dialog = await mount("web2");
+      await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+      fireEvent.click(listButton(dialog, 1));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(UNLISTED);
+      await waitFor(() => expect(prepareImportRow).toHaveBeenCalledTimes(2));
+      fireEvent.click(listButton(dialog, 1));
+      expect(await within(dialog).findByText("Listed in the Shop")).toBeInTheDocument();
+      expect(vi.mocked(importListing).mock.calls.map(([, , opts]) => [opts.cancelOld, opts.prepared])).toEqual([
+        [true, expect.objectContaining({ trade: read("o1") })],
+        [false, undefined],
+      ]);
     });
   });
 });

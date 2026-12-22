@@ -538,6 +538,14 @@
       "success_title": "Your item was removed from sale",
       "success_description": "It’s no longer listed in the Decentraland Shop. You can put it on sale again whenever you want."
     },
+    "prepare": {
+      "checking": "Checking your listing…",
+      "unread_title": "We couldn’t read this listing",
+      "unread_description": "Nothing was sent. Please try again in a moment.",
+      "changed_title": "This listing changed",
+      "changed_description": "It changed since this page loaded, so nothing was sent. Refresh to see it as it is now.",
+      "refresh": "Refresh"
+    },
     "update_price": {
       "title": "Edit Price",
       "price_label": "Set New Price",

@@ -4,7 +4,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
-import { encodeFunctionData, type Hex } from "viem";
+import { encodeFunctionData, recoverTypedDataAddress, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isShopApiError } from "@shop/api/client";
@@ -169,6 +169,29 @@ export function tradeDomain(marketplace: ContractData) {
 
 export function tradeTypedData(trade: Omit<TradeCreation, "signature">, marketplace: ContractData) {
   return { domain: tradeDomain(marketplace), types: OFFCHAIN_MARKETPLACE_TYPES, primaryType: "Trade", message: generateTradeValues(trade) };
+}
+
+/** A copy of `value` frozen all the way down: what an account confirms can't change under it. */
+export function frozen<T>(value: T): T {
+  if (Array.isArray(value)) return Object.freeze(value.map(frozen)) as T;
+  if (typeof value === "object" && value !== null) return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, field]) => [key, frozen(field)]))) as T;
+  return value;
+}
+
+/**
+ * Whether `trade` was signed by its signer, for the marketplace it names on its own chain (an older one deployed there
+ * included): the same terms with another signature, or for another marketplace or chain, are not. False on anything it
+ * can't read.
+ */
+export async function signedBySigner(trade: Trade): Promise<boolean> {
+  try {
+    const marketplace = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
+    if (!marketplace) return false;
+    const recovered = await recoverTypedDataAddress({ ...tradeTypedData(trade, marketplace), signature: trade.signature as Hex } as Parameters<typeof recoverTypedDataAddress>[0]);
+    return recovered.toLowerCase() === trade.signer.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 export async function readSignatureIndexes(
