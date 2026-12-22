@@ -127,9 +127,11 @@ Each `explore.satellite_region` row refers to a `blob_cid` object in the
 blob store. Replicas reload the index when its revision changes.
 `/mirrors` reports the local region count as `satelliteRegions`. It counts
 index rows and does not check their blobs. Rendering skips a region whose
-blob is missing or unreadable and logs a warning. After a restore, fetch
-and decode a tile over the restored regions from each replica. The public
-and admin mirror reports omit the retired `satellite` job.
+blob is missing or unreadable and logs a warning. That tile can stay
+cached until the next grid update, even once the blob is back. After a
+restore, restart the replicas, then fetch and decode a tile over the
+restored regions from each one. The public and admin mirror reports omit
+the retired `satellite` job.
 See the [PNG compatibility decision](adr/2026-12-21-satellite-region-pngs.md).
 
 `catalyst serve` rejects nonblank values for `SATELLITE_MIRROR_UPSTREAM_URL`,
