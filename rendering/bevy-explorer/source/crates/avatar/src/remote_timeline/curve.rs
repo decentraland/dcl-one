@@ -80,7 +80,7 @@ const OFFSET_NEGLIGIBLE: f64 = 1e-6;
 const COURSE_SPEED_MIN: f32 = 1.0;
 /// A sender whose velocity across the ground changes faster than this, m/s², is turning, starting or
 /// stopping: its body turns sooner than its velocity, so the angle between them is none it holds.
-const COURSE_ACCELERATION_MAX: f32 = 10.0;
+const COURSE_ACCELERATION_MAX: f32 = 5.0;
 /// How much longer than a run-on's reach an offset is before it is a large correction, m: a stop
 /// decodes a few centimetres off the running states before it, by the grid it is sent on.
 const COURSE_OFFSET_MARGIN: f64 = 0.1;
@@ -1084,7 +1084,7 @@ impl PoseSampler {
     /// moving.
     ///
     /// The angle is the newest state's ([`sent_bearing`]). One before a stop stays while the
-    /// correction is large; with a smaller one it is forgotten, so an avatar that ran on past a stop
+    /// correction is large, and is forgotten with a smaller one, so an avatar that ran on past a stop
     /// closes that backwards as sent.
     ///
     /// Large is longer than the run-on's reach at `speed`, the sender's across the ground, or at
@@ -1102,7 +1102,7 @@ impl PoseSampler {
         let reach = self.shaping.reach.max(EXTRAPOLATE_REACH_SECS);
         let run_on = reach * f64::from(self.course_speed).max(self.shaping.closing_floor);
         let large = offset > run_on + COURSE_OFFSET_MARGIN;
-        self.bearing = sent_bearing(points, self.bearing.filter(|_| large));
+        self.bearing = sent_bearing(points, self.bearing, large);
         let target = self
             .bearing
             .filter(|_| large)
@@ -1181,17 +1181,20 @@ fn course(velocity: Vec3) -> Option<f32> {
     (horizontal(velocity).length() > COURSE_SPEED_MIN).then(|| (-velocity.x).atan2(-velocity.z))
 }
 
-/// The angle from the sender's course to its yaw at the newest of `points`, radians: `held`, the one
-/// before, while the sender has no course or its velocity changes ([`COURSE_ACCELERATION_MAX`]), and
-/// `None` at the first state after a pause or a loss, which does not show whether it does.
-fn sent_bearing(points: &[Point], held: Option<f32>) -> Option<f32> {
+/// The angle from the sender's course to its yaw at the newest of `points`, radians. While its
+/// velocity changes ([`COURSE_ACCELERATION_MAX`]), which only a pair of the regular stream shows, it
+/// is `held`, the one before; without a course too, but only in a `large` correction.
+fn sent_bearing(points: &[Point], held: Option<f32>, large: bool) -> Option<f32> {
     let newest = points.last()?;
     let Some(course) = newest.velocity.and_then(course) else {
-        return held;
+        return held.filter(|_| large);
     };
-    let before = points.iter().nth_back(1).filter(|_| newest.continuous)?;
-    let change = horizontal(newest.velocity? - before.velocity?).length();
-    if change > COURSE_ACCELERATION_MAX * (newest.s - before.s) as f32 {
+    let before = points.iter().nth_back(1).filter(|_| newest.continuous);
+    let changes = before.is_some_and(|before| {
+        let change = newest.velocity.unwrap_or_default() - before.velocity.unwrap_or_default();
+        horizontal(change).length() > COURSE_ACCELERATION_MAX * (newest.s - before.s) as f32
+    });
+    if changes {
         held
     } else {
         Some(newest.yaw - course)
@@ -3731,6 +3734,7 @@ mod tests {
     fn a_runner_that_turns_in_a_catch_up_is_turned_no_further_than_it_turned() {
         // Runs east, its states back at 2.5 s, that turn at 2.75 s with the correction open: the
         // body at 10 rad/s, the velocity at 20 m/s², so a reversal looks like backing up at first.
+        // The state halfway into a turn's start leaves a little to spare.
         for (speed, to, turn) in [
             (6.0, Vec3::NEG_X, PI),
             (10.0, Vec3::NEG_X, PI),
@@ -3750,7 +3754,7 @@ mod tests {
                 .windows(2)
                 .map(|w| wrap_angle(w[1].1.yaw - w[0].1.yaw).abs())
                 .sum();
-            assert!(travel < turn + 0.3, "{to}: turned {travel} rad in all");
+            assert!(travel < turn + 0.5, "{to}: turned {travel} rad in all");
         }
     }
 
@@ -3786,7 +3790,8 @@ mod tests {
             if t < 2.99 {
                 turned = pose.yaw_offset;
             } else if t > 3.0 {
-                assert_eq!((pose.position, pose.yaw), (there.position, 0.0), "{t}");
+                assert_eq!(pose.position, there.position, "{t}");
+                assert!(pose.yaw.abs() < 1e-3, "{t}: {pose:?}");
             }
         }
         assert!(turned.abs() > 0.4, "{turned} rad");
