@@ -91,7 +91,7 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly = false): 
   if (error instanceof EmailTradingOffError) return { kind: "error", retry: false, message: <>Removing listings from this account isn&apos;t available right now. {stillOnSale}</> };
   if (error instanceof ListingNotShownError) return { kind: "error", retry: false, message: <>This listing isn&apos;t the one shown here. Open it again to see how it is now.</> };
   const throttle = relayThrottleText(error);
-  if (throttle) return { kind: "error", retry: true, message: throttle };
+  if (throttle) return { kind: "error", retry: true, message: relaysOnly ? <>{throttle} {stillOnSale}</> : throttle };
   if (error instanceof MetaTransactionError && relaysOnly) return { kind: "error", retry: true, message: <>Removing it with no network fee isn&apos;t available right now. {stillOnSale}</> };
   if (error instanceof MetaTransactionError) return { kind: "pays" };
   if (declined(error)) return { kind: "error", retry: true, message: <>You cancelled the request in your wallet. {stillOnSale}</> };

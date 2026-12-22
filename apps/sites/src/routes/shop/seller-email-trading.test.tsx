@@ -33,6 +33,11 @@ const COLLECTION_META_TX = toFunctionSelector("executeMetaTransaction(address,by
 const originalFetch = globalThis.fetch;
 let restoreChain: (() => void) | null = null;
 let relayOk = true;
+/** What the relay answers when it isn't `relayOk`. */
+const relayDown = () => new Response(JSON.stringify({ ok: false, message: "relay down", error: "relay_disabled", not_sent: true }), { status: 503 });
+/** The relay's limit on how often an account asks; `notSent`: its word that it sent nothing. */
+const throttled = (notSent: boolean) => () => new Response(JSON.stringify({ ok: false, code: "rate_limited", ...(notSent ? { not_sent: true } : {}) }), { status: 429 });
+let refusal: () => Response = relayDown;
 let relayed: Hex[] = [];
 /** Runs as the relay is handed a call, before it answers. */
 let onRelay: (call: Hex) => void = () => undefined;
@@ -59,6 +64,7 @@ beforeEach(() => {
   resetPendingPermissionsForTests();
   resetApprovalQueueForTests();
   relayOk = true;
+  refusal = relayDown;
   relayed = [];
   onRelay = () => undefined;
   onNonce = () => undefined;
@@ -71,7 +77,7 @@ beforeEach(() => {
       onRelay(call);
       return relayOk
         ? new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` }))
-        : new Response(JSON.stringify({ ok: false, message: "relay down", error: "relay_disabled", not_sent: true }), { status: 503 });
+        : refusal();
     }
     throw new Error(`unexpected fetch ${String(url)}`);
   }) as typeof fetch;
@@ -372,6 +378,21 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect([relayedCalls(), posted.length]).toEqual([["setApprovalForAll"], 0]);
   });
 
+  it.each([
+    { step: "the permission", granted: false, call: "setApprovalForAll" },
+    { step: "the cancellation", granted: true, call: "cancelSignature" },
+  ])("should say to wait, and that the listing is still on, when the relay limits $step", async ({ granted, call }) => {
+    approved = granted;
+    const { wallet, host } = emailAccount();
+    const posted: unknown[] = [];
+    relayOk = false;
+    refusal = throttled(true);
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
+    press(await review("3"));
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Too many fee-free requests. Try again later. Neon Jacket is still for sale at its current price.");
+    expect([relayedCalls(), wallet.sent.length, posted.length]).toEqual([[call], 0, 0]);
+  });
+
   it("should take nothing down and list nothing when its listing isn't signed by it, or pays someone else", async () => {
     const { wallet, host } = emailAccount();
     const someone = fakeWallet({ key: `0x${"22".repeat(32)}` });
@@ -513,6 +534,30 @@ describe("when an email account takes its listing down on the web Shop", () => {
     await remove();
     expect(await dialog().findByRole("alert")).toHaveTextContent("Removing it with no network fee isn't available right now. Neon Jacket is still for sale.");
     expect(screen.queryByTestId("shop-remove-pays")).toBeNull();
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("should say to wait, and that the listing is still on, when the relay limits it and sent nothing", async () => {
+    const { wallet, host } = emailAccount();
+    relayOk = false;
+    refusal = throttled(true);
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
+    await remove();
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Too many fee-free requests. Try again later. Neon Jacket is still for sale.");
+    expect(screen.queryByTestId("shop-remove-pays")).toBeNull();
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("should not claim the listing is still on when the relay limits it without saying that it sent nothing", async () => {
+    const { wallet, host } = emailAccount();
+    relayOk = false;
+    refusal = throttled(false);
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
+    await remove();
+    const unknown = await screen.findByTestId("shop-remove-unknown");
+    expect(unknown).toHaveTextContent("Too many fee-free requests. Wait before trying again.");
+    expect(unknown).toHaveTextContent("Check My items before you try again.");
+    expect(unknown).not.toHaveTextContent("still for sale");
     expect(wallet.sent).toHaveLength(0);
   });
 
