@@ -153,6 +153,8 @@ export type GroupProgress = {
   updatedAt: number;
   /** How many times the group was started; a resume increments it. */
   attempts: number;
+  /** Names the attempt (random), so that two pages at the same count tell theirs apart. Absent before the first, and on a group stored by an older build. */
+  attemptId?: string;
   /** The relayed MANA payment the group sent, kept until it ends. */
   payment?: SignedPayment;
 };

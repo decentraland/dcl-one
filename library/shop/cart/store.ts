@@ -16,7 +16,7 @@ import {
 } from "../model/purchase";
 import { decodePaymentMethod, decodePurchaseOffer, encodePurchaseOffer } from "../model/wire";
 import type { PaymentMethod } from "../model/settlement";
-import { applyEvent, movedElsewhere, newCheckout, startedElsewhere, type GroupEvent } from "./machine";
+import { applyEvent, inFlightElsewhere, movedElsewhere, newCheckout, startedElsewhere, type GroupEvent } from "./machine";
 import type { CartGroup } from "./partition";
 
 import type { CartStorage } from "./storage";
@@ -60,10 +60,14 @@ export type CartStore = {
   dispatch(keyId: string, event: GroupEvent): PurchaseState;
   replaceCheckout(state: PurchaseState | null): void;
   /**
-   * Takes the stored checkout when another page started a purchase in it, or moved on one this page follows too, and says
-   * whether it did. Read before anything that pays, so two tabs of one cart never pay for it twice.
+   * Whether another page bought from the stored cart, or has a purchase in flight there that this page doesn't follow as it
+   * stands, or took one of `lineIds` out of it. Read before anything that pays, so two tabs never pay for one cart twice.
    */
-  syncCheckout(): boolean;
+  changedElsewhere(lineIds?: readonly string[]): boolean;
+  /** Takes the stored cart and checkout when `changedElsewhere`, and says whether it did. */
+  syncCheckout(lineIds?: readonly string[]): boolean;
+  /** Takes the stored cart and checkout, whatever this page holds. */
+  takeStored(): void;
   /** Whether storage holds the checkout exactly as this page does: what a reload would find. */
   checkoutKept(): boolean;
 };
@@ -113,10 +117,8 @@ function decodeLine(value: unknown): CartLine | null {
   };
 }
 
-function readLines(storage: CartStorage | null, key: string): CartLine[] {
-  if (!storage) return [];
+function parseLines(raw: string | null): CartLine[] {
   try {
-    const raw = storage.getItem(key);
     const parsed = raw ? (JSON.parse(raw) as { version?: number; lines?: unknown[] }) : null;
     if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.lines)) return [];
     const lines: CartLine[] = [];
@@ -151,23 +153,56 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
   const now = opts.now ?? Date.now;
   const listeners = new Set<() => void>();
   let snapshot: CartSnapshot | null = null;
+  /** The stored lines as this page last read or wrote them. */
+  let known: string | null = null;
 
   const cartKey = (account: string | null) => CART_KEY_PREFIX + (account ?? ANONYMOUS);
 
+  /** The stored lines of `account`; undefined when they can't be read. */
+  function rawLines(account: string | null): string | null | undefined {
+    try {
+      return storage()?.getItem(cartKey(account));
+    } catch {
+      return undefined;
+    }
+  }
+
+  function loadLines(account: string | null): CartLine[] {
+    known = rawLines(account) ?? null;
+    return parseLines(known);
+  }
+
+  /** Whether another page wrote the lines since this one last read or wrote them. */
+  function linesMoved(account: string | null): boolean {
+    const raw = rawLines(account);
+    return raw !== undefined && raw !== known;
+  }
+
   function current(): CartSnapshot {
-    if (!snapshot) snapshot = { account: null, lines: readLines(storage(), cartKey(null)), checkout: null };
+    if (!snapshot) snapshot = { account: null, lines: loadLines(null), checkout: null };
     return snapshot;
+  }
+
+  /** The cart, with the lines as another page left them when it wrote them since. */
+  function latest(): CartSnapshot {
+    const s = current();
+    if (linesMoved(s.account)) commit({ ...s, lines: loadLines(s.account) }, false);
+    return current();
   }
 
   function persist(next: CartSnapshot, prev: CartSnapshot | null) {
     const s = storage();
     if (!s) return;
     try {
-      if (next.lines.length > 0) s.setItem(cartKey(next.account), JSON.stringify({ version: 1, lines: next.lines.map(encodeLine) }));
-      else s.removeItem(cartKey(next.account));
-      // Only a checkout this page changed, and never over a purchase another page has in flight: its record is what keeps
-      // that purchase from being paid twice.
-      if (next.account && next.checkout !== prev?.checkout && !startedElsewhere(readCheckout(s, next.account), next.checkout ?? prev?.checkout ?? null)) {
+      // Only what this page changed: another page may have bought the lines it still shows.
+      if (next.lines !== prev?.lines || next.account !== prev.account) {
+        const raw = next.lines.length > 0 ? JSON.stringify({ version: 1, lines: next.lines.map(encodeLine) }) : null;
+        if (raw === null) s.removeItem(cartKey(next.account));
+        else s.setItem(cartKey(next.account), raw);
+        known = raw;
+      }
+      // Never over a purchase another page has in flight: its record is what keeps that purchase from being paid twice.
+      if (next.account && next.checkout !== prev?.checkout && !inFlightElsewhere(readCheckout(s, next.account), prev?.checkout ?? null)) {
         if (next.checkout) s.setItem(CHECKOUT_KEY_PREFIX + next.account, JSON.stringify(next.checkout));
         else s.removeItem(CHECKOUT_KEY_PREFIX + next.account);
       }
@@ -184,7 +219,7 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
   }
 
   function update(fn: (lines: CartLine[]) => CartLine[]) {
-    const s = current();
+    const s = latest();
     const lines = fn(s.lines);
     const same = lines.length === s.lines.length && lines.every((l, i) => l === s.lines[i]);
     if (!same) commit({ ...s, lines });
@@ -202,7 +237,7 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       const s = current();
       if (next === s.account) return;
       const st = storage();
-      let lines = readLines(st, cartKey(next));
+      let lines = loadLines(next);
       if (s.account === null && next !== null && s.lines.length > 0) {
         const have = new Set(lines.map((l) => l.id));
         lines = [...lines, ...s.lines.filter((l) => !have.has(l.id)).map((l) => ({ ...l, method: null, seen: null }))];
@@ -217,7 +252,7 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
     add(input) {
       const listing = input.listing ?? {};
       const id = cartLineId(input.asset, listing);
-      const existing = current().lines.find((l) => l.id === id);
+      const existing = latest().lines.find((l) => l.id === id);
       if (existing) {
         if (isMint(existing)) {
           store.setQuantity(id, existing.quantity + (input.quantity ?? 1), input.available);
@@ -255,11 +290,11 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       );
     },
     increment(id, available) {
-      const line = current().lines.find((l) => l.id === id);
+      const line = latest().lines.find((l) => l.id === id);
       if (line) store.setQuantity(id, line.quantity + 1, available);
     },
     decrement(id) {
-      const line = current().lines.find((l) => l.id === id);
+      const line = latest().lines.find((l) => l.id === id);
       if (line && line.quantity > 1) store.setQuantity(id, line.quantity - 1);
     },
     setMethod(id, method) {
@@ -273,7 +308,7 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       commit({ ...s, lines: [] });
     },
     restore(lines) {
-      if (current().lines.length === 0 && lines.length > 0) update(() => lines.map((l) => ({ ...l })));
+      if (latest().lines.length === 0 && lines.length > 0) update(() => lines.map((l) => ({ ...l })));
     },
     startCheckout(groups) {
       const s = current();
@@ -294,12 +329,23 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       if (state && state.account !== s.account) throw new Error("a checkout belongs to its own account");
       commit({ ...s, checkout: state });
     },
-    syncCheckout() {
-      const s = current();
-      const stored = readCheckout(storage(), s.account);
-      if (!startedElsewhere(stored, s.checkout) && !movedElsewhere(stored, s.checkout)) return false;
-      commit({ ...s, checkout: stored }, false);
+    changedElsewhere(lineIds = []) {
+      const { account, lines, checkout } = current();
+      const stored = readCheckout(storage(), account);
+      const kept = new Set((linesMoved(account) ? parseLines(rawLines(account) ?? null) : lines).map((l) => l.id));
+      return startedElsewhere(stored, checkout) || movedElsewhere(stored, checkout) || lineIds.some((id) => !kept.has(id));
+    },
+    syncCheckout(lineIds) {
+      if (!store.changedElsewhere(lineIds)) return false;
+      store.takeStored();
       return true;
+    },
+    takeStored() {
+      const s = current();
+      // Storage that can't be read says nothing of another page: this one's copy is all there is.
+      if (rawLines(s.account) === undefined) return;
+      const lines = linesMoved(s.account) ? loadLines(s.account) : s.lines;
+      commit({ ...s, lines, checkout: readCheckout(storage(), s.account) }, false);
     },
     checkoutKept() {
       const s = current();

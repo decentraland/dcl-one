@@ -133,6 +133,72 @@ describe("a cart whose MANA payment got no answer", () => {
   });
 });
 
+describe("a cart whose MANA payment was declined, open in two tabs", () => {
+  const UNFINISHED = "A purchase from this cart didn't finish";
+  const CONFIRMING = "A purchase from this cart is still being confirmed";
+  const signatures = (demo: ReturnType<typeof createDemo>) => demo.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4").length;
+
+  async function declinedInBoth(relay: DemoScenario["relay"]) {
+    const storage = memoryStorage();
+    const first = openCart(storage, "ok", (d) => void (d.wallet.next = "reject"));
+    await press(() => within(first.view.container).getByTestId("pay-with-mana"));
+    await within(first.view.container).findByText(UNFINISHED);
+    const second = openCart(storage, relay);
+    await within(second.view.container).findByText(UNFINISHED);
+    return { first, second };
+  }
+  const resume = ({ view }: ReturnType<typeof openCart>) => press(() => within(view.container).getByRole("button", { name: "Resume" }));
+
+  /** Resumes in the first tab, which waits for its item's price until the answered call. */
+  async function resumeUntilPriced(first: ReturnType<typeof openCart>) {
+    const resolvers = first.demo.services.resolvers!;
+    const { store } = resolvers;
+    let priced = () => {};
+    const waiting = new Promise<void>((resolve) => (priced = resolve));
+    const asked = vi.fn();
+    resolvers.store = async (...args) => {
+      asked();
+      await waiting;
+      return store(...args);
+    };
+    await resume(first);
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    return () => act(async () => priced());
+  }
+
+  it("resumed in both, is paid for in one, and the other shows that payment", async () => {
+    const { first, second } = await declinedInBoth("down");
+    first.demo.relay.state.mode = "down";
+    const price = await resumeUntilPriced(first);
+    await resume(second);
+    await within(second.view.container).findByText(CONFIRMING);
+    await price();
+    await within(first.view.container).findByText(CONFIRMING);
+    expect(group(first.demo)).toMatchObject({ status: "submitted", payment: { data: sentCalls(second.demo)[0] } });
+    expect(new Set([...sentCalls(first.demo), ...sentCalls(second.demo)]).size).toBe(1);
+    expect(signatures(first.demo)).toBe(1);
+  });
+
+  it("resumed in both and bought in one, leaves nothing to buy in the other", async () => {
+    const { first, second } = await declinedInBoth("ok");
+    const price = await resumeUntilPriced(first);
+    await resume(second);
+    await within(second.view.container).findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    await price();
+    await waitFor(() => expect(first.demo.cart.getSnapshot()).toMatchObject({ lines: [], checkout: null }));
+    expect(signatures(first.demo)).toBe(1);
+  });
+
+  it("resumed in one and started over in the other, keeps the payment sent", async () => {
+    const { first, second } = await declinedInBoth("down");
+    await resume(second);
+    await within(second.view.container).findByText(CONFIRMING);
+    await press(() => within(first.view.container).getByRole("button", { name: "Start over" }));
+    await within(first.view.container).findByText(CONFIRMING);
+    expect(group(first.demo)).toEqual(group(second.demo));
+  });
+});
+
 const ELSEWHERE = /already have a payment for this item waiting for an answer/;
 
 /** Buy now on the mint, for a buyer whose cart is the browser's own. */

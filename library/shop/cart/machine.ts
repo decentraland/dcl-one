@@ -36,7 +36,8 @@ export class InvalidTransition extends Error {
   }
 }
 
-const RESTARTABLE: readonly GroupStatus[] = ["idle", "failed", "expired"];
+/** The statuses a group starts from. */
+export const RESTARTABLE: readonly GroupStatus[] = ["idle", "failed", "expired"];
 
 function failureAllowed(group: GroupProgress, failure: GroupFailure): boolean {
   if (group.status === "authorizing") return true;
@@ -68,12 +69,14 @@ export function canTransition(group: GroupProgress, event: GroupEvent): boolean 
   }
 }
 
+const newAttemptId = (): string => Math.random().toString(36).slice(2);
+
 export function transition(group: GroupProgress, event: GroupEvent, now: number = Date.now()): GroupProgress {
   if (!canTransition(group, event)) throw new InvalidTransition(group.status, event.type);
   const base = { ...group, updatedAt: now };
   switch (event.type) {
     case "authorize":
-      return { ...base, status: "authorizing", failure: null, txHash: null, creditIds: [], attempts: group.attempts + 1, payment: undefined };
+      return { ...base, status: "authorizing", failure: null, txHash: null, creditIds: [], attempts: group.attempts + 1, attemptId: newAttemptId(), payment: undefined };
     case "authorized":
       return { ...base, creditIds: [...event.creditIds] };
     case "submit":
@@ -117,17 +120,38 @@ export function groupInFlight(group: Pick<GroupProgress, "status">): boolean {
   return group.status === "submitted" || group.status === "pending";
 }
 
+const sentOrBought = (g: GroupProgress): boolean => groupInFlight(g) || g.status === "confirmed";
+
+/** Whether `a` (of checkout `of`) and `b` (of `other`) are one attempt at a group: a new checkout takes over the groups it keeps. */
+export function sameAttempt(a: GroupProgress, of: PurchaseState, b: GroupProgress, other: PurchaseState): boolean {
+  if (a.keyId !== b.keyId) return false;
+  if (a.attemptId || b.attemptId) return a.attemptId === b.attemptId;
+  // Stored before attempts were named: the same checkout, or a group carried over as it was.
+  return a.attempts === b.attempts && (of.id === other.id || a.updatedAt === b.updatedAt);
+}
+
+/**
+ * Whether `stored` holds a group of `which` that `mine` doesn't follow. A page that has the attempt but not yet sent doesn't
+ * follow it either: it was opened while another page was starting it.
+ */
+function unfollowed(stored: PurchaseState | null, mine: PurchaseState | null, which: (g: GroupProgress) => boolean): boolean {
+  return !!stored && stored.groups.some((g) => which(g) && !mine?.groups.some((m) => sentOrBought(m) && sameAttempt(g, stored, m, mine)));
+}
+
 /** Whether `stored` holds a group in flight that `mine` doesn't follow: another page started it. */
+export function inFlightElsewhere(stored: PurchaseState | null, mine: PurchaseState | null): boolean {
+  return unfollowed(stored, mine, groupInFlight);
+}
+
+/** Whether `stored` holds a purchase `mine` doesn't follow, in flight or already bought. */
 export function startedElsewhere(stored: PurchaseState | null, mine: PurchaseState | null): boolean {
-  return (stored?.groups ?? []).some(
-    (g) => groupInFlight(g) && !(mine?.id === stored?.id && mine?.groups.some((m) => m.keyId === g.keyId && m.attempts === g.attempts)),
-  );
+  return unfollowed(stored, mine, sentOrBought);
 }
 
 /** Whether another page moved on a group in flight that `mine` follows too. */
 export function movedElsewhere(stored: PurchaseState | null, mine: PurchaseState | null): boolean {
-  if (!stored || stored.id !== mine?.id) return false;
-  return mine.groups.some((m) => groupInFlight(m) && stored.groups.some((g) => g.keyId === m.keyId && g.attempts === m.attempts && g.updatedAt > m.updatedAt));
+  if (!stored || !mine) return false;
+  return mine.groups.some((m) => groupInFlight(m) && stored.groups.some((g) => sameAttempt(g, stored, m, mine) && g.updatedAt > m.updatedAt));
 }
 
 export function applyEvent(state: PurchaseState, keyId: string, event: GroupEvent, now: number = Date.now()): PurchaseState {

@@ -15,7 +15,7 @@ import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
 import { decodeExecuteMetaTransaction } from "../chain/metatx";
 import { createFakeChain, createFakeEvidence, createFakeLocks, createFakeShop, createFakeWallet, resaleTrade, type FakeChain, type FakeEvidence } from "../fakes";
 import { reviewCart, type ResolvedLine } from "./cart";
-import { AFTER_PENDING, runGroup, runGroups, watchGroup, type CheckoutDeps } from "./executor";
+import { AFTER_PENDING, CHANGED_ELSEWHERE, runGroup, runGroups, watchGroup, type CheckoutDeps } from "./executor";
 import { UNANSWERED_ELSEWHERE, unansweredElsewhere } from "./unanswered";
 
 const HOUR = 60 * 60_000;
@@ -23,34 +23,45 @@ const START = Date.UTC(2026, 0, 1);
 
 type Sent = { to: string; data: Hex };
 
+/** The transaction the relay sends its post `n` in. */
+const hashOf = (n: number) => `0x${"f".repeat(56)}${n.toString(16).padStart(8, "0")}` as Hex;
+
+const MINUTE = 60_000;
+
 /**
- * The relay as the node runs it: the first post of some bytes is sent, and the same bytes answer that transaction for a
- * day. `fate` decides the next posts: `lostRequest` never reaches it, `lostAnswer` reaches it and is sent unanswered,
+ * The relay as the node runs it: the first post of some bytes is sent, and the same bytes answer that transaction for 15
+ * minutes. Past those, while their nonce is unused, they are sent again in another one; a day later it has forgotten them.
+ * `fate` decides the next posts: `lostRequest` never reaches it, `lostAnswer` reaches it and is sent unanswered,
  * `refuse` is refused with nothing sent.
  */
 function nodeRelay(chain: FakeChain, evidence: FakeEvidence) {
   const known = new Map<string, { hash: Hex; at: number }>();
+  const nonces = () => [...chain.nonces.values()].reduce((sum, n) => sum + n, 0n);
+  const mine = ({ to, data }: Sent, from: string, hash: Hex) => {
+    const style = data.startsWith("0x0c53c51c") ? "functionSignature" : "functionData";
+    evidence.execute(to, from, decodeExecuteMetaTransaction(style, data)!.functionData, hash);
+    chain.receipts.set(hash, "success");
+  };
   const posts: Sent[] = [];
   const relay = {
     fate: "answer" as "answer" | "lostRequest" | "lostAnswer" | "refuse",
     /** Whether what it sends is mined at once. */
     mines: true,
     posts,
+    /** The transaction post `n` (from 1) went out in is mined: it runs, and spends the nonce. */
+    mine: (n: number) => mine(posts[n - 1]!, BOOK.buyer, hashOf(n)),
     fetchImpl: (async (_url: string, init?: RequestInit) => {
       const { from, params } = (JSON.parse(String(init?.body)) as { transactionData: { from: string; params: [string, Hex] } }).transactionData;
       const [to, data] = params;
       posts.push({ to, data });
       if (relay.fate === "lostRequest") throw new TypeError("Failed to fetch");
       const seen = known.get(data);
-      if (seen && Date.now() - seen.at < 24 * HOUR) return Response.json({ ok: true, txHash: seen.hash, deduplicated: true });
+      const age = seen ? Date.now() - seen.at : Infinity;
+      if (seen && (age < 15 * MINUTE || (age < 24 * HOUR && nonces() > 0n))) return Response.json({ ok: true, txHash: seen.hash, deduplicated: true });
       if (relay.fate === "refuse") return Response.json({ ok: false, not_sent: true, message: "execution reverted" }, { status: 400 });
-      const hash = `0x${"f".repeat(56)}${posts.length.toString(16).padStart(8, "0")}` as Hex;
+      const hash = hashOf(posts.length);
       known.set(data, { hash, at: Date.now() });
-      if (relay.mines) {
-        const style = data.startsWith("0x0c53c51c") ? "functionSignature" : "functionData";
-        evidence.execute(to, from, decodeExecuteMetaTransaction(style, data)!.functionData, hash);
-        chain.receipts.set(hash, "success");
-      }
+      if (relay.mines) mine({ to, data }, from, hash);
       if (relay.fate === "lostAnswer") throw new TypeError("Failed to fetch");
       return Response.json({ ok: true, txHash: hash });
     }) as unknown as typeof fetch,
@@ -172,7 +183,7 @@ describe("a MANA payment whose answer was lost", () => {
     b.relay.fate = "lostAnswer";
     await b.pay();
     b.relay.fate = "answer";
-    expect(await b.checkAgain()).toEqual({ status: "pending", txHash: `0x${"f".repeat(56)}00000001` });
+    expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(1) });
     expect(b.relay.posts).toHaveLength(2);
     expect(sentOnePayment(b)).toBe(true);
   });
@@ -197,6 +208,88 @@ describe("a MANA payment whose answer was lost", () => {
     expect(await b.tab().checkAgain()).toMatchObject({ status: "confirmed" });
     expect(sentOnePayment(b)).toBe(true);
     expect(b.nonce()).toBe(1n);
+  });
+
+  it("isn't signed when the chain can't be read first: nothing could settle it later", async () => {
+    const b = await browser({ mint: true });
+    b.evidence.finalized = async () => {
+      throw new Error("RPC down");
+    };
+    expect(await b.pay()).toMatchObject({ status: "failed", failure: { kind: "refused", message: expect.stringContaining("couldn't check the network") } });
+    expect(b.signatures()).toBe(0);
+    expect(b.group().status).toBe("failed");
+  });
+
+  describe("sent again once the relay had stopped answering with its first transaction", () => {
+    /** The mint's first transaction is still unmined, and checking again put the same bytes in a second one. */
+    async function inTwoTransactions() {
+      const b = await browser({ mint: true });
+      b.relay.mines = false;
+      b.relay.fate = "lostAnswer";
+      await b.pay();
+      later(16 * MINUTE);
+      b.relay.fate = "answer";
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+      expect(sentOnePayment(b)).toBe(true);
+      return b;
+    }
+
+    it("ends bought when the first one ran and the second reverted on the spent nonce", async () => {
+      const b = await inTwoTransactions();
+      b.relay.mine(1);
+      b.chain.receipts.set(hashOf(2), "reverted");
+      expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+      expect(b.group()).toMatchObject({ status: "confirmed", txHash: hashOf(1) });
+      expect(b.signatures()).toBe(1);
+    });
+
+    it("ends bought when the first one ran and the second never shows", async () => {
+      const b = await inTwoTransactions();
+      b.relay.mine(1);
+      expect(await b.checkAgain()).toEqual({ status: "confirmed", txHash: hashOf(1) });
+    });
+
+    it("stays pending when the second reverted with the nonce unused: the first may still run", async () => {
+      const b = await inTwoTransactions();
+      b.chain.receipts.set(hashOf(2), "reverted");
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+      expect(await b.pay()).toMatchObject({ status: "skipped" });
+      b.relay.mine(1);
+      expect(await b.tab().checkAgain()).toMatchObject({ status: "confirmed", txHash: hashOf(1) });
+    });
+
+    it("stays pending when the second reverted and the chain can't be read", async () => {
+      const b = await inTwoTransactions();
+      b.relay.mine(1);
+      b.chain.receipts.set(hashOf(2), "reverted");
+      const { finalized } = b.evidence;
+      b.evidence.finalized = async () => {
+        throw new Error("RPC down");
+      };
+      expect(await b.checkAgain()).toEqual({ status: "pending", txHash: hashOf(2) });
+      b.evidence.finalized = finalized;
+      expect(await b.checkAgain()).toMatchObject({ status: "confirmed" });
+    });
+
+    it("ends not bought when another call spent the nonce", async () => {
+      const b = await inTwoTransactions();
+      b.evidence.execute(b.venue, BOOK.buyer, "0xbeef", `0x${"a2".repeat(32)}`);
+      b.chain.receipts.set(hashOf(2), "reverted");
+      expect(await b.checkAgain()).toMatchObject({ status: "failed", failure: { kind: "reverted", message: expect.stringContaining("took its place") } });
+      expect(b.group().status).toBe("failed");
+    });
+  });
+
+  it("sent in one transaction that reverted, ends not bought, whatever the chain's evidence", async () => {
+    const b = await browser({ mint: true });
+    b.relay.mines = false;
+    b.relay.fate = "lostAnswer";
+    await b.pay();
+    later(10 * MINUTE);
+    b.relay.fate = "answer";
+    b.chain.receipts.set(hashOf(1), "reverted");
+    expect(await b.checkAgain()).toMatchObject({ status: "failed", failure: { kind: "reverted" } });
+    expect(b.relay.posts).toHaveLength(2);
   });
 
   it("is never paid for a second time meanwhile: the group doesn't run again, nor does another group of the checkout", async () => {
@@ -353,6 +446,83 @@ describe("a MANA payment whose answer was lost", () => {
       expect(await b.pay(other)).toEqual({ status: "skipped", reason: AFTER_PENDING });
       expect(other.group()).toMatchObject({ status: "submitted", payment: { data: b.relay.posts[0]!.data } });
       expect(b.signatures()).toBe(1);
+    });
+
+    it("a payment the other tab ended isn't sent again from this one's copy", async () => {
+      const b = await browser({ mint: true });
+      b.relay.fate = "lostRequest";
+      await b.pay();
+      const other = b.tab();
+      later(2 * MINUTE);
+      b.relay.fate = "refuse";
+      expect(await b.checkAgain()).toMatchObject({ status: "failed" });
+      b.store.replaceCheckout(null);
+      b.relay.fate = "answer";
+      const posts = b.relay.posts.length;
+      expect(await other.checkAgain()).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+      expect(b.relay.posts).toHaveLength(posts);
+      expect(other.store.getSnapshot().checkout).toBeNull();
+      expect(b.nonce()).toBe(0n);
+    });
+
+    it("a payment the other tab found the transaction of is followed by it, not sent again", async () => {
+      const b = await browser();
+      b.relay.mines = false;
+      b.relay.fate = "lostAnswer";
+      await b.pay();
+      const other = b.tab();
+      b.relay.fate = "answer";
+      await b.checkAgain();
+      const posts = b.relay.posts.length;
+      expect(await other.checkAgain()).toEqual({ status: "pending", txHash: hashOf(1) });
+      expect(b.relay.posts).toHaveLength(posts);
+    });
+
+    describe("on a purchase that failed before", () => {
+      async function failedInBoth() {
+        const b = await browser({ mint: true });
+        b.wallet.next = "reject";
+        expect(await b.pay()).toMatchObject({ status: "failed" });
+        const other = b.tab();
+        expect(other.group()).toMatchObject({ status: "failed", attempts: 1 });
+        return { b, other, signed: b.signatures() };
+      }
+
+      it("the one that starts it again second takes the first one's payment, and signs nothing", async () => {
+        const { b, other, signed } = await failedInBoth();
+        b.relay.mines = false;
+        expect(await b.pay()).toMatchObject({ status: "pending" });
+        expect(await b.pay(other)).toEqual({ status: "skipped", reason: AFTER_PENDING });
+        expect(other.group()).toEqual(b.group());
+        expect(b.signatures()).toBe(signed + 1);
+      });
+
+      it("the second buys nothing once the first bought it, its checkout and its lines gone or not", async () => {
+        const { b, other, signed } = await failedInBoth();
+        const third = b.tab();
+        expect(await b.pay()).toMatchObject({ status: "confirmed" });
+        expect(await b.pay(other)).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+        expect(other.group()).toMatchObject({ status: "confirmed" });
+        b.store.removeLines(b.group().lineIds);
+        b.store.replaceCheckout(null);
+        expect(await b.pay(third)).toEqual({ status: "skipped", reason: CHANGED_ELSEWHERE });
+        expect(third.store.getSnapshot()).toMatchObject({ lines: [], checkout: null });
+        expect(b.signatures()).toBe(signed + 1);
+        expect(b.nonce()).toBe(1n);
+      });
+    });
+
+    it("a purchase the other tab made while this one was signing stops it before it is sent", async () => {
+      const b = await browser({ mint: true });
+      const other = b.tab();
+      const asked = b.wallet.request.bind(b.wallet);
+      b.wallet.request = async (args) => {
+        const answer = await asked(args);
+        if (args.method === "eth_signTypedData_v4") other.store.clear();
+        return answer;
+      };
+      expect(await b.pay()).toMatchObject({ status: "failed", failure: { message: expect.stringContaining("Another tab changed this cart") } });
+      expect(b.relay.posts).toEqual([]);
     });
 
     it("the other tab's cart changes leave the payment's record", async () => {

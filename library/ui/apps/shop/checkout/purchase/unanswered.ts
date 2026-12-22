@@ -39,6 +39,11 @@ export type PaymentEnding =
  * request only, and says nothing about the first.
  */
 const RELAY_REMEMBERS_MS = 23 * 60 * 60_000;
+/**
+ * How long the relay surely answers the same bytes with the transaction it sent them in. A little under its 15 minutes:
+ * past those, while the nonce is unused, it may send them in another one.
+ */
+const RELAY_REPEATS_MS = 13 * 60_000;
 /** How long a request that got no answer may still be on its way to the relay. */
 const ON_ITS_WAY_MS = 60_000;
 /** How long the relay may take to answer a payment sent again. */
@@ -49,11 +54,11 @@ const EXPIRY_MARGIN_S = 3_600n;
 const DECIMAL = /^\d{1,78}$/;
 const isTime = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
-/** The group's payment as stored, when it is a call `buyer` signed; null when it holds none, or none that can be read. */
-export function unansweredPayment(progress: GroupProgress, buyer: string): UnansweredPayment | null {
+/** The payment the group sent, as stored, when it is a call `buyer` signed; null when it holds none, or none that can be read. */
+export function signedPayment(progress: GroupProgress, buyer: string): UnansweredPayment | null {
   const key: Partial<GroupProgress["key"]> | undefined = progress.key;
   const payment: Partial<SignedPayment> | undefined = progress.payment;
-  if (!payment || key?.method !== "mana" || typeof key.chainId !== "number" || progress.txHash) return null;
+  if (!payment || key?.method !== "mana" || typeof key.chainId !== "number") return null;
   if (typeof payment.to !== "string" || typeof payment.data !== "string" || typeof payment.nonce !== "string" || !DECIMAL.test(payment.nonce)) return null;
   if (payment.fromBlock !== null && (typeof payment.fromBlock !== "string" || !DECIMAL.test(payment.fromBlock))) return null;
   if (!isTime(payment.firstSentAt) || !isTime(payment.unansweredAt)) return null;
@@ -61,6 +66,12 @@ export function unansweredPayment(progress: GroupProgress, buyer: string): Unans
   const execution = decodeExecuteMetaTransaction(metaTx, payment.data as Hex);
   if (execution?.from !== buyer.toLowerCase()) return null;
   return { payment: payment as SignedPayment, call: execution.functionData, chainId: key.chainId as ChainId, venue: { address: payment.to, metaTx } };
+}
+
+/** Whether the payment may have gone out in two transactions: it was sent again after the relay could stop answering with the first. */
+export function mayHaveTwoTransactions(payment: SignedPayment): boolean {
+  const apart = payment.unansweredAt - payment.firstSentAt;
+  return !(apart >= 0 && apart < RELAY_REPEATS_MS);
 }
 
 /** When the first of the call's listings ends (unix seconds): past it the contract refuses the whole call. Null for a mint. */
