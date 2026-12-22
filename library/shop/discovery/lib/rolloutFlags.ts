@@ -73,10 +73,17 @@ export const REMOTE_FLAG = {
   /**
    * An email account paying on Ethereum from its own address: its ETH for the network fee and its Ethereum MANA for the
    * price (Sites' features/shop/market/ethereum). It is not the final word: the web Shop offers it only with this on AND
-   * a thirdweb in-app session for the signed-in account here (`useEthereumByEmail`), and the in-app wallet's sender reads
-   * both again before each step. No host declares it, and neither the in-world Shop nor a Magic account uses it.
+   * a thirdweb in-app session for the signed-in account here, or its Magic sign-in with `ethereumByMagic` on too
+   * (`useEthereumByEmail`), and the sender reads them again before each step. No host declares it, and the in-world Shop
+   * doesn't use it.
    */
   ethereumByEmail: "shop-ethereum-by-email",
+  /**
+   * The same for an account signed in through Magic (Google, Apple, Discord, X), on top of `ethereumByEmail`: Magic signs
+   * only with both on. Off, a Magic account keeps the notice to use a web3 wallet on Ethereum; a thirdweb account doesn't
+   * read it.
+   */
+  ethereumByMagic: "shop-ethereum-by-magic",
 } as const;
 
 export type RemoteFlag = (typeof REMOTE_FLAG)[keyof typeof REMOTE_FLAG];

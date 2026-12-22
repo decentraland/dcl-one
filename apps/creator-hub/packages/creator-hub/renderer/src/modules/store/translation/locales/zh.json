@@ -1854,7 +1854,8 @@
       }
     },
     "terms": {
-      "updated_line": "最后更新：{date} · 版本 {version}",
+      "title": "Creator Fund 条款",
+      "updated_line": "最后更新：{date}",
       "region": "计划条款",
       "hint": "滚动到底部以查看完整条款。",
       "accept_checkbox": "我已阅读并接受 Creator Fund 计划条款",
@@ -1995,13 +1996,15 @@
         },
         "metrics": {
           "new_players": "可归因的新玩家",
-          "new_players_info": "过去 30 天内，首次进入 Decentraland、且第一天大部分时间都在你的地点度过的钱包。",
+          "new_players_info": "本周期至今，首次进入 Decentraland、且第一天大部分时间都在你的地点度过的钱包。",
+          "new_players_info_closed": "在本周期内首次进入 Decentraland、且第一天大部分时间都在你的地点度过的钱包。",
           "new_players_info_label": "关于可归因的新玩家",
           "d3_retention": "D3 留存率",
           "d3_retention_info_label": "关于 D3 留存率",
-          "playtime": "总游戏时长",
-          "playtime_info": "过去 30 天内玩家在你的地点停留的总时长。",
-          "playtime_info_label": "关于总游玩时长",
+          "playtime": "活跃游戏时长",
+          "playtime_info": "本周期至今玩家在你的地点停留的时长，不含挂机（AFK）时间。",
+          "playtime_info_closed": "本周期内玩家在你的地点停留的时长，不含挂机（AFK）时间。",
+          "playtime_info_label": "关于活跃游戏时长",
           "minutes": "{value} {minutes, plural, other {分钟}}",
           "no_data": "无数据"
         },
