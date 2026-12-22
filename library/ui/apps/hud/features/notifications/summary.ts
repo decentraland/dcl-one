@@ -109,10 +109,10 @@ const TEMPLATES: Record<string, (m: Record<string, unknown>) => { title: string;
   banned: () => ({ title: 'You Have Been Banned', body: 'Contact Support for more details.' }),
   ban_warning: () => ({ title: 'Policy Violation Detected', body: 'Your account has been flagged. Contact Support for more details.' }),
   ban_lifted: () => ({ title: 'Your Access Has Been Restored', body: 'Your ban has been lifted, and your account is now active again.' }),
-  // unity-explorer's UserBannedFromSceneNotification and UserUnbannedFromSceneNotification: the place's name over a fixed line
+  // These carry the place's name and no title of their own.
   user_banned_from_scene: (m) => ({ title: str(m, 'placeTitle') ?? 'Scene Access Restricted', body: 'Your access to this scene has been restricted by scene admins.' }),
   user_unbanned_from_scene: (m) => ({ title: str(m, 'placeTitle') ?? 'Scene Access Restored', body: 'Your access to this scene has been restored by scene admins.' }),
-  // The node sends these with their own title; the copy here is its own, for a notice that came without one.
+  // For an event notice that came without a title.
   events_started: (m) => ({ title: 'Event started', body: str(m, 'name') != null ? `The event ${str(m, 'name')} has begun!` : 'An event has begun!' }),
   events_ended: (m) => ({ title: 'Event ended', body: str(m, 'name') != null ? `The event ${str(m, 'name')} has ended.` : 'An event has ended.' })
 }

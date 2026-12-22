@@ -1117,8 +1117,8 @@ describe('passport photos', () => {
     await openPhotos(true)
     await userEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[0])
     const menu = screen.getByRole('menu', { name: 'Photo options' })
-    expect(within(menu).getByRole('menuitemcheckbox', { name: 'Make public' })).toHaveAttribute('aria-checked', 'true')
-    expect(within(menu).getAllByRole('menuitem').map((b) => b.textContent)).toEqual(['Share on X', 'Copy link', 'Download', 'Delete'])
+    expect(within(menu).getByRole('menuitemcheckbox', { name: 'Set as Public' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(menu).getAllByRole('menuitem').map((b) => b.textContent)).toEqual(['Share on X', 'Copy Link', 'Download', 'Delete'])
   })
 
   it('Delete from the grid asks first, then deletes and drops the photo', async () => {
@@ -1134,7 +1134,7 @@ describe('passport photos', () => {
   it('making a photo private takes it off the grid at once and closes its menu', async () => {
     const a = await openPhotos(true)
     await userEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[0])
-    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Make public' }))
+    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Set as Public' }))
     expect(a.setPublic).toHaveBeenCalledWith('p0', false)
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Open photo' })).toHaveLength(2))
     expect(screen.queryByRole('menu', { name: 'Photo options' })).toBeNull()
@@ -1145,7 +1145,7 @@ describe('passport photos', () => {
     a.setPublic = vi.fn(async () => ({ ok: false }))
     await openPhotos(true, a)
     await userEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[1])
-    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Make public' }))
+    await userEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Set as Public' }))
     expect(a.setPublic).toHaveBeenCalledWith('p1', false)
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Open photo' })).toHaveLength(3))
     const srcs = screen.getAllByRole('button', { name: 'Open photo' }).map((b) => b.querySelector('img')?.getAttribute('src'))

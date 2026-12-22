@@ -8,9 +8,10 @@
 //! announced. The first pass starts at the newest published transfer: the
 //! history is never replayed as notifications. Progress is
 //! `social.land_transfer_cursor` (one row, the last `(block_number,
-//! log_index)` handled), advanced with the notifications of each page in
-//! one transaction; the notification id is a uuid v5 of the event position,
-//! so a retried page inserts nothing twice.
+//! log_index)` handled). A page advances it in the transaction that queues
+//! its notifications. Approval-only progress is a disposable read hint tied
+//! to the current publication. The notification id is a uuid v5 of the event
+//! position, so a retried page inserts nothing twice.
 
 use std::time::Duration;
 
@@ -36,10 +37,40 @@ pub fn notification_id(block_number: i64, log_index: i32) -> Uuid {
 struct Registries {
     network: String,
     rewrites: i64,
-    has_cursor: bool,
+    cursor_block: Option<i64>,
+    cursor_log: Option<i32>,
+    needs_page: bool,
     land_registry: String,
     estate_registry: String,
     folded_block: i64,
+}
+
+/// Only the current lease holder reuses an empty scan. A rewrite may replace
+/// an approval with a transfer at a position we have never delivered.
+struct ApprovalTail {
+    publication: Registries,
+    cursor: (i64, i32),
+    through: (i64, i32),
+}
+
+impl ApprovalTail {
+    fn take_for_owner(
+        cached: &mut Option<(Option<u64>, Self)>,
+        owner: Option<u64>,
+    ) -> Option<Self> {
+        cached
+            .take()
+            .and_then(|(held, hint)| (held == owner).then_some(hint))
+    }
+
+    fn matches(&self, current: &Registries) -> bool {
+        self.publication.network == current.network
+            && self.publication.land_registry == current.land_registry
+            && self.publication.estate_registry == current.estate_registry
+            && self.publication.rewrites == current.rewrites
+            && current.cursor_block.zip(current.cursor_log) == Some(self.cursor)
+            && self.through.0 <= current.folded_block
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -108,18 +139,35 @@ impl Registries {
 /// One pass: every published transfer after the cursor, a page at a time.
 /// Returns the notifications inserted.
 pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
+    scan(pool, &mut None).await
+}
+
+async fn scan(pool: &PgPool, tail: &mut Option<ApprovalTail>) -> anyhow::Result<u64> {
+    let previous = tail.take();
+    let start = previous.as_ref().map(|hint| hint.through);
+    // Keep count(*) = 32 and LIMIT 32 in sync. A full prefix cannot rule
+    // out transfers farther ahead, so it must trigger a locked page read.
     let registries: Option<Registries> = sqlx::query_as(
-        "SELECT network, rewrites, land_registry, estate_registry, folded_block, \
-                EXISTS (SELECT 1 FROM social.land_transfer_cursor WHERE id = 1) AS has_cursor \
-         FROM land_authz.index_cursor \
-         WHERE folded_block IS NOT NULL ORDER BY network LIMIT 1",
+        "SELECT i.network, i.rewrites, i.land_registry, i.estate_registry, i.folded_block,
+                c.block_number AS cursor_block, c.log_index AS cursor_log,
+                (SELECT count(*) = 32 OR COALESCE(bool_or(
+                            e.kind = 'transfer' AND e.token_address IN (i.land_registry, i.estate_registry)), false)
+                 FROM (SELECT kind, token_address FROM land_authz.authz_event
+                       WHERE (block_number, log_index) > (coalesce($1, c.block_number), coalesce($2, c.log_index))
+                         AND block_number <= i.folded_block
+                       ORDER BY block_number, log_index LIMIT 32) e) AS needs_page
+         FROM land_authz.index_cursor i
+         LEFT JOIN social.land_transfer_cursor c ON c.id = 1
+         WHERE i.folded_block IS NOT NULL ORDER BY i.network LIMIT 1",
     )
+    .bind(start.map(|p| p.0))
+    .bind(start.map(|p| p.1))
     .fetch_optional(pool)
     .await?;
     let Some(registries) = registries else {
         return Ok(0);
     };
-    if !registries.has_cursor {
+    if registries.cursor_block.is_none() {
         let mut tx = pool.begin().await?;
         sqlx::query(
             "INSERT INTO social.land_transfer_cursor (id, block_number, log_index)
@@ -137,6 +185,16 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
         } else {
             tx.rollback().await?;
         }
+        return Ok(0);
+    }
+    // The prefix and its validation inputs come from the same snapshot.
+    // On a mismatch, ignore even a negative probe and read the durable page.
+    if !registries.needs_page
+        && previous
+            .as_ref()
+            .is_none_or(|hint| hint.matches(&registries))
+    {
+        *tail = previous;
         return Ok(0);
     }
     let mut emitted = 0;
@@ -162,6 +220,31 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
         .fetch_all(&mut *txn)
         .await?;
         let Some(last) = rows.last() else {
+            // Recheck for transfers and take the actual last log in one
+            // snapshot. A transfer from another registry leaves the tail open.
+            let through: Option<(i64, i32)> = sqlx::query_as(
+                "SELECT block_number, log_index FROM land_authz.authz_event
+                 WHERE (block_number, log_index) > ($1, $2) AND block_number <= $3
+                   AND (SELECT block_number FROM land_authz.authz_event
+                        WHERE (block_number, log_index) > ($1, $2) AND block_number <= $3
+                          AND kind = 'transfer'
+                        ORDER BY block_number, log_index LIMIT 1) IS NULL
+                 ORDER BY block_number DESC, log_index DESC LIMIT 1",
+            )
+            .bind(since_block)
+            .bind(since_log)
+            .bind(registries.folded_block)
+            .fetch_optional(&mut *txn)
+            .await?;
+            if let Some(through) = through
+                && registries.still_published(&mut txn).await?
+            {
+                *tail = Some(ApprovalTail {
+                    publication: registries,
+                    cursor: (since_block, since_log),
+                    through,
+                });
+            }
             txn.rollback().await?;
             break;
         };
@@ -207,6 +290,7 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
 }
 
 pub fn spawn(pool: PgPool, jobs: &crate::jobs::Jobs) {
+    let cached = std::sync::Arc::new(parking_lot::Mutex::new(None));
     jobs.register_delivery(
         "land-transfer-notifications",
         crate::jobs::PeriodicCfg::every(Duration::from_secs(POLL_SECS))
@@ -215,8 +299,12 @@ pub fn spawn(pool: PgPool, jobs: &crate::jobs::Jobs) {
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {
             let pool = pool.clone();
+            let cached = cached.clone();
             async move {
-                let emitted = run_once(&pool).await?;
+                let owner = ctx.lease().map(|lease| lease.acquisition());
+                let mut tail = ApprovalTail::take_for_owner(&mut cached.lock(), owner);
+                let emitted = scan(&pool, &mut tail).await?;
+                *cached.lock() = tail.map(|hint| (owner, hint));
                 if emitted > 0 {
                     tracing::info!(emitted, "LAND transfer notifications emitted");
                     ctx.progress(format!("{emitted} emitted"));
@@ -230,6 +318,30 @@ pub fn spawn(pool: PgPool, jobs: &crate::jobs::Jobs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_acquisition_discards_the_previous_owners_approval_tail() {
+        let hint = ApprovalTail {
+            publication: Registries {
+                network: "ethereum".into(),
+                rewrites: 1,
+                cursor_block: Some(100),
+                cursor_log: Some(0),
+                needs_page: false,
+                land_registry: "land".into(),
+                estate_registry: "estate".into(),
+                folded_block: 101,
+            },
+            cursor: (100, 0),
+            through: (101, 32),
+        };
+        let mut cached = Some((Some(7), hint));
+        let current = ApprovalTail::take_for_owner(&mut cached, Some(7)).unwrap();
+        assert!(cached.is_none());
+        cached = Some((Some(7), current));
+        assert!(ApprovalTail::take_for_owner(&mut cached, Some(8)).is_none());
+        assert!(cached.is_none());
+    }
 
     async fn wait_for_land_pass(jobs: &crate::jobs::Jobs, after: u64) -> u64 {
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -249,6 +361,22 @@ mod tests {
         })
         .await
         .expect("the LAND worker should wake before its one-minute timer")
+    }
+
+    async fn assert_skips_cursor_lock(pool: &PgPool, tail: &mut Option<ApprovalTail>) {
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM social.land_transfer_cursor WHERE id = 1 FOR UPDATE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), scan(pool, tail))
+                .await
+                .expect("idle pass should not lock the cursor")
+                .unwrap(),
+            0
+        );
+        holder.rollback().await.unwrap();
     }
 
     #[test]
@@ -331,7 +459,54 @@ mod tests {
             0,
             "the first pass starts at the newest published transfer"
         );
-        event(base + 1, 0, land, parcel_token, wallet.clone()).await;
+        // A registry approval alone must skip the cursor lock.
+        sqlx::query(
+            "INSERT INTO land_authz.authz_event
+                (block_number, log_index, block_time, token_address, kind, token_id)
+             VALUES ($1, 2, 1700000000, $2, 'approval', 1)",
+        )
+        .bind(base)
+        .bind(land)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_skips_cursor_lock(&pool, &mut None).await;
+        // An unrelated registry and an unpublished transfer are both idle.
+        // Hold the cursor from a second session to expose a needless lock.
+        event(
+            base + 1,
+            0,
+            "0x1111111111111111111111111111111111111111",
+            "42",
+            wallet.clone(),
+        )
+        .await;
+        event(base + 9, 0, land, parcel_token, wallet.clone()).await;
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM social.land_transfer_cursor WHERE id = 1 FOR UPDATE")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        // A later log in the seeded block becomes visible only after commit.
+        sqlx::query(
+            "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+             VALUES ($1, 1, 1700000000, $2, 'transfer', $3::numeric, $4)",
+        )
+        .bind(base).bind(land).bind(parcel_token).bind(&wallet)
+        .execute(&mut *writer).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), run_once(&pool))
+                .await
+                .expect("idle pass should not lock the cursor")
+                .unwrap(),
+            0
+        );
+        writer.commit().await.unwrap();
+        assert_eq!(
+            run_once(&pool).await.unwrap(),
+            1,
+            "the next pass sees the new log in the seeded block"
+        );
         event(base + 1, 1, estate, "42", wallet.clone()).await;
         event(base + 2, 0, land, parcel_token, estate.to_string()).await;
         event(
@@ -342,7 +517,6 @@ mod tests {
             crate::shared::identity::ZERO_ADDRESS.to_string(),
         )
         .await;
-        event(base + 9, 0, land, parcel_token, wallet.clone()).await;
         // A concurrent rewrite holds the publication row. The page is
         // rolled back without waiting for the indexer or moving the cursor.
         let mut rewrite = pool.begin().await.unwrap();
@@ -360,7 +534,7 @@ mod tests {
             0
         );
         rewrite.rollback().await.unwrap();
-        assert_eq!(run_once(&pool).await.unwrap(), 2);
+        assert_eq!(run_once(&pool).await.unwrap(), 1);
         assert_eq!(run_once(&pool).await.unwrap(), 0, "nothing twice");
         let rows: Vec<(serde_json::Value,)> =
             sqlx::query_as("SELECT metadata FROM social.notifications WHERE address = $1 AND type = $2 ORDER BY occurred_at, metadata->>'category' DESC")
@@ -473,6 +647,122 @@ mod tests {
         wait_for_land_pass(&jobs, published).await;
         assert_eq!(count().await.unwrap(), 1);
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        let replacement = "0x1111111111111111111111111111111111111111";
+        event(base + 10, 1, replacement, "44", wallet.clone()).await;
+        assert_eq!(run_once(&pool).await.unwrap(), 0);
+        sqlx::query("UPDATE land_authz.index_cursor SET estate_registry=$1, rewrites=rewrites+1")
+            .bind(replacement)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            run_once(&pool).await.unwrap(),
+            1,
+            "each pass reads the current registries"
+        );
+        sqlx::query(
+            "INSERT INTO land_authz.authz_event
+                (block_number,log_index,block_time,token_address,kind,token_id)
+             SELECT $1,i,1700000002,$2,'approval',i FROM generate_series(2,65) i",
+        )
+        .bind(base + 10)
+        .bind(land)
+        .execute(&pool)
+        .await
+        .unwrap();
+        event(base + 10, 66, replacement, "45", wallet.clone()).await;
+        assert_eq!(
+            run_once(&pool).await.unwrap(),
+            1,
+            "the full page finds a transfer beyond the probe"
+        );
+        // Exactly one full probe of approvals. A concurrent publication
+        // prevents caching the tail. A retry must leave durable progress alone.
+        sqlx::query(
+            "INSERT INTO land_authz.authz_event
+                (block_number,log_index,block_time,token_address,kind,token_id)
+             SELECT $1,i,1700000003,$2,'approval',i FROM generate_series(67,98) i",
+        )
+        .bind(base + 10)
+        .bind(land)
+        .execute(&pool)
+        .await
+        .unwrap();
+        event(base + 11, 0, land, parcel_token, wallet.clone()).await;
+        let position = || {
+            sqlx::query_as::<_, (i64, i32)>(
+                "SELECT block_number, log_index FROM social.land_transfer_cursor WHERE id=1",
+            )
+            .fetch_one(&pool)
+        };
+        let mut publisher = pool.begin().await.unwrap();
+        sqlx::query("SELECT network FROM land_authz.index_cursor FOR UPDATE")
+            .execute(&mut *publisher)
+            .await
+            .unwrap();
+        let mut tail = None;
+        assert_eq!(scan(&pool, &mut tail).await.unwrap(), 0);
+        assert!(tail.is_none());
+        assert_eq!(position().await.unwrap(), (base + 10, 66));
+        publisher.rollback().await.unwrap();
+        assert_eq!(scan(&pool, &mut tail).await.unwrap(), 0);
+        assert_eq!(tail.as_ref().unwrap().through, (base + 10, 98));
+        assert_eq!(position().await.unwrap(), (base + 10, 66));
+        assert_skips_cursor_lock(&pool, &mut tail).await;
+
+        // A later rewrite replaces one of the scanned approvals. Its recipient
+        // must get one notice even though the cached prefix ends beyond it.
+        let mut rewrite = pool.begin().await.unwrap();
+        sqlx::query(
+            "UPDATE land_authz.authz_event SET kind='transfer', account=$1
+                     WHERE block_number=$2 AND log_index=73",
+        )
+        .bind(&wallet)
+        .bind(base + 10)
+        .execute(&mut *rewrite)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE land_authz.index_cursor SET rewrites=rewrites+1")
+            .execute(&mut *rewrite)
+            .await
+            .unwrap();
+        rewrite.commit().await.unwrap();
+        assert_eq!(scan(&pool, &mut tail).await.unwrap(), 1);
+        assert!(tail.is_none());
+        assert_eq!(position().await.unwrap(), (base + 10, 73));
+        assert_eq!(run_once(&pool).await.unwrap(), 0);
+
+        event(base + 10, 99, land, parcel_token, wallet.clone()).await;
+        assert_eq!(run_once(&pool).await.unwrap(), 1);
+        sqlx::query("UPDATE land_authz.index_cursor SET last_block=$1, folded_block=$1")
+            .bind(base + 11)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(run_once(&pool).await.unwrap(), 1);
+        assert_eq!(run_once(&pool).await.unwrap(), 0);
+
+        // A transfer from a different registry may become relevant after
+        // configuration changes, even beyond a full prefix of approvals.
+        sqlx::query(
+            "INSERT INTO land_authz.authz_event
+                (block_number,log_index,block_time,token_address,kind,token_id)
+             SELECT $1,i,1700000004,$2,'approval',i FROM generate_series(1,32) i",
+        )
+        .bind(base + 11)
+        .bind(land)
+        .execute(&pool)
+        .await
+        .unwrap();
+        event(base + 11, 33, estate, "46", wallet.clone()).await;
+        assert_eq!(run_once(&pool).await.unwrap(), 0);
+        assert_eq!(position().await.unwrap(), (base + 11, 0));
+        sqlx::query("UPDATE land_authz.index_cursor SET estate_registry=$1, rewrites=rewrites+1")
+            .bind(estate)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(run_once(&pool).await.unwrap(), 1);
         pool.close().await;
         let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE \"{name}\" WITH (FORCE)"

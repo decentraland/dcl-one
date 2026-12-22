@@ -78,7 +78,7 @@ describe('notifications panel clicks', () => {
     expect(screen.queryByRole('button', { name: /New Badge Unlocked!/ })).toBeNull()
   })
 
-  it("a scene ban or its lifting reads as unity-explorer's copy with the place's name and opens nothing", () => {
+  it("a scene ban or its lifting names the place, says what changed and opens nothing", () => {
     render(
       <NotificationsPanel
         notifications={panel({

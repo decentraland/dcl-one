@@ -2602,3 +2602,93 @@ async fn wallet_rentals_uses_the_published_chain_and_current_custody() {
     let (status, _, _) = request(path).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn expired_offer_is_hidden_before_pagination_and_relisting_has_one_winner() {
+    use super::db::{ListingFilters, ListingQuery, PriceFilters};
+    let Some(own) = crate::test_db::OwnDatabase::create("rental_read_expiry").await else {
+        return;
+    };
+    let db = Database::new(own.pool.clone());
+    let first = insert(&db, "27", LESSOR, "old").await.unwrap();
+    sqlx::query(
+        "UPDATE signatures.rentals SET expiration=timezone('UTC',now())-interval '1 second'",
+    )
+    .execute(&own.pool)
+    .await
+    .unwrap();
+    for (status, total) in [("open", 0), ("cancelled", 1)] {
+        let page = db
+            .get_listings(&ListingQuery {
+                sort_by: None,
+                sort_direction: None,
+                offset: 0,
+                limit: 1,
+                history: true,
+                filter: ListingFilters {
+                    status: vec![status.to_owned()],
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, total);
+        if total == 1 {
+            assert_eq!(page.results[0].status, status);
+        }
+    }
+    assert!(
+        db.get_prices(&PriceFilters::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        db.open_listing_conflict(&creation("27", "next"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        crate::market::rentals::newest_listings(&own.pool, 1, &["open".to_owned()])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A duplicate signature must roll back the physical close as well.
+    assert!(insert(&db, "27", LESSOR, "old").await.is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT status::text FROM signatures.rentals WHERE signature='old'"
+        )
+        .fetch_one(&own.pool)
+        .await
+        .unwrap(),
+        "open"
+    );
+    let (a, b) = tokio::join!(
+        insert(&db, "27", LESSOR, "new-a"),
+        insert(&db, "27", LESSOR, "new-b")
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let conflict = a.err().or_else(|| b.err()).unwrap();
+    assert!(Database::is_open_conflict(&conflict));
+    assert_eq!(
+        db.get_listing_by_id(&first.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "cancelled"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT cancel_reason FROM signatures.rentals WHERE signature='old'"
+        )
+        .fetch_one(&own.pool)
+        .await
+        .unwrap(),
+        "expired"
+    );
+    own.drop().await;
+}

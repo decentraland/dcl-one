@@ -52,8 +52,7 @@
   line-height: 28px;
   font-weight: 500;
 }
-.shop-ta .shop-bids__status,
-.shop-ta .shop-bids__done {
+.shop-ta .shop-bids__status {
   padding: 32px 20px;
 }
 

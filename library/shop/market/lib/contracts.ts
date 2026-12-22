@@ -240,6 +240,7 @@ export const LEGACY_MARKETPLACE_ABI = parseAbi([
 
 export const LEGACY_BID_ABI = parseAbi([
   "function cancelBid(address _tokenAddress, uint256 _tokenId)",
+  "function bidCounterByToken(address _tokenAddress, uint256 _tokenId) view returns (uint256)",
   "function bidIndexByBidId(bytes32 _bidId) view returns (uint256)",
   "function getBidByToken(address _tokenAddress, uint256 _tokenId, uint256 _index) view returns (bytes32 bidId, address bidder, uint256 price, uint256 expiresAt)",
 ]);

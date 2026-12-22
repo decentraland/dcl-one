@@ -27,8 +27,11 @@ processed results into Registry response shapes, in request order.
 Non-profile entities and profiles without a usable avatar are omitted; an entity
 missing its id, pointer or timestamp is logged and omitted. As the Registry, a
 failed lookup layer is logged and answers 200 with what was found: a failed entity
-read leaves out its 1000 pointers, and the ownership pass runs per 128 entities, so a
-failed pass leaves out its chunk only. Unvalidated metadata is never served. Since
+read leaves out its 1000 pointers. The ownership pass runs per 128 entities.
+The first failed ownership pass in a request gets one more attempt on the
+same entities. This bounds the extra reader work during an outage to one
+chunk per request. Any chunk that still fails is omitted. Unvalidated
+metadata is never served. Since
 these answers are 200s, each failure also counts in
 `profiles_lookup_failures_total{route,layer}` for alerting. Full profiles carry the entity
 timestamp as a JSON number and both answers keep the Registry's key order, as the

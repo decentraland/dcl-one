@@ -29,9 +29,9 @@ const shopEthereumSend: EthereumSend = async (account, tx, intent, step, live) =
 };
 
 // It also signs the account's confirmed offers on Ethereum, which its everyday check never takes.
-const shopEthereumOffer: EthereumOfferSign = async (account, typedData, intent) => {
+const shopEthereumOffer: EthereumOfferSign = async (account, typedData, intent, live) => {
   const { defaultEthereumOffer } = await import("@/features/shop/market/ethereum/defaultSender");
-  return defaultEthereumOffer(account, typedData, intent);
+  return defaultEthereumOffer(account, typedData, intent, live);
 };
 
 /** The wallet host for the Shop from sites' auth; the return destination is the page the buyer is on. */

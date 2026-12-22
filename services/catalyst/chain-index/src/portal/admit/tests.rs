@@ -381,6 +381,7 @@ impl LogSource for &FakeRpc {
             requests,
             charge: requests,
             portal_sends: 0,
+            shortening: Default::default(),
         })
     }
     async fn block_times(&self, _logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
@@ -1467,6 +1468,33 @@ async fn rpc_cost_follows_the_sending_source_through_retries_failure_and_cancell
     }
 }
 
+#[tokio::test]
+async fn only_block_limits_can_set_an_explicit_scan_width() {
+    use crate::runtime::Shortening;
+    for (message, end, cause) in [
+        (
+            "range exceeds limit of 2,000 blocks",
+            2099,
+            Shortening::ExplicitLimit,
+        ),
+        ("response exceeds limit of 1 MB", 5099, Shortening::Unknown),
+        ("Exceeds Limit Of 20", 119, Shortening::Range),
+    ] {
+        let (url, seen) = scripted_rpc(vec![
+            json!({"error": {"code": -32000, "message": message}}),
+            json!({"result": []}),
+        ])
+        .await;
+        let http = crate::http::Outbound::for_tests();
+        let (_, upper, requests, reason) = crate::rpc::Rpc::at(&http, &url)
+            .get_logs_with_cause(100, 10_099, &json!([A]), &json!([T0]), 10)
+            .await
+            .unwrap();
+        assert_eq!((upper, requests, reason), (end, 2, cause), "{message}");
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
+}
+
 /// Count actual HTTP requests for an ordinary catch-up window and a failed one.
 #[tokio::test]
 async fn log_range_request_costs() {
@@ -2450,4 +2478,25 @@ async fn a_hold_another_reader_set_ends_with_one_probe() {
         "{reached:?}"
     );
     assert_eq!(portal.page_count(), 1, "one probe");
+}
+
+#[tokio::test]
+async fn observations_record_each_log_retry_and_the_final_empty_success() {
+    let http = crate::http::Outbound::for_tests();
+    let mut script = vec![json!({"error":{"message":"unrecognized"}}); 3];
+    script.push(json!({"result":[]}));
+    let (url, _) = scripted_rpc(script).await;
+    let cost = crate::rpc::RpcCost::new("shared", "matic", "group");
+    let rpc = crate::rpc::Rpc::at(&http, &url).with_cost(&cost);
+    let rows = crate::observe::capture(async {
+        rpc.get_logs_bounded(100, 10_099, &json!([A]), &json!([T0]), 4)
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(rows.len(), 4);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["ordinal"], i + 1);
+        assert_eq!(row["logs"], if i == 3 { json!(0) } else { Value::Null });
+    }
 }

@@ -1,5 +1,4 @@
-// Where clicking a notification leads, by its type, as unity-explorer's click handlers route each one:
-// one rule for the panel's rows and the new-notification toast.
+// Where clicking a notification leads, by its type: one rule for the panel's rows and the new-notification toast.
 
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import { eventDestination, type EventDestination } from '@explorer-core/features/events/eventsApi'
@@ -38,8 +37,7 @@ export function eventJump(link: unknown): EventDestination | null {
   return (realm != null ? eventDestination({ ...parcel, world: true, server: realm }) : null) ?? eventDestination(parcel)
 }
 
-/** An event that started travels to it, as unity-explorer's event notification handler does: its World, or its
- *  parcel in Genesis City. */
+/** An event that started travels to it: its World, or its parcel in Genesis City. */
 export function eventStartTarget(n: AppNotification, map?: NotificationClickContext['map']): (() => void) | undefined {
   if (n.type !== 'events_started' || map == null) return undefined
   const dest = eventJump(n.metadata.link)
@@ -47,7 +45,7 @@ export function eventStartTarget(n: AppNotification, map?: NotificationClickCont
   return () => void (dest.kind === 'world' ? map.changeRealm(dest.realm) : map.teleportToPlace(dest.x, dest.y))
 }
 
-/** A badge granted opens the player's own passport on Badges at that badge, as unity-explorer's passport does. */
+/** A badge granted opens the player's own passport on Badges at that badge. */
 export function badgeTarget(n: AppNotification, selfAddress?: string | null): (() => void) | undefined {
   if (n.type !== 'badge_granted' || !selfAddress) return undefined
   const badge = typeof n.metadata.id === 'string' && n.metadata.id ? n.metadata.id : undefined

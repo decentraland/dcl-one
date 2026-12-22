@@ -11,12 +11,14 @@ import {
   AssetCard,
   NameActions,
   EmptyState,
-  BackpackUpperBody,
   GeneralGrid,
   GeneralMapPin,
-  GeneralName,
   GeneralSecondaryBarEmotes,
+  GeneralSecondaryBarWearables,
+  MenusMention,
   Button,
+  useProfileCopy,
+  type ProfileCopy,
 } from "@dcl/one-ui";
 
 
@@ -28,8 +30,9 @@ import {
 } from "@/data/lib/catalyst/marketplace/profile-collectibles";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
-import { catalogueTotal, loadedRows, loadMore, unreadyState, useRouterClick, ShopCardRouterLink } from "./collectibles";
+import { catalogueTotal, listText, loadedRows, loadMore, unreadyState, useRouterClick, ShopCardRouterLink } from "./collectibles";
 import { useProfileAssetCategories, useProfileAssets } from "./hooks";
+import { GET_A_NAME_HREF } from "./ProfileShell";
 
 /** Where the owner's empty Assets sends them: the Shop. */
 export const SHOP_HREF = SHOP_BASE;
@@ -40,25 +43,24 @@ export type ProfileAssetsScreenProps = {
 
 const ICON = { size: 20, "aria-hidden": true } as const;
 
-const CATEGORY_TABS: CategoryOption<AssetCategory | null>[] = [
-  { value: null, label: "All" },
-  {
-    value: "wearable",
-    label: "Wearables",
-    icon: <BackpackUpperBody {...ICON} />,
-  },
-  {
-    value: "emote",
-    label: "Emotes",
-    icon: <GeneralSecondaryBarEmotes {...ICON} />,
-  },
-  { value: "ens", label: "Names", icon: <GeneralName {...ICON} /> },
-  { value: "parcel", label: "Lands", icon: <GeneralMapPin {...ICON} /> },
-  { value: "estate", label: "Estates", icon: <GeneralGrid {...ICON} /> },
-];
-
-function countLabel(total: number): string {
-  return total === 1 ? "1 asset" : `${total} assets`;
+/** The category tabs, named in the site's language. */
+function categoryTabs(copy: ProfileCopy["screens"]): CategoryOption<AssetCategory | null>[] {
+  return [
+    { value: null, label: copy.all },
+    {
+      value: "wearable",
+      label: copy.wearables,
+      icon: <GeneralSecondaryBarWearables {...ICON} />,
+    },
+    {
+      value: "emote",
+      label: copy.emotes,
+      icon: <GeneralSecondaryBarEmotes {...ICON} />,
+    },
+    { value: "ens", label: copy.names, icon: <MenusMention {...ICON} /> },
+    { value: "parcel", label: copy.lands, icon: <GeneralMapPin {...ICON} /> },
+    { value: "estate", label: copy.estates, icon: <GeneralGrid {...ICON} /> },
+  ];
 }
 
 function tokenHref(asset: ProfileAsset): string {
@@ -68,8 +70,12 @@ function tokenHref(asset: ProfileAsset): string {
 /** The owner's Assets tab: every token they hold, or one category, a page at a time. */
 export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
   const [selectedCategory, setCategory] = useState<AssetCategory | null>(null);
+  const text = useProfileCopy();
+  const copy = text.screens;
   const optional = useProfileAssetCategories(profile.address);
-  const categories = CATEGORY_TABS.filter(({ value }) =>
+  // Names is always offered, so an owner without one reaches its empty state and the way to get one.
+  const categories = categoryTabs(copy).filter(({ value }) =>
+    value === "ens" ||
     !OPTIONAL_ASSET_CATEGORIES.some((category) => category === value) ||
     optional.some((category) => category === value),
   );
@@ -80,7 +86,7 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
   const focus = useFocusNewRows(rows.length, query.dataUpdatedAt + query.errorUpdatedAt);
   const routerClick = useRouterClick();
 
-  const { filters, panel } = useCategoryTabs("Assets shown", categories, category, setCategory);
+  const { filters, panel } = useCategoryTabs(copy.assetsShown, categories, category, setCategory);
 
   const names = category === "ens";
   // Assets is only offered on the owner's own profile, so its empty state speaks to the owner.
@@ -89,29 +95,51 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
       query,
       rows,
       {
-        noun: "assets",
-        unavailable: "Assets are unavailable right now.",
-        unreadable: "These assets could not be read right now.",
+        noun: copy.assetsNoun,
+        unavailable: copy.assetsUnavailable,
+        unreadable: copy.assetsUnreadable,
+        rows: names,
       },
       focus,
+      listText(text),
     ) ??
     (!query.data || rows.length === 0
-      ? category !== null
-        ? { kind: "empty-note", message: countLabel(0) }
-        : {
+      ? names
+        ? {
             kind: "empty",
-            label: "No assets yet",
+            label: copy.noNamesTitle,
             children: (
               <EmptyState
                 size="lg"
                 iconWash
-                icon={<BackpackUpperBody size={48} />}
-                title="No assets yet"
+                icon={<MenusMention size={48} />}
+                title={copy.noNamesTitle}
                 titleAnnouncedSeparately
-                subtitle="Go to the Shop and start creating your unique look"
+                subtitle={copy.noNamesSubtitle}
+                actions={
+                  <Button href={GET_A_NAME_HREF} onClick={routerClick(GET_A_NAME_HREF)} size="lg">
+                    {text.getName}
+                  </Button>
+                }
+              />
+            ),
+          }
+        : category !== null
+        ? { kind: "empty-note", message: copy.assetCount(0) }
+        : {
+            kind: "empty",
+            label: copy.noAssetsTitle,
+            children: (
+              <EmptyState
+                size="lg"
+                iconWash
+                icon={<GeneralSecondaryBarWearables size={48} />}
+                title={copy.noAssetsTitle}
+                titleAnnouncedSeparately
+                subtitle={copy.noAssetsSubtitle}
                 actions={
                   <Button href={SHOP_HREF} onClick={routerClick(SHOP_HREF)} size="lg">
-                    Go to the Shop
+                    {copy.goToShop}
                   </Button>
                 }
               />
@@ -119,7 +147,7 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
           }
       : {
           kind: "list",
-          count: countLabel(catalogueTotal(query.data)),
+          count: copy.assetCount(catalogueTotal(query.data)),
           layout: names ? "rows" : "grid",
           children: rows.map((asset) => (
             <CollectiblesItem key={asset.id}>
@@ -139,7 +167,7 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
             </CollectiblesItem>
           )),
           listRef: focus.listRef,
-          more: loadMore(query, "assets", () => focus.expectRowsFrom(rows.length)),
+          more: loadMore(query, copy.assetsNoun, () => focus.expectRowsFrom(rows.length)),
         });
 
   return (
