@@ -28,6 +28,8 @@ pub(crate) const PUBLIC_TTL: Duration = Duration::from_secs(90);
 pub(crate) const ADMISSION_TTL: Duration = Duration::from_secs(5);
 const AUTHORITATIVE_SERVER_IDENTITY: &str = "authoritative-server";
 
+/// The LiveKit World rooms and players [`Presence::comms_stats`] reads.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 pub struct CommsStats {
     pub rooms: i64,
@@ -78,6 +80,65 @@ impl Scope {
                     .is_some_and(|tail| tail.is_empty() || tail.starts_with('-'))
             })
         })
+    }
+}
+
+/// Complete reads and exact-room checks keep the global fence. Each World
+/// checks one bucket, so a collision can only force an extra refresh. No
+/// event name is retained, even if the room never appears in an inventory.
+#[derive(Clone)]
+struct UnseenRooms {
+    all: u64,
+    worlds: [u64; 256],
+}
+
+impl Default for UnseenRooms {
+    fn default() -> Self {
+        Self {
+            all: 0,
+            worlds: [0; 256],
+        }
+    }
+}
+
+impl UnseenRooms {
+    fn bucket(world: &str) -> usize {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        world.hash(&mut hasher);
+        usize::from(hasher.finish().to_le_bytes()[0])
+    }
+
+    fn generation(&self, scope: Option<&Scope>) -> u64 {
+        match scope {
+            Some(Scope::Lobby(world) | Scope::Scenes(world)) => self.worlds[Self::bucket(world)],
+            Some(Scope::Room(_)) | None => self.all,
+        }
+    }
+
+    fn invalidate(&mut self, room: &str) {
+        self.all = self.all.wrapping_add(1);
+        let bucket = if let Some((world, _)) = crate::rooms::decode_world_scene_room(room) {
+            Some(Self::bucket(world.key()))
+        } else if let Some(raw) = room.strip_prefix(crate::rooms::WORLD_ROOM_PREFIX)
+            // A hyphen can separate a legacy World and scene ID, even when
+            // the whole suffix is also a valid lobby name.
+            && !raw.contains('-')
+            && let Ok(world) = crate::world_identity::WorldName::parse(raw)
+            && raw == world.key()
+        {
+            Some(Self::bucket(raw))
+        } else {
+            None
+        };
+        if let Some(index) = bucket {
+            self.worlds[index] = self.worlds[index].wrapping_add(1);
+        } else {
+            // Legacy and undecodable names may match more than one World.
+            for generation in &mut self.worlds {
+                *generation = generation.wrapping_add(1);
+            }
+        }
     }
 }
 
@@ -140,7 +201,7 @@ struct Complete {
     /// Relevant rooms left out because this node refuses their names.
     refused: Vec<String>,
     observed: Option<Observation>,
-    unknown_generation: u64,
+    unseen: UnseenRooms,
 }
 impl Complete {
     fn uncertain_for(&self, scope: &Scope) -> bool {
@@ -347,7 +408,7 @@ struct AdmissionSample {
 struct StateData {
     complete: Arc<Complete>,
     generations: HashMap<String, u64>,
-    unknown_generation: u64,
+    unseen: UnseenRooms,
     admission: HashMap<Scope, AdmissionSample>,
 }
 
@@ -389,8 +450,7 @@ impl Presence {
         Self::default()
     }
 
-    /// Bounded invalidation: unseen rooms bump one epoch rather than allocating
-    /// attacker-controlled event keys. Known rooms retain independent generations.
+    /// Known rooms retain independent generations.
     /// A name that can never classify as relevant (island, voice chat) is never
     /// counted, so its events leave every occupancy read valid.
     pub fn invalidate_room(&self, room: &str) {
@@ -398,7 +458,7 @@ impl Presence {
         if let Some(generation) = state.generations.get_mut(room) {
             *generation = generation.wrapping_add(1);
         } else if crate::rooms::may_classify_relevant(room) {
-            state.unknown_generation = state.unknown_generation.wrapping_add(1);
+            state.unseen.invalidate(room);
         } else {
             return;
         }
@@ -477,12 +537,16 @@ impl Presence {
             .map(|(world, members)| (world, crate::casts::len_i64(members)))
             .collect())
     }
-    /// LiveKit lobby occupancy per World, read by the presence archive until it moves to
-    /// the population view; no public answer reads it.
-    pub fn world_counts(&self) -> Vec<(String, i64)> {
+    // Test inspection of the LiveKit room model that admission and the badge sweeper read.
+    // No answer counts from it: online counts come from the population view.
+
+    /// LiveKit lobby occupancy per World.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn livekit_lobby_counts(&self) -> Vec<(String, i64)> {
         self.visible()
             .map_or_else(|_| Vec::new(), |view| Self::counts_of(&view))
     }
+    #[cfg(any(test, feature = "test-support"))]
     fn counts_of(complete: &Complete) -> Vec<(String, i64)> {
         let mut counts = HashMap::new();
         for room in &complete.rooms {
@@ -494,6 +558,8 @@ impl Presence {
         out.sort();
         out
     }
+    /// LiveKit World rooms with a player, and their distinct players.
+    #[cfg(test)]
     pub fn comms_stats(&self) -> CommsStats {
         let Ok(view) = self.visible() else {
             return CommsStats { rooms: 0, users: 0 };
@@ -512,9 +578,10 @@ impl Presence {
             users: crate::casts::len_i64(identities.len()),
         }
     }
-    /// Public lobby projection only. Admission must use the bounded async API.
-    pub fn world_participant_count(&self, world: &str) -> i64 {
-        self.world_counts()
+    /// LiveKit lobby occupancy of one World.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn livekit_lobby_count(&self, world: &str) -> i64 {
+        self.livekit_lobby_counts()
             .into_iter()
             .find(|(w, _)| w == &world.to_lowercase())
             .map_or(0, |(_, n)| n)
@@ -567,7 +634,7 @@ impl Presence {
         let state = self.state.lock();
         let roster = state.complete.rooms.iter().find(|r| r.name == room)?;
         (roster.observed.fresh(PUBLIC_TTL)
-            && state.complete.unknown_generation == state.unknown_generation
+            && state.complete.unseen.all == state.unseen.all
             && state.generations.get(room) == Some(&roster.generation)
             && roster
                 .participants
@@ -583,9 +650,10 @@ impl Presence {
 
     pub(crate) fn cached_admission(&self, scope: &Scope) -> Option<Arc<AdmissionRoster>> {
         let state = self.state.lock();
+        let generation = state.unseen.generation(Some(scope));
         if let Some(sample) = state.admission.get(scope).filter(|sample| {
             sample.roster.fresh()
-                && sample.unknown_generation == state.unknown_generation
+                && sample.unknown_generation == generation
                 && sample
                     .generations
                     .iter()
@@ -595,7 +663,7 @@ impl Presence {
         }
         let complete = &state.complete;
         let started = complete.started?;
-        if complete.unknown_generation != state.unknown_generation
+        if complete.unseen.generation(Some(scope)) != generation
             || complete.uncertain_for(scope)
             || started.elapsed() >= ADMISSION_TTL
         {
@@ -629,7 +697,7 @@ impl Presence {
             started: Some(Instant::now()),
             refused: vec![],
             observed: Some(Observation::now()),
-            unknown_generation: state.unknown_generation,
+            unseen: state.unseen.clone(),
         });
         state.generations.clear();
         state.admission.clear();

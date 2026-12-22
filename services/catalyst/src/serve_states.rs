@@ -72,6 +72,7 @@ pub(super) async fn ops_states(
             analytics,
         )));
     }
+    shop::spawn_transaction_reconciliation(jobs, sources.economy, &credits);
     credits.spawn_jobs(jobs).await;
 
     let rpc = ops::rpc::State::new(
@@ -238,7 +239,7 @@ pub(super) async fn worlds_states(
                         .unwrap_or(worlds::core::upload_limits::DEFAULT_MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE),
                 }
                 .for_one_of(
-                    config.node.fleet_api_processes,
+                    config.node.fleet.api_processes,
                     worlds::core::deploy::MAX_UPLOAD_SIZE_BYTES as u64,
                 ),
             )
@@ -438,6 +439,7 @@ pub(super) async fn worlds_states(
 /// right after `worlds::app_router`, where that router used to add them, and
 /// the gatekeeper's right before the social router, where it held them.
 pub(super) struct CommsStage {
+    pub(super) connector_job: Option<tokio_util::sync::CancellationToken>,
     pub(super) archipelago: crate::comms::archipelago::AppState,
     pub(super) gatekeeper: crate::comms::gatekeeper::SharedState,
 }
@@ -512,6 +514,7 @@ pub(super) async fn comms_states(
         island_token_ttl_seconds: config.worlds.cluster_island_token_ttl_seconds,
         self_hosted_token_quarantine: config.worlds.cluster_self_hosted_token_quarantine,
         drain_timeout_ms: config.worlds.cluster_drain_timeout_ms,
+        broker_grace_ms: config.worlds.cluster_broker_grace_ms,
         peer_state_max: config.worlds.cluster_peer_state_max,
         peer_state_ttl_ms: config.worlds.cluster_peer_state_ttl_ms,
         control_v4_audience: non_empty(&config.worlds.archipelago_control_v4_audience),
@@ -553,20 +556,20 @@ pub(super) async fn comms_states(
     gatekeeper
         .presence
         .attach_population(archipelago.statistics.population());
-    if primary && config.node.connector_role_leased {
+    let connector_job = primary.then(|| {
         // No term is open until this process takes the role's lease.
         archipelago.restart.close_term();
         gatekeeper.start_island_feed_leased(
             jobs,
             archipelago.clone(),
             archipelago::CONNECTOR_ROLE_JOB,
+            non_empty(&config.node.connector_rollout_cohort),
             archipelago.clone(),
-        );
-    } else if primary {
-        gatekeeper.start_island_feed(jobs, archipelago.clone());
-    }
+        )
+    });
     archipelago::spawn_jobs(&archipelago, jobs);
     Ok(CommsStage {
+        connector_job,
         archipelago,
         gatekeeper,
     })
@@ -747,6 +750,7 @@ pub(super) fn social_states(
                 notifications_cdn_url: config.notifications_cdn_url(),
                 shop_email_assets_url: config.shop_email_assets_url(),
                 sendgrid_api_key: non_empty(&config.social.sendgrid_api_key),
+                sendgrid_account_api_key: non_empty(&config.social.sendgrid_account_api_key),
                 api_url: config.social.sendgrid_api_url.clone(),
                 disposable_list_url: config.social.disposable_email_domains_url.clone(),
                 disposable_min_domains: config.social.disposable_email_domains_min,

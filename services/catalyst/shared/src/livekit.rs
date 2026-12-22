@@ -1541,11 +1541,10 @@ impl<'a> IngressClient<'a> {
             .unwrap_or_default())
     }
 
-    /// Exact ingress state for reconciliation. Unknown states preserve the SQL flag.
-    pub async fn is_ingress_streaming(
+    async fn ingress_by_id(
         &self,
         ingress_id: &str,
-    ) -> Result<Option<bool>, RoomServiceError> {
+    ) -> Result<Option<serde_json::Value>, RoomServiceError> {
         let body = match tokio::time::timeout(
             Duration::from_secs(5),
             self.call(
@@ -1557,8 +1556,48 @@ impl<'a> IngressClient<'a> {
         .map_err(|_| RoomServiceError::Request)?
         {
             Ok(body) => body,
-            Err(RoomServiceError::NotFound) => return Ok(Some(false)),
+            Err(RoomServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(error),
+        };
+        Ok(Some(body))
+    }
+
+    /// Only the ingress bound to this credential and source room may feed a broadcast.
+    pub async fn broadcast_identity(
+        &self,
+        ingress_id: &str,
+        room: &str,
+    ) -> Result<Option<String>, RoomServiceError> {
+        if ingress_id.is_empty() || room.is_empty() {
+            return Ok(None);
+        }
+        let Some(body) = self.ingress_by_id(ingress_id).await? else {
+            return Ok(None);
+        };
+        Ok(body
+            .get("items")
+            .and_then(|items| items.as_array())
+            .into_iter()
+            .flatten()
+            .find(|item| {
+                proto_field(item, "ingress_id", "ingressId").and_then(|v| v.as_str())
+                    == Some(ingress_id)
+                    && proto_field(item, "room_name", "roomName").and_then(|v| v.as_str())
+                        == Some(room)
+            })
+            .and_then(|item| proto_field(item, "participant_identity", "participantIdentity"))
+            .and_then(|v| v.as_str())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned))
+    }
+
+    /// Exact ingress state for reconciliation. Unknown states preserve the SQL flag.
+    pub async fn is_ingress_streaming(
+        &self,
+        ingress_id: &str,
+    ) -> Result<Option<bool>, RoomServiceError> {
+        let Some(body) = self.ingress_by_id(ingress_id).await? else {
+            return Ok(Some(false));
         };
         ingress_streaming_state(&body, ingress_id)
     }
@@ -2662,6 +2701,40 @@ mod tests {
             serde_json::json!(["owner", "admin"])
         );
         assert_eq!(metadata["bannedAddresses"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn broadcast_identity_requires_the_exact_ingress_and_source_room() {
+        let http = reqwest::Client::new();
+        for (response, expected) in [
+            (
+                r#"{"items":[{"ingressId":"other","roomName":"scene","participantIdentity":"wrong"},{"ingressId":"IN_1","roomName":"other","participantIdentity":"wrong"}]}"#,
+                None,
+            ),
+            (
+                r#"{"items":[{"ingressId":"IN_1","roomName":"scene","participantIdentity":"obs"}]}"#,
+                Some("obs"),
+            ),
+            (
+                r#"{"items":[{"ingress_id":"IN_1","room_name":"scene","participant_identity":"obs"}]}"#,
+                Some("obs"),
+            ),
+            (
+                r#"{"items":[{"ingressId":"IN_1","roomName":"scene","participantIdentity":""}]}"#,
+                None,
+            ),
+        ] {
+            let (host, rx) = capture_once("200 OK", response).await;
+            let client = IngressClient::new(&http, &host, "devkey", "devsecret");
+            let actual = client.broadcast_identity("IN_1", "scene").await.unwrap();
+            assert_eq!(actual.as_deref(), expected);
+            let request = rx.await.unwrap();
+            assert_eq!(
+                request.line,
+                "POST /twirp/livekit.Ingress/ListIngress HTTP/1.1"
+            );
+            assert_eq!(request.body, serde_json::json!({"ingressId":"IN_1"}));
+        }
     }
 
     #[tokio::test]

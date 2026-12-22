@@ -5,7 +5,10 @@ use crate::protocol::bus::statistics::{
 };
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+use tokio::sync::watch;
 
 pub mod content;
 pub mod http;
@@ -17,6 +20,8 @@ pub mod runtime;
 pub struct Reader {
     transfer: Mutex<Replica>,
     visible: RwLock<Arc<Snapshot>>,
+    islands: AtomicUsize,
+    deadline: OnceLock<watch::Sender<Option<Instant>>>,
     /// Fed from the same updates by the one subscription below.
     population: Arc<crate::population::View>,
 }
@@ -26,23 +31,14 @@ struct Replica {
     producer: Option<uuid::Uuid>,
     revision: u64,
     gap: bool,
-    peer_indexes: HashMap<String, usize>,
     member_indexes: HashMap<Arc<str>, usize>,
+    known_until: Option<Instant>,
 }
 impl Replica {
-    fn index_peers(&mut self, state: &Snapshot) {
-        self.peer_indexes.clear();
-        for (index, peer) in state.peers.iter().enumerate() {
-            // Keep the same first-match behavior even for a duplicate input identifier.
-            self.peer_indexes
-                .entry(peer.address.clone())
-                .or_insert(index);
-        }
-    }
     fn index_members(&mut self, state: &Snapshot) {
         self.member_indexes.clear();
         for (index, member) in state.members.iter().enumerate() {
-            // The first record of a wallet wins, as in `index_peers`.
+            // The first record of a wallet wins.
             self.member_indexes
                 .entry(member.wallet.clone())
                 .or_insert(index);
@@ -50,7 +46,7 @@ impl Replica {
     }
     /// Removals first, then upserts; a change never names one wallet in both lists.
     /// A removal moves the last record into the freed slot, so member order is not stable:
-    /// unlike peers, whose order readers see, members are looked up by wallet only.
+    /// members are looked up by wallet only.
     fn apply_members(&mut self, state: &mut Snapshot, upserts: Vec<Member>, removes: &[String]) {
         for wallet in removes {
             let Some(index) = self.member_indexes.remove(wallet.as_str()) else {
@@ -90,21 +86,32 @@ impl Reader {
     /// Subscribe on serve's existing bus. The caller retains the guard for the reader lifetime.
     pub fn subscribe(self: &Arc<Self>, bus: &dyn NatsBus) -> NatsSubscription {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let reader = Arc::downgrade(self);
-            crate::shared::task::spawn_on(&runtime, async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
-                loop {
-                    interval.tick().await;
-                    let Some(reader) = reader.upgrade() else {
-                        break;
-                    };
-                    reader
-                        .transfer
-                        .lock()
-                        .assembler
-                        .expire(std::time::Instant::now());
-                    reader.population.publish_metrics();
-                }
+            self.deadline.get_or_init(|| {
+                let reader = Arc::downgrade(self);
+                let (tx, mut rx) = watch::channel(None::<Instant>);
+                crate::shared::task::spawn_on(&runtime, async move {
+                    loop {
+                        let at = *rx.borrow_and_update();
+                        tokio::select! {
+                            changed = rx.changed() => {
+                                if changed.is_err() { return; }
+                            }
+                            _ = async {
+                                match at {
+                                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                                    None => std::future::pending().await,
+                                }
+                            } => {
+                                let Some(reader) = reader.upgrade() else { return };
+                                let mut replica = reader.transfer.lock();
+                                replica.assembler.expire(Instant::now());
+                                replica.known_until = reader.population.observe_known();
+                                reader.schedule(&replica, true);
+                            }
+                        }
+                    }
+                });
+                tx
             });
         }
         let reader = self.clone();
@@ -117,18 +124,56 @@ impl Reader {
     /// Applies one frame received at `now`, which stamps the population view's receipt time as
     /// well as feeding the assembler. `subscribe` is the only production caller.
     pub(crate) fn receive(&self, bytes: &[u8], now: std::time::Instant) {
-        let reader = self;
-        let mut replica = reader.transfer.lock();
-        let Some((producer, update)) = replica.assembler.receive_update(bytes, now) else {
+        let mut replica = self.transfer.lock();
+        if let Some((producer, update, islands)) =
+            replica.assembler.receive_with_topology(bytes, now)
+        {
+            self.apply(&mut replica, producer, update, islands, now);
+            replica.known_until = self.population.observe_known();
+        }
+        self.schedule(&replica, false);
+    }
+
+    /// Serialize the next wake with incoming frames. Only earlier deadlines
+    /// interrupt a sleep. On wake we recheck the current transfer and population.
+    fn schedule(&self, replica: &Replica, woke: bool) {
+        let Some(tx) = self.deadline.get() else {
             return;
         };
+        let next = replica
+            .assembler
+            .next_expiry()
+            .into_iter()
+            .chain(replica.known_until)
+            .min();
+        let current = *tx.borrow();
+        if current == next
+            || (!woke && matches!((current, next), (Some(old), Some(new)) if old < new))
+        {
+            return;
+        }
+        tx.send_replace(next);
+    }
+
+    pub(crate) fn public_island_count(&self) -> usize {
+        self.islands.load(Ordering::Relaxed)
+    }
+
+    fn apply(
+        &self,
+        replica: &mut Replica,
+        producer: uuid::Uuid,
+        update: Update,
+        islands: Option<usize>,
+        now: Instant,
+    ) {
+        let reader = self;
         let revision = update.revision();
         match update {
             Update::Snapshot { state, .. } => {
                 if replica.producer == Some(producer) && revision < replica.revision {
                     return;
                 }
-                replica.index_peers(&state);
                 replica.index_members(&state);
                 if replica.producer.is_some_and(|known| known != producer) {
                     reader.population.producer_replaced();
@@ -160,34 +205,11 @@ impl Reader {
                     } => reader
                         .population
                         .apply_members(*taken_at_ms, upserts, removes, now),
-                    Change::Peer(_)
-                    | Change::Remove(_)
-                    | Change::Islands(_)
-                    | Change::Discovery(_) => reader.population.touch(now),
+                    Change::Islands(_) | Change::Discovery(_) => reader.population.touch(now),
                 }
                 let mut visible = reader.visible.write();
                 let state = Arc::make_mut(&mut visible);
                 match change {
-                    Change::Peer(peer) => {
-                        if let Some(&index) = replica.peer_indexes.get(&peer.address) {
-                            state.peers[index] = peer;
-                        } else {
-                            replica
-                                .peer_indexes
-                                .insert(peer.address.clone(), state.peers.len());
-                            state.peers.push(peer);
-                        }
-                    }
-                    Change::Remove(address) => {
-                        state.peers.retain(|p| p.address != address);
-                        replica.peer_indexes.remove(&address);
-                        for (index, peer) in state.peers.iter().enumerate() {
-                            if let Some(previous) = replica.peer_indexes.get_mut(&peer.address) {
-                                // Shift left without replacing keys; duplicates keep their first match.
-                                *previous = (*previous).min(index);
-                            }
-                        }
-                    }
                     Change::Islands(bytes) => {
                         state.islands = bytes;
                     }
@@ -205,6 +227,10 @@ impl Reader {
                 }
                 replica.revision = revision;
             }
+        }
+        // Rejected, partial and out-of-order updates never replace the count.
+        if let Some(count) = islands {
+            self.islands.store(count, Ordering::Relaxed);
         }
     }
     pub fn snapshot(&self) -> Arc<Snapshot> {

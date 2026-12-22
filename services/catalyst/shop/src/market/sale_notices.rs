@@ -45,7 +45,7 @@ use super::trade_events::{self, AssetMeta, StoredTrade};
 use crate::shared::identity::{Address, ZERO_ADDRESS};
 use crate::shared::notifications::format_mana;
 use crate::shared::notifications::{
-    NewNotification, insert_in_app_notifications, queue_notifications,
+    NewNotification, insert_in_app_notifications, queue_shop_notifications,
 };
 use crate::types::{
     ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC20, ASSET_TYPE_ERC721, ASSET_TYPE_USD_PEGGED_MANA,
@@ -587,7 +587,10 @@ async fn drain(
     now: i64,
 ) -> anyhow::Result<u64> {
     let producer = source.producer(net);
-    notice_cursor::seed(pool, producer, None, published, i32::MAX).await?;
+    if !notice_cursor::pending(pool, producer, published).await? {
+        notice_cursor::report_lag(producer, published, published);
+        return Ok(0);
+    }
     let mut emitted = 0;
     loop {
         let mut txn = pool.begin().await?;
@@ -601,7 +604,7 @@ async fn drain(
             .fetch_all(&mut *txn)
             .await?;
         if rows.is_empty() {
-            txn.rollback().await?;
+            notice_cursor::finish_empty_on(txn, producer, published, links.trade_chains).await?;
             // Nothing left up to `published`.
             notice_cursor::report_lag(producer, published, published);
             break;
@@ -678,7 +681,7 @@ async fn drain(
             notice_cursor::report_lag(producer, published, since_block);
             break;
         };
-        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
         emitted += added + insert_in_app_notifications(&mut *txn, &inbox).await?;
         notice_cursor::advance(&mut txn, producer, None, done_block, done_log).await?;
         txn.commit().await?;
@@ -1087,9 +1090,10 @@ mod tests {
         );
 
         sqlx::query(
-            "INSERT INTO social.subscriptions (address,email) VALUES ($1,'creator@example.org')",
+            "INSERT INTO social.subscriptions (address,email,details) VALUES ($1,'creator@example.org',$2)",
         )
         .bind(CREATOR)
+        .bind(json!({"message_type":{"item_sold":{"in_app":false,"email":true}}}))
         .execute(&pool)
         .await
         .unwrap();
@@ -1126,8 +1130,9 @@ mod tests {
 
         let sold = stored(&pool, KIND_ITEM_SOLD).await;
         assert_eq!(sold.len(), 4);
-        let mail: (i64, i64) = sqlx::query_as(
-            "SELECT count(*) FILTER (WHERE d.state='pending'), count(*) FILTER (WHERE d.state='skipped')
+        let (pending, skipped, hidden): (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE d.state='pending'), count(*) FILTER (WHERE d.state='skipped'),
+                    count(*) FILTER (WHERE NOT n.in_app AND n.read AND n.read_at IS NOT NULL)
              FROM social.notifications n JOIN social.notification_deliveries d ON d.notification_id=n.id
              WHERE n.type='item_sold' AND n.address=$1 AND d.channel='email'",
         )
@@ -1135,7 +1140,15 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(mail, (2, 1), "only the two listings queue mail");
+        assert_eq!(
+            hidden, 3,
+            "both listing sales honor the mute just like the inbox-only signed bid sale"
+        );
+        assert_eq!(
+            (pending, skipped),
+            (2, 1),
+            "only the two listings queue mail"
+        );
         let listing = sold
             .iter()
             .find(|(a, m)| a == CREATOR && m["network"] == "MATIC")
@@ -1386,6 +1399,41 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap()
+    }
+
+    /// The sales repair can add a mint below the published block, once its
+    /// collection is listed. A page emptied by a long bid tail leaves the
+    /// cursor where it was, so that mint is still announced.
+    #[tokio::test]
+    async fn a_mint_repaired_after_an_empty_page_is_still_announced() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        seed_assets(&pool).await;
+        let links = Links {
+            marketplace: "https://market.example".into(),
+            land_images: "https://api.example".into(),
+            items_mirror_enabled: true,
+            trade_chains: (1, 137),
+        };
+        publish_sales(&pool, 100).await;
+        run_once(&pool, &links, Utc::now()).await.unwrap();
+        for block in 101..=140 {
+            let cancelled = Ev {
+                kind: "bid_cancelled",
+                ..bid(block, "7", "1", 4)
+            };
+            sale_event(&pool, cancelled).await;
+        }
+        publish_sales(&pool, 150).await;
+        run_once(&pool, &links, Utc::now()).await.unwrap();
+        assert_eq!(
+            sales_cursor(&pool, notice_cursor::SALES_MINT_MATIC).await,
+            (100, i32::MAX)
+        );
+        sale_event(&pool, mint(120, 1, COLLECTION, "8", "0", Some("7"), 9)).await;
+        let emitted = run_once(&pool, &links, Utc::now()).await.unwrap().emitted;
+        assert_eq!(emitted, 1);
     }
 
     /// On a network the collections index owns, a sale of an item the

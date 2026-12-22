@@ -8,6 +8,7 @@ use crate::protocol::pulse::decentraland::pulse::{
 use crate::pulse::interest::ParcelEncoder;
 use crate::pulse::messages::spec;
 use crate::pulse::realm_grids::RealmSpatialGrids;
+use crate::pulse::sender_clock::SenderClock;
 
 pub const NO_SEQ: u32 = u32::MAX;
 
@@ -15,7 +16,10 @@ pub const NO_SEQ: u32 = u32::MAX;
 pub struct EmoteState {
     pub emote_id: Option<Arc<str>>,
     pub start_seq: u32,
+    /// When the server took the start in. The emote's timer runs on this time.
     pub start_tick: u32,
+    /// When the emote started on the subject's own time. Observers are told this start.
+    pub start_sample_tick: u32,
     pub duration_ms: Option<u32>,
     pub mask: Option<i32>,
 
@@ -79,6 +83,8 @@ pub struct SceneContentRegistry {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChangeMoment {
     pub server_tick: u32,
+    /// `server_tick` on the subject's own time.
+    pub sample_tick: u32,
     pub parcel: i32,
     pub position_x: u32,
     pub position_y: u32,
@@ -94,6 +100,7 @@ impl ChangeMoment {
     pub fn of_snapshot(snapshot: &PeerSnapshot) -> Self {
         Self {
             server_tick: snapshot.server_tick,
+            sample_tick: snapshot.sample_tick,
             parcel: snapshot.parcel,
             position_x: snapshot.position_x,
             position_y: snapshot.position_y,
@@ -105,10 +112,11 @@ impl ChangeMoment {
         }
     }
 
-    /// An input that arrived at `server_tick`.
-    pub fn of(server_tick: u32, state: &PlayerState) -> Self {
+    /// An input that arrived at `server_tick`, sampled at `sample_tick`.
+    pub fn of(server_tick: u32, sample_tick: u32, state: &PlayerState) -> Self {
         Self {
             server_tick,
+            sample_tick,
             parcel: state.parcel_index,
             position_x: state.position_x,
             position_y: state.position_y,
@@ -320,7 +328,12 @@ impl SceneAnimationState {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PeerSnapshot {
     pub seq: u32,
+    /// When the server took the state in. The server's own logic (emote timers, ordering) runs on
+    /// this time.
     pub server_tick: u32,
+    /// When the subject sampled this state, as the sender's [`SenderClock`] places it on the
+    /// server's clock. Observers are sent this time as the state's `server_tick`.
+    pub sample_tick: u32,
 
     pub parcel: i32,
     pub position_x: u32,
@@ -404,6 +417,7 @@ struct PeerRing {
     last_seq: u32,
     active: bool,
     scene_content: SceneContentRegistry,
+    clock: SenderClock,
 }
 
 pub struct SnapshotBoard {
@@ -421,6 +435,7 @@ impl SnapshotBoard {
                 last_seq: NO_SEQ,
                 active: false,
                 scene_content: SceneContentRegistry::default(),
+                clock: SenderClock::default(),
             });
         }
         Self {
@@ -432,13 +447,24 @@ impl SnapshotBoard {
 
     /// Returns what was actually written: the caller's snapshot with `emote`, `realm` and
     /// `last_teleport_seq` resolved by carry-forward, so the realm grid is fed the resolved realm
-    /// rather than the `None` a movement publish carries.
+    /// rather than the `None` a movement publish carries, and with its `sample_tick` placed on the
+    /// subject's clock. A teleport keeps the clock: it changes neither the sender's clock nor its
+    /// route, and later states are still placed after the teleport's.
     pub fn publish(&mut self, id: u32, snapshot: PeerSnapshot) -> PeerSnapshot {
         let index = id as usize;
-        let emote = snapshot
-            .emote
-            .clone()
-            .or_else(|| self.inherit_emote_state(index));
+        let sample_tick = self.sample_tick(id, snapshot.server_tick);
+        let emote = match snapshot.emote.clone() {
+            // The start goes as far before its arrival as this snapshot does. Later snapshots
+            // keep it, so every observer is told the same start.
+            Some(mut emote) if emote.start_seq == snapshot.seq => {
+                let placed_before = snapshot.server_tick.wrapping_sub(sample_tick);
+                let placed_before = placed_before.cast_signed().max(0).cast_unsigned();
+                emote.start_sample_tick = emote.start_tick.wrapping_sub(placed_before);
+                Some(emote)
+            }
+            Some(emote) => Some(emote),
+            None => self.inherit_emote_state(index),
+        };
         let realm = snapshot.realm.clone().or_else(|| self.inherit_realm(index));
         let last_teleport_seq = if snapshot.is_teleport {
             snapshot.seq
@@ -450,6 +476,7 @@ impl SnapshotBoard {
             emote,
             realm,
             last_teleport_seq,
+            sample_tick,
             ..snapshot
         };
 
@@ -494,6 +521,19 @@ impl SnapshotBoard {
         self.peers[id as usize].last_seq
     }
 
+    pub fn observe_sample(&mut self, id: u32, arrival: u32, sample_ms: Option<u32>) {
+        self.peers[id as usize].clock.observe(arrival, sample_ms);
+    }
+
+    /// Where a state taken in at `server_tick` lies on the subject's own time, after its latest
+    /// state.
+    pub fn sample_tick(&self, id: u32, server_tick: u32) -> u32 {
+        let p = &self.peers[id as usize];
+        let previous = (p.last_seq != NO_SEQ)
+            .then(|| p.ring[(p.last_seq as usize) % self.ring_capacity].sample_tick);
+        p.clock.place(server_tick, previous)
+    }
+
     pub fn try_read(&self, id: u32) -> Option<&PeerSnapshot> {
         let p = &self.peers[id as usize];
         if !p.active || p.last_seq == NO_SEQ {
@@ -528,6 +568,7 @@ impl SnapshotBoard {
         let p = &mut self.peers[id as usize];
         p.active = false;
         p.last_seq = NO_SEQ;
+        p.clock.reset();
         for slot in p.ring.iter_mut() {
             *slot = PeerSnapshot::default();
         }
@@ -632,6 +673,8 @@ impl PeerSnapshotPublisher<'_> {
             emote_id: Some(e.emote_id.into()),
             start_seq: seq,
             start_tick: e.start_tick.unwrap_or(now),
+            // placed by `publish`
+            start_sample_tick: e.start_tick.unwrap_or(now),
             duration_ms: e.duration_ms,
             mask: e.mask,
             stop_reason: None,
@@ -642,6 +685,8 @@ impl PeerSnapshotPublisher<'_> {
         let snapshot = PeerSnapshot {
             seq,
             server_tick: now,
+            // placed by `publish`
+            sample_tick: now,
             parcel: state.parcel_index,
             position_x: state.position_x,
             position_y: state.position_y,
@@ -712,6 +757,8 @@ impl PeerSnapshotPublisher<'_> {
         let snapshot = PeerSnapshot {
             seq,
             server_tick: now,
+            // placed by `publish`
+            sample_tick: now,
             parcel: parcel_index,
             position_x,
             position_y,
@@ -1070,6 +1117,7 @@ mod tests {
                     emote_id: Some("wave".into()),
                     start_seq: 0,
                     start_tick: 100,
+                    start_sample_tick: 100,
                     duration_ms: None,
                     mask: Some(5),
                     stop_reason: None,
@@ -1103,6 +1151,7 @@ mod tests {
                     emote_id: None,
                     start_seq: 0,
                     start_tick: 100,
+                    start_sample_tick: 100,
                     duration_ms: None,
                     mask: None,
                     stop_reason: Some(EmoteStopReason::Cancelled),

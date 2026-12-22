@@ -7,9 +7,7 @@ use clap::Args;
 /// Explore: the places, world-catalogue and events mirrors and the explorer boot surface.
 #[derive(Args, Clone)]
 pub struct ExploreConfig {
-    // explore: the places, world-catalogue and events mirrors (the old
-    // catalyrst-places / catalyrst-events names).
-    /// Mirror the place catalogue from `PLACES_UPSTREAM_URL`.
+    /// Legacy option. Scheduled place imports are disabled.
     #[arg(long, env = "PLACES_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub places_mirror_upstream: bool,
 
@@ -21,9 +19,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "PLACES_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub places_mirror_interval_secs: u64,
 
-    /// Derive the whole place catalogue from this node's active scene
-    /// deployments (the old production mode); without `PLACES_MIRROR_UPSTREAM`
-    /// only. Every node derives its own local scenes either way.
+    /// Derive places from all active scenes instead of only locally published scenes.
     #[arg(long, env = "PLACES_DERIVE_FROM_CONTENT", default_value_t = false, action = clap::ArgAction::Set)]
     pub places_derive_from_content: bool,
 
@@ -31,7 +27,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "PLACES_DERIVE_INTERVAL_SECS", default_value_t = 300)]
     pub places_derive_interval_secs: u64,
 
-    /// Mirror the world catalogue (the places API's `/api/worlds` list) from `WORLDS_UPSTREAM_URL`.
+    /// Legacy option. Scheduled world listing imports are disabled.
     #[arg(long, env = "WORLDS_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_mirror_upstream: bool,
 
@@ -42,7 +38,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "WORLDS_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub worlds_mirror_interval_secs: u64,
 
-    /// Mirror the event catalogue from `EVENTS_UPSTREAM_URL`.
+    /// Legacy option. Scheduled event imports are disabled.
     #[arg(long, env = "EVENTS_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub events_mirror_upstream: bool,
 
@@ -161,10 +157,9 @@ pub struct ExploreConfig {
 
     // explore/api: the explorer boot surface (realm provider,
     // local Registry gateway, dcl-lists, denylist, feature flags, atlas map).
-    /// Run the four explorer mirrors (lists, denylist, feature flags, tile
-    /// grid) against the `EXPLORER_*_SOURCE_URL` sources; off, the routes
-    /// serve what the database holds. The local Registry gateway remains available
-    /// independently when its backend is configured.
+    /// Refresh banned names, the denylist and Explorer feature flags from
+    /// configured sources. When off, routes serve the last stored values.
+    /// The local map grid and Genesis City manifest publish independently.
     #[arg(long, env = "EXPLORER_MIRRORS_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub explorer_mirrors_enabled: bool,
 
@@ -235,28 +230,20 @@ pub struct ExploreConfig {
     #[arg(long, env = "EXPLORER_FEATURE_FLAGS_SOURCE_URL", default_value = "")]
     pub explorer_feature_flags_source_url: String,
 
-    /// The Registry `/asset-bundle-registry/entities/*`, `/worlds/*/manifest`,
-    /// `/denylist` and `/queues/status` reads go to, without a cache: a loopback
-    /// URL is the local abgen runtime with native Registry state, any other a
-    /// public Registry. Empty answers the entity reads `[]`. Profiles are
-    /// always served from this node's own entities.
+    /// Base URL for entities, queue status and world layouts that cannot be
+    /// served locally. An explicit blank disables metadata forwarding.
+    #[arg(long, env = "EXPLORER_REGISTRY_METADATA_SOURCE_URL")]
+    pub explorer_registry_metadata_source_url: Option<String>,
+
+    /// Registry base URL for GET /denylist. An explicit blank publishes only
+    /// local moderator rows. Only use it when this node owns the whole list.
+    #[arg(long, env = "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL")]
+    pub explorer_registry_denylist_source_url: Option<String>,
+
+    /// Shared Registry base URL for metadata and moderation. Each override
+    /// inherits this value when omitted. Profiles are always served locally.
     #[arg(long, env = "EXPLORER_REGISTRY_SOURCE_URL", default_value = "")]
     pub explorer_registry_source_url: String,
-
-    /// The render directory `/satellite/{z}/{x}/{y}` is painted from
-    /// (`manifest.json`, `<cx>/<cy>.png`, `<cx>/<cy>.t.png`), mirrored into
-    /// the blob store with the explorer mirrors (the old satelliteMirror);
-    /// unset or blank, the satellite mirror does not run.
-    #[arg(long, env = "SATELLITE_MIRROR_UPSTREAM_URL")]
-    pub satellite_mirror_upstream_url: Option<String>,
-
-    #[arg(long, env = "SATELLITE_MIRROR_INTERVAL_SECS", default_value_t = 21_600)]
-    pub satellite_mirror_interval_secs: u64,
-
-    /// The render rig may be a private (tailnet) address: the satellite pass reads that one configured upstream past the SSRF
-    /// guard (the relay's CATALYRST_RPC_ALLOW_PRIVATE_UPSTREAM rule).
-    #[arg(long, env = "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
-    pub satellite_mirror_allow_private_upstream: bool,
 
     /// Decoded region renders held in memory, in MiB (the old map service's budget).
     #[arg(long, env = "SATELLITE_SOURCE_BUDGET_MB", default_value_t = 256)]
@@ -266,23 +253,7 @@ pub struct ExploreConfig {
     #[arg(long, env = "SATELLITE_OUTPUT_ENTRIES", default_value_t = 4096)]
     pub satellite_output_entries: usize,
 
-    /// Explicit copy source for `/world-manifest.json`, fetched with the
-    /// explorer mirrors. An empty URL selects the manifest computed from this
-    /// node's active scenes. Read through
-    /// [`ExploreConfig::world_manifest_upstream`].
-    #[arg(long, env = "WORLD_MANIFEST_UPSTREAM_URL", default_value = "")]
-    pub world_manifest_upstream_url: String,
-
-    #[arg(
-        long,
-        env = "WORLD_MANIFEST_MIRROR_INTERVAL_SECS",
-        default_value_t = 86_400
-    )]
-    pub world_manifest_mirror_interval_secs: u64,
-
-    /// The event poster bucket `/poster[-vertical]/{file}` reads through
-    /// while `EVENTS_MIRROR_UPSTREAM` is on (the old `@upstream-poster`; the
-    /// mirror posture's); empty reads none.
+    /// Optional poster bucket for missing historical images. Empty disables read-through.
     #[arg(long, env = "EVENTS_POSTER_UPSTREAM_URL", default_value = "")]
     pub events_poster_upstream_url: String,
 
@@ -317,17 +288,6 @@ pub struct ExploreConfig {
     /// The realm document's `bff.publicUrl`.
     #[arg(long, env = "BFF_URL", default_value = "/bff")]
     pub bff_url: String,
-}
-
-impl ExploreConfig {
-    /// `WORLD_MANIFEST_UPSTREAM_URL` trimmed and without trailing slashes,
-    /// so a blank or a bare `/` names no copy. The route's copy mode and the
-    /// startup warning both read this one value, so they cannot disagree.
-    pub fn world_manifest_upstream(&self) -> &str {
-        self.world_manifest_upstream_url
-            .trim()
-            .trim_end_matches('/')
-    }
 }
 
 /// The imposter store and its bakes.
@@ -517,6 +477,20 @@ pub struct AbCdnConfig {
     /// asset-bundle CDN); empty serves none. The mirror posture names Decentraland's (`NODE_POSTURE`).
     #[arg(long, env = "SATELLITE_MAPS_UPSTREAM_URL", default_value = "")]
     pub satellite_maps_upstream_url: String,
+
+    /// Where `/satellite-maps/base/...` reads the map's base chunks until the tile source names a set of its own
+    /// (`"base"` in its manifest): a URL with `{version}`, `{col}` and `{row}` in it, the chunk at that cell and
+    /// version. Needs `SATELLITE_MAPS_BASE_SOURCE_VERSION`, and takes effect where tiles are served
+    /// (`SATELLITE_MAPS_UPSTREAM_URL`). Empty reads none. The mirror posture names the community repository's chunks
+    /// (`NODE_POSTURE`).
+    #[arg(long, env = "SATELLITE_MAPS_BASE_SOURCE_URL", default_value = "")]
+    pub satellite_maps_base_source_url: String,
+
+    /// The version of the chunk set that `SATELLITE_MAPS_BASE_SOURCE_URL` names, and what the manifest then advertises
+    /// as `"base"`: a commit of the repository, so a change upstream reaches no client until this is changed. 1 to 64
+    /// letters, digits, `.`, `_` or `-`. Empty reads none.
+    #[arg(long, env = "SATELLITE_MAPS_BASE_SOURCE_VERSION", default_value = "")]
+    pub satellite_maps_base_source_version: String,
 
     /// What the LAND/Estate metadata `image` points at; unset, `<PUBLIC_URL>/api/v1`.
     #[arg(long, env = "MAP_IMAGE_BASE_URL")]

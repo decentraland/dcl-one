@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Decide which Creator Hub e2e suites a pull request requires, and whether its label runs them."""
+"""Decide which Creator Hub e2e suites a pull request requires, whether its label runs them, and
+whether the smart item version check runs."""
 import argparse
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -37,7 +38,7 @@ def load_selection(path=SELECTION):
 def patterns(selection):
     """Every glob list in the selection file, named."""
     inspector = selection['inspector']
-    return [('creator-hub', selection['creator-hub']), ('skip', selection['skip']),
+    return [('creator-hub', selection['creator-hub']), ('smart-items', selection['smart-items']), ('skip', selection['skip']),
             ('every-suite', selection['every-suite']), ('inspector.all', inspector['all']), ('creator-hub-live', selection['creator-hub-live']),
             ('creator-hub-offline', selection['creator-hub-offline'])]
 
@@ -154,7 +155,9 @@ def plan(event, action, changed, read_labels, selection, importers, event_at=Non
     """
     label = selection['label']
     if event != 'pull_request':
-        return {'creator-hub': 'true', 'required': 'true', 'run': 'true', 'inspector': 'true',
+        # On main the version check compares a push with the one before it: two pull requests can each
+        # raise an item to the same version, and only the merge of the second one shows it.
+        return {'creator-hub': 'true', 'smart-items': 'true' if event == 'push' else 'false', 'required': 'true', 'run': 'true', 'inspector': 'true',
                 'inspector-specs': '', 'creator-hub-offline': 'true',
                 'creator-hub-live': 'true' if selection['live'] else 'false',
                 'remove-label': 'false', 'state': 'pending', 'description': 'Running every suite', 'rows': []}
@@ -172,7 +175,9 @@ def plan(event, action, changed, read_labels, selection, importers, event_at=Non
         description = f'Required: add label {label} to run {_suites(required)}'
     flag = lambda value: 'true' if value else 'false'
     return {
-        'creator-hub': flag(required.creator_hub), 'required': flag(needed), 'run': flag(run),
+        'creator-hub': flag(required.creator_hub),
+        'smart-items': flag(any(matches(path, selection['smart-items']) for path in changed)),
+        'required': flag(needed), 'run': flag(run),
         'inspector': flag(run and required.inspector),
         'inspector-specs': _spec_args(required.inspector),
         'creator-hub-offline': flag(run and required.offline), 'creator-hub-live': flag(run and required.live),

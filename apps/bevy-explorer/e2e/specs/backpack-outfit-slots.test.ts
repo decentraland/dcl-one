@@ -2,7 +2,7 @@
 // (backpack-outfits.test.ts: the tab, save, equip, delete): a saved outfit outliving the Backpack
 // and the SHOP button. A slot is `Save outfit in slot <n>` when empty and `Outfit <n>` when saved,
 // with `Delete Outfit <n>` beside it (BackpackPage.tsx OutfitSlotCard). A delete asks "Are you sure
-// you want to delete this Outfit?" with CANCEL and YES (#2492); the scenario answers YES.
+// you want to delete this outfit?" with CANCEL and YES (#2492); the scenario answers YES.
 //
 // | Suite case           | Here                                                                         | Class   |
 // | Check outfits        | an outfit saved, the Backpack closed and opened again: the slot still reads saved | Partial |

@@ -34,6 +34,10 @@ message ProfileVersionAnnouncement {
 // Since the server doesn't simulate the scenes state, it trusts the values from the client
 message PlayerStateInput {
   PlayerState state = 1;
+  // When the sender sampled `state`: milliseconds of a monotonic clock, modulo 2^16.
+  // The clock may start anywhere. It must not be rebased or jump within a connection.
+  // Without this field, the server stamps the state with its arrival time.
+  optional uint32 sample_ms = 2;
 }
 
 // Client sends resync request if it has a gap in the known sequences and, thus, can't apply a delta.

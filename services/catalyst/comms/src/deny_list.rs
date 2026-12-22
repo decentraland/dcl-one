@@ -28,7 +28,9 @@ pub struct DenyList {
     url: Option<String>,
     http: Outbound,
     ttl: Duration,
-    cache: TtlCell<HashSet<String>>,
+    // A read clones the handle under the TTL lock. Wallet lookups share the
+    // immutable set and a refresh replaces it atomically for future readers.
+    cache: TtlCell<Arc<HashSet<String>>>,
 }
 
 impl DenyList {
@@ -64,16 +66,16 @@ impl DenyList {
             let Some(normalized) = normalize_eth_address(address) else {
                 return true;
             };
-            let wallets = self.current().await;
-            wallets.contains(&normalized)
+            self.current()
+                .await
+                .is_some_and(|wallets| wallets.contains(&normalized))
         })
     }
 
-    async fn current(&self) -> HashSet<String> {
+    async fn current(&self) -> Option<Arc<HashSet<String>>> {
         self.cache
-            .get_or_refresh_backoff(self.ttl, || self.fetch())
+            .get_or_refresh_backoff(self.ttl, || async { self.fetch().await.map(Arc::new) })
             .await
-            .unwrap_or_default()
     }
 
     async fn fetch(&self) -> anyhow::Result<HashSet<String>> {
@@ -224,6 +226,32 @@ mod tests {
             Duration::from_secs(300),
         );
         assert!(deny.is_denied("not-an-address").await);
+    }
+
+    #[tokio::test]
+    async fn wallet_lookups_share_the_same_cached_set_even_after_a_failed_refresh() {
+        let deny = DenyList::new(Some("https://lists.example/deny".into()), http());
+        let wallet = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+        let cached = Arc::new(HashSet::from([wallet.to_owned()]));
+        deny.cache
+            .get_or_refresh_backoff(deny.ttl, || async { Ok::<_, &str>(cached.clone()) })
+            .await
+            .unwrap();
+
+        assert!(Arc::ptr_eq(&cached, &deny.current().await.unwrap()));
+        assert!(deny.is_denied(wallet).await);
+        assert!(
+            !deny
+                .is_denied("0x1111111111111111111111111111111111111111")
+                .await
+        );
+        let stale = deny
+            .cache
+            .get_or_refresh_backoff(Duration::ZERO, || async { Err("unavailable") })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&cached, &stale));
+        assert!(deny.is_denied(wallet).await);
     }
 
     #[tokio::test]

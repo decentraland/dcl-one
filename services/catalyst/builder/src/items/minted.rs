@@ -3,18 +3,21 @@
 
 use serde_json::{Map, Value};
 
-use crate::access::MintedItem;
+use crate::access::{MintedItem, View};
 use crate::http::ApiError;
 
 use super::ItemsComponent;
+use super::body::Reached;
+use super::listing;
 
 const VIDEO_PATH: &str = "video.mp4";
 
-/// Whether a minted item is a smart wearable (a wearable with a `.js` file)
-/// and the video it keeps.
+/// Whether a minted item is a smart wearable (a wearable with a `.js` file),
+/// the video it keeps and whether it has unsent changes.
 pub struct MintedKind {
     pub smart: bool,
     pub video: Option<String>,
+    pub unsent: bool,
 }
 
 /// builder-server's contents answer over the entries anyone may read: the
@@ -53,16 +56,37 @@ impl ItemsComponent {
         )
     }
 
-    /// Whether the item is a smart wearable, and its kept video.
+    /// The entries of an item with unsent changes as anyone may read them, its
+    /// approved version's, and the video among them.
+    pub async fn approved_entries(
+        &self,
+        item: &MintedItem,
+    ) -> Result<(Vec<(String, String)>, Option<String>), ApiError> {
+        let body = listing::item(self, item.id(), Reached::ById, View::Public).await?;
+        let contents: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(body.contents.get())
+                .map_err(|e| ApiError::internal(format!("item contents: {e}")))?;
+        let open = contents
+            .into_iter()
+            .filter(|(_, hash)| !self.denylist.contains(hash))
+            .collect();
+        Ok((open, body.video))
+    }
+
+    /// The item's [`MintedKind`].
     pub async fn minted_kind(&self, item: &MintedItem) -> Result<MintedKind, ApiError> {
-        let (smart, video): (bool, Option<String>) = sqlx::query_as(
+        let (smart, video, unsent): (bool, Option<String>, bool) = sqlx::query_as(
             "SELECT i.type = 'wearable' AND EXISTS (SELECT 1 FROM builder.item_contents f \
-               WHERE f.item_id = i.id AND right(f.file, 3) = '.js'), i.video \
+               WHERE f.item_id = i.id AND right(f.file, 3) = '.js'), i.video, i.sent_files IS NOT NULL \
              FROM builder.items i WHERE i.id = $1",
         )
         .bind(item.id())
         .fetch_one(&self.pool)
         .await?;
-        Ok(MintedKind { smart, video })
+        Ok(MintedKind {
+            smart,
+            video,
+            unsent,
+        })
     }
 }

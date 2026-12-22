@@ -81,6 +81,7 @@ pub enum SocialEvent {
 pub struct PubSub {
     channels: Arc<DashMap<String, broadcast::Sender<Arc<SocialEvent>>>>,
     streams: Arc<queue::Registry>,
+    generators: Arc<std::sync::atomic::AtomicUsize>,
     ring_budget: Arc<std::sync::OnceLock<tokio::sync::Semaphore>>,
     private_streams: Arc<parking_lot::Mutex<queue::PrivateStreams>>,
     outbound: Arc<std::sync::OnceLock<tokio::sync::mpsc::Sender<super::fanout::Event>>>,

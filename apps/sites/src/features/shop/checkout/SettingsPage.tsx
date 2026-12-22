@@ -21,7 +21,7 @@ import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { MarketSignIn } from "../seller/pages/SellerSignIn";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { ethereumChainId, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
-import { chainContracts, replacedCreditsManager } from "@/data/lib/shop/checkout/chain/contracts";
+import { chainContracts, replacedCreditsManagers } from "@/data/lib/shop/checkout/chain/contracts";
 import {
   AuthorizationKind,
   getAuthorizationStatus,
@@ -79,7 +79,7 @@ function buyingGrants(eth: ChainId, pol: ChainId, marketplace: boolean): Grant[]
 }
 
 /**
- * The CreditsManager, and the registry manager a build replaced: never granted from here. A purchase paying Credits and
+ * Current and previous CreditsManagers are only listed for revocation. A purchase paying Credits and
  * MANA approves it exactly the MANA that purchase needs, and no standing allowance is left to it while its admin key is
  * a hot key. Each is listed only while the chain holds an allowance to it, so that allowance can be revoked.
  */
@@ -87,8 +87,9 @@ function managerGrants(pol: ChainId): Grant[] {
   const p = chainContracts(pol);
   const out: Grant[] = [];
   if (p?.creditsManager) out.push({ ...mana(pol, p.creditsManager.address, p.creditsManager.label, "buying"), revokeOnly: true });
-  const replaced = replacedCreditsManager(pol);
-  if (replaced) out.push({ ...mana(pol, replaced.address, replaced.label, "buying"), revokeOnly: true });
+  for (const replaced of replacedCreditsManagers(pol)) {
+    out.push({ ...mana(pol, replaced.address, replaced.label, "buying"), revokeOnly: true });
+  }
   return out;
 }
 

@@ -15,7 +15,7 @@ Count an HTTP request once, through response headers, including an upgrade hands
 
 ## Consequences
 
-Prometheus discovers individual processes. Domain libraries need no additional listeners. Instance identity belongs to target discovery. Each index process starts its listener and lag monitor by default. Allocate a distinct loopback socket for each index process sharing a network namespace. A bind conflict prevents index startup. The monitor checks chain heads once per minute and shares a probe across projections using the same RPC endpoint in that process. Compare parsed scrape output and exercise success, failure and cancellation paths when changing instrumentation.
+Prometheus discovers individual processes. Domain libraries need no additional listeners. Instance identity belongs to target discovery. Each index process starts its listener by default and [samples lag on scrape](2026-12-17-index-metrics-on-scrape.md). Allocate a distinct loopback socket for each index process sharing a network namespace. A bind conflict prevents index startup. Index walks record verified heads in `meta.index_head`. Scrapes match the endpoint digest and chain ID to the indexed cursor. An unavailable or stale observation leaves lag unknown while cursor, mirror and quarantine gauges continue to update. Compare parsed scrape output and exercise success, failure and cancellation paths when changing instrumentation.
 
 ## Scrape targets
 
@@ -27,6 +27,7 @@ A scrape reports observations made by one running process. For example, a Builde
 | `catalyst pulse` | `PULSE_METRICS_BIND` | `127.0.0.1:5005/metrics` |
 | `catalyst-message-router` | `MESSAGE_ROUTER_METRICS_BIND` | `127.0.0.1:5007/metrics` |
 | `catalyst index` | `INDEX_METRICS_BIND` | `127.0.0.1:5008/metrics` |
+| `catalyst linker` | `LINKER_METRICS_BIND` | Disabled unless set, loopback only on `/metrics` |
 | `catalyst profile-images` | `PROFILE_IMAGES_METRICS_BIND` | `127.0.0.1:5009/metrics` |
 | `catalyst-scene-insights` | `SCENE_INSIGHTS_HEALTH_BIND` | `0.0.0.0:5001/metrics` |
 
@@ -36,7 +37,7 @@ assumes a collector in the same network namespace. Restrict its probe listener t
 and health checks. It serves `/health/live`, `/health/ready` and `/metrics`. The signed creator
 routes stay on the API listener.
 
-Serve and index enforce a loopback bind. Pulse, the message router and profile-images default to loopback and also accept other bind addresses. For those roles, restrict access to the configured socket at deployment. The message router also serves its health checks on that listener (`/health/live`, `/health/ready`), and profile-images its readiness on `/health`. Every listener made by `Registry::listen` answers `/health` with `OK`; one made by `Registry::listen_with` answers the `/health` the process gives it.
+Serve, index and linker enforce a loopback bind. Pulse, the message router and profile-images default to loopback and also accept other bind addresses. For those roles, restrict access to the configured socket at deployment. The message router also serves its health checks on that listener (`/health/live`, `/health/ready`), and profile-images its readiness on `/health`. Every listener made by `Registry::listen` answers `/health` with `OK`; one made by `Registry::listen_with` answers the `/health` the process gives it.
 
 For a collector sharing the network namespace of one instance of each role, the following Prometheus configuration uses the default path `/metrics`. In a fleet, discover each replica and preserve its identity in the target labels. Local development stacks can assign different ports.
 
@@ -94,7 +95,11 @@ Review histogram thresholds when migrating latency alerts.
   local native service or public upstream. The outcome distinguishes successful responses,
   upstream client and server errors, other HTTP responses, a full queue and request failures.
   An oversized backend body counts as a request failure. A cancelled forward before the
-  backend body has been read produces no backend outcome. Use shared HTTP metrics for
+  backend body has been read produces no backend outcome.
+  `dcl_registry_denylist_joins_total` counts each anonymous poll that joins an
+  existing gateway read, even if the caller later cancels or the read fails.
+  The first poll in each group starts the read and contributes no join.
+  Use shared HTTP metrics for
   local answers, cancellations and route-level error rates.
   The Registry worker's own processing metrics belong on that worker's scrape.
 
@@ -166,8 +171,9 @@ under its `worker` name.
 
 Notifications: `notifications-workers` declared only the shared families above. The delivery
 and retention jobs report the `dcl_job_*` families as `worker="notification-deliveries"` and
-`worker="notification-broadcast-retention"`. The disposable email domain refresh is not leased.
-It runs on every replica and reports them as `worker="notification-disposable-domains"`. The friend first-wear producer runs as
+`worker="notification-broadcast-retention"`. [Disposable domain validation](2026-12-17-email-domain-validation.md)
+keeps `worker="notification-disposable-domains"` for on-demand attempts, duration and outcomes.
+Idle replicas no longer report a periodic heartbeat. The friend first-wear producer runs as
 `worker="friend-first-wear"` and reports its cursor in the `badges_processor_cursor_*` gauges
 under `source="friend_first_wear"`.
 
@@ -210,7 +216,7 @@ Declare a service counter, gauge or histogram in its owning crate and export its
 
 The HTTP layer records completed requests at response headers and labels an interrupted handler `status_code="cancelled"`. The request-size histogram uses a valid Content-Length header. For request rate by component and route, use `sum by (component, route) (rate(dcl_http_requests_total{job="catalyst-serve"}[5m]))`.
 
-Each serve replica samples the same NATS snapshot for `dcl_connector_peers` and `dcl_connector_islands`. For one deployment, use `max(dcl_connector_peers{job="catalyst-serve"})` to report the largest observed replica value. Use the same aggregation for islands. When querying several independent fleets, group by the discovery labels that identify each fleet.
+Each serve replica samples the same NATS snapshot for `dcl_connector_islands`. For one deployment, use `max(dcl_connector_islands{job="catalyst-serve"})` to report the largest observed replica value. The online count is the population view's (`comms_population_*`); `dcl_connector_peers` was retired with the heartbeat population ([Pulse is the online authority](2026-12-10-pulse-is-the-online-authority.md)). When querying several independent fleets, group by the discovery labels that identify each fleet.
 
 The WebSocket wrapper counts application text and binary payloads on read and successful outbound flush. A successful flush measures progress at the local transport. Outbound message and byte counts begin when the sink receives a payload in `start_send`. An earlier readiness failure increments `dcl_ws_transport_errors_total{operation="ready"}`. Any previously buffered application payloads then count as failed. Application-level delivery acknowledgements and queue drops have their own semantics. Explore Auth exposes Socket.IO namespace sessions and handled inbound events at the boundary provided by its Socket.IO library. Sessions can also use polling.
 
@@ -231,7 +237,7 @@ Periodic workers report completed runs by outcome, duration, active passes and t
 | Index cursor lag, publication, mirror progress and freshness | `services/catalyst/src/index/metrics.rs` | Index |
 | Scene Insights HTTP requests, store reads, access checks, signature RPC calls and live tails | `services/catalyst/scene-insights/src/metrics.rs` and the [service metric guide](../../services/catalyst/scene-insights/README.md#service-metrics) | Scene Insights |
 | Profile image jobs and renderer runs | `services/catalyst/social/src/profile_images/worker.rs` | Profile-images |
-| Pulse handshakes, simulation and clustering | `services/catalyst/comms/src/pulse/metrics.rs` | Pulse |
+| Pulse handshakes, connections, simulation and clustering | `services/catalyst/comms/src/pulse/metrics.rs` and `services/catalyst/comms/src/pulse/metrics/`; the series are listed in [`services/catalyst/docs/metrics/pulse.md`](../../services/catalyst/docs/metrics/pulse.md) | Pulse |
 | Message delivery, latency, batch failures and connectivity | `services/catalyst/message-router/src/metrics.rs` | Message router |
 
 The complete declaration groups for serve are composed in `services/catalyst/src/serve_lifecycle.rs`. A family with no observations may be absent until its first use. For the content sync worker, `time() - content_sync_last_heartbeat_timestamp_seconds` gives the age of its last successfully persisted heartbeat in seconds.

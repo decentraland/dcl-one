@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import { loader as create } from "./events_.create";
+import { loader as editHangout } from "./events_.edit-hangout.$id";
 import { loader as eventsEvent } from "./events_.event";
+import { loader as newEvent } from "./events_.new";
+import { loader as newHangout } from "./events_.new-hangout";
+import { loader as submit } from "./events_.submit";
 import { loader as whatsOn } from "./whats-on";
 import { loader as whatsOnDetail } from "./whats-on_.$id";
 import { loader as whatsOnDeeper } from "./whats-on_.$";
@@ -8,6 +13,29 @@ import { loader as whatsOnDeeper } from "./whats-on_.$";
 const location = (response: Response) => [response.status, response.headers.get("Location")];
 
 describe("legacy events links", () => {
+  describe.each([
+    ["submit", submit],
+    ["create", create],
+    ["new", newEvent],
+    ["new-hangout", newHangout],
+  ] as const)("when a visitor opens /events/%s", (alias, loader) => {
+    it.each(["", "?community_id=c-1&utm_campaign=music%20night&tag=a&tag=b"])(
+      "should redirect to the event editor preserving the query %s",
+      (search) => {
+        const request = new Request(`https://example.org/events/${alias}${search}`);
+        expect(location(loader({ request }))).toEqual([302, `/events/new-event${search}`]);
+      },
+    );
+  });
+
+  it("should keep the event id in one path segment and preserve the edit query", () => {
+    const request = new Request("https://example.org/events/edit-hangout/ev%2F1?openPreview");
+    expect(location(editHangout({ request, params: { id: "ev/1" } } as never))).toEqual([
+      302,
+      "/events/edit-event/ev%2F1?openPreview",
+    ]);
+  });
+
   describe("when the HUD opens the legacy create link", () => {
     it("should open the event form and preserve campaign parameters", () => {
       const request = new Request("https://example.org/whats-on/new-event?utm_campaign=discover");

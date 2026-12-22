@@ -14,7 +14,7 @@ describe('saved outfit pictures', () => {
     const s = fakeSession()
     const outfits = [{ slot: 0, outfit, thumbnail: PICTURE }, { slot: 1, outfit }]
     render(<BackpackPage backpack={{ ...s.backpack, open: true, outfits }} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     expect(screen.getByRole('button', { name: 'Outfit 1' }).parentElement!.querySelector('img')).toHaveAttribute('src', PICTURE)
     expect(screen.getByRole('button', { name: 'Outfit 2' }).parentElement!.querySelector('img')).toBeNull()
   })
@@ -24,11 +24,11 @@ describe('saved outfit pictures', () => {
     const backpack = { ...s.backpack, open: true, outfits: [{ slot: 1, outfit }] }
     const { rerender } = render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
     expect(backpack.showOutfits).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     expect(backpack.showOutfits).toHaveBeenLastCalledWith(true)
     await userEvent.click(screen.getByRole('tab', { name: /categories/i }))
     expect(backpack.showOutfits).toHaveBeenLastCalledWith(false)
-    await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
     rerender(<BackpackPage backpack={{ ...backpack, open: false }} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
     expect(backpack.showOutfits).toHaveBeenLastCalledWith(false)
     expect(backpack.showOutfits).toHaveBeenCalledTimes(4)

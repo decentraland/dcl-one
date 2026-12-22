@@ -39,7 +39,6 @@ AUTH_STRESS = "rpc_validator::tests::provisioned_rpc_workload_runs_3000_verifier
 EXTERNAL_SHARD = "CATALYST_TEST_PROVISIONED_SHARD"
 EXTERNAL = [
     ("catalyst_comms", "lib", "pulse::cluster::nats::statistics_tests::statistics_live_broker_late_join_and_reconnect_recover_complete_state"),
-    ("sockets_3", "test", "archipelago_socket_bounds::orderly_shutdown_drains_authenticated_disconnect_to_live_pulse"),
     ("sockets_3", "test", "archipelago_socket_bounds::idle_transport_retires_no_pong_but_preserves_pong_and_data_activity"),
 ]
 MANDATORY_ARCHIPELAGO = {
@@ -96,10 +95,9 @@ MANDATORY_ARCHIPELAGO = {
         "gatekeeper::admission::cluster::subscriber::wallet_queue::tests::an_urgent_retry_keeps_its_cold_credit_and_cannot_overtake_earlier_wallet_work",
         "gatekeeper::admission::cluster::subscriber::wallet_queue::tests::retained_mutation_credit_survives_work_completion_and_can_schedule_its_own_settlement_at_capacity",
         "archipelago::ws::legacy_decode::tests::locked_buffer_decoder_differential_corpus",
-        "stats::tests::http_tests::source_handler_fixtures_match_pulse_state_and_all_http_aliases",
-        "stats::tests::every_contiguous_change_is_visible_at_callback_completion_and_gaps_require_recovery",
-        "archipelago::observations::tests::queue_saturation_and_unavailable_shutdown_count_every_lost_observation",
-        "archipelago::tests::shutdown_waits_for_handler_observations_after_writers_are_gone",
+        "stats::tests::http_tests::source_handler_fixtures_match_every_http_alias",
+        "stats::tests::members::a_gap_ignores_member_changes_until_the_next_snapshot",
+        "archipelago::tests::shutdown_waits_for_a_running_handler",
         "pulse::cluster::nats::statistics_tests::statistics_publisher_recovers_during_single_item_refill",
         "pulse::cluster::nats::statistics_tests::statistics_publisher_preserves_checkpoint_prefix_during_continuous_backlog",
         "pulse::statistics::tests::overflow_and_failed_transfer_discard_pending_checkpoint_for_complete_recovery",
@@ -146,29 +144,12 @@ MANDATORY_ARCHIPELAGO = {
         "gatekeeper::admission::cluster::fence::tests::selected_wire_vectors_preserve_exact_u64_json_and_refuse_unknown_authority",
         "gatekeeper::admission::cluster::fence::tests::old_unknown_and_cleanup_only_snapshots_cannot_create_admission_stamps",
         "gatekeeper::admission::island_refresh::tests::selected_u64_domains_refresh_through_real_nats_and_persisted_assignment_documents",
-        "archipelago::observations::tests::saturated_heartbeats_cannot_drop_or_overtake_a_waiting_disconnect",
-        "archipelago::observations::tests::disconnect_waiters_retain_admission_credit_across_repeated_churn",
-        "archipelago::observations::tests::disconnect_admission_ignores_link_readiness_but_counts_bus_and_shutdown_loss",
-        "archipelago::observations::tests::refused_observations_count_every_loss_without_logging_on_the_socket_path",
         "pulse::statistics::tests::draining_changes_releases_bytes_while_the_backlog_stays_nonempty",
-        "stats::tests::indexed_changes_preserve_order_and_rebuild_after_removal_and_recovery",
+        "stats::tests::members::changes_apply_in_order_by_wallet_and_leave_retained_snapshots_alone",
         "stats::tests::render_tests::f32_position_extremes_and_receipt_rounding_keep_exact_public_bytes",
         "stats::tests::render_tests::discovery_uses_absolute_strict_age_and_advertised_count",
         "stats::tests::content_tests::selected_metadata_keeps_index_key_order_and_distinguishes_omitted_fields",
         "stats::tests::content_tests::thumbnail_only_sql_matches_full_projection_for_metadata_and_selection_variants",
-        "gatekeeper::bus::broker::tests::terminal_submission_waits_for_capacity_without_admission_readiness",
-        "gatekeeper::bus::broker::tests::cancelled_terminal_heads_cannot_publish_after_a_link_rebuild",
-        "gatekeeper::bus::broker::tests::retained_head_is_bounded_and_cancellation_before_sdk_start_prevents_publication",
-        "gatekeeper::bus::broker::tests::retained_capability_rejects_every_non_disconnect_payload",
-        "archipelago::observations::tests::shutdown_deadline_cancels_unsubmitted_disconnect_and_counts_all_forced_loss_once",
-        "gatekeeper::bus::broker::tests::retained_sdk_deadline_and_link_changes_leave_submission_unconfirmed",
-        "archipelago::observations::tests::producer_registration_is_lazy_and_recovers_restart_without_replaying_events",
-        "pulse::statistics::tests::invalid_observations_are_counted_without_changing_population",
-        "pulse::statistics::tests::capacity_refuses_registration_without_forgetting_any_cursor",
-        "pulse::statistics::tests::capacity_metrics_report_retention_and_only_refused_registration_attempts",
-        "pulse::statistics::tests::candidate_confirmation_and_restart_preserve_exact_fences",
-        "pulse::statistics::tests::repeated_handovers_keep_every_outgoing_connectors_events_and_cursors",
-        "pulse::statistics::tests::backlog_recovery_retains_complete_state_across_handovers",
     ],
     ("catalyst_content", "lib"): [
         "entity::tests::deployment_metadata_retains_order_and_exact_scalars",
@@ -260,7 +241,6 @@ MANDATORY_ARCHIPELAGO = {
     ],
     ("sockets_3", "test"): [
         "archipelago_socket_bounds::initial_http_read_ahead_preserves_partial_frame_and_ordinary_challenge",
-        "archipelago_socket_bounds::repeated_and_unknown_wire_fields_reach_the_socket_statistics_boundary",
         "archipelago_socket_bounds::unknown_auth_field_does_not_replace_a_valid_legacy_signature",
         "archipelago_socket_bounds::sustained_excess_heartbeats_close_the_real_socket_with_1008",
         "archipelago_socket_bounds::contract_socket_auth_uses_configured_fresh_validator_and_admits_derived_session_once",
@@ -320,7 +300,6 @@ MANDATORY_ARCHIPELAGO = {
         "pulse_cluster_lookup::complete_lookup_cap_keeps_pending_recovery_and_refuses_one_byte_over",
         "pulse_cluster_lookup::real_versioned_control_ordering_expiry_and_reconnect_keep_exact_authority",
         "pulse_cluster_lookup::real_versioned_control_heads_share_one_wallet_capacity",
-        "pulse_nats_live::cancelled_terminal_disconnect_is_not_replayed_after_real_broker_reconnect",
     ],
 }
 TEST_SCRIPT = [
