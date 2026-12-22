@@ -3698,16 +3698,13 @@ mod tests {
                     );
                 }
             }
-            // With no state lost, the yaw is the one sent.
-            let (whole, _, _) = play_jump(&turning_north(bearing), in_view);
-            assert!(whole.iter().all(|(_, pose)| pose.yaw_offset == 0.0));
         }
     }
 
     #[test]
     fn a_catch_up_along_the_sent_course_or_from_a_stand_does_not_turn_the_avatar() {
         // Facing north, one sender runs east through the loss, one backs up south, and one stands
-        // and is next heard of 8 m to the east.
+        // and is next heard of 8 m to the east. Nor does any of them turn with no state lost.
         for velocity in [Vec3::X * 6.0, Vec3::Z * 6.0, Vec3::ZERO] {
             let samples = (0..=100)
                 .map(|k| {
@@ -3716,10 +3713,11 @@ mod tests {
                     let position = velocity * s as f32 + Vec3::X * if stood { 8.0 } else { 0.0 };
                     (s, moving(position, velocity, true))
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            let (whole, _, _) = play_jump(&samples, in_view);
             let (frames, _, _) = play_jump(&with_a_gap(samples), in_view);
             assert!(frames.iter().any(|(_, pose)| pose.offset.length() > 5.0));
-            for (t, pose) in frames {
+            for (t, pose) in whole.into_iter().chain(frames) {
                 assert!(pose.yaw.abs() < 1e-3, "{velocity}, {t}: {pose:?}");
             }
         }
