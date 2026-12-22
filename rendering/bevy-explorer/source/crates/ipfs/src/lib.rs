@@ -2066,16 +2066,16 @@ impl IpfsIo {
         files
     }
 
-    /// Where a scene's `readFile` reads `file` from, with the file's content hash. A scene reads
-    /// only what its own content map names. A name shaped as a url is refused before the map is
-    /// consulted: an asset load fetches such a name as itself when the map lacks it
-    /// (`IpfsType::url_target`), and refusing it here keeps that path out of reach even if the
+    /// The path [`Self::read`] takes for a scene's `readFile` of `file`, with the file's content
+    /// hash. A scene reads only what its own content map names. A name shaped as a url is refused
+    /// before the map is consulted: an asset load fetches such a name as itself when the map lacks
+    /// it (`IpfsType::url_target`), and refusing it here keeps that path out of reach even if the
     /// map changes before the read.
     pub async fn scene_file(
         &self,
         scene_hash: &str,
         file: &str,
-    ) -> Result<(IpfsPath, String), anyhow::Error> {
+    ) -> Result<(PathBuf, String), anyhow::Error> {
         let path = IpfsPath::new(IpfsType::new_content_file(
             scene_hash.to_owned(),
             file.to_owned(),
@@ -2086,7 +2086,13 @@ impl IpfsIo {
         let hash = path
             .hash(&*self.context.read().await)
             .ok_or_else(|| anyhow!("readFile: {file:?} is not in the scene's content"))?;
-        Ok((path, hash))
+        // the content server chose the scene's id: with a separator in it, the reader would take
+        // another scene and file from the path than the ones checked above
+        let read_path = PathBuf::from(&path);
+        if IpfsPath::new_from_path(&read_path)?.as_ref() != Some(&path) {
+            anyhow::bail!("readFile: {file:?} has no path of its own in the scene's content");
+        }
+        Ok((read_path, hash))
     }
 
     /// Re-fetch the current scene's entity from its content server and replace the collection. A
@@ -3757,6 +3763,34 @@ mod tests {
             assert!(
                 refusal.to_string().contains("not in the scene's content"),
                 "{scene} {name}: {refusal}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    // a content server chooses the scene's id, and a separator in it moves part of the id into the
+    // file the reader takes from the path, or the whole path out of the scene's content
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_scene_id_cannot_redirect_a_mapped_file() {
+        let (ipfs, cache) = ipfs_with_cache("scene-file-id");
+        let absolute = cache.to_str().unwrap();
+        for (scene, name) in [
+            ("bafyscene/http:", "127.0.0.1/private"),
+            ("bafyscene\\https:", "evil.example/x"),
+            ("bafyscene/models", "tree.glb"),
+            (absolute, "secret"),
+        ] {
+            ipfs.add_collection_async(
+                scene.to_owned(),
+                ContentMap::new_single(name.to_owned(), "bafyfile".to_owned()),
+                None,
+                None,
+            )
+            .await;
+            assert!(
+                ipfs.scene_file(scene, name).await.is_err(),
+                "{scene} {name}"
             );
         }
         let _ = std::fs::remove_dir_all(&cache);

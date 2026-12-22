@@ -2844,9 +2844,8 @@ fn handle_read_file(
             let ipfs = ipfs.ipfs().clone();
 
             let future = async move {
-                let (ipfs_path, hash) = ipfs.scene_file(&scene_hash, &filename).await?;
-                let ipfs_pathbuf = PathBuf::from(&ipfs_path);
-                let mut reader = ipfs.read(&ipfs_pathbuf).await.map_err(|e| anyhow!(e))?;
+                let (path, hash) = ipfs.scene_file(&scene_hash, &filename).await?;
+                let mut reader = ipfs.read(&path).await.map_err(|e| anyhow!(e))?;
                 let mut content = Vec::default();
                 reader.read_to_end(&mut content).await?;
 
@@ -3581,43 +3580,16 @@ mod portable_urn_tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod read_file_tests {
     use super::*;
+    use crate::scene_storage::tests::{http_reply, listener};
     use bevy::asset::io::memory::{Dir, MemoryAssetReader};
     use ipfs::{ContentMap, EndpointConfig, IpfsResource};
     use std::{
-        io::{BufRead, BufReader, Write},
-        net::TcpListener,
-        sync::{Arc, Mutex},
+        sync::Arc,
         time::{Duration, Instant},
     };
 
-    /// A content server on loopback that answers every request with `served`, and the paths it
-    /// was asked for.
-    fn content_server() -> (String, Arc<Mutex<Vec<String>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let log = asked.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                let request = lines.next().unwrap().unwrap();
-                let path = request.split(' ').nth(1).unwrap().to_owned();
-                log.lock().unwrap().push(path);
-                while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
-                stream
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nserved",
-                    )
-                    .unwrap();
-            }
-        });
-        (address, asked)
-    }
-
-    /// An app that answers readFile for the scene `scene`, whose content on `server` is
-    /// `data/config.json`.
-    fn app(server: &str) -> App {
+    /// An app that answers readFile for `scene`, whose content on `server` is `file`.
+    fn app(server: &str, scene: &str, file: &str) -> App {
         let ipfs = IpfsIo::new(
             false,
             Box::new(MemoryAssetReader {
@@ -3636,8 +3608,8 @@ mod read_file_tests {
             ..default()
         });
         ipfs.add_collection(
-            "scene".to_owned(),
-            ContentMap::new_single("data/config.json".to_owned(), "config".to_owned()),
+            scene.to_owned(),
+            ContentMap::new_single(file.to_owned(), "config".to_owned()),
             None,
             None,
         );
@@ -3651,12 +3623,12 @@ mod read_file_tests {
         app
     }
 
-    fn read_file(app: &mut App, filename: &str) -> Result<ReadFileResponse, String> {
+    fn read_file(app: &mut App, scene: &str, filename: &str) -> Result<ReadFileResponse, String> {
         let (response, mut answer) = RpcResultSender::channel();
         app.world_mut().send_event(RpcCallEvent {
             origin: RpcOrigin::Scene {
                 entity: Entity::PLACEHOLDER,
-                hash: "scene".into(),
+                hash: scene.into(),
             },
             call: RpcCall::ReadFile {
                 filename: filename.to_owned(),
@@ -3678,20 +3650,36 @@ mod read_file_tests {
     // for one would show in what the server was asked
     #[test]
     fn a_scene_reads_its_own_file_and_requests_nothing_else() {
-        let (server, asked) = content_server();
-        let mut app = app(&server);
+        let (server, asked) = listener(http_reply("200 OK", "", "served"));
+        let mut app = app(&server, "scene", "data/config.json");
         for name in [
             format!("{server}/private"),
             format!("/{server}/private"),
             format!(" {server}/private"),
             "data/missing.json".to_owned(),
         ] {
-            assert!(read_file(&mut app, &name).is_err(), "{name} was read");
+            assert!(
+                read_file(&mut app, "scene", &name).is_err(),
+                "{name} was read"
+            );
         }
-        let file = read_file(&mut app, "data/Config.json").unwrap();
+        let file = read_file(&mut app, "scene", "data/Config.json").unwrap();
         assert_eq!(file.content, b"served");
         assert_eq!(file.hash, "config");
-        assert_eq!(*asked.lock().unwrap(), ["/contents/config"]);
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].line, "GET /contents/config HTTP/1.1");
+    }
+
+    // the content server names the scene: here the id's tail and a mapped file name join into an
+    // address
+    #[test]
+    fn a_scene_id_cannot_turn_a_mapped_file_into_a_request() {
+        let (server, asked) = listener(http_reply("200 OK", "", "served"));
+        let file = format!("{}/private", server.strip_prefix("http://").unwrap());
+        let mut app = app(&server, "scene/http:", &file);
+        assert!(read_file(&mut app, "scene/http:", &file).is_err());
+        assert!(asked.lock().unwrap().is_empty());
     }
 }
 

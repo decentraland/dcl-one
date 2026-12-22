@@ -199,13 +199,14 @@ Check the addresses each Rust transport actually dials, including addresses sele
 redirect where supported. Keep link-local and metadata addresses blocked. State the scope of each
 transport and platform in the [running guide](running.md).
 
-A scene's `readFile` is not a network capability. On desktop, on the web and on the authoritative
+A scene cannot name an address in `readFile`. On desktop, on the web and on the authoritative
 server it reads only the files the calling scene's own content map names
-([`IpfsIo::scene_file`](../../source/crates/ipfs/src/lib.rs)). It refuses a name the map lacks,
-and any name that parses as a URL before the map is consulted. Asset loads may still fetch a URL
-named in place of a missing content file, for example a remote LOD mesh. readFile never reaches
-that path, so it cannot fetch an address without the Fetch permission and the address checks.
-A refusal reaches the scene as a rejected promise.
+([`IpfsIo::scene_file`](../../source/crates/ipfs/src/lib.rs)). It refuses a name that parses as a
+URL, a name the map lacks, and a file whose asset path reads back as another scene or file, which
+a separator in a served scene id can cause. A refusal reaches the scene as a rejected promise.
+Asset loads may still fetch a URL named in place of a missing content file, for example a remote
+LOD mesh. The files a map names are downloaded from the scene's content server by the general
+content client, which follows redirects and does not apply the Fetch address checks.
 
 Scene connections may reach `198.18.0.0/15`, because fake-IP proxies (Clash, sing-box, Surge)
 resolve every hostname into it. On a machine running one, the proxy resolves and dials the real
