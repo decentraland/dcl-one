@@ -853,10 +853,9 @@ pub struct RealmChangeIds {
 }
 
 /// A launch's `--content-server` that waits with its realm. The launch's realm waits for the
-/// player's word (`DecentralandArguments::realm_awaits_consent`), so the engine booted on another
-/// one and the override, which is that realm's, was left out of the boot. The first change to
-/// `realm` that lands takes it, as the boot would have; until one lands it stays, so a change that
-/// fails is retried with it.
+/// player's consent or the World entry check. The starting realm uses its own content server.
+/// The first successful change to `realm` takes the override, so a failed attempt leaves it
+/// available for a retry.
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub struct HeldRealmContentServer {
     pub realm: String,
@@ -1176,13 +1175,13 @@ pub fn change_realm(
 
 pub fn map_realm_name(request: &str) -> String {
     use common::{base_domain, base_domain::Service};
-    let world = if common::trusted_realm::is_world_name(request) {
-        Some(request.to_owned())
-    } else if world_access::world_name(request).is_none() {
-        world_access::local_alias(request)
-    } else {
-        None
-    };
+    if world_access::world_name(request).is_some() {
+        return request.to_owned();
+    }
+    // Even an HTTP URL ending in .dcl.eth is treated as a name by the trust gate.
+    // Resolve a known alias first, and keep all such names on our own service.
+    let world = world_access::local_alias(request)
+        .or_else(|| common::trusted_realm::is_world_name(request).then(|| request.to_owned()));
     if let Some(world) = world {
         base_domain::url(Service::WorldsServer, &format!("/world/{world}"))
     } else {

@@ -40,6 +40,16 @@ applies the same rule to `?realm=` before the engine loads, with no exemption a 
 reads the server list only from a catalyst the gate does not ask about itself: with an untrusted
 `baseDomain`, `gateway` or `catalyst` in the link nothing is fetched before the player answers.
 
+A hosted World link on web or interactive desktop starts on main with scene loading and
+realm comms held. The link allows up to 30 seconds for main to answer before trying the World.
+If entry is refused, the player stays on main when it connected. If main also failed, there is
+no connected realm to return to and the loading timeout can show Connection Error.
+
+Password entry waits up to 30 seconds for a system scene to subscribe. A custom scene that
+does not subscribe can therefore delay refusal by 30 seconds. With no system scene, or a
+failed one, the request is refused immediately. Once the dialog opens there is no time limit
+on the player's answer.
+
 The gate can stop asking about a value. Behind Advanced, "Always allow" remembers each exact
 `name=value` pair on the gate, on this device, when the player continues with it ticked. The next
 launch carrying exactly that pair does not stop on it; any other value of the same parameter does. Four

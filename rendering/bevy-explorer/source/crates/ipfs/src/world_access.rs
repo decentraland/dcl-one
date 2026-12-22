@@ -99,7 +99,8 @@ pub(super) fn local_alias(realm: &str) -> Option<String> {
     let url = world_url(realm)?;
     let domain = base_domain::decentraland_domain(url.as_str())?;
     let service = base_domain::service(Service::WorldsServer);
-    if url.scheme() != "https"
+    // An HTTP spelling of a known alias can only select the configured HTTPS service.
+    if !(url.scheme() == "https" || (url.scheme() == "http" && service.starts_with("https://")))
         || url.port().is_some()
         || base_domain::decentraland_domain(&service) != Some(domain)
         || !matches!(
@@ -126,6 +127,17 @@ fn world_url(realm: &str) -> Option<url::Url> {
     if let Some(host) = url.host_str()?.strip_suffix('.') {
         let host = host.to_owned();
         url.set_host(Some(&host)).ok()?;
+    }
+    // Compare the paths the gateway routes. Re-encode each segment separately
+    // so escaped unreserved bytes are literal but an escaped slash stays data.
+    if url.path().contains("//") || url.path().contains('%') {
+        let mut path = String::with_capacity(url.path().len());
+        for segment in url.path().split('/').filter(|segment| !segment.is_empty()) {
+            path.push('/');
+            let bytes = urlencoding::decode_binary(segment.as_bytes());
+            path.push_str(&urlencoding::encode_binary(&bytes));
+        }
+        url.set_path(&path);
     }
     Some(url)
 }
@@ -619,6 +631,7 @@ mod tests {
             "https://dcl.example/world/boedo.dcl.eth",
             "https://dcl.example/world/boedo.dcl.eth/about",
             "https://DCL.example:443/world/boedo.dcl.eth",
+            "https://dcl.example//worlds-content-server//%77orld//boedo%2Edcl.eth",
             "https://dcl.example./WoRlDs-CoNtEnT-SeRvEr/WORLD/Boedo.dcl.eth",
             "https://dcl.example/world/boedo.dcl.eth?realm=x#y",
         ] {
@@ -634,6 +647,7 @@ mod tests {
             "http://dcl.example/world/boedo.dcl.eth",
             "https://dcl.example:8443/world/boedo.dcl.eth",
             "https://dcl.example/worlds-content-server-x/world/boedo.dcl.eth",
+            "https://dcl.example/world%2Fboedo.dcl.eth",
             "https://dcl.example/main",
             "https://dcl.example/world/",
         ] {
@@ -648,6 +662,7 @@ mod tests {
             "https://worlds-content-server.decentraland.org/world/club.dcl.eth",
             "https://gateway.decentraland.org/worlds-content-server/world/club.dcl.eth",
             "https://gateway.decentraland.org/worlds/world/club.dcl.eth",
+            "https://gateway.decentraland.org//%77orlds//world//%63lub.dcl.eth",
             "https://gateway.decentraland.org/peer/world/club.dcl.eth",
             "https://gateway.decentraland.zone/peer/worlds-content-server/world/club.dcl.eth",
             "https://gateway.decentraland.org./WORLDS-CONTENT-SERVER/World/Club.dcl.eth",
@@ -679,7 +694,18 @@ mod tests {
     fn redirects_cannot_change_which_world_was_checked() {
         let club = crate::map_realm_name("club.dcl.eth");
         let about = format!("{club}/about");
+        let alternate =
+            "https://worlds-content-server.decentraland.org//%77orld//club%2edcl.eth/about";
         assert!(!super::redirects_into_world(&club, &about));
+        assert!(!super::redirects_into_world(&club, alternate));
+        assert!(super::redirects_into_world(
+            "https://example.org",
+            alternate
+        ));
+        assert!(super::redirects_into_world(
+            &crate::map_realm_name("other.dcl.eth"),
+            alternate
+        ));
         assert!(super::redirects_into_world("https://example.org", &about));
         assert!(super::redirects_into_world(
             &crate::map_realm_name("other.dcl.eth"),
@@ -706,17 +732,39 @@ mod tests {
                 canonical
             );
         }
-        assert_eq!(
-            crate::map_realm_name("https://gateway.decentraland.org/World/club.dcl.eth"),
-            canonical
-        );
+        for realm in [
+            "https://gateway.decentraland.org/World/club.dcl.eth",
+            "http://gateway.decentraland.org/worlds/world/club.dcl.eth",
+            "http://worlds-content-server.decentraland.org/world/club.dcl.eth",
+            "https://gateway.decentraland.org//%70eer//world/club%2Edcl.eth",
+        ] {
+            assert_eq!(crate::map_realm_name(realm), canonical);
+        }
         for realm in [
             "https://test.decentraland.org/world/club.dcl.eth",
             "https://gateway.decentraland.zone/world/club.dcl.eth",
             "https://gateway.decentraland.org:8080/world/club.dcl.eth",
+            "http://gateway.decentraland.org:8080/world/club.dcl.eth/",
+            "http://gateway.decentraland.zone/world/club.dcl.eth/",
         ] {
             assert_eq!(crate::map_realm_name(realm), realm);
             assert!(super::admission_world(realm).is_some());
+        }
+    }
+
+    #[test]
+    fn a_url_trusted_as_a_name_stays_on_the_configured_service() {
+        for realm in [
+            "http://gateway.decentraland.org:8080/world/club.dcl.eth",
+            "http://gateway.decentraland.zone/world/club.dcl.eth",
+            "http://other.example/club.dcl.eth",
+        ] {
+            assert!(common::trusted_realm::is_world_name(realm));
+            assert!(super::local_alias(realm).is_none());
+            assert_eq!(
+                crate::map_realm_name(realm),
+                format!("https://worlds-content-server.decentraland.org/world/{realm}")
+            );
         }
     }
 
