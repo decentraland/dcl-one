@@ -35,12 +35,19 @@ if (!window.matchMedia) {
     }) as unknown as MediaQueryList
 }
 
-// Keep unit tests off the network: the sidebar polls the live events count on mount.
+// Keep unit tests off the network: the sidebar polls /api/events and map/explore views poll
+// live decentraland.org endpoints on mount; tests that assert fetch behaviour stub globalThis.fetch.
 const realFetch = globalThis.fetch
-globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
-  String(input instanceof Request ? input.url : input).includes('/api/events')
-    ? Promise.resolve(new Response(JSON.stringify({ ok: true, data: [] })))
-    : realFetch(input, init)) as typeof fetch
+globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+  const url = String(input instanceof Request ? input.url : input)
+  if (url.includes('/api/events')) {
+    return Promise.resolve(new Response(JSON.stringify({ ok: true, data: [] })))
+  }
+  if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(url)) {
+    return realFetch(input, init)
+  }
+  return Promise.reject(new TypeError(`Network fetch blocked in unit test: ${url}`))
+}) as typeof fetch
 
 // jsdom doesn't play media; the sign-in music (features/startup/useLoginMusic.ts) plays on mount.
 HTMLMediaElement.prototype.play = () => Promise.resolve()
