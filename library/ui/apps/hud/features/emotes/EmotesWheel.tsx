@@ -85,7 +85,7 @@ export function EmotesWheel({
               onClick={() => emote && emotes.play(emote.urn)}
             >
               <EmoteSlot
-                thumbnail={emote ? catalystThumbUrl(emote.urn) : undefined}
+                thumbnail={emote ? (emote.thumbnail ?? catalystThumbUrl(emote.urn)) : undefined}
                 rarity={emote?.rarity ?? 'base'}
                 number={num}
                 rotate={deg + 90}
