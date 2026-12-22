@@ -2,6 +2,8 @@
 
 mod batch_sizes;
 pub mod bevy_variants;
+mod boot_world;
+pub use boot_world::{hold_boot_world, HeldWorldLink};
 pub mod cache_heal;
 pub mod content_hash;
 mod debug_panel;
@@ -884,7 +886,7 @@ pub fn change_realm(
     mut current_realm: ResMut<CurrentRealm>,
     mut print: EventWriter<PrintConsoleLine>,
     preview_mode: Res<PreviewMode>,
-    mut target: ResMut<RealmInitialLocation>,
+    (mut target, held_link): (ResMut<RealmInitialLocation>, Option<Res<HeldWorldLink>>),
     mut in_flight: Local<Vec<InFlightRealmChange>>,
     mut ids: Local<RealmChangeIds>,
     // the latest issued id and the refusal it carries
@@ -925,6 +927,17 @@ pub fn change_realm(
         if change.id == latest {
             if result.is_err() {
                 *target = RealmInitialLocation::None;
+            }
+            // A link released by the HUD already reports its own refusal. Let it
+            // leave the player on main too, without releasing a ban or a newer trip.
+            if let Some(link) = held_link.as_ref() {
+                if change_realm_requests.is_empty()
+                    && map_realm_name(&link.0) == map_realm_name(&change.realm)
+                    && !matches!(&result, Err(RealmChangeError::Refused(reason))
+                        if reason == REALM_CHANGE_BANNED || reason == world_access::SUPERSEDED)
+                {
+                    released = true;
+                }
             }
             loading.write(LoadingEvent::RealmResolved {
                 id: change.id,
@@ -998,6 +1011,7 @@ pub fn change_realm(
     // the boot realm never lands in `in_flight`, so a lobby holds until it asks to enter a realm
     if released && world_hold.is_some() {
         commands.remove_resource::<WorldHold>();
+        commands.remove_resource::<HeldWorldLink>();
     }
     // the launch's content server has reached its realm: a later change there carries its own
     let held_content_server = held_content_server.filter(|_| !held_realm_entered);
@@ -1085,10 +1099,11 @@ pub fn change_realm(
                     .map(|(entity, transform)| LoadingOrigin::now(entity, transform.translation)),
                 held: world_hold.is_some(),
             });
-            // Scene servers host Worlds without entering as players.
-            let admission = world_access::admission_world(&new_realm).filter(|_| !server_mode());
+            // A world is entered only once it says the player may (see world_access). Not on a
+            // server (it hosts, it never enters) and not without an identity (nothing to check
+            // against, and no comms to be kept out of).
             let world = world_access::world_name(&new_realm)
-                .filter(|_| admission.is_some())
+                .filter(|_| !server_mode())
                 .zip(wallet.as_deref().filter(|w| w.address().is_some()).cloned());
             // re-entering the current world: its password is known
             let known_secret = world
@@ -1108,7 +1123,10 @@ pub fn change_realm(
                         if banned {
                             return Err(RealmChangeError::Refused(REALM_CHANGE_BANNED.to_owned()));
                         }
-                        if admission.is_some() && world.is_none() {
+                        if world.is_none()
+                            && !server_mode()
+                            && world_access::admission_world(&new_realm).is_some()
+                        {
                             let reason = if world_access::world_name(&new_realm).is_some() {
                                 "sign in to enter this World"
                             } else {
@@ -1152,13 +1170,7 @@ pub fn map_realm_name(request: &str) -> String {
     let world = if common::trusted_realm::is_world_name(request) {
         Some(request.to_owned())
     } else if world_access::world_name(request).is_none() {
-        let service = base_domain::service(Service::WorldsServer);
-        match base_domain::decentraland_domain(request) {
-            Some(deployment) if base_domain::decentraland_domain(&service) == Some(deployment) => {
-                world_access::admission_world(request)
-            }
-            _ => None,
-        }
+        world_access::local_alias(request)
     } else {
         None
     };
@@ -1538,6 +1550,12 @@ impl IpfsIo {
                 return Err(anyhow!("status: {}", about_raw.discard()));
             }
             final_url = about_raw.url().to_string();
+            if !server_mode()
+                && final_url != format!("{new_realm}/about")
+                && world_access::redirects_into_world(&new_realm, &final_url)
+            {
+                return Err(anyhow!("enter this World directly to check access"));
+            }
 
             about = about_raw.json::<ServerAbout>().await?;
             if about.configurations.as_ref().is_some_and(|config| {
@@ -3070,6 +3088,24 @@ mod tests {
         assert_eq!(content_url(&app), "https://realm.example/content");
         server.join().unwrap();
         elsewhere_server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refused_welcome_world_releases_main_only_for_the_held_link() {
+        use super::*;
+
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(WorldHold);
+        hold_boot_world(&mut app, "club.dcl.eth".to_owned(), None);
+        assert!(change_realm_and_wait(&mut app, "other.dcl.eth").is_err());
+        assert!(app.world().contains_resource::<WorldHold>());
+        assert_eq!(
+            change_realm_and_wait(&mut app, &map_realm_name("club.dcl.eth")),
+            Err("sign in to enter this World".to_owned())
+        );
+        assert!(!app.world().contains_resource::<WorldHold>());
+        assert!(!app.world().contains_resource::<HeldWorldLink>());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

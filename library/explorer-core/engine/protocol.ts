@@ -1306,8 +1306,7 @@ export interface SceneBanMessage {
   ban: SceneBanNotice
 }
 
-/** The engine no longer needs the password prompt answered: its realm change is over, or the
- *  answer it was checking was accepted. */
+/** The engine no longer needs the password prompt answered (its realm change is over). */
 export interface WorldPasswordWithdrawnMessage {
   kind: 'worldPasswordWithdrawn'
 }
