@@ -138,6 +138,11 @@ const DCL_PEERS: &str = "https://peer.decentraland.org/content,https://peer-eu1.
 /// The Polygon CreditsManager the credits usage index reads (mainnet).
 const CREDITS_MANAGER_MAINNET: &str = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
 const PROFILE_IMAGES_CACHE_BYTES: &str = "5368709120";
+/// The 64 base chunks of the satellite map (an 8 by 8 grid of 512 px JPEGs) in the community's `genesis-city/parcels`
+/// repository, as `/satellite-maps` reads them: the chunk at `{col},{row}` of the commit `{version}`.
+const SATELLITE_BASE_CHUNKS_URL: &str = "https://media.githubusercontent.com/media/genesis-city/parcels/{version}/maps/lod-0/3/{col}%2C{row}.jpg";
+/// The `new-client-images` commit of "June 19 Update", the repository's last when this was pinned (2026-12-18).
+const SATELLITE_BASE_CHUNKS_COMMIT: &str = "62a56381989c6db753198e7e3e544e82a47050ab";
 
 fn set(lookup: &Lookup, key: &str) -> Option<String> {
     lookup(key).filter(|v| !v.trim().is_empty())
@@ -419,7 +424,6 @@ const ROWS: &[Row] = &[
         "DISPOSABLE_EMAIL_DOMAINS_URL",
         "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/main/disposable_email_blocklist.conf",
     ),
-    same("mirrors", "WORLD_MANIFEST_UPSTREAM_URL", ""),
     upstream(
         "mirrors",
         "TRADES_SYNC_UPSTREAM_URL",
@@ -627,6 +631,18 @@ const ROWS: &[Row] = &[
         "upstreams",
         "SATELLITE_MAPS_UPSTREAM_URL",
         "https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps",
+    ),
+    // The map's base chunks, until the tile source above names a set of its own: the community repository's, at one
+    // commit. A change there reaches no client before the commit named here does.
+    upstream(
+        "upstreams",
+        "SATELLITE_MAPS_BASE_SOURCE_URL",
+        SATELLITE_BASE_CHUNKS_URL,
+    ),
+    upstream(
+        "upstreams",
+        "SATELLITE_MAPS_BASE_SOURCE_VERSION",
+        SATELLITE_BASE_CHUNKS_COMMIT,
     ),
     // Temporary: imposter tiles the /bvimposters store lacks, read through
     // from the community CDN the explorer's tiles were baked into, until this
@@ -963,6 +979,47 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
     })
 }
 
+pub const RETIRED_SATELLITE_SETTINGS: &[&str] = &[
+    "SATELLITE_MIRROR_UPSTREAM_URL",
+    "SATELLITE_MIRROR_INTERVAL_SECS",
+    "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM",
+];
+
+/// Require operators to acknowledge every retired option, even an interval
+/// or private-source setting that could never start a download on its own.
+pub fn refuse_satellite_mirror(env: &Lookup) -> anyhow::Result<()> {
+    refuse_retired_settings(
+        env,
+        RETIRED_SATELLITE_SETTINGS,
+        "Satellite region downloads are retired. /satellite renders only stored regions and the local parcel grid",
+    )
+}
+
+/// A configured copy source gave a different job ownership of the row.
+/// Refuse an implicit handover, including when the mirrors are disabled.
+pub fn refuse_manifest_copy(env: &Lookup) -> anyhow::Result<()> {
+    refuse_retired_settings(
+        env,
+        &[
+            "WORLD_MANIFEST_UPSTREAM_URL",
+            "WORLD_MANIFEST_MIRROR_INTERVAL_SECS",
+        ],
+        "Stop all manifest copy jobs and remove the copy settings from every replica before starting the native publisher",
+    )
+}
+
+fn refuse_retired_settings(env: &Lookup, names: &[&str], reason: &str) -> anyhow::Result<()> {
+    for &name in names {
+        for key in [name.to_owned(), format!("{name}_FILE")] {
+            anyhow::ensure!(
+                set(env, &key).is_none(),
+                "remove retired setting {key} before starting serve. {reason}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The combinations serve and the indexer refuse to start with. `env` is the
 /// process environment.
 pub fn check(config: &Config, env: &Lookup) -> anyhow::Result<()> {
@@ -1076,23 +1133,6 @@ pub fn unscored_votes(config: &Config) -> anyhow::Result<Option<&'static str>> {
         );
     }
     Ok(Some(UNSCORED_VOTES))
-}
-
-const UNMIRRORED_WORLD_MANIFEST: &str = "WORLD_MANIFEST_UPSTREAM_URL is set but \
-     EXPLORER_MIRRORS_ENABLED=false: the world manifest is copied only with the explorer mirrors, \
-     and while that URL is set this node only compares the manifest it computes with a copy, so \
-     /world-manifest.json serves the copy an earlier pass stored, or answers 503 without one. \
-     Set EXPLORER_MIRRORS_ENABLED=true, or unset WORLD_MANIFEST_UPSTREAM_URL to serve the \
-     computed manifest";
-
-/// Naming a world manifest copy hands the route to the copy, but only the
-/// explorer mirrors fetch it; with them off the route answers 503 (as the
-/// world manifest ADR records), so that combination is warned about at
-/// startup.
-pub fn unmirrored_world_manifest(config: &Config) -> Option<&'static str> {
-    (!config.explore.world_manifest_upstream().is_empty()
-        && !config.explore.explorer_mirrors_enabled)
-        .then_some(UNMIRRORED_WORLD_MANIFEST)
 }
 
 /// Wearable and emote ownership is read from the nft index alone, which a
@@ -1381,11 +1421,14 @@ fn scheme_of(s: &str) -> Option<String> {
     (b[end] == b':').then(|| s[..end].to_ascii_lowercase())
 }
 
+/// Stands for a URL whose host can't be read, in place of its text.
+const UNPARSEABLE: &str = "a URL that does not parse";
+
 /// The hosts a configured value names: each URL in it, wherever a scheme
 /// starts (comma lists, `1=` entries and `fixed-adapter:` prefixes
 /// included), and the bare `host[:port]` a `*_HOST` key or `NATS_URL` takes.
 /// A URL that does not parse but names a host (a special scheme, or `//`
-/// after the scheme) is returned whole, so it is refused rather than passed.
+/// after the scheme) is refused as [`UNPARSEABLE`]: it may hold a password.
 fn named_hosts(key: &str, value: &str) -> Vec<String> {
     let bare = key.ends_with("_HOST") || key.ends_with("NATS_URL");
     let mut hosts = Vec::new();
@@ -1398,7 +1441,7 @@ fn named_hosts(key: &str, value: &str) -> Vec<String> {
             if !token.starts_with('/') {
                 match url::Url::parse(&format!("x://{token}")) {
                     Ok(url) => hosts.extend(host_of(&url)),
-                    Err(_) => hosts.push(token.to_string()),
+                    Err(_) => hosts.push(UNPARSEABLE.to_string()),
                 }
             }
             continue;
@@ -1418,7 +1461,7 @@ fn named_hosts(key: &str, value: &str) -> Vec<String> {
                     if SPECIAL_SCHEMES.contains(&scheme.as_str())
                         || candidate[scheme.len() + 1..].starts_with("//") =>
                 {
-                    hosts.push(token.to_string())
+                    hosts.push(UNPARSEABLE.to_string())
                 }
                 Err(_) => {}
             }
@@ -1477,6 +1520,33 @@ fn refuse_remote_hosts(posture: Posture, config: &Config, env: &Lookup) -> anyho
         Some((key, host)) => Err(outside_host(posture, key, &host)),
         None => Ok(()),
     }
+}
+
+/// Apply the same host policy to explicit flags, after rejecting secrets on
+/// the command line. The environment selects the posture before clap runs.
+pub fn check_argv_hosts(
+    config: &Config,
+    args: &clap::ArgMatches,
+    env: &Lookup,
+) -> anyhow::Result<()> {
+    let Some(posture) = from_env(env)?.filter(|p| *p != Posture::Mirror) else {
+        return Ok(());
+    };
+    let values = Config::env_arguments()
+        .iter()
+        .filter(|(_, id)| {
+            args.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine)
+        })
+        .flat_map(|(key, id)| {
+            args.get_raw(id.as_str())
+                .into_iter()
+                .flatten()
+                .map(move |v| (key.as_str(), v.to_string_lossy().into_owned()))
+        });
+    if let Some((key, host)) = remote_host(&own_hosts(config), values) {
+        return Err(outside_host(posture, key, &host));
+    }
+    Ok(())
 }
 
 /// `NODE_POSTURE` as `env` holds it; `None` when unset or empty.

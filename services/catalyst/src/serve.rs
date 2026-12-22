@@ -605,9 +605,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if let Ok(Some(warning)) = catalyst_config::posture::unscored_votes(&config) {
         tracing::warn!("{warning}");
     }
-    if let Some(warning) = catalyst_config::posture::unmirrored_world_manifest(&config) {
-        tracing::warn!("{warning}");
-    }
     let explore_settings = explore::Settings {
         content_public_url: content.settings.content_public_url.clone(),
         asset_rewrite_base: explore::Settings::asset_rewrite_base_for(
@@ -691,12 +688,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     api_settings.map_external_base_url = Config::non_empty(&config.ab_cdn.map_external_base_url)
         .map(|u| u.trim_end_matches('/').to_string());
-    api_settings.satellite_upstream =
-        Config::non_empty(&config.explore.satellite_mirror_upstream_url)
-            .map(|u| u.trim_end_matches('/').to_string());
-    api_settings.satellite_interval =
-        Duration::from_secs(config.explore.satellite_mirror_interval_secs.max(60));
-    api_settings.satellite_allow_private = config.explore.satellite_mirror_allow_private_upstream;
     api_settings.satellite_source_budget_bytes =
         config.explore.satellite_source_budget_mb.max(1) << 20;
     api_settings.satellite_output_entries = config.explore.satellite_output_entries.max(1);
@@ -1161,7 +1152,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .await
         .context("loading camera_reel.withheld_blobs")?;
     camera_reel.watch_withheld(&jobs);
-    camera_reel.register_ranking_repair(&jobs);
+    camera_reel.register_ranking_repair(&jobs, config.create.camera_reel_legacy_ranking_writers);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
     tracing::info!(
@@ -1872,6 +1863,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         Duration::from_millis(config.node.serve_drain_delay_ms),
         app,
         connector_lifecycle,
+        comms_stage.connector_job,
         &jobs,
         social.badges.clone(),
     );

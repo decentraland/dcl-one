@@ -31,7 +31,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use collectibles::{
     base_wearables,
-    wearables::{UsedWearables, Wearable, WearableCategory, WearableModel, WearableUrn},
+    wearables::{Wearable, WearableCategory, WearableModel, WearableUrn},
     CollectibleError, CollectibleManager, Emote, EmoteUrn,
 };
 #[cfg(feature = "explorer")]
@@ -122,7 +122,7 @@ use common::{
 };
 #[cfg(feature = "explorer")]
 use comms::{
-    global_crdt::{ForeignPlayer, GlobalCrdtState},
+    global_crdt::{ForeignPlayer, GlobalCrdtState, SceneSlotGranted},
     profile::UserProfile,
 };
 #[cfg(any(feature = "explorer", test))]
@@ -365,14 +365,25 @@ fn apply_avatar_load_reports(
 
 /// Send player avatar info into scene crdts — a foreign player's into their own context,
 /// the local player's (`PLAYER`) into the client's single context (a multi-context
-/// server has no real local player: skip). Also registered directly by the headless
+/// server has no real local player: skip). A foreign player without a scene slot is told to no
+/// scene, and is sent once a slot is granted to it. Also registered directly by the headless
 /// server, where the rest of AvatarPlugin (render-bound) is omitted.
 #[cfg(feature = "explorer")]
 pub fn update_avatar_info(
-    updated_players: Query<(Option<&ForeignPlayer>, &UserProfile), Changed<UserProfile>>,
+    updated_players: Query<
+        (Option<&ForeignPlayer>, &UserProfile),
+        Or<(Changed<UserProfile>, Added<SceneSlotGranted>)>,
+    >,
     mut contexts: Query<&mut GlobalCrdtState>,
 ) {
     for (player, profile) in &updated_players {
+        let id = match player {
+            Some(player) => match player.scene_id {
+                Some(id) => id,
+                None => continue,
+            },
+            None => SceneEntityId::PLAYER,
+        };
         let Some(mut state) = (match player {
             Some(player) => contexts.get_mut(player.context).ok(),
             None => contexts.single_mut().ok(),
@@ -383,7 +394,7 @@ pub fn update_avatar_info(
         state.update_crdt(
             SceneComponentId::AVATAR_BASE,
             CrdtType::LWW_ANY,
-            player.map(|p| p.scene_id).unwrap_or(SceneEntityId::PLAYER),
+            id,
             &PbAvatarBase {
                 name: profile.content.name.clone(),
                 // Voice activity is not reported to scenes by this engine yet.
@@ -401,7 +412,7 @@ pub fn update_avatar_info(
         state.update_crdt(
             SceneComponentId::AVATAR_EQUIPPED_DATA,
             CrdtType::LWW_ANY,
-            player.map(|p| p.scene_id).unwrap_or(SceneEntityId::PLAYER),
+            id,
             &PbAvatarEquippedData {
                 wearable_urns: avatar.wearables.to_vec(),
                 emote_urns: (0..10)
@@ -528,12 +539,7 @@ fn update_base_avatar_shape(
     root_avatar_defs: Query<(Entity, Option<&ForeignPlayer>, &UserProfile), Changed<UserProfile>>,
 ) {
     for (ent, maybe_player, profile) in &root_avatar_defs {
-        let id = match maybe_player {
-            Some(player) => player.scene_id,
-            None => SceneEntityId::PLAYER,
-        };
-
-        debug!("updating default avatar for {id}");
+        debug!("updating default avatar for {ent}");
 
         let mut avatar_shape = AvatarShape::from(profile);
 
@@ -589,16 +595,23 @@ fn select_avatar(
     }
 
     let mut updates = HashMap::new();
+    // the players a scene's avatar shape can name: those with the id it knows them by (a player
+    // without a scene slot can't be named)
+    let mut by_scene_id = HashMap::new();
 
     // set up initial state
     for (entity, maybe_player, base_shape, ref_avatar, maybe_prev_selection) in
         root_avatar_defs.iter()
     {
-        let id = maybe_player
-            .map(|p| p.scene_id)
-            .unwrap_or(SceneEntityId::PLAYER);
+        let scene_id = match maybe_player {
+            Some(player) => player.scene_id,
+            None => Some(SceneEntityId::PLAYER),
+        };
+        if let Some(scene_id) = scene_id {
+            by_scene_id.insert(scene_id, entity);
+        }
         updates.insert(
-            id,
+            entity,
             AvatarUpdate {
                 base_name: base_shape.0.name.clone().unwrap_or_else(|| "Guest".into()),
                 update_shape: ref_avatar.is_changed().then_some(base_shape.clone()),
@@ -613,7 +626,10 @@ fn select_avatar(
     }
 
     for (ent, scene_ent, scene_avatar_shape, ref_avatar) in scene_avatar_defs.iter() {
-        let Some(update) = updates.get_mut(&scene_ent.id) else {
+        let Some(update) = by_scene_id
+            .get(&scene_ent.id)
+            .and_then(|player| updates.get_mut(player))
+        else {
             // this is an NPC avatar, attach selection immediately
             if ref_avatar.is_changed() {
                 commands.entity(ent).try_insert(AvatarSelection {
@@ -657,11 +673,8 @@ fn select_avatar(
 
     // update avatar selection on foreign players
     for (entity, maybe_player, base_shape, _, maybe_prev_selection) in root_avatar_defs.iter_mut() {
-        let id = maybe_player
-            .map(|p| p.scene_id)
-            .unwrap_or(SceneEntityId::PLAYER);
-        let Some(update) = updates.remove(&id) else {
-            error!("apparently i never inserted {id}?!");
+        let Some(update) = updates.remove(&entity) else {
+            error!("apparently i never inserted {entity}?!");
             continue;
         };
         let needs_update =
@@ -670,7 +683,7 @@ fn select_avatar(
         if needs_update {
             debug!(
                 "updating selected avatar for {} -> {:?}",
-                id, update.current_source
+                entity, update.current_source
             );
 
             let shape = update.update_shape.unwrap_or(base_shape.clone());
@@ -1371,7 +1384,7 @@ fn update_render_avatar(
                     Transform::from_rotation(Quat::from_rotation_y(PI)),
                     Visibility::default(),
                     definition,
-                    UsedWearables(urns),
+                    collectibles::UsedCollectibles(urns),
                 ))
                 .id();
             reports.write(AvatarLoadReport::now(

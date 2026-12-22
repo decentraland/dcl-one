@@ -44,7 +44,7 @@
 //!   with the per-service listener) and the write gate.
 //! - `broker-reconcile` in `transaction-reconciliation` checks receipts
 //!   for the two NAME ledgers.
-//! - `relayer-accounts` job (every process): the OZ relayer's account list,
+//! - `relayer-accounts` job on relay writers: the OZ relayer's account list,
 //!   which `POST /v1/transactions` refuses as the user.
 //!
 //! Every write is local authority behind `DATA_WRITES_ENABLED`
@@ -308,6 +308,15 @@ impl Settings {
         o.as_deref().is_some_and(|s| !s.trim().is_empty())
     }
 
+    /// Shared by relay admission and the local account-list refresh.
+    fn relay_writes_enabled(&self) -> bool {
+        if self.trial_mode {
+            self.ops_writes_enabled
+        } else {
+            self.data_writes_enabled
+        }
+    }
+
     pub fn has_relayer(&self) -> bool {
         Self::has(&self.oz_relayer_url)
             && Self::has(&self.oz_relayer_id)
@@ -482,8 +491,8 @@ pub struct State {
 
 pub type SharedState = Arc<State>;
 
-/// Starts this process's `relayer-accounts` job, which keeps the OZ relayer's account list (the
-/// accounts a relay refuses as the user) current, so a relay request never waits for that read.
+/// Register settlement recovery even on readers. Only configured relay
+/// writers refresh the list of relayer accounts forbidden as senders.
 pub fn spawn_jobs(state: &SharedState, jobs: &crate::jobs::Jobs) {
     // Recovery can finish a provider-confirmed result even after the relay
     // is disabled. It never submits a transaction or reads a signing key.
@@ -498,7 +507,7 @@ pub fn spawn_jobs(state: &SharedState, jobs: &crate::jobs::Jobs) {
             async move { handlers::transactions::recover_approvals(&state, &ctx, &catch_up).await }
         },
     );
-    if !state.transaction.has_oz_relayer() {
+    if !state.settings.relay_writes_enabled() || !state.transaction.has_oz_relayer() {
         return;
     }
     let state = state.clone();
@@ -707,11 +716,8 @@ impl State {
 pub fn router(state: SharedState) -> Router {
     let settings = &state.settings;
     let gate = crate::shared::writes::Gate {
-        enabled: if settings.trial_mode {
-            settings.ops_writes_enabled
-        } else {
-            settings.data_writes_enabled
-        },
+        enabled: settings.relay_writes_enabled(),
+        // Emergency controls stay reachable even on a read-only node.
         open_while_disabled: RELAYER_CONTROLS,
         refuse: if settings.trial_mode {
             || writes_disabled(crate::shared::writes::WRITES_DISABLED_MESSAGE)

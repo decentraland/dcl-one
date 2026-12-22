@@ -3,6 +3,7 @@
 
 import { classicSatelliteMap, serviceUrl } from '@hud-host'
 import {
+  baseChunkPrefix,
   DETAIL_BASE_LEVEL,
   growRect,
   levelFor,
@@ -61,6 +62,8 @@ const RETRY_MS = 30_000
 const MAX_RETRY_MS = 5 * 60_000
 // The deployment advertises a one-minute cache lifetime for the unversioned manifest.
 const MANIFEST_REFRESH_MS = 60_000
+// How long the base chunks wait for the manifest before they draw the community's.
+const BASE_DEADLINE_MS = 3_000
 
 async function decodeTile(url: string): Promise<void> {
   const img = new Image()
@@ -107,6 +110,89 @@ export function satelliteDetailForHost(reader?: ClassicTileReader): SatelliteDet
   return classicSatelliteMap
     ? new SatelliteDetail({ base: `${serviceUrl('abgenCdn')}/SatelliteMaps`, classicReader: reader ?? null, loadManifest: sharedManifest })
     : new SatelliteDetail({ base: serviceUrl('satelliteMaps'), loadManifest: sharedManifest })
+}
+
+/** Where the base chunks are drawn from. Not `ready` until the deployment's manifest has said, so no chunk loads from the wrong place. */
+export interface BaseChunkSource {
+  ready: boolean
+  /** `baseChunkPrefix`: the tile source's own set, or null for the community chunks (a deployment that has none, or no answer). */
+  prefix: string | null
+}
+
+/**
+ * The base chunks' source: the deployment's own tile source when its manifest names a set of them, else the chunks the
+ * map has always drawn. A classic host keeps those; so does a tile source that is down, which an answer from the
+ * community's host still beats a map with no base layer. Reads the manifest the detail tiles share, once its first
+ * subscriber is in, and again for a subscriber that comes after the refresh deadline: the answer it holds stays in
+ * place meanwhile, and a changed set reaches the listeners without the layer going blank.
+ *
+ * The first answer is waited for, so no chunk loads from the wrong place, but only for `deadlineMs`: a manifest that
+ * hangs stops holding the layer back, which then draws the community's chunks, and its answer, when it comes, still
+ * lands.
+ */
+export class BaseChunks {
+  private snapshot: BaseChunkSource
+  private started = false
+  private reading = false
+  private refreshAt = 0
+  private readonly listeners = new Set<() => void>()
+
+  constructor(
+    /** The tile source, or null where there is none to read (a classic host). */
+    private readonly tiles: string | null,
+    private readonly readManifest: (url: string) => Promise<SatelliteManifest | null> = sharedManifest,
+    private readonly deadlineMs = BASE_DEADLINE_MS
+  ) {
+    this.snapshot = { ready: tiles === null, prefix: null }
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    if (this.tiles !== null && !this.reading && (!this.started || Date.now() >= this.refreshAt)) {
+      this.started = true
+      void this.read(this.tiles)
+    }
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  getSnapshot = (): BaseChunkSource => this.snapshot
+
+  private async read(tiles: string): Promise<void> {
+    this.reading = true
+    const deadline = this.snapshot.ready ? undefined : setTimeout(() => this.settle(null), this.deadlineMs)
+    try {
+      this.settle(baseChunkPrefix(await this.readManifest(`${tiles}/manifest.json`), tiles))
+    } catch {
+      // the community's chunks stand in, or the set already held stays
+      if (!this.snapshot.ready) this.settle(null)
+    } finally {
+      clearTimeout(deadline)
+      this.reading = false
+      this.refreshAt = Date.now() + MANIFEST_REFRESH_MS
+    }
+  }
+
+  private settle(prefix: string | null): void {
+    if (this.snapshot.ready && this.snapshot.prefix === prefix) return
+    this.snapshot = { ready: true, prefix }
+    for (const listener of this.listeners) listener()
+  }
+}
+
+const hostChunks = new Map<string, BaseChunks>()
+
+/** Choose once from the selected deployment, as `satelliteDetailForHost` does. One per tile source, so a map that mounts again finds the answer held. */
+export function baseChunksForHost(): BaseChunks {
+  const tiles = classicSatelliteMap ? null : serviceUrl('satelliteMaps')
+  const key = tiles ?? ''
+  let chunks = hostChunks.get(key)
+  if (chunks === undefined) {
+    chunks = new BaseChunks(tiles)
+    hostChunks.set(key, chunks)
+  }
+  return chunks
 }
 
 function jpegObjectUrl(base64: string): string {

@@ -4,12 +4,14 @@ from enum import Enum
 from http.client import HTTPConnection, HTTPException
 import ipaddress
 import json
+import re
 import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
+from typing import NamedTuple
 
 INTERVAL = 1
 MIN_RELOAD_INTERVAL = 2
@@ -17,19 +19,27 @@ RECOVERY_INTERVAL = 10
 # Catalyst's required checks may take two seconds. Bound the entire sample,
 # including a peer that sends headers too slowly for a socket idle timeout.
 SAMPLE_TIMEOUT = 2.5
+CONNECTOR_CONFIRM_TIMEOUT = 0.25
 READY = "/health/ready"
+# Positive confirmation from Catalyst that storage is the only failed
+# required check. An ordinary 503 never grants access to any API route.
+CORE_ONLY = object()
 REPORT = "/health"
 CONNECTOR = "/health/connector"
+# Reserve one of the 32 destinations for the separate presenter.
+MAX_PODS = 31
+POD_DNS_GRACE = 10
 
 
 class ResolutionError(Enum):
     TEMPORARY = "DNS lookup pending or unavailable"
     MISSING = "no DNS address"
     AMBIGUOUS = "multiple addresses in one family"
+    TOO_MANY = "headless service exceeds the pod limit"
 
 
-def resolve(endpoint):
-    """One configured address identifies one stable process, never a pool VIP."""
+def resolve(endpoint, headless=False):
+    """Expand only a declared headless service. Other names identify one process."""
     host, port = endpoint.rsplit(":", 1)
     try:
         addresses = {ipaddress.ip_address(item[4][0]) for item in
@@ -44,6 +54,13 @@ def resolve(endpoint):
         return ResolutionError.MISSING
     if not addresses:
         return ResolutionError.MISSING
+    if headless:
+        # A dual-stack pod must have one vote. DNS order changes between queries.
+        family = min(ip.version for ip in addresses)
+        pods = sorted(ip for ip in addresses if ip.version == family)
+        if len(pods) > MAX_PODS:
+            return ResolutionError.TOO_MANY
+        return tuple(f"[{ip}]:{port}" if family == 6 else f"{ip}:{port}" for ip in pods)
     if len(addresses) != len({address.version for address in addresses}):
         return ResolutionError.AMBIGUOUS
     # Pin one peer independent of the resolver's A/AAAA ordering.
@@ -51,16 +68,30 @@ def resolve(endpoint):
     return f"[{address}]:{port}" if address.version == 6 else f"{address}:{port}"
 
 
+class Deployment(NamedTuple):
+    revision: str
+    replicas: int
+
+
 def probe(peer, path):
     conn = HTTPConnection(peer, timeout=SAMPLE_TIMEOUT)
     try:
         conn.request("GET", path, headers={"Connection": "close"})
         response = conn.getresponse()
+        if path == READY and response.status == 503 and response.getheader("X-Catalyst-Core-Ready") == "1":
+            return CORE_ONLY
         if path != REPORT or response.status != 200:
             return response.status == 200
-        details = json.loads(response.read(65537))["details"]
-        return (details["postgres"]["status"] == "pass"
-                and ("nats" not in details or details["nats"]["status"] == "pass"))
+        report = json.loads(response.read(65537))
+        details = report["details"]
+        if (details["postgres"]["status"] != "pass"
+                or ("nats" in details and details["nats"]["status"] != "pass")):
+            return False
+        replicas = report.get("apiProcesses")
+        revision = response.getheader("X-Catalyst-Revision", "")
+        if type(replicas) is int and isinstance(revision, str) and re.fullmatch("[0-9a-f]{40}", revision):
+            return Deployment(revision, replicas)
+        return True
     except TimeoutError:
         return None
     except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError):
@@ -76,12 +107,14 @@ class Samples:
         self.executor = executor
         self.pending = {}
 
-    def collect(self, keys, check, timeout, *, keep_late=False):
+    def collect(self, keys, check, timeout, *, keep_late=False, partial=False):
         deadline = time.monotonic() + timeout
         pending = self.pending.setdefault(check, {})
-        for key, task in list(pending.items()):
-            if key not in keys and task.done():
-                del pending[key]
+        # A focused check must leave late replies for all other roles intact.
+        if not partial:
+            for key, task in list(pending.items()):
+                if key not in keys and task.done():
+                    del pending[key]
         current, stale = {}, {}
         for key in keys:
             if key in pending and not keep_late:
@@ -103,6 +136,15 @@ class Samples:
         return {key: pending.pop(key).result() for key, task in current.items() if task in done}
 
 
+def peers(names, addresses):
+    unique = {}
+    for name in names:
+        answer = addresses.get(name, ())
+        for peer in (answer,) if isinstance(answer, str) else answer:
+            unique[peer] = None
+    return list(unique)
+
+
 class Membership:
     def __init__(self, cfg):
         self.apis = cfg["apis"]
@@ -111,20 +153,27 @@ class Membership:
         self.primary_expires = None
         self.connectors = cfg["connector"] or self.primary or self.apis
         self.endpoints = set(self.apis + self.primary + self.connectors)
+        self.headless = self.apis[0] if cfg.get("headless") else None
+        self.pods_expire = 0
         self.addresses = {}
         self.excluded = {}
         self.admitted = set()
         self.previous = {}
         self.degraded = set()
+        self.had_connector = False
+        self.failed_confirmations = set()
 
     def sample(self, samples):
-        answers = samples.collect([(name,) for name in self.endpoints], resolve, INTERVAL, keep_late=True)
+        lookups = [(name, True) if name == self.headless else (name,) for name in self.endpoints]
+        answers = samples.collect(lookups, resolve, INTERVAL, keep_late=True)
         addresses = self.addresses
         fresh = False
-        for name in self.endpoints:
-            answer = answers.get((name,), ResolutionError.TEMPORARY)
+        for lookup in lookups:
+            name = lookup[0]
+            answer = answers.get(lookup, ResolutionError.TEMPORARY)
             if answer is ResolutionError.TEMPORARY and name in addresses:
-                continue
+                if name != self.headless or time.monotonic() < self.pods_expire:
+                    continue
             if isinstance(answer, ResolutionError):
                 addresses.pop(name, None)
                 if name in self.primary:
@@ -134,14 +183,19 @@ class Membership:
                     self.excluded[name] = answer
             else:
                 addresses[name] = answer
+                if name == self.headless:
+                    self.pods_expire = time.monotonic() + POD_DNS_GRACE
                 if name in self.primary:
                     fresh = True
                     self.primary_expires = time.monotonic() + self.primary_ttl
                 self.excluded.pop(name, None)
-        probes = {(addresses[name], path) for name in self.apis + self.primary
-                  if name in addresses for path in (READY, REPORT)}
-        probes.update((addresses[name], CONNECTOR) for name in self.connectors if name in addresses)
-        results = samples.collect(probes, probe, SAMPLE_TIMEOUT)
+        probes = {(peer, path) for peer in peers(self.apis + self.primary, addresses)
+                  for path in (READY, REPORT)}
+        connectors = {(peer, CONNECTOR) for peer in peers(self.connectors, addresses)}
+        deadline = time.monotonic() + SAMPLE_TIMEOUT
+        results = samples.collect(probes | connectors, probe, SAMPLE_TIMEOUT)
+        if self.had_connector:
+            self.confirm_handoff(samples, connectors, results, deadline)
         # An unrelated process can take over a stale IP and pass /health/ready.
         # Only DNS confirms Cast ownership. The connector has its own lease check.
         if not fresh and self.primary_expires is not None and time.monotonic() >= self.primary_expires:
@@ -149,29 +203,73 @@ class Membership:
             print("gateway withdrawing Cast primary: DNS answer expired", file=sys.stderr, flush=True)
         return self.select(addresses, results, primary_fresh=self.primary_expires is not None)
 
+    def confirm_handoff(self, samples, connectors, results, deadline):
+        # A slow successor may always exceed the short confirmation budget.
+        # Keep regular probes after a miss. A refusal ends that attempt
+        # and allows prompt confirmation on a later handoff.
+        self.failed_confirmations.intersection_update(
+            key for key in connectors - self.admitted if results.get(key) is not False)
+        # Avoid publishing an empty pool and starting the reload cooldown
+        # when a single successor already answers. Keep regular sampling
+        # after DNS loss and during the admitted owner's timeout grace.
+        passing = [key for key in connectors if results.get(key) is True]
+        if len(passing) != 1 or not any(path == CONNECTOR for _, path in self.previous):
+            return
+        key, = passing
+        if key in self.failed_confirmations or self.previous.get(key):
+            return
+        if any(results.get(old) is not False for old in connectors & self.admitted):
+            return
+        now = time.monotonic()
+        cutoff = min(deadline, now + CONNECTOR_CONFIRM_TIMEOUT)
+        if cutoff > now:
+            # Advance only this candidate's sample history. A timeout or
+            # refusal on the second request breaks the consecutive passes.
+            self.previous[key] = results[key]
+            results[key] = samples.collect([key], probe, cutoff - now, partial=True).get(key)
+            # The supervisor may resume after the wait and find a completed
+            # request even though its confirmation window has closed.
+            if results[key] is True and time.monotonic() > cutoff:
+                results[key] = None
+            if results[key] is not True:
+                self.failed_confirmations.add(key)
+
     def select(self, addresses, results, *, primary_fresh=True):
         admitted = set()
+        # Preserve the two-sample admission rule when a full peer loses
+        # storage. A timeout, transport error or drain is never a pass here.
+        independent = []
+        for peer in peers(self.apis, addresses):
+            key = (peer, READY)
+            now, before = results.get(key), self.previous.get(key)
+            if ((now is CORE_ONLY and (before in (True, CORE_ONLY) or key in self.admitted))
+                    or (now is True and before is CORE_ONLY)):
+                independent.append(peer)
 
         def eligible(names, path):
-            peers = []
-            for peer in dict.fromkeys(addresses[name] for name in names if name in addresses):
+            selected = []
+            for peer in peers(names, addresses):
                 key = (peer, path)
                 result = results.get(key)
                 previous = self.previous.get(key)
+                if result is CORE_ONLY:
+                    continue
                 # An admitted role tolerates one timeout. A refusal always
                 # withdraws it, and admission requires two consecutive passes.
                 if key in self.admitted:
                     if result is False or (result is None and previous is None):
                         continue
-                elif not (result and previous):
+                elif not (result and previous and previous is not CORE_ONLY):
                     continue
                 admitted.add(key)
-                peers.append(peer)
-            return peers
+                selected.append(peer)
+            return selected
 
         apis = eligible(self.apis, READY)
         primary = eligible(self.primary, READY) if primary_fresh else []
         connectors = eligible(self.connectors, CONNECTOR)
+        if connectors:
+            self.had_connector = True
         self.admitted = admitted
         self.degraded.intersection_update(apis + primary)
         for peer in set(apis + primary):
@@ -181,17 +279,32 @@ class Membership:
                     self.degraded.discard(peer)
                 else:
                     self.degraded.add(peer)
+        members = {"primary": primary, "connector": connectors}
+        if not apis and independent:
+            members["independent"] = independent
+        if self.headless:
+            # A single successful /content/status request can hit the first new
+            # pod while another is still on the previous release. Require two
+            # consecutive matching reports from the full, steady-sized pool.
+            pods = peers(self.apis, addresses)
+            reports = {sample.get((pod, REPORT)) for sample in (self.previous, results) for pod in pods}
+            agreed = next(iter(reports)) if len(reports) == 1 else None
+            complete = (pods and pods == apis and len(connectors) == 1
+                        and isinstance(agreed, Deployment) and agreed.replicas == len(pods))
+            members["rollout"] = [agreed.revision] if complete else []
         self.previous = results
         # A diagnostic outage across the whole pool must not turn into
         # a fleet-wide withdrawal. Never restore a refused readiness check.
         preferred = [peer for peer in apis if peer not in self.degraded]
-        return {"apis": preferred or apis, "primary": primary, "connector": connectors}
+        return {"apis": preferred or apis, **members}
 
 
 def confirm(sock_path, revision, nginx, stopped):
     """A successful HUP signal alone does not mean nginx accepted the config."""
-    deadline = time.monotonic() + 5
-    while not stopped.is_set() and time.monotonic() < deadline and nginx.poll() is None:
+    slow = time.monotonic() + 5
+    deadline = slow + 5
+    warned = False
+    while not stopped.is_set() and nginx.poll() is None:
         conn = HTTPConnection("localhost")
         try:
             conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -204,6 +317,15 @@ def confirm(sock_path, revision, nginx, stopped):
             pass
         finally:
             conn.close()
+        # Check the revision before enforcing the deadline. A scheduling
+        # pause can outlast the retry interval even when the new workers
+        # are already serving. Never count an old worker's reply as success.
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        if now >= slow and not warned:
+            print(f"warning: still waiting for nginx revision {revision}", file=sys.stderr, flush=True)
+            warned = True
         stopped.wait(0.05)
     if not stopped.is_set():
         raise RuntimeError("nginx did not activate the updated readiness configuration")
@@ -213,8 +335,10 @@ def reload_interval(current, members):
     # Keep sampling during the cooldown. Restore an empty pool and withdraw
     # failed peers promptly, but batch additions when traffic can still flow.
     for role, peers in current.items():
-        if (not peers and members[role]) or set(peers).difference(members[role]):
+        if (not peers and members.get(role)) or set(peers).difference(members.get(role, ())):
             return MIN_RELOAD_INTERVAL
+    if members.get("independent") and not current.get("independent"):
+        return MIN_RELOAD_INTERVAL
     return RECOVERY_INTERVAL
 
 
@@ -257,7 +381,8 @@ class WorkerWatch:
 def supervise(cfg, command, conf, render):
     membership = Membership(cfg)
     # Allow three HTTP probes per destination even while DNS is pending.
-    executor = ThreadPoolExecutor(max_workers=4 * len(membership.endpoints))
+    destinations = MAX_PODS + 1 if membership.headless else len(membership.endpoints)
+    executor = ThreadPoolExecutor(max_workers=4 * destinations)
     samples = Samples(executor)
     stopped = threading.Event()
     quitting = threading.Event()

@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
+import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
 import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
@@ -245,6 +246,7 @@ export const SAVE_FAILED_MESSAGE = 'There was an error updating your avatar prof
 export const OUTFIT_FAILED_MESSAGE = {
   save: "Couldn't save this outfit. Try again.",
   delete: "Couldn't delete this outfit. Try again.",
+  confirmRow: 'No outfits were deleted. Select Delete again to confirm clearing the second row.',
   deleteExtraWithoutName: "Couldn't clear the second row. Check your connection and try deleting from that row again.",
   extraSlotWithoutName: 'Outfits in the second row need a NAME you own. Delete them before changing your other outfits.'
 } as const
@@ -264,18 +266,20 @@ export interface CatalogQuery {
   smartOnly?: boolean
 }
 
+const NO_WEARABLES: Wearable[] = []
+
 export interface BackpackState {
   /** The current catalog page (server-side paginated; drives the grid). */
   list: Wearable[]
   /** Total matching items for the active filters (drives the pager). */
   total: number
-  /** True while a catalog page is in flight. */
+  /** Waiting for the catalog page or the worn look. */
   loading: boolean
-  /** The newest page could not be read, so its empty list says nothing about the inventory. */
+  /** The page or the look failed to load. */
   failed: boolean
   /** Request a catalog page (page + filters); the newest response wins (stale ones are dropped). */
   query: (q: CatalogQuery) => void
-  /** Ask again for the page last requested. */
+  /** Repeat the failed look or page request, or both. */
   retry: () => void
   equipped: Wearable[]
   /** Asks the engine for the look (equipped, body shape, colours, forced categories) once a session, without opening
@@ -338,7 +342,7 @@ export interface BackpackState {
   /** Save the current look into a slot. */
   saveOutfit: (slot: number) => void
   /** Delete a saved outfit slot. */
-  deleteOutfit: (slot: number) => void
+  deleteOutfit: (slot: number, clearExtraSlots?: boolean) => void
   /** Why the last outfit save or delete was refused, or null (until the outfits next arrive). */
   outfitError: string | null
   dismissOutfitError: () => void
@@ -2030,8 +2034,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [catalogTotal, setCatalogTotal] = useState(0)
   const [catalogLoading, setCatalogLoading] = useState(false)
   const [catalogFailed, setCatalogFailed] = useState(false)
+  const catalogTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
+  const lookTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
   const catalogReqId = useRef(0)
   const lastCatalogQuery = useRef<CatalogQuery | null>(null)
+  // Equip and unequip send the entire look. Keep both the grid and category slots waiting
+  // for the equipped set on open and after Revert, even when the catalog page arrived first.
+  const [lookRequest, setLookRequest] = useState<'loading' | 'failed' | null>(null)
   const [equippedWearables, setEquippedWearables] = useState<Wearable[]>([])
   const [bodyShape, setBodyShape] = useState<string | undefined>(undefined)
   const [forceRender, setForceRenderState] = useState<string[]>([])
@@ -2042,7 +2051,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => { catalogItemsRef.current = catalogItems }, [catalogItems])
   const [outfits, setOutfits] = useState<OutfitsMetadata>({ outfits: [], namesForExtraSlots: [] })
   const [outfitsLoaded, setOutfitsLoaded] = useState(false)
-  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number } | null>(null)
+  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number } | 'confirmRow' | null>(null)
   const [outfitOperation, setOutfitOperation] = useState<OutfitOperation | null>(null)
   const [outfitEquipping, setOutfitEquipping] = useState<number | null>(null)
   const [outfitHistory, setOutfitHistory] = useState<OutfitHistory>(NO_OUTFIT_HISTORY)
@@ -2824,6 +2833,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           fetchedRef.current.delete(msg.request)
           console.error(`[bridge] ${msg.request} failed:`, msg.error)
           if (msg.request === 'getCommunities') setCommunitiesFailed(true)
+          if (msg.request === 'getWearables') {
+            lookTimer.clear()
+            setLookRequest('failed')
+          }
           if (msg.request === 'saveProfile' && profileSubmit.current) settleProfileSave({ ok: false, requestId: msg.profileSaveId })
           if (msg.request === 'getUserProfile' && msg.profileRead != null) {
             profileReadFailed(msg.profileRead.address, msg.profileRead.requestId)
@@ -2839,6 +2852,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           track('avatar_changed', { source: msg.source })
           break
         case 'wearables':
+          lookTimer.clear()
+          setLookRequest(null)
           setEquippedWearables(msg.equipped)
           if (msg.bodyShape) setBodyShape(msg.bodyShape)
           if (msg.forceRender) setForceRenderState(msg.forceRender)
@@ -2864,6 +2879,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'catalogPage':
           // Only the newest request's page wins — drop stale responses (fast page/filter changes).
           if (msg.catalog === 'wearables' && msg.requestId === catalogReqId.current) {
+            catalogTimer.clear()
             setCatalogItems(msg.items)
             setCatalogTotal(msg.total)
             setCatalogFailed(msg.failed)
@@ -2874,7 +2890,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (msg.savedWearables != null) track('save_outfit', { wearables_urn: msg.savedWearables })
           setOutfits(msg.metadata)
           setOutfitsLoaded(true)
-          setOutfitFailure(null)
+          setOutfitFailure(msg.needsRowConfirmation ? 'confirmRow' : null)
           break
         case 'outfitEquipped':
           track('equip_outfit')
@@ -3902,7 +3918,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     []
   )
   const send = useCallback(
-    (kind: 'getSettings' | 'getProfile' | 'getNotifications' | 'getEmotes' | 'getWearables' | 'getCommunities' | 'getMap') => {
+    (kind: 'getSettings' | 'getProfile' | 'getNotifications' | 'getEmotes' | 'getCommunities' | 'getMap') => {
       driverRef.current?.send({ kind })
     },
     []
@@ -3914,10 +3930,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     (kind: 'getSettings' | 'getProfile' | 'getEmotes' | 'getWearables' | 'getOutfits' | 'getCommunities') => {
       if (fetchedRef.current.has(kind)) return
       fetchedRef.current.add(kind)
+      if (kind === 'getWearables') {
+        setLookRequest('loading')
+        lookTimer.start(() => {
+          fetchedRef.current.delete(kind)
+          setLookRequest('failed')
+        })
+      }
       if (kind === 'getCommunities') requestCommunities()
       else driverRef.current?.send({ kind })
     },
-    [requestCommunities]
+    [lookTimer, requestCommunities]
   )
   const loadLobbyEvents = eventsData.loadLobby
   const warmLobby = useCallback(() => {
@@ -5039,9 +5062,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const revertSave = useCallback(() => {
     setSaveError(null)
     driverRef.current?.send({ kind: 'revertAvatar' })
-    send('getWearables')
+    setEquippedWearables([])
+    fetchedRef.current.delete('getWearables')
+    ensure('getWearables')
     send('getEmotes')
-  }, [send])
+  }, [ensure, send])
   // Closing the Backpack (its own toggle, or another page opening) deploys its look in one go, as
   // Unity does; the bridge skips it when nothing changed.
   // The randomize history only covers one Backpack session. It resets first, so a roll still loading
@@ -5108,11 +5133,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     catalogReqId.current += 1
     lastCatalogQuery.current = q
     setCatalogLoading(true)
+    // A bridge reload can lose both replies. Neither wait should hide Retry indefinitely.
+    catalogTimer.start(() => {
+      catalogReqId.current += 1
+      setCatalogLoading(false)
+      setCatalogFailed(true)
+    })
     driverRef.current?.send({ kind: 'catalogQuery', catalog: 'wearables', requestId: catalogReqId.current, ...q })
-  }, [])
+  }, [catalogTimer])
   const retryCatalog = useCallback(() => {
+    if (lookRequest === 'failed') {
+      ensure('getWearables')
+      if (!catalogFailed) return
+    }
     if (lastCatalogQuery.current != null) queryCatalog(lastCatalogQuery.current)
-  }, [queryCatalog])
+  }, [catalogFailed, ensure, lookRequest, queryCatalog])
   // A page the bridge never answers (or no engine) reads as a failed one.
   const queryGifting = useCallback(
     async (q: GiftingQuery): Promise<GiftingPageMessage> =>
@@ -5135,25 +5170,27 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setOutfitOperation({ slot, action: 'save' })
     driver.send({ kind: 'saveOutfit', slot })
   }, [])
-  const deleteOutfit = useCallback((slot: number) => {
+  const deleteOutfit = useCallback((slot: number, clearExtraSlots?: boolean) => {
     const driver = driverRef.current
     if (driver == null) return
     setOutfitOperation({ slot, action: 'delete' })
-    driver.send({ kind: 'deleteOutfit', slot })
+    driver.send({ kind: 'deleteOutfit', slot, clearExtraSlots })
   }, [])
   const dismissOutfitError = useCallback(() => setOutfitFailure(null), [])
   // The live names lookup decides; until it answers, the outfits read does. An occupied extra slot
   // stays visible so the player can still delete it.
-  const extraSlotCount = outfits.outfits.filter((o) => o.slot >= 5).length
+  const extraSlotCount = outfits.outfits.filter((o) => o.slot >= FREE_SLOTS).length
   const extraOutfitSlots =
     extraSlotCount > 0 || (ownedNamesKnown ? ownedNames.length > 0 : outfits.namesForExtraSlots.length > 0)
   const extraSlotsWithoutName = ownedNamesKnown && ownedNames.length === 0 && extraSlotCount > 0
   const warnAboutClearingExtraOutfits = extraSlotsWithoutName && extraSlotCount > 1
   let outfitError: string | null = null
-  if (outfitFailure != null) {
+  if (outfitFailure === 'confirmRow') {
+    if (warnAboutClearingExtraOutfits) outfitError = OUTFIT_FAILED_MESSAGE.confirmRow
+  } else if (outfitFailure != null) {
     outfitError = OUTFIT_FAILED_MESSAGE[outfitFailure.action]
     if (extraSlotsWithoutName) {
-      if (outfitFailure.action !== 'delete' || outfitFailure.slot < 5) {
+      if (outfitFailure.action !== 'delete' || outfitFailure.slot < FREE_SLOTS) {
         outfitError = OUTFIT_FAILED_MESSAGE.extraSlotWithoutName
       } else if (warnAboutClearingExtraOutfits) {
         outfitError = OUTFIT_FAILED_MESSAGE.deleteExtraWithoutName
@@ -5604,6 +5641,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setProfileSaving(false)
     setProfileSaveError(null)
     setSaveError(null)
+    lookTimer.clear()
+    catalogTimer.clear()
+    catalogReqId.current += 1
+    lastCatalogQuery.current = null
+    setCatalogLoading(false)
+    setCatalogFailed(false)
+    setCatalogItems([])
+    setCatalogTotal(0)
+    setLookRequest(null)
     setEquippedWearables([])
     setBodyShape(undefined)
     setForceRenderState([])
@@ -5665,7 +5711,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     travelSeq.current++
     setPendingTeleport(null)
     setTravellingTo(null)
-  }, [closeAllPanels, resetEvents, setUiHidden])
+  }, [catalogTimer, closeAllPanels, lookTimer, resetEvents, setUiHidden])
   const logout = useCallback(() => signOut(true), [signOut])
   // Cancel on Verifying, or a sign-in that took too long (`error`): the first screen, the stored
   // sign-in kept, and the error shown there.
@@ -6713,9 +6759,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     emotes: { list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote },
     queryGifting,
     backpack: {
-      list: catalogItems, total: catalogTotal, loading: catalogLoading, failed: catalogFailed, query: queryCatalog, retry: retryCatalog,
-      equipped: equippedWearables, loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
-      outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 10 : 5, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
+      list: lookRequest == null ? catalogItems : NO_WEARABLES, total: catalogTotal,
+      equipped: lookRequest == null ? equippedWearables : NO_WEARABLES,
+      loading: catalogLoading || lookRequest === 'loading', failed: catalogFailed || lookRequest === 'failed',
+      query: queryCatalog, retry: retryCatalog,
+      loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
+      outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 2 * FREE_SLOTS : FREE_SLOTS, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },

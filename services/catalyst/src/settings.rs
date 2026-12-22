@@ -89,9 +89,13 @@ pub async fn open_storage(
             "STORAGE_REQUIRE_AVAILABLE=false disables blob tree checks in a declared fleet"
         );
     }
-    storage::Storage::open_layout(storage_layout(settings)?, required)
-        .await
-        .with_context(|| format!("opening the blob store ({})", settings.describe()))
+    storage::Storage::open_with_probe_timeout(
+        storage_layout(settings)?,
+        required,
+        std::time::Duration::from_millis(settings.storage_probe_timeout_ms),
+    )
+    .await
+    .with_context(|| format!("opening the blob store ({})", settings.describe()))
 }
 
 /// The blob store as `serve` holds it ([`open_storage`]), its denylist reading `pool` for byte
@@ -175,7 +179,7 @@ pub(crate) fn jobs_from_config(
         jobs::Jobs::new().with_wake_pool(pool.clone())
     };
     // Only fleet handlers subscribe to the deployment and client-event channels.
-    use crate::shared::notifications::wake::{DEPLOYMENT, PROFILE};
+    use crate::shared::notifications::wake::{DEPLOYMENT, PROFILE, SCENE};
     use crate::social::segment_webhooks::store::CLIENT_EVENTS_CHANNEL;
     let jobs = if !fleet_jobs {
         jobs
@@ -183,10 +187,14 @@ pub(crate) fn jobs_from_config(
         jobs.with_wake_channels(&[
             (DEPLOYMENT, "", DEPLOYMENT),
             (DEPLOYMENT, "profile:", PROFILE),
+            (DEPLOYMENT, "scene:", SCENE),
             (CLIENT_EVENTS_CHANNEL, "", CLIENT_EVENTS_CHANNEL),
         ])
     } else {
-        jobs.with_wake_channels(&[(DEPLOYMENT, "profile:", PROFILE)])
+        jobs.with_wake_channels(&[
+            (DEPLOYMENT, "profile:", PROFILE),
+            (DEPLOYMENT, "scene:", SCENE),
+        ])
     };
     Ok(jobs
         .with_fleet_jobs(fleet_jobs)
@@ -306,6 +314,8 @@ pub(crate) fn market_settings(
             sales_enabled: config.marketplace.marketplace_sales_index_enabled,
             committee_enabled: config.marketplace.marketplace_committee_index_enabled,
             idle_backoff: config.marketplace.marketplace_index_idle_backoff,
+            adaptive_windows: config.marketplace.marketplace_index_adaptive_windows,
+            share_timestamps: config.marketplace.marketplace_index_share_timestamps,
             third_party_registry_enabled: config
                 .marketplace
                 .marketplace_third_party_registry_index_enabled,
