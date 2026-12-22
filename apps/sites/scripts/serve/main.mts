@@ -1,8 +1,9 @@
 // The built Sites server: `node scripts/serve/main.mts <server-build-path>`. It serves what
 // @react-router/serve's own CLI serves, the same way (/assets immutable, every other client file
-// revalidated, then the routes; PORT and HOST name the listener), with one difference: the
-// revalidated files answer with a validator of their bytes and no date (content-etag.mts). It follows that
-// CLI as of the version upstream.test.mts names; compare the two again when the version changes.
+// revalidated, then the routes; PORT and HOST name the listener), with two differences: the
+// revalidated files answer with a validator of their bytes and no date (content-etag.mts), and a missing
+// /assets file answers a 404 that no cache keeps. It follows that CLI as of the version upstream.test.mts
+// names; compare the two again when the version changes.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -48,7 +49,8 @@ const mount = mountPath(build.publicPath);
 const app = express();
 app.disable("x-powered-by");
 app.use(compression());
-app.use(path.posix.join(mount, "assets"), express.static(path.join(client, "assets"), { immutable: true, maxAge: "1y" }));
+const assets = path.posix.join(mount, "assets");
+app.use(assets, express.static(path.join(client, "assets"), { immutable: true, maxAge: "1y" }));
 // The revalidated files: validated by their bytes alone, so without the packaged build's one date
 // and without the static handler's own validator of size and time.
 const revalidated = { etag: false, lastModified: false };
@@ -58,6 +60,8 @@ app.use(express.static("public", { maxAge: "1h" }));
 const wellKnown = path.join(client, ".well-known");
 app.use("/.well-known", contentEtag(wellKnown), express.static(wellKnown, revalidated), dropEtag);
 app.use(morgan("tiny"));
+// Not in this build, but another pod may have it while a release replaces them.
+app.use(assets, (_req: unknown, res: { set(name: string, value: string): { sendStatus(status: number): void } }) => res.set("Cache-Control", "no-store").sendStatus(404));
 app.all("/{*splat}", createRequestHandler({ build, mode: process.env.NODE_ENV }));
 
 const port = Number(process.env.PORT) || 3000;
