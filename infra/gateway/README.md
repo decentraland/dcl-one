@@ -322,6 +322,16 @@ stalls before sending headers can delay retry for the full 600 second
 of established sockets. Use readiness-filtered discovery to remove stalled
 peers and bound the handshake wait in the client.
 
+A connector whose node vanishes closes no socket. The packaged nginx closes
+each socket to it once it has acknowledged nothing for 30 seconds, and the
+client's socket with it, so allow about 35 seconds before clients reconnect.
+A connector that is slow, withdrawn or handing over still acknowledges, so its
+sockets stay, unless it reads nothing for 30 seconds while data waits. This
+needs the [patched nginx](nginx-dead-upstream.patch) of the gateway image. With
+another nginx those sockets last until the old worker exits, up to
+`GATEWAY_WORKER_DRAIN_SECONDS`. See the
+[decision](../../docs/adr/2026-12-22-dead-connector-sockets.md).
+
 With a single destination the client must retry. Existing
 connections still require client reconnection when the owner exits.
 Cast uploads and slides remain pinned to `GATEWAY_PRIMARY_UPSTREAMS`.
