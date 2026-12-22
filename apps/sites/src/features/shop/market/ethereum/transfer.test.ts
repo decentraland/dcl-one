@@ -65,7 +65,7 @@ describe("a transfer on Ethereum", () => {
   const store = (purchase: EthereumPurchase) => {
     const provider = { request: async () => Promise.reject(new Error("plain request")) };
     const lock = queueLock();
-    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock, records, signer: async () => signer, capable: () => true });
+    const send = createEthereumSender({ buildChainId: () => TEST_CHAIN, now: () => clock, sleep: async () => {}, lock, records, signer: async () => signer, held: () => true });
     registerBoundSender(provider, (tx, intent, step, live) => send(account, tx, intent, step, live), () => TEST_CHAIN);
     return new EthereumPurchaseStore(purchase, { chainId: TEST_CHAIN, account, provider: () => provider, records, lock, turn, signedIn: () => true, now: () => clock, sleep: pause });
   };

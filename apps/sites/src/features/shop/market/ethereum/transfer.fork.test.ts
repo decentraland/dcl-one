@@ -61,7 +61,7 @@ describe.skipIf(!FORK)("a token given away by an email account, on a fork", () =
       account,
       async () => Promise.reject(new Error("never the everyday signer")),
       async () => Promise.reject(new Error("never the everyday check")),
-      createEthereumSender({ buildChainId: () => 1, now, sleep, lock, records, signer: async () => ({ address: account, signTransaction: (tx) => key.signTransaction({ type: "eip1559", ...tx }) }), capable: () => true }),
+      createEthereumSender({ buildChainId: () => 1, now, sleep, lock, records, signer: async () => ({ address: account, signTransaction: (tx) => key.signTransaction({ type: "eip1559", ...tx }) }), held: () => true }),
     );
     const purchase: EthereumPurchase = { kind: "transfer", chainId: 1, contractAddress: token.contract, tokenId: token.tokenId.toString(), to, fingerprint: token.fingerprint, item: { name: "a token", kind: "LAND" } };
     return new EthereumPurchaseStore(purchase, { chainId: 1, account, provider: () => wallet, records, lock, turn: pageTurn(), signedIn: () => true, now, sleep });

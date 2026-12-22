@@ -89,8 +89,6 @@ export class WalletAccountChangedError extends Error {
   }
 }
 
-export { ApprovalBusyError } from "@web-core/approvalQueue";
-
 export function isTxReverted(e: unknown): e is TxRevertedError {
   return (e as { name?: string } | null)?.name === "TxRevertedError";
 }

@@ -13,7 +13,13 @@ import {
 } from '../../../foundations/icons'
 export type PlaceRatingProps = Pick<
   PlaceDetailProps,
-  'viewer' | 'viewerLoading' | 'onViewerRetry' | 'account' | 'onLike' | 'onFavorite'
+  | 'viewer'
+  | 'viewerLoading'
+  | 'onViewerRetry'
+  | 'account'
+  | 'overlayLabels'
+  | 'onLike'
+  | 'onFavorite'
 >
 /** What the visitor pressed under one account; a field they did not press follows the account's saved state. */
 type OwnRating = { account: string | null; liked?: boolean | null; favorite?: boolean }
@@ -26,6 +32,7 @@ const glyph = { focusable: false, 'aria-hidden': true } as const
  */
 export function usePlaceRating({
   place,
+  overlayLabels: labels,
   viewer = null,
   viewerLoading,
   onViewerRetry,
@@ -60,13 +67,13 @@ export function usePlaceRating({
     <div
       className={styles.rating}
       role="group"
-      aria-label="Rate and save this place"
+      aria-label={labels?.rate ?? 'Rate and save this place'}
       aria-busy={loading || undefined}
     >
       <CardActionButton
         appearance="toggle"
         size="lg"
-        aria-label="Like"
+        aria-label={labels?.like ?? 'Like'}
         aria-disabled={unknown || undefined}
         aria-pressed={unknown ? undefined : liked === true}
         onClick={() => like(true)}
@@ -75,7 +82,7 @@ export function usePlaceRating({
       <CardActionButton
         appearance="toggle"
         size="lg"
-        aria-label="Dislike"
+        aria-label={labels?.dislike ?? 'Dislike'}
         aria-disabled={unknown || undefined}
         aria-pressed={unknown ? undefined : liked === false}
         onClick={() => like(false)}
@@ -84,13 +91,19 @@ export function usePlaceRating({
       <CardActionButton
         appearance="toggle"
         size="lg"
-        aria-label="Favorite"
+        aria-label={labels?.favorite ?? 'Favorite'}
         aria-disabled={unknown || undefined}
         aria-pressed={unknown ? undefined : favorite}
         onClick={save}
         icon={favorite ? <GeneralFavoritesFilled {...glyph} /> : <GeneralFavorites {...glyph} />}
       />
-      {loading && <Spinner size={16} variant="light" label="Loading saved place actions" />}
+      {loading && (
+        <Spinner
+          size={16}
+          variant="light"
+          label={labels?.loading ?? 'Loading saved place actions'}
+        />
+      )}
     </div>
   )
 }
