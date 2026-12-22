@@ -246,6 +246,8 @@ pub type Shared = Arc<State>;
 /// `None` until a read succeeds, with the build's own list.
 struct Allowlist {
     revision: Option<i64>,
+    /// An older revision was read since, and logged.
+    behind: bool,
     methods: BTreeSet<String>,
 }
 
@@ -274,6 +276,7 @@ impl State {
         Arc::new(Self {
             allowed_methods: RwLock::new(Allowlist {
                 revision: None,
+                behind: false,
                 methods: default_methods(),
             }),
             upstreams: RwLock::new(settings.upstreams.clone()),
@@ -328,8 +331,15 @@ impl State {
         if held.revision.is_none_or(|held| held <= revision) {
             *held = Allowlist {
                 revision: Some(revision),
+                behind: false,
                 methods: methods.map_or_else(default_methods, |m| m.into_iter().collect()),
             };
+        } else if !std::mem::replace(&mut held.behind, true) {
+            tracing::warn!(
+                held = held.revision,
+                read = revision,
+                "an older revision of the relay's methods was read and is ignored; after a database restore, restart this process"
+            );
         }
     }
 

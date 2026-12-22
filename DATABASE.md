@@ -787,7 +787,11 @@ revision moved or an edit's hint arrives. An edit reaches every replica that can
 read the database within 11 seconds. A replica that cannot read a row keeps the
 last value it read. One that never read it uses `READ_ONLY`, accepting users,
 its own challenge and the built-in methods. A read older than the revision held
-is ignored. The relay's per-network upstream URLs are not stored, because they
+is ignored, with one warning until a current one is read. A database restored
+to an earlier point can hold a lower revision than running replicas do: they
+ignore it and edits made on it, so restart every replica after a restore. An
+edit of the method list that changes nothing leaves a NULL list NULL. The
+relay's per-network upstream URLs are not stored, because they
 can carry a gateway key: an edit changes one process until it restarts, and its
 answer says `"scope": "process"`. A build without these tables ignores them and
 keeps its own switches, so finish a rollout before relying on one.

@@ -631,6 +631,8 @@ pub struct ContentState {
     pub cache_epoch: operator_control::CacheEpoch,
     /// The console's switches as last read; `None` until a read succeeds.
     switches: RwLock<Option<operator_control::Switches>>,
+    /// An older revision of them was read since, and logged.
+    switches_behind: AtomicBool,
     /// The write path; unattached (a node without it, the tests of the read
     /// routes) every write answers the `CONTENT_WRITES_ENABLED` 503.
     writes: OnceLock<Writes>,
@@ -781,6 +783,7 @@ impl ContentState {
                 DEPLOYMENTS_CACHE_MAX_ENTRIES,
             ),
             switches: RwLock::new(None),
+            switches_behind: AtomicBool::new(false),
             writes: OnceLock::new(),
             about_comms: OnceLock::new(),
             read_through: OnceLock::new(),
@@ -817,12 +820,19 @@ impl ContentState {
     /// Follows switches read or just written, unless newer ones are held.
     pub fn observe_switches(&self, read: operator_control::Switches) {
         let mut held = self.switches.write();
-        if held
-            .as_ref()
-            .is_none_or(|held| held.revision <= read.revision)
-        {
-            *held = Some(read);
+        let newer = held.as_ref().map(|held| held.revision);
+        if let Some(held) = newer.filter(|held| *held > read.revision) {
+            if !self.switches_behind.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    held,
+                    read = read.revision,
+                    "an older revision of the operator's switches was read and is ignored; after a database restore, restart this process"
+                );
+            }
+            return;
         }
+        self.switches_behind.store(false, Ordering::Relaxed);
+        *held = Some(read);
     }
 
     pub fn switches_revision(&self) -> Option<i64> {

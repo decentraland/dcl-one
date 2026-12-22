@@ -10,6 +10,8 @@
 //! the upstream reduced to its host): with the edit for a method, after the
 //! effect for a network.
 
+use std::collections::BTreeSet;
+
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -102,16 +104,17 @@ async fn edit_methods(state: &Shared, edit: MethodEdit) -> Response {
                     sqlx::query_as("SELECT methods FROM ops.rpc_methods WHERE singleton FOR UPDATE")
                         .fetch_one(&mut *conn)
                         .await?;
-                let mut methods =
-                    stored.map_or_else(default_methods, |m| m.into_iter().collect());
+                let held = stored.map(|m| m.into_iter().collect::<BTreeSet<_>>());
+                let mut methods = held.clone().unwrap_or_else(default_methods);
+                // An edit that changes nothing leaves a NULL list NULL.
                 let (stored, detail) = match edit {
                     MethodEdit::Add(method) => {
                         let added = methods.insert(method.clone());
-                        (Some(methods), json!({ "method": method, "added": added }))
+                        (if added { Some(methods) } else { held }, json!({ "method": method, "added": added }))
                     }
                     MethodEdit::Remove(method) => {
                         let removed = methods.remove(&method);
-                        (Some(methods), json!({ "method": method, "removed": removed }))
+                        (if removed { Some(methods) } else { held }, json!({ "method": method, "removed": removed }))
                     }
                     MethodEdit::Reset => (None, json!({ "methods": READ_ONLY_METHODS.len() })),
                 };
@@ -611,6 +614,38 @@ mod tests {
         let mut settings = Settings::for_tests(&[]);
         settings.admin_token = Some("t".into());
         RpcState::new(settings, crate::http::Outbound::for_tests(), pool)
+    }
+
+    /// An edit that changes nothing leaves the build's own list in force.
+    #[tokio::test]
+    async fn a_method_edit_that_changes_nothing_stores_no_list() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let st = replica(pool.clone());
+        let body = |method: &str| {
+            Json(MethodBody {
+                method: method.to_string(),
+            })
+        };
+        let auth = || hdr(Some("Bearer t"));
+        let stored = async || {
+            sqlx::query_as::<_, (bool, i64)>(
+                "SELECT methods IS NULL, (SELECT count(*) FROM ops.admin_audit) FROM ops.rpc_methods",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let added = add_method(State(st.clone()), auth(), body("eth_call")).await;
+        let removed = remove_method(State(st.clone()), auth(), body("eth_cal")).await;
+        assert_eq!(
+            (added.status(), removed.status()),
+            (StatusCode::OK, StatusCode::OK)
+        );
+        assert_eq!(stored().await, (true, 2), "still the build's list, audited");
+        remove_method(State(st), auth(), body("eth_call")).await;
+        assert_eq!(stored().await, (false, 3));
     }
 
     /// A method removed, added back or reset on one replica is followed by
