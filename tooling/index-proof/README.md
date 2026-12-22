@@ -557,6 +557,42 @@ generation stay the same, so the model has no separate step for it. If that
 unlock fails, the shared session is invalidated like an interrupted change.
 Index leases never take part in a handoff.
 
+### Scheduling and generation changes
+
+`Scheduling.lean` models the interval between collecting a task and dispatching
+follow-up work. Task IDs must be unique while outstanding and each assigned slot
+must be recorded exactly once. For a returned result (including a panic), every
+assigned slot leaves that task. Disjoint task settlements commute. Loss removes
+the lease and prevents an invitation from bypassing acquisition. Shutdown models
+the state after draining and releasing. These claims assume collection and
+release complete. They give no time bound on a blocked worker.
+
+The fallback model carries the charged budget into the solo remainder and then
+requires another solo attempt before rejoining. The strict bound assumes charges
+match the admitted estimates. A fresh first paid window may exceed its budget.
+Each completed step renews the idle deadline only before expiry. The new
+deadline is capped at the original five-interval limit even for retry helpers
+that inspect the stored deadline directly. An
+already-ready verdict wins the tie. The bound concerns the next poll, assuming
+representable durations and cooperative scheduling.
+
+`staged.py` translates the generation predicate and checks its SQL bindings and
+ordered scheduler fragments. The proof assumes distinct fresh UUIDs on conflict
+updates. The source checks and chain job tests complement the abstraction. They
+do not provide a semantics for Rust futures or the PostgreSQL executor.
+
+### Adaptive scan widths
+
+`Adaptive.lean` models the per-pass estimate in `runtime/range.rs`. The first
+short window cannot narrow it. A matching explicit limit can shrink it
+after confirmation. Other confirmed reductions retain at least half the
+requested width, rounded up. A fourth full window probes a wider range.
+The model proves positivity and the maximum bound for the update, first
+short retention, the probe rule and adjacency to a representable durable
+cursor. Width estimates carry no evidence of coverage. Ordered source checks
+cover committed receipts, portal bypass and resetting on group membership
+changes. Production mutation tests exercise the reduction and rounding rules.
+
 ### Collections pages and concurrent verified reads
 
 `VerifiedReads.lean` treats the eligible heights as distinct and sorted,
