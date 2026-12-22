@@ -30,11 +30,15 @@ Probes and upgrades share a short-lived generation check. Registration and token
 
 ### Planned rollout
 
-If the next holder belongs to the departing ReplicaSet, players can reconnect to it only to lose their sockets again as the rollout continues. Set `CONNECTOR_ROLLOUT_COHORT` to the pod template hash on each candidate to give a ready peer from a different ReplicaSet first chance. Candidates compare cohorts only for equality. This works in either rollout direction. A new candidate cannot displace a healthy holder.
+If the next holder belongs to the departing ReplicaSet, players can reconnect to it only to lose their sockets again as the rollout continues. Set `CONNECTOR_ROLLOUT_COHORT` on each candidate to give a ready peer from another cohort first chance. Candidates compare cohorts only for equality. This works in either rollout direction. A new candidate cannot displace a healthy holder.
+
+Use the Kubernetes `pod-template-hash` label only when all candidates share one Deployment. Across Deployments, a different template can make another retiring pod look like a successor. In that case, use a common value for all candidates retiring together and a different one for their replacements, or leave the setting unset.
 
 On planned shutdown the holder closes admission, drains the open term and stops the subscriber before marking its cohort and releasing the lease. A peer from that cohort that wins the advisory lock while the marker is present gives the lock back without claiming a generation. Other candidates contend normally. A configured candidate waits for its HTTP listener to bind before competing. The existing broker readiness checks still apply before contention and before admission.
 
-The [PostgreSQL marker](../../DATABASE.md#fleet-job-leases) normally lasts five seconds, covering a 3 s poll with 25% jitter. A longer poll may miss it. The marker never extends the HTTP drain. With a short or zero `SERVE_DRAIN_DELAY_MS`, the process may exit and release its marker before even the first 3 s poll. Without a ready successor, the same cohort can take over on its next poll after expiry. A new generation invalidates the marker immediately.
+The [PostgreSQL marker](../../DATABASE.md#fleet-job-leases) normally lasts five seconds, covering a 3 s poll with 25% jitter. A configured candidate warns at startup if its poll including jitter can exceed five seconds. The default 15 s poll can miss the handoff. The marker never extends the HTTP drain. With a short or zero `SERVE_DRAIN_DELAY_MS`, the process may exit and release its marker before even the first 3 s poll.
+
+While the marker matches, a peer reports the deferral and checks the marker every 250–500 ms without taking the lease lock. With a 3 s poll and only same-cohort candidates, allow about 5.5 seconds for the five-second preference and the next retry, plus scheduling, database and broker delays. A new generation invalidates the marker immediately. An occupied lease returns peers to ordinary polling.
 
 A crash, lease loss or broker yield publishes no marker. Missing or blank metadata disables the preference on that process. A busy pool or an unavailable marker leaves normal contention in place. These cases, mixed versions and an interrupted rollout can still cost a second reconnect.
 

@@ -69,7 +69,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobState {
     Running,
-    /// A fleet-wide job waiting for its lease: another process holds it.
+    /// A fleet-wide job waiting for local readiness or a lease, including
+    /// a peer deferring during a planned connector handoff.
     Standby,
     /// A fleet-wide job this process is ineligible to run.
     StoodDown,
@@ -250,6 +251,11 @@ impl LeaseControl {
     /// never owns the lease. Use an ordinary pool connection so the lease
     /// session and all other jobs remain free during the preference window.
     pub async fn announce_handoff(&self, cohort: &str) {
+        self.announce_handoff_with_budget(cohort, Duration::from_millis(250))
+            .await;
+    }
+
+    async fn announce_handoff_with_budget(&self, cohort: &str, budget: Duration) {
         let pool = &self.leases.pool;
         let max = pool.options().get_max_connections();
         if max < 2 {
@@ -263,8 +269,9 @@ impl LeaseControl {
             }
             sqlx::query(
                 "SELECT set_config('idle_in_transaction_session_timeout', '6s', true),
-                        set_config('statement_timeout', '200ms', true)",
+                        set_config('statement_timeout', $1, true)",
             )
+            .bind(millis(budget * 4 / 5).max(1).to_string())
             .execute(&mut *tx)
             .await?;
             let marker = try_handoff_marker(
@@ -283,7 +290,7 @@ impl LeaseControl {
             }
             Ok::<_, sqlx::Error>(())
         };
-        match tokio::time::timeout(Duration::from_millis(250), publish).await {
+        match tokio::time::timeout(budget, publish).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(job = %self.name, %error, "could not mark planned handoff")
@@ -715,8 +722,20 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
+        let name = name.into();
+        if cohort.is_some()
+            && let Some(leases) = &self.leases
+            && leases.settings.max_standby_wait() > HANDOFF_WINDOW
+        {
+            tracing::warn!(
+                job = %name,
+                poll_ms = millis(leases.settings.poll),
+                window_ms = millis(HANDOFF_WINDOW),
+                "JOB_LEASE_POLL_MS plus 25% jitter exceeds the rollout preference window. A ready successor may miss the handoff"
+            );
+        }
         self.spawn_leased_boxed(
-            name.into(),
+            name,
             boxed_body(body),
             OnSuccess::Standby,
             Some(LeaseReadiness {
@@ -1113,6 +1132,24 @@ struct LeaseReadiness {
 
 // Covers a 3 s standby poll including its 25% jitter.
 const HANDOFF_WINDOW: Duration = Duration::from_secs(5);
+// Jitter each retry between 250 and 500 ms while a matching marker is visible.
+const HANDOFF_RETRY: Duration = Duration::from_millis(250);
+const HANDOFF_PROBE_BUDGET: Duration = Duration::from_millis(100);
+
+enum LeaseAttempt {
+    Acquired(LeaseGuard),
+    Held,
+    Deferred(i64),
+}
+
+impl LeaseAttempt {
+    fn into_guard(self) -> Option<LeaseGuard> {
+        match self {
+            Self::Acquired(guard) => Some(guard),
+            Self::Held | Self::Deferred(_) => None,
+        }
+    }
+}
 
 // The outgoing holder pins this transaction lock until rollback. A candidate
 // tests it in an implicit transaction after taking the real session lock, so
@@ -1161,6 +1198,43 @@ impl<'a> Rollout<'a> {
         }
         self.deferred = Some((generation, Instant::now()));
         true
+    }
+
+    // Poll the observed marker without occupying the session lock a successor
+    // needs. On expiry, uncertainty or pool pressure, retry normal acquisition
+    // with the post-lock check. Never probe a later holder's generation here.
+    async fn still_deferred(&self, leases: &Leases, name: &str, budget: Duration) -> bool {
+        let Some((generation, since)) = self.deferred else {
+            return false;
+        };
+        let remaining = HANDOFF_WINDOW.saturating_sub(since.elapsed());
+        if remaining.is_zero() {
+            return false;
+        }
+        let budget = remaining.min(budget);
+        let probe = async {
+            let mut tx = leases.pool.begin().await?;
+            // A client timeout alone could leave a pooled connection blocked
+            // on the fence table until the pool's normal statement timeout.
+            sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+                .bind(millis(budget * 4 / 5).max(1).to_string())
+                .execute(&mut *tx)
+                .await?;
+            let marker = try_handoff_marker(
+                &mut tx,
+                &leases.settings.namespace,
+                name,
+                self.cohort,
+                Some(generation),
+            )
+            .await?;
+            tx.rollback().await?;
+            Ok::<_, sqlx::Error>(marker)
+        };
+        matches!(
+            tokio::time::timeout(budget, probe).await,
+            Ok(Ok(Some((_, false))))
+        )
     }
 }
 
@@ -1308,6 +1382,7 @@ async fn wait_for_lease(
     mut yielded: bool,
 ) -> Option<LeaseGuard> {
     let mut announced = false;
+    let mut deferred_generation = None;
     let mut rollout = ready
         .and_then(|check| check.cohort.as_deref())
         .map(Rollout::new);
@@ -1321,27 +1396,55 @@ async fn wait_for_lease(
         if ctx.cancel.is_cancelled() {
             return None;
         }
-        match leases
+        let wait = match leases
             .try_acquire_with_rollout(name, rollout.as_mut())
             .await
         {
-            Ok(Some(guard)) => return Some(guard),
-            Ok(None) => {
+            Ok(LeaseAttempt::Acquired(guard)) => return Some(guard),
+            Ok(LeaseAttempt::Held) => {
                 if !announced {
                     tracing::info!(job = %name, "standby: another process holds the lease");
                     announced = true;
                 }
                 ctx.set_state(Some(JobState::Standby));
                 ctx.progress("standby: another process holds the lease");
+                leases.settings.standby_wait(name)
+            }
+            Ok(LeaseAttempt::Deferred(generation)) => {
+                if deferred_generation != Some(generation) {
+                    tracing::info!(job = %name, generation, "standby: deferring to another rollout cohort");
+                    deferred_generation = Some(generation);
+                }
+                ctx.set_state(Some(JobState::Standby));
+                let rollout = rollout.as_ref().expect("only a configured cohort defers");
+                loop {
+                    ctx.progress("standby: deferring to another rollout cohort");
+                    let retry = HANDOFF_RETRY + first_fire_jitter(name, HANDOFF_RETRY);
+                    if !sleep_or_cancel(&ctx.cancel, retry).await {
+                        return None;
+                    }
+                    if !ctx
+                        .cancel
+                        .run_until_cancelled(rollout.still_deferred(
+                            leases,
+                            name,
+                            HANDOFF_PROBE_BUDGET,
+                        ))
+                        .await?
+                    {
+                        break;
+                    }
+                }
+                continue;
             }
             Err(err) => {
                 tracing::warn!(job = %name, error = %err, "standby: the lease connection is unavailable");
                 ctx.set_state(Some(JobState::Standby));
                 ctx.error(format!("lease: {err}"));
                 ctx.progress("standby: the lease connection is unavailable");
+                leases.settings.standby_wait(name)
             }
-        }
-        let wait = leases.settings.standby_wait(name);
+        };
         if !sleep_or_cancel(&ctx.cancel, wait).await {
             return None;
         }
@@ -1442,6 +1545,10 @@ impl LeaseSettings {
     /// processes started together do not ask in lockstep.
     pub fn standby_wait(&self, name: &str) -> Duration {
         self.poll + first_fire_jitter(name, self.poll / 4)
+    }
+
+    fn max_standby_wait(&self) -> Duration {
+        self.poll + self.poll / 4
     }
 }
 
@@ -1900,23 +2007,25 @@ impl Leases {
     /// Takes the lease `name` if no session holds it: `Ok(None)` while
     /// another process (or another job of this one) holds it.
     pub async fn try_acquire(self: &Arc<Self>, name: &str) -> sqlx::Result<Option<LeaseGuard>> {
-        self.try_acquire_with_rollout(name, None).await
+        self.try_acquire_with_rollout(name, None)
+            .await
+            .map(LeaseAttempt::into_guard)
     }
 
     async fn try_acquire_with_rollout(
         self: &Arc<Self>,
         name: &str,
         rollout: Option<&mut Rollout<'_>>,
-    ) -> sqlx::Result<Option<LeaseGuard>> {
+    ) -> sqlx::Result<LeaseAttempt> {
         if self.held.lock().contains_key(name) {
-            return Ok(None);
+            return Ok(LeaseAttempt::Held);
         }
         let mut slot = self.session().await;
         // Again under the session mutex: the advisory lock is reentrant on
         // one session, so two calls that both passed the check above would
         // both take it, and one release would leave it held.
         if self.held.lock().contains_key(name) {
-            return Ok(None);
+            return Ok(LeaseAttempt::Held);
         }
         if slot.is_none() {
             *slot = Some(self.connect().await?);
@@ -1936,7 +2045,7 @@ impl Leases {
         slot: &mut Option<PgConnection>,
         name: &str,
         rollout: Option<&mut Rollout<'_>>,
-    ) -> sqlx::Result<Option<LeaseGuard>> {
+    ) -> sqlx::Result<LeaseAttempt> {
         let conn = slot.as_mut().expect("connected above");
         let taken: Result<(bool, i32, Option<String>, i32, i32), sqlx::Error> = self
             .bounded(
@@ -1972,9 +2081,8 @@ impl Leases {
                     );
                     match self.bounded(marker).await {
                         Ok(Some((generation, false))) if rollout.defer(generation) => {
-                            tracing::info!(job = %name, generation, "deferring to another rollout cohort");
                             self.unlock(slot, name).await?;
-                            return Ok(None);
+                            return Ok(LeaseAttempt::Deferred(generation));
                         }
                         Err(err) if session_ended(&err) => {
                             *slot = None;
@@ -2036,7 +2144,7 @@ impl Leases {
                         generation,
                     },
                 );
-                Ok(Some(LeaseGuard {
+                Ok(LeaseAttempt::Acquired(LeaseGuard {
                     leases: self.clone(),
                     name: name.to_string(),
                     lost,
@@ -2045,7 +2153,7 @@ impl Leases {
                     released: false,
                 }))
             }
-            Ok((false, _, _, _, _)) => Ok(None),
+            Ok((false, _, _, _, _)) => Ok(LeaseAttempt::Held),
             Err(err) => {
                 *slot = None;
                 self.lose_all("the lease connection failed while acquiring");
@@ -3610,47 +3718,111 @@ mod lease_tests {
         let other = peer.try_acquire("other").await.unwrap().unwrap();
         let mut old = Rollout::new("old");
         let mut new = Rollout::new("new");
-        first.control().announce_handoff("old").await;
-        assert!(
+        let budget = Duration::from_secs(10);
+        first
+            .control()
+            .announce_handoff_with_budget("old", budget)
+            .await;
+        assert!(matches!(
             incoming
                 .try_acquire_with_rollout("role", Some(&mut new))
                 .await
-                .unwrap()
-                .is_none()
-        );
+                .unwrap(),
+            LeaseAttempt::Held
+        ));
         first.release().await;
 
         // Poll the old peer first. The real lock must be free again, with no
         // generation spent and no interference with the peer's other leases.
-        assert!(
+        assert!(matches!(
             peer.try_acquire_with_rollout("role", Some(&mut old))
                 .await
-                .unwrap()
-                .is_none()
-        );
+                .unwrap(),
+            LeaseAttempt::Deferred(1)
+        ));
         assert_eq!(peer.held(), ["other"]);
+        // The marker retry can run even while the lease session is busy,
+        // leaving the actual lock available to the incoming candidate.
+        let session = peer.session().await;
+        assert!(old.still_deferred(&peer, "role", budget).await);
         let second = incoming
             .try_acquire_with_rollout("role", Some(&mut new))
             .await
             .unwrap()
+            .into_guard()
             .unwrap();
         assert_eq!(second.fence().generation(), 2);
         second.release().await;
 
         // A subsequent loss during the window has no preference.
+        assert!(!old.still_deferred(&peer, "role", budget).await);
+        drop(session);
         let third = peer
             .try_acquire_with_rollout("role", Some(&mut old))
             .await
             .unwrap()
+            .into_guard()
             .unwrap();
         assert_eq!(third.fence().generation(), 3);
         assert!(!other.lost().is_cancelled());
-        third.control().announce_handoff("old").await;
+        third
+            .control()
+            .announce_handoff_with_budget("old", budget)
+            .await;
         third.release().await;
         let unconfigured = owner.try_acquire("role").await.unwrap().unwrap();
         assert_eq!(unconfigured.fence().generation(), 4);
         unconfigured.release().await;
         other.release().await;
+    }
+
+    #[test]
+    fn the_handoff_window_covers_jitter_through_a_four_second_poll() {
+        for (millis, covered) in [(3000, true), (4000, true), (4001, false), (15000, false)] {
+            let settings = LeaseSettings::from_millis("rollout", 3000, millis).unwrap();
+            assert_eq!(settings.max_standby_wait() <= HANDOFF_WINDOW, covered);
+        }
+    }
+
+    #[tokio::test]
+    async fn handoff_progress_and_retry_are_distinct_from_a_held_lease() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            poll: Duration::from_secs(60),
+            ..unhurried("handoff-retry")
+        };
+        let owner = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let first = owner.try_acquire("role").await.unwrap().unwrap();
+        let mut marker = pool.begin().await.unwrap();
+        assert_eq!(
+            try_handoff_marker(&mut marker, &settings.namespace, "role", "old", Some(1))
+                .await
+                .unwrap(),
+            Some((1, true))
+        );
+        first.release().await;
+        let jobs = Jobs::with_leases(pool, settings);
+        let runs = Arc::new(AtomicUsize::new(0));
+        jobs.spawn_leased_fallback_when(
+            "role",
+            Some("old".into()),
+            |_| None::<std::future::Ready<()>>,
+            holder(runs.clone()),
+        );
+        let deferring = || {
+            progress_of(&jobs, "role").as_deref()
+                == Some("standby: deferring to another rollout cohort")
+        };
+        wait_until("standby reports the handoff", deferring).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        marker.rollback().await.unwrap();
+        wait_until("retry before the one-minute standby poll", || {
+            runs.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[test]
@@ -3665,7 +3837,7 @@ mod lease_tests {
 
     #[tokio::test]
     async fn a_handoff_probe_timeout_unlocks_before_retrying_the_claim() {
-        let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(2).await else {
             return;
         };
         let settings = LeaseSettings {
@@ -3679,6 +3851,23 @@ mod lease_tests {
             .execute(&mut *blocker)
             .await
             .unwrap();
+        // A timed-out marker retry must return the pool's only other slot
+        // even while the table lock remains held.
+        let mut rollout = Rollout::new("old");
+        assert!(rollout.defer(1));
+        assert!(
+            !rollout
+                .still_deferred(&leases, "role", HANDOFF_PROBE_BUDGET)
+                .await
+        );
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            sqlx::query("SELECT 1").execute(&pool),
+        )
+        .await
+        .expect("the marker retry must not leave a blocked query in the pool")
+        .unwrap();
+
         // One statement times out after 1.6 s. A second wait on the same
         // table would hold the session mutex beyond the keeper's deadline.
         let result = tokio::time::timeout(
@@ -3722,6 +3911,16 @@ mod lease_tests {
             .unwrap();
             first.release().await;
             if used == size {
+                let mut rollout = Rollout::new("old");
+                assert!(rollout.defer(1));
+                assert!(
+                    !tokio::time::timeout(
+                        Duration::from_secs(2),
+                        rollout.still_deferred(&peer, "role", HANDOFF_PROBE_BUDGET),
+                    )
+                    .await
+                    .expect("pool saturation must fall back to normal acquisition")
+                );
                 busy.pop();
             }
             let second = tokio::time::timeout(
@@ -3731,6 +3930,7 @@ mod lease_tests {
             .await
             .unwrap()
             .unwrap()
+            .into_guard()
             .unwrap();
             assert_eq!(second.fence().generation(), 2);
             second.release().await;

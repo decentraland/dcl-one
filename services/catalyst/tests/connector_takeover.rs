@@ -55,10 +55,10 @@ async fn a_candidate_yields_on_local_nats_loss_with_postgres_still_available() {
 }
 
 #[cfg(unix)]
-async fn drain(child: &tokio::process::Child) {
+async fn signal(child: &tokio::process::Child, signal: &str) {
     assert!(
         tokio::process::Command::new("kill")
-            .args(["-TERM", &child.id().unwrap().to_string()])
+            .args([signal, &child.id().unwrap().to_string()])
             .status()
             .await
             .unwrap()
@@ -68,19 +68,29 @@ async fn drain(child: &tokio::process::Child) {
 
 // The first SQL miss proves this candidate has passed broker readiness.
 async fn await_standby(log: std::path::PathBuf) {
+    await_role_log(log, "standby: another process holds the lease").await;
+}
+
+async fn await_role_log(log: std::path::PathBuf, message: &str) {
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            if std::fs::read_to_string(&log).unwrap().lines().any(|line| {
-                line.contains("comms-connector-primary")
-                    && line.contains("standby: another process holds the lease")
-            }) {
+            if std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .any(|line| line.contains("comms-connector-primary") && line.contains(message))
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("candidate failed to stand by: {}", crate::serve::tail(&log)));
+    .unwrap_or_else(|_| {
+        panic!(
+            "candidate never logged {message:?}: {}",
+            crate::serve::tail(&log)
+        )
+    });
 }
 
 /// Only A dials this path. Closing its streams leaves B and the broker running.
@@ -303,11 +313,17 @@ async fn takeover(loss: Loss) {
                 StatusCode::SERVICE_UNAVAILABLE
             );
 
+            if rollout {
+                // Both candidates reached standby. Give the outgoing peer the
+                // first poll after release. The fixture uses kill_on_drop even
+                // if a failed assertion leaves the incoming process stopped.
+                signal(&b, "-STOP").await;
+            }
             // Restore HTTP readiness so the drain must withdraw both routes.
             std::fs::rename(&offline, &contents).unwrap();
             await_status(&client, &first, "ready", StatusCode::OK).await;
             drain_started = Some(std::time::Instant::now());
-            drain(&a).await;
+            signal(&a, "-TERM").await;
             let ((), live) = tokio::join!(
                 await_status(
                     &client,
@@ -321,11 +337,13 @@ async fn takeover(loss: Loss) {
                 }
             );
             assert_eq!(live, StatusCode::OK);
-            assert_eq!(status(&client, &second, "ready").await, StatusCode::OK);
+            if !rollout {
+                assert_eq!(status(&client, &second, "ready").await, StatusCode::OK);
+            }
         }
         #[cfg(unix)]
         if loss == Loss::ShortDrain {
-            drain(&a).await;
+            signal(&a, "-TERM").await;
         }
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
@@ -344,13 +362,36 @@ async fn takeover(loss: Loss) {
         .expect("old connector failed to drain");
         drop(socket);
         #[cfg(unix)]
+        if rollout {
+            await_role_log(
+                root.join("old-peer/serve.log"),
+                "standby: deferring to another rollout cohort",
+            )
+            .await;
+            assert_eq!(generation().await, original_generation);
+            signal(&b, "-CONT").await;
+            await_status(&client, &second, "ready", StatusCode::OK).await;
+        }
+        #[cfg(unix)]
         if loss == Loss::ShortDrain {
-            // The marker lives on a connection in the exiting process. Its
-            // lifetime must never become a lower bound on process shutdown.
+            // Check the listener itself. Other process cleanup can continue
+            // after the 500 ms drain without extending HTTP availability.
+            let addr = first.strip_prefix("http://").unwrap();
+            tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    if let Err(err) = tokio::net::TcpStream::connect(addr).await {
+                        assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("preference held the listener open");
             assert!(
-                tokio::time::timeout(Duration::from_secs(4), a.wait())
+                tokio::time::timeout(Duration::from_secs(60), a.wait())
                     .await
-                    .expect("preference held the listener open")
+                    .expect("process did not exit after HTTP shutdown")
                     .unwrap()
                     .success()
             );
@@ -397,7 +438,7 @@ async fn takeover(loss: Loss) {
                 status(&client, &url, "connector").await,
                 StatusCode::SERVICE_UNAVAILABLE
             );
-            drain(&peer).await;
+            signal(&peer, "-TERM").await;
             // The first reconnect must survive the rest of the outgoing rollout.
             tokio::select! {
                 biased;

@@ -425,10 +425,17 @@ transaction has a 200 ms statement timeout, rolls back after five seconds
 or ends earlier on process exit, and sets a six-second
 `idle_in_transaction_session_timeout` as a backstop. A configured candidate
 that takes the session lock probes the same key for its own cohort in one
-implicit transaction before claiming a generation. On contention it unlocks
-and resumes polling. A candidate ignores even a persistent marker five
-seconds after first observing it for that generation. No standby miss adds a
-query and the marker writes no rows.
+implicit transaction before claiming a generation. On a matching marker it
+unlocks and checks that generation alone every 250–500 ms on the ordinary
+pool. This adds up to four short transactions per second per deferring peer
+while leaving the session lock free for a successor. Each sets a local
+statement timeout of at most 80 ms, reads the fence by primary key and rolls
+back. The client budget is 100 ms including pool checkout. On expiry,
+generation change or probe error the peer retries normal acquisition and
+checks the marker again after taking the lock. A candidate ignores even a
+persistent marker five seconds after first observing it for that generation.
+A busy lease keeps the ordinary poll interval with no extra query. The marker
+writes no rows.
 
 `ops.job_lease_fence` is the fencing generation of each lease: one row per
 lease name ever taken in a namespace (`namespace`, `name`, the name's lock key
