@@ -3049,11 +3049,12 @@ webhook budget. Every replica reports the same rows: aggregate with `max`, never
 | --- | --- |
 | `comms_island_superseded_takeover_wallets` | Wallets held by an unfinished takeover of a Pulse that a newer one replaced. The connector finishes these in a few minutes, so a count that stays above zero means it cannot. |
 | `comms_island_superseded_takeover_oldest_age_seconds` | Seconds since the oldest of those takeovers was recorded, zero when there are none. It counts from the takeover and not from the restart. |
-| `comms_island_uncertain_cleanup_wallets` | Wallets held by a removal sent over 30 seconds ago whose outcome was never learned. Nothing retries these. |
+| `comms_island_uncertain_cleanup_wallets` | Wallets held by a removal sent over 30 seconds ago whose outcome was never learned. A takeover is sent again once its Pulse is replaced; nothing retries a ban removal. |
 | `comms_island_uncertain_cleanup_oldest_age_seconds` | Seconds since the oldest of those removals was sent, zero when there are none. |
 | `comms_island_cleanup_sample_ok` | One after a successful sample and zero after a failed one, which keeps the earlier values. |
 
-A wallet with an uncertain removal counts only as uncertain.
+A wallet with an uncertain removal counts only as uncertain, except that a replaced Pulse's
+removal is sent again and counts as superseded.
 
 ## Category-filtered sales pages
 
