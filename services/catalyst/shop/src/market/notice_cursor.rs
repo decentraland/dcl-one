@@ -193,22 +193,18 @@ pub(super) async fn finish_empty_on(
     // walk has since moved ahead. Bids read the lower of two published folds.
     // Transfers and rental starts require the whole walk to be ready.
     let now = "timezone('UTC', statement_timestamp())";
-    let ready = match producer {
-        SALES_TRADED_ETHEREUM | SALES_TRADED_MATIC => {
-            crate::chain_index::catalogue::published_sql_on(
-                "i",
-                now,
-                trade_chains.0,
-                trade_chains.1,
-            )
+    let published = match producer {
+        SALES_TRADED_ETHEREUM | SALES_TRADED_MATIC => Some(trade_chains),
+        BID_RECEIVED | SALES_MINT_MATIC => {
+            Some((ChainNet::Ethereum.chain_id(), ChainNet::Matic.chain_id()))
         }
-        BID_RECEIVED | SALES_MINT_MATIC => crate::chain_index::catalogue::published_sql_on(
-            "i",
-            now,
-            ChainNet::Ethereum.chain_id(),
-            ChainNet::Matic.chain_id(),
-        ),
-        _ => super::chain_walk::ready_sql("i", now),
+        _ => None,
+    };
+    let ready = match published {
+        Some((ethereum, matic)) => {
+            crate::chain_index::catalogue::published_sql_on("i", now, ethereum, matic)
+        }
+        None => super::chain_walk::ready_sql("i", now),
     };
     let range = format!(
         "FROM {table} e WHERE e.network = $1 AND e.block_number <= b.upto \
@@ -844,8 +840,18 @@ pub async fn plan_replay(
 
 impl Replay {
     /// Moves the cursors back, never below their seed; the ids keep the
-    /// replay from notifying twice. Locks the cursor rows until commit.
+    /// replay from notifying twice. Locks every planned cursor until commit,
+    /// even one still below the range, so no page steps past the changed rows.
     pub async fn apply(self, conn: &mut PgConnection) -> sqlx::Result<()> {
+        // On its own, so the updates below see what a page committed meanwhile.
+        let producers: Vec<&str> = self.moves.iter().map(|(p, _)| *p).collect();
+        sqlx::query(
+            "SELECT 1 FROM shop.notification_cursor WHERE producer = ANY($1) \
+             ORDER BY array_position($1, producer) FOR UPDATE",
+        )
+        .bind(&producers)
+        .execute(&mut *conn)
+        .await?;
         for (producer, from) in self.moves {
             sqlx::query(
             "UPDATE shop.notification_cursor SET \
@@ -1380,6 +1386,68 @@ mod tests {
         assert_eq!(
             lock(&mut conn, SALES_TRADED_MATIC).await.unwrap(),
             (None, 99, i32::MAX)
+        );
+        drop(conn);
+        db.drop().await;
+    }
+
+    /// A page and a replay exclude each other even when the cursor is still
+    /// below the replayed rows, so neither can step past them.
+    #[tokio::test]
+    async fn a_replay_holds_a_cursor_below_its_rows() {
+        use crate::market::transfer_notices::tests::{PrivateDb, publish};
+        let Some(db) = PrivateDb::create("noticereplay").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        for indexer in [INDEXER_NFT, INDEXER_TRADE_EVENTS] {
+            publish(&pool, indexer, "matic", 200, 200).await;
+        }
+        seed(&pool, TRANSFER_RECEIVED, None, 100, 0).await.unwrap();
+
+        // The replay first: a page cannot take the cursor until it commits.
+        let mut backfill = pool.begin().await.unwrap();
+        replay(&mut backfill, INDEXER_NFT, ChainNet::Matic, 149, 160)
+            .await
+            .unwrap();
+        let held = sqlx::query(
+            "SELECT 1 FROM shop.notification_cursor WHERE producer = $1 FOR UPDATE NOWAIT",
+        )
+        .bind(TRANSFER_RECEIVED)
+        .execute(&pool)
+        .await;
+        assert!(held.is_err(), "the replay holds the cursor");
+        backfill.commit().await.unwrap();
+
+        // The page first: the replay sees where it stopped and moves it back.
+        let mut page = pool.begin().await.unwrap();
+        assert_eq!(
+            lock(&mut page, TRANSFER_RECEIVED).await.unwrap(),
+            (None, 100, 0)
+        );
+        let task = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                let mut tx = pool.begin().await?;
+                replay(&mut tx, INDEXER_NFT, ChainNet::Matic, 149, 160).await?;
+                tx.commit().await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!task.is_finished(), "the replay waits for the page");
+        advance(&mut page, TRANSFER_RECEIVED, None, 200, i32::MAX)
+            .await
+            .unwrap();
+        page.commit().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .expect("the replay runs once the page commits")
+            .unwrap()
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(
+            lock(&mut conn, TRANSFER_RECEIVED).await.unwrap(),
+            (None, 149, i32::MAX)
         );
         drop(conn);
         db.drop().await;
