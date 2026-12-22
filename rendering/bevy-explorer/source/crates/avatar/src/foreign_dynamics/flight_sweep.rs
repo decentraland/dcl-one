@@ -167,17 +167,17 @@ pub(super) fn sweep_remote_flights(
         let Some(acceleration) = run_on.acceleration else {
             continue;
         };
-        let until = run_on.ahead + LEG_SECS;
-        let Some(arc_until) = timeline.sampler.flown(&timeline.buffer, until) else {
-            continue;
-        };
         let pull = timeline.accelerations.pull();
+        let (ahead, so_far) = (run_on.ahead, run_on.so_far);
+        let drawn = so_far + timeline.blocked;
         let sweep = &mut timeline.flight;
         let origin = run_on.from.as_dvec3();
         let first = sweep.leg.until == 0.0;
+        let behind = !first && ahead > sweep.leg.until;
         // The first leg starts where the flight does, whenever its turn came. A position off the
-        // wire can be a little inside the floor or a wall: the capsule goes from beside it.
-        let (since, start, off) = if first {
+        // wire can be a little inside the floor or a wall: the capsule goes from beside it, and is
+        // drawn from where it was, so as not to jump out.
+        let (mut since, mut start, mut off, mut drawn_from) = if first {
             let out = out_of_colliders(&mut scenes, origin);
             let from = origin + out.as_dvec3();
             sweep.started_in = scenes
@@ -186,50 +186,78 @@ pub(super) fn sweep_remote_flights(
                 .map(|(scene, mut colliders)| (scene, colliders.avatar_overlaps(from)))
                 .filter(|(_, overlapped)| !overlapped.is_empty())
                 .collect();
-            (0.0, out, out)
+            (0.0, out, out, Vec3::ZERO)
+        } else if behind {
+            let leg = sweep.leg;
+            (leg.until, leg.end, leg.off, leg.end)
         } else {
-            let start = run_on.so_far + timeline.blocked;
-            (run_on.ahead, start, sweep.leg.off)
+            (ahead, drawn, sweep.leg.off, drawn)
         };
-        // Where the leg is drawn from: the avatar does not jump out of what it starts in.
-        let drawn_from = if first { Vec3::ZERO } else { start };
-        let by = arc_until + off - start;
-        if !parcels.solid_at(run_on.from + start + by) {
-            // one not swept yet was drawn on the arc
-            let here = if first { run_on.so_far } else { start };
-            sweep.leg = Leg {
-                since: run_on.ahead,
-                until,
-                start: here,
-                end: if first { here } else { sweep.leg.end },
-                off,
-                clear: false,
-                end_of_flight: Some(Stop::Obstacle),
+        // One leg, or as many as bring a flight that is behind up to the playhead: a state that
+        // came late starts it far back, and one chord over all that time would leave the arc.
+        loop {
+            let until = since + LEG_SECS;
+            let flown = |ahead| timeline.sampler.flown(&timeline.buffer, ahead);
+            let (Some(arc_since), Some(arc_until)) = (flown(since), flown(until)) else {
+                break;
             };
-            continue;
+            let by = arc_until + off - start;
+            if !parcels.solid_at(run_on.from + start + by) {
+                // one that waited for its first leg was drawn on the arc
+                let waited = first && since == 0.0 && ahead < LEG_SECS;
+                let start = if waited { so_far } else { drawn_from };
+                let midway = !first && since == ahead;
+                sweep.leg = Leg {
+                    since,
+                    until,
+                    start,
+                    end: if midway { sweep.leg.end } else { start },
+                    off,
+                    clear: false,
+                    end_of_flight: Some(Stop::Obstacle),
+                };
+                break;
+            }
+            let swept = fly(
+                &mut scenes,
+                origin + start.as_dvec3(),
+                by,
+                (acceleration, pull),
+                &mut sweep.started_in,
+            );
+            for _ in 0..swept.sweeps {
+                budget.0.try_spend(now);
+            }
+            let end = start + swept.moved;
+            if swept.met {
+                off = end - arc_until;
+            }
+            sweep.leg = Leg {
+                since,
+                until,
+                start: drawn_from,
+                end,
+                off,
+                clear: !swept.met && (arc_since + off).distance(drawn_from) < ON_THE_ARC,
+                end_of_flight: swept.stop,
+            };
+            let caught_up = until > ahead || until >= FLIGHT_HALTED_SECS;
+            if caught_up || swept.stop.is_some() || !budget.0.has_token(now) {
+                break;
+            }
+            (since, start, drawn_from) = (until, end, end);
         }
-        let swept = fly(
-            &mut scenes,
-            origin + start.as_dvec3(),
-            by,
-            (acceleration, pull),
-            &mut sweep.started_in,
-        );
-        for _ in 0..swept.sweeps {
-            budget.0.try_spend(now);
+        // One that waited at the end of its leg goes on from there, not in one frame.
+        if behind && (sweep.leg.until > ahead || sweep.leg.end_of_flight.is_some()) {
+            sweep.leg = Leg {
+                since: ahead,
+                until: ahead + LEG_SECS,
+                start: drawn,
+                clear: false,
+                ..sweep.leg
+            };
         }
-        let end = start + swept.moved;
-        let arc_since = if first { Vec3::ZERO } else { run_on.so_far };
-        sweep.leg = Leg {
-            since,
-            until,
-            start: drawn_from,
-            end,
-            off: if swept.met { end - arc_until } else { off },
-            clear: !swept.met && (arc_since + off).distance(drawn_from) < ON_THE_ARC,
-            end_of_flight: swept.stop,
-        };
-        timeline.blocked = sweep.leg.at(run_on.ahead, run_on.so_far) - run_on.so_far;
+        timeline.blocked = sweep.leg.at(ahead, so_far) - so_far;
     }
 }
 

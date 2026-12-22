@@ -2301,6 +2301,34 @@ mod tests {
         assert_ne!(state.move_kind, MoveKind::Glide);
     }
 
+    /// A last state that comes 0.6 s late starts a flight that has long gone on: it is drawn where
+    /// its arc has got to, past what the arc clears and not further than it lands.
+    #[test]
+    fn a_flight_that_starts_late_follows_its_arc() {
+        let ends_at = |boxes: &[(Vec3, Vec3)], launch: Vec3, height: f32| {
+            let (mut app, avatar) = app_among(boxes);
+            let mut states = jumper(&app, avatar, (WALKER_FROM, launch, PULL), 3);
+            for (_, ev) in &mut states {
+                let at = ev.translation.to_bevy_translation() + Vec3::Y * height;
+                ev.translation = DclTranslation::from_bevy_translation(at);
+            }
+            let (received, last) = states.pop().unwrap();
+            states.push(pulse(&app, last, PulseSampleKind::Delta, 0, received + 0.6));
+            drawn_through(&mut app, avatar, states, 3.5, 3.6)[0]
+        };
+        // from 1 m up and x 2.4 at (8, -5) the arc lands at x 3.6, and the leg it lands in ends
+        // 1.2 m further at most
+        let landed = ends_at(&[FLOOR], Vec3::new(8.0, 1.0, 0.0), 1.6);
+        assert!(landed.y.abs() < 0.01, "{landed}");
+        assert!((3.5..4.9).contains(&landed.x), "{landed}");
+
+        // from 3.3 m up at (8, 8) the arc is 4.9 m up over a wall of 4.4 m, and lands at x 11.3
+        let wall = (Vec3::new(5.6, 2.2, 0.0), Vec3::new(0.1, 2.2, 10.0));
+        let landed = ends_at(&[FLOOR, wall], Vec3::new(8.0, 14.0, 0.0), 0.0);
+        assert!(landed.y.abs() < 0.01, "{landed}");
+        assert!((11.0..12.6).contains(&landed.x), "{landed}");
+    }
+
     /// Twenty-four avatars whose states stop in the air together all land, and none is seen to
     /// stop and jump on its way for having waited for its sweep, at 60 frames a second or at 30.
     #[test]

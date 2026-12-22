@@ -137,7 +137,8 @@ impl Phase {
     /// make a fall look slowed.
     fn of(a: &Point, b: &Point, acceleration: Vec3, pull: Option<Vec3>) -> Option<Self> {
         let pull = pull.unwrap_or(acceleration);
-        let way = pull * pull.dot(acceleration).signum();
+        let against = pull.dot(acceleration) < 0.0;
+        let way = if against { -pull } else { pull };
         let (start, end) = (a.velocity?.dot(way), b.velocity?.dot(way));
         Some(if end <= 0.0 {
             Self::Slowing
@@ -501,6 +502,24 @@ mod tests {
             take_in(&mut seen, &mut buffer, states, SCENE);
             assert_near(seen.moves[1].slowing.shown(), rise);
             assert_near(seen.turned(Announced::Jump), fall);
+        }
+    }
+
+    /// An even glide is remembered whichever way the pull leans: a later one, cut in its first
+    /// state, goes on.
+    #[test]
+    fn an_even_glide_is_remembered_under_a_leaning_pull() {
+        for lean in [Vec3::ZERO, Vec3::new(-0.5, 0.0, -0.5), Vec3::splat(0.5)] {
+            let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
+            let jump = flown(0.0, Vec3::Y * 8.0, PULL + lean, 8);
+            take_in(&mut seen, &mut buffer, jump, SCENE);
+            let ground = |s| [(s, moving(Vec3::ZERO, Vec3::ZERO, true))];
+            take_in(&mut seen, &mut buffer, ground(1.0), SCENE);
+            let glide = steps(1.1, &[Vec3::NEG_Y; 4], Announced::Glide);
+            take_in(&mut seen, &mut buffer, glide, SCENE);
+            take_in(&mut seen, &mut buffer, ground(2.0), SCENE);
+            let first = steps(2.1, &[Vec3::NEG_Y], Announced::Glide);
+            assert_near(take_in(&mut seen, &mut buffer, first, SCENE), Vec3::ZERO);
         }
     }
 
