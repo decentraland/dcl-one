@@ -21470,11 +21470,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.module.css",
-      "sha256": "c71184c43af71db3d23132f0457cb8e9fc151553dfca1cb5f154736849e5ddd5"
+      "sha256": "b48aed624ad5be0722c951abda2ef71d385a2bbeba87129f8c207dae73bd6711"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "sha256": "c6304d2375d6d84ca68b7950ad8ecee6da74c835835faefd45fc9d92350f6705"
+      "sha256": "467bc8cd7a0dc0e85e3976c80c9339a21352ad8b62647306b4bd0bbb6ea89075"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
@@ -22698,7 +22698,7 @@
     },
     {
       "path": "library/ui/components/Footer/Footer.module.css",
-      "sha256": "0ec1be869e828bb6f90a11a7fb4dad17a4384ed8718a405bbd3c7df7875e066d"
+      "sha256": "ccecb29e1889eef939627993f0a84dcbe184599ea8ab77d4dee84d284c514191"
     },
     {
       "path": "library/ui/components/Footer/Footer.tsx",
@@ -78713,6 +78713,21 @@
       "from": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
