@@ -15,7 +15,7 @@ import { useNavigate } from "react-router";
 
 import { isShopApiError, raisedBeforeTransport } from "@shop/api/client";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
+import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { fetchToken } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
@@ -141,10 +141,8 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (step === "publish") return listingRefused(error) ? failed("The Shop didn't accept the listing.") : { kind: "unknown", step };
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
-  if (error instanceof MetaTransactionError && error.code === "rate_limited") {
-    const message = relayLimitText(error) ?? "Too many fee-free requests. Try again later.";
-    return failed(message);
-  }
+  const throttle = relayThrottleText(error);
+  if (throttle) return failed(throttle);
   if (error instanceof MetaTransactionError) return step === "cancel" ? { kind: "pays" } : failed(relayLimitText(error) ?? "The step with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);

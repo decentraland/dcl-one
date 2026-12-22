@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
+import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import type { Bid } from "@shop/market/lib/api";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
@@ -42,11 +42,9 @@ type Phase =
 function cancelFailure(error: unknown, bid: Bid, web3: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait };
+  const throttle = relayThrottleText(error);
+  if (throttle) return { kind: "error", retry: true, message: throttle };
   // Paying for a call the network would reject would lose the fee.
-  if (error instanceof MetaTransactionError && error.code === "rate_limited") {
-    const message = relayLimitText(error) ?? "Too many fee-free requests. Try again later.";
-    return { kind: "error", retry: true, message };
-  }
   if (error instanceof MetaTransactionError && relayRejectsCall(error))
     return { kind: "error", retry: false, closeLabel: "Close", message: "The relay rejected the request, so nothing was sent." };
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };

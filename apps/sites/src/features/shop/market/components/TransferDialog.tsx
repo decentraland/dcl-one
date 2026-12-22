@@ -13,7 +13,7 @@ import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
-import { friendlyError, relayLimitText } from "@shop/checkout/lib/errors";
+import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { marketplaceSession, relayedTransfer } from "@shop/market/access-rule";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -95,10 +95,8 @@ function transferFailure(error: unknown, sent: string | null, token: TokenRecord
       ),
     };
   // The relay's own refusal, before any reading of its words: the owner did sign.
-  if (error instanceof MetaTransactionError && error.code === "rate_limited") {
-    const message = relayLimitText(error) ?? "Too many fee-free requests. Try again later.";
-    return { kind: "error", message };
-  }
+  const throttle = relayThrottleText(error);
+  if (throttle) return { kind: "error", message: throttle };
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
   if (error instanceof MetaTransactionError) return { kind: "error", message: relayLimitText(error) ?? "A transfer with no network fee isn't available right now. Nothing was sent." };
   if (declined(error)) return { kind: "error", message: "You cancelled the request in your wallet. Nothing was sent." };

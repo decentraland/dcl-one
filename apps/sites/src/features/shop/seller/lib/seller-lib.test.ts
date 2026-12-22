@@ -750,9 +750,33 @@ describe("an email account's in-app signer in the creator's store, which pays no
       issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", relayOnly, wait: noWait });
     await expect(issue(true)).rejects.toBeInstanceOf(MetaTransactionError);
     expect(wallet.sent).toHaveLength(0);
-    // A wallet that pays its own gas still sends it when the relay can't.
+    await expect(issue(false)).rejects.toMatchObject({ notSent: false });
+    expect(wallet.sent).toHaveLength(0);
+    // Only a definite refusal can fall through to a paid mint.
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, not_sent: true, code: "relay_disabled" }), { status: 503 });
     await issue(false).catch(() => {});
     expect(wallet.sent).toHaveLength(1);
+  });
+
+  it.each([false, true])("never pays for a throttled mint or prompts during cooldown (not_sent %s)", async (notSent) => {
+    const wallet = fakeWallet();
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: () => 0n } } });
+    const issue = () => issueTokens({ provider: wallet, review: reviewAttempt(), contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, entries: [{ address: BOOK.buyer, amount: 1 }], itemId: "7", wait: noWait });
+    const posts = relayCounting(async () => new Response(JSON.stringify({ ok: false, code: "rate_limited", ...(notSent ? { not_sent: true } : {}) }), { status: 429, headers: { "Retry-After": "10" } }));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(notSent ? 1_700_000_020_000 : 1_700_000_000_000);
+      await expect(issue()).rejects.toMatchObject({ code: "rate_limited", notSent });
+      const signed = wallet.signed.length;
+      await expect(issue()).rejects.toMatchObject({ code: "rate_limited", notSent: true });
+      expect(wallet.signed).toHaveLength(signed);
+      expect(posts).toHaveLength(1);
+      expect(wallet.sent).toHaveLength(0);
+    } finally {
+      vi.advanceTimersByTime(10000);
+      vi.useRealTimers();
+    }
   });
 
   /** The relay's requests, answered with `answer`. */

@@ -61,6 +61,11 @@ export function relayLimitText(e: unknown, now: Date = new Date()): string | nul
   return null;
 }
 
+/** A temporary throttle never opens a paid fallback, even after a definite refusal. */
+export function relayThrottleText(e: unknown): string | null {
+  return (e as Refused | null)?.refusal?.error === "rate_limited" ? relayLimitText(e) : null;
+}
+
 /** A rate limit gives a time for another attempt, never evidence about a previous send. */
 export function relayWaitText(e: unknown): string | undefined {
   const refusal = (e as Refused | null)?.refusal;
