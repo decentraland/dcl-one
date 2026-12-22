@@ -2328,20 +2328,13 @@ mod registry_mount_tests {
     use super::registry_profiles;
     use crate::content::{ContentState, Settings as ContentSettings};
     use crate::http::Outbound;
+    use crate::storage::Storage;
 
-    /// Both halves of `/asset-bundle-registry` as `serve` composes them:
-    /// building the app panics on an overlapping route, and each half still
-    /// answers its own paths.
-    #[tokio::test]
-    async fn the_registry_prefix_serves_profiles_and_gateway_reads_together() {
-        let Some(pool) = crate::db::scratch::pool(4).await else {
-            return;
-        };
-        let files = std::env::temp_dir().join(format!(
-            "catalyst-registry-mount-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let storage = Arc::new(crate::storage::Storage::from_config(&files).await.unwrap());
+    async fn registry_api(
+        pool: &sqlx::PgPool,
+        files: &std::path::Path,
+        storage: Arc<Storage>,
+    ) -> crate::explore::api::Shared {
         let content = Arc::new(ContentState::new(
             pool.clone(),
             ContentSettings::for_tests(),
@@ -2355,10 +2348,122 @@ mod registry_mount_tests {
         settings.mirrors_enabled = false;
         settings.ab_cdn_enabled = false;
         settings.ab_cdn_cache_dir = files.join("ab-cdn");
-        let api =
-            crate::explore::api::State::new(settings, pool.clone(), Outbound::for_tests(), content)
-                .await
+        crate::explore::api::State::new(settings, pool.clone(), Outbound::for_tests(), content)
+            .await
+            .unwrap()
+    }
+
+    /// The owner can move the entrance without changing the scenes or the settings version.
+    /// The Registry and the realm manifest that Bevy reads must both follow each edit.
+    #[tokio::test]
+    async fn signed_spawn_edits_reach_both_world_manifests_without_redeployment() {
+        use crate::shared::identity::Address;
+        use crate::shared::signed_fetch::test_support::{address, signed_headers};
+        use crate::worlds::{core, policy};
+
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let label = format!("w{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let name = format!("{label}.dcl.eth");
+        let files = std::env::temp_dir().join(format!("catalyst-registry-spawn-{label}"));
+        let storage = Arc::new(Storage::from_config(&files).await.unwrap());
+        let api = registry_api(&pool, &files, storage.clone()).await;
+        let (market, names) = crate::chain_index::graph::test_support::index_with_names().await;
+        names.set(&Address::parse(&address()).unwrap(), &label);
+        let policy = policy::Policy::new(
+            pool.clone(),
+            policy::PersonalWorldsPolicy::disabled(),
+            Some(market),
+        )
+        .with_subgraph_names();
+        let core = Arc::new(core::CoreState::new(
+            pool.clone(),
+            storage,
+            Arc::new(policy),
+            core::Settings::for_tests(None),
+            None,
+        ));
+        assert!(api.attach_world_layouts(Arc::new(super::adapters::WorldsLayouts(core.clone()))));
+        let app =
+            crate::explore::api::router(api).nest("/worlds-content-server", core::router(core));
+        sqlx::query(
+            "INSERT INTO worlds.worlds (name, owner, spawn_coordinates, settings_version)
+             VALUES ($1, $2, '0,0', 7)",
+        )
+        .bind(&name)
+        .bind(address())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO worlds.world_scenes
+               (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size)
+               VALUES ($1, $1, '[]', '{"metadata":{"scene":{"base":"0,0"}}}', $2,
+                       ARRAY['0,0','1,0','2,0','3,0','4,0'], 1)"#,
+        )
+        .bind(&name)
+        .bind(address())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let world = format!("/worlds-content-server/world/{name}");
+        let settings = format!("{world}/settings");
+        let registry = format!("/asset-bundle-registry/worlds/{name}/manifest");
+        // Neither edit equals the base (0,0) or the centroid (2,0).
+        for x in [1, 3] {
+            let form = format!(
+                "--field\r\nContent-Disposition: form-data; name=\"spawn_coordinates\"\r\n\r\n{x},0\r\n--field--\r\n"
+            );
+            let mut request = Request::put(&settings)
+                .header("content-type", "multipart/form-data; boundary=field")
+                .body(Body::from(form))
                 .unwrap();
+            request
+                .headers_mut()
+                .extend(signed_headers("put", &settings, "{}", true).await);
+            let response = app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{bytes:?}");
+            let reply: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(reply["settings"]["settings_version"], 7);
+            assert_eq!(reply["settings"]["spawn_coordinates"], format!("{x},0"));
+
+            for (path, spawn) in [
+                (
+                    format!("{world}/manifest"),
+                    json!({"x": x.to_string(), "y": "0"}),
+                ),
+                (registry.clone(), json!({"x": x, "y": 0})),
+            ] {
+                let request = Request::get(&path).body(Body::empty()).unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{path}");
+                let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+                let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(manifest["spawn_coordinate"], spawn, "{path}");
+                assert_eq!(manifest["total"], 5, "{path}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&files);
+    }
+
+    /// Both halves of `/asset-bundle-registry` as `serve` composes them:
+    /// building the app panics on an overlapping route, and each half still
+    /// answers its own paths.
+    #[tokio::test]
+    async fn the_registry_prefix_serves_profiles_and_gateway_reads_together() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let files = std::env::temp_dir().join(format!(
+            "catalyst-registry-mount-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let storage = Arc::new(Storage::from_config(&files).await.unwrap());
+        let api = registry_api(&pool, &files, storage).await;
         let market = Arc::new(crate::shop::market::MarketplaceState::new(
             pool,
             Outbound::for_tests(),
