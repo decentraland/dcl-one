@@ -3445,3 +3445,53 @@ async fn a_missing_network_prevents_activation() {
     assert!(!serving);
     db.drop().await;
 }
+
+/// Whether the build lock is free, asked on `conn` and given back at once.
+async fn build_lock_free(conn: &mut PgConnection) -> bool {
+    let free: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    if free {
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended('shop.account_listing_build', 0))")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    free
+}
+
+#[tokio::test]
+async fn a_build_and_a_reshape_free_the_build_lock_before_they_return() {
+    const ROUNDS: usize = 5;
+    let Some(db) = OwnDb::create("account_lock_release").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    exec(pool, &order(1, SELLER, 4102444800000)).await;
+    let mut other = connect(pool).await;
+    // A dropped connection's lock goes only once the server sees it close, a
+    // moment later, so one round alone could miss a lock left held: each
+    // round asks at once.
+    for round in 0..ROUNDS {
+        let epoch = build(pool).await.unwrap();
+        assert!(
+            build_lock_free(&mut other).await,
+            "round {round}: the build returned holding its lock"
+        );
+        activate(pool, epoch).await.unwrap();
+        unshape(pool).await;
+        assert!(
+            reshape(pool, epoch).await.unwrap().is_some(),
+            "round {round}: the reshape ran"
+        );
+        assert!(
+            build_lock_free(&mut other).await,
+            "round {round}: the reshape returned holding its lock"
+        );
+    }
+    db.drop().await;
+}
