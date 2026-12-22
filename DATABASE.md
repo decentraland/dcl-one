@@ -358,8 +358,11 @@ pool waits and receipt discovery delay before increasing the idle bound.
 ## Fleet job leases
 
 Workload: one dedicated session per process that runs fleet jobs (`serve`,
-`index`, and `catalyst pulse` for its generation lease), beside its pool. It
-holds one session advisory lock per job the process runs, keyed
+`index`, and `catalyst pulse` for its generation lease), beside its pool. A
+`serve` that competes for the connector role holds that lease on a second
+session, because losing it closes every `/ws` socket. Below, a process loses
+"every lease" of the session that failed, not of the other one. A session holds
+one session advisory lock per job it carries, keyed
 `(hashtext(namespace), hashtext(name))`. Taking a lease writes one row of
 `ops.job_lease_fence` (below); the Pulse lease writes none. Each standby job
 asks for its lock every `JOB_LEASE_POLL_MS` (15 s, plus up to a quarter of
@@ -573,6 +576,7 @@ Operating the leases:
   `held_by` is empty while a job waits out a retry after a failed pass, and
   for a name nobody runs. A healthy fleet shows one `held_by` per
   process that runs fleet jobs, equal to `claimed_by` on the rows it holds.
+  `comms-connector-primary` shows another, the connector's own session.
 - A takeover raises `generation` on every lease the new holder takes, and so
   does a retry after a failed pass; the value only says which claim is the
   latest. Each process reports `dcl_job_leases_held` and

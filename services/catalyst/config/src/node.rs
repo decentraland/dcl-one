@@ -320,9 +320,10 @@ pub struct NodeConfig {
     pub job_lease_namespace: String,
 
     /// How often the lease session is checked, in milliseconds (at least
-    /// 3000). A check that fails or takes longer loses every lease of this
-    /// process, so this bounds how long a process that lost its session keeps
-    /// believing it holds a lease. `catalyst pulse` reads the same variable
+    /// 3000). A check that fails or takes longer loses every lease on that
+    /// session, so this bounds how long a process that lost it keeps believing
+    /// it holds a lease. The connector role has a session of its own, checked
+    /// at the same pace. `catalyst pulse` reads the same variable
     /// for its generation lease.
     #[arg(long, env = "JOB_LEASE_KEEPALIVE_MS", default_value_t = 5000)]
     pub job_lease_keepalive_ms: u64,
@@ -345,9 +346,10 @@ pub struct NodeConfig {
 /// closes) and the lock session of one index build.
 pub const PG_CONNECTIONS_BESIDE_POOLS: u32 = 4;
 
-/// Budget for one shared LISTEN session per serve process. This is an
-/// upper bound. An API-only process opens it only with a cache subscriber.
-const SERVE_CONNECTIONS_BESIDE_POOLS: u32 = PG_CONNECTIONS_BESIDE_POOLS + 1;
+/// Budget for one shared LISTEN session and the connector's lease session per
+/// serve process. This is an upper bound. An API-only process opens the first
+/// only with a cache subscriber, and only a connector candidate the second.
+const SERVE_CONNECTIONS_BESIDE_POOLS: u32 = PG_CONNECTIONS_BESIDE_POOLS + 2;
 
 impl NodeConfig {
     /// Whether this process contends for the fleet-wide jobs: the primary, and
@@ -770,10 +772,10 @@ mod tests {
             },
             ..primary.clone()
         };
-        assert_eq!(cli.node.serve_pg_connections(), 65);
-        assert_eq!(primary.serve_pg_connections(), 81);
+        assert_eq!(cli.node.serve_pg_connections(), 66);
+        assert_eq!(primary.serve_pg_connections(), 82);
         assert!(!replica.opens_sync_pool());
-        assert_eq!(replica.serve_pg_connections(), 65);
+        assert_eq!(replica.serve_pg_connections(), 66);
         // A fleet-jobs standby can hold the sync lease, so it opens the pool,
         // but it is never the connector primary.
         let standby = super::NodeConfig {
@@ -786,7 +788,7 @@ mod tests {
         assert!(standby.runs_fleet_jobs() && !standby.connector_primary());
         assert!(!replica.runs_fleet_jobs() && !replica.connector_primary());
         assert!(primary.runs_fleet_jobs() && primary.connector_primary());
-        assert_eq!(standby.serve_pg_connections(), 81);
+        assert_eq!(standby.serve_pg_connections(), 82);
         assert!(primary.hosts_cast());
         assert!(!standby.hosts_cast() && !replica.hosts_cast());
         let presenter = super::NodeConfig {
@@ -808,13 +810,13 @@ mod tests {
         // pool for a primary and three API-only replicas.
         let mut primary = primary;
         primary.fleet.api_processes = 4;
-        assert_eq!(primary.peak_serve_pg_connections(), 324);
-        assert!(primary.pg_budget_warning(276).is_some());
+        assert_eq!(primary.peak_serve_pg_connections(), 328);
+        assert!(primary.pg_budget_warning(280).is_some());
         primary.fleet.sync_processes = Some(1);
-        assert_eq!(primary.peak_serve_pg_connections(), 276);
-        assert_eq!(primary.pg_budget_warning(276), None);
+        assert_eq!(primary.peak_serve_pg_connections(), 280);
+        assert_eq!(primary.pg_budget_warning(280), None);
         let warning = primary.pg_budget_warning(97).unwrap();
-        assert!(warning.contains("can open 276") && warning.contains("admits 97"));
+        assert!(warning.contains("can open 280") && warning.contains("admits 97"));
         assert_eq!(cli.node.pg_budget_warning(97), None);
         assert_eq!(cli.node.job_lease_namespace, "catalyst");
         assert_eq!(cli.node.job_lease_keepalive_ms, 5000);
