@@ -1,4 +1,4 @@
-use bevy::math::{DVec3, Quat, Vec2, Vec3};
+use bevy::math::{DVec3, Quat, Vec3};
 
 use super::{
     buffer::{Point, SampleBuffer, REST_POSITION, REST_SPEED},
@@ -78,8 +78,6 @@ const OFFSET_NEGLIGIBLE: f64 = 1e-6;
 /// Slower than this across the ground, m/s, a motion sent or drawn has no course to read: a slow
 /// walk's pace.
 const COURSE_SPEED_MIN: f32 = 1.0;
-/// How many of the newest states played the sender's angle to its course is averaged over.
-const COURSE_STATES: usize = 3;
 /// How fast the avatar turns for a catch-up and back, rad/s: a quarter turn in 83 ms, five frames
 /// at 60 a second.
 const COURSE_TURN_RATE: f64 = 3.0 * std::f64::consts::TAU;
@@ -768,7 +766,8 @@ pub(crate) struct RenderedPose {
     /// The path's position plus the correction offset.
     pub(crate) position: Vec3,
     /// The path's own velocity, without the offset's motion: the gait does not react to a
-    /// correction. Turned with the body by [`PoseSampler::turn_to_course`], so the legs go as sent.
+    /// correction. Turned with the body by [`PoseSampler::turn_to_course`], so once turned the legs
+    /// go as sent.
     pub(crate) velocity: Vec3,
     /// The path's heading plus [`Self::yaw_offset`], radians in `[−π, π)`.
     pub(crate) yaw: f32,
@@ -805,8 +804,8 @@ pub(crate) struct RenderedPose {
 /// gets to along it, through the scenes' colliders ([`RunOn`]). When samples come again the
 /// path's change is a correction like any other, closed at the cap, not snapped.
 ///
-/// While a large correction closes, the body keeps the angle to its course that the sender had
-/// before it ([`Self::turn_to_course`]).
+/// While a large correction closes, the body keeps the sender's angle to its course
+/// ([`Self::turn_to_course`]).
 pub(crate) struct PoseSampler {
     /// How the path is drawn and its corrections close, from the remote playback settings.
     shaping: Shaping,
@@ -823,7 +822,7 @@ pub(crate) struct PoseSampler {
     heading: Settling,
     /// The turn off the heading, radians in `[−π, π)` ([`Self::turn_to_course`]).
     course_turn: f64,
-    /// The sender's angle to its course before the large correction, radians ([`sent_bearing`]).
+    /// The angle from the sender's course to its yaw by the newest state with a course, radians.
     bearing: Option<f32>,
     /// The fastest the sender crossed the ground since the offset across it last closed, m/s.
     course_speed: f32,
@@ -1060,7 +1059,7 @@ impl PoseSampler {
             .replace(drawn)
             .map_or(Vec3::ZERO, |last| horizontal(drawn - last));
         let heading = now.yaw + self.heading.offset.x as f32;
-        self.turn_to_course(points, step.t_play, speeds.across, moved, heading, dt_real);
+        self.turn_to_course(points.last(), speeds.across, moved, heading, dt_real);
         let yaw_offset = wrap_angle((self.heading.offset.x + self.course_turn) as f32);
         Some(RenderedPose {
             position: drawn,
@@ -1072,20 +1071,21 @@ impl PoseSampler {
         })
     }
 
-    /// Turns the body `dt` seconds' worth, at [`COURSE_TURN_RATE`], toward the angle to its course
-    /// that the sender had before a large correction, while that closes: a sender that ran forward
-    /// faces the way it is drawn moving, one that strafed or backed up strafes or backs along it.
-    /// Otherwise, and when the sender had no course, back to `heading`, the sent one. `moved` is
-    /// how far across the ground this frame draws the avatar moving.
+    /// Turns the body `dt` seconds' worth, at [`COURSE_TURN_RATE`], toward the sender's angle to
+    /// its course, while a large correction closes: a sender that runs forward faces the way it is
+    /// drawn moving, one that strafes or backs up strafes or backs along it. Otherwise back to
+    /// `heading`, the sent one. The angle is the `newest` state's; one without a course leaves the
+    /// angle before it for the length of the correction. `moved` is how far across the ground this
+    /// frame draws the avatar moving.
     ///
     /// Large is longer than the run-on's reach at `speed`, the sender's across the ground, or at
     /// the closing floor for a slower one: the furthest a run-on alone leaves the avatar past a
-    /// stop, which it closes backwards. The speed is held while the offset is open, since the
+    /// stop, which it closes backwards. A reach set shorter than shipped does not lower it: small
+    /// corrections come with any jitter. The speed is held while the offset is open, since the
     /// buffer drops the running points before such an overshoot is closed.
     fn turn_to_course(
         &mut self,
-        points: &[Point],
-        t: f64,
+        newest: Option<&Point>,
         speed: f32,
         moved: Vec3,
         heading: f32,
@@ -1099,9 +1099,8 @@ impl PoseSampler {
         };
         let reach = self.shaping.reach.max(EXTRAPOLATE_REACH_SECS);
         let large = offset > reach * f64::from(self.course_speed).max(self.shaping.closing_floor);
-        if !large {
-            self.bearing = sent_bearing(points, t);
-        }
+        let sent = newest.and_then(|p| Some(p.yaw - course(p.velocity?)?));
+        self.bearing = sent.or(self.bearing.filter(|_| large));
         let target = self
             .bearing
             .filter(|_| large)
@@ -1178,18 +1177,6 @@ impl PoseSampler {
 /// than [`COURSE_SPEED_MIN`].
 fn course(velocity: Vec3) -> Option<f32> {
     (horizontal(velocity).length() > COURSE_SPEED_MIN).then(|| (-velocity.x).atan2(-velocity.z))
-}
-
-/// The angle from the sender's course to its yaw, radians, over the newest [`COURSE_STATES`] of
-/// `points` up to `t`, back to the last one without a course; `None` when the newest has none.
-fn sent_bearing(points: &[Point], t: f64) -> Option<f32> {
-    let sum: Vec2 = points[..points.partition_point(|p| p.s <= t)]
-        .iter()
-        .rev()
-        .take(COURSE_STATES)
-        .map_while(|p| Some(Vec2::from_angle(p.yaw - course(p.velocity?)?)))
-        .sum();
-    (sum != Vec2::ZERO).then(|| sum.to_angle())
 }
 
 /// The steps a settle of `dt` seconds takes: while the cap may hold (`capped`), steps of at most
@@ -3636,27 +3623,16 @@ mod tests {
         assert!(carried, "the carry never showed");
     }
 
-    /// The states of a sender that moves east at 6 m/s and north from 2.3 s, its body turned
-    /// `bearing` off its course.
-    fn turning_north(bearing: f32) -> Vec<(f64, Pose)> {
+    /// The states of a sender that moves and faces as `motion` says at each time.
+    fn states(motion: impl Fn(f64) -> (Vec3, f32)) -> Vec<(f64, Pose)> {
+        let mut position = Vec3::ZERO;
         (0..=100)
             .map(|k| {
                 let s = 0.1 * f64::from(k);
-                let (velocity, course) = if s < 2.25 {
-                    (Vec3::X * 6.0, -FRAC_PI_2)
-                } else {
-                    (Vec3::NEG_Z * 6.0, 0.0)
-                };
-                let (east, north) = (s.min(2.3) as f32, (s - 2.3).max(0.0) as f32);
-                let position = Vec3::new(6.0 * east, 0.0, -6.0 * north);
-                let yaw = wrap_angle(course + bearing);
-                (
-                    s,
-                    Pose {
-                        yaw,
-                        ..moving(position, velocity, true)
-                    },
-                )
+                let (velocity, yaw) = motion(s);
+                let pose = moving(position, velocity, true);
+                position += velocity * 0.1;
+                (s, Pose { yaw, ..pose })
             })
             .collect()
     }
@@ -3675,7 +3651,14 @@ mod tests {
         // A sender that ran forward faces the way it is drawn moving, one that strafed is drawn
         // strafing and one that backed up backing; after it, each has the yaw sent.
         for bearing in [0.0, FRAC_PI_2, -FRAC_PI_2, PI] {
-            let (frames, sampler, _) = play_jump(&with_a_gap(turning_north(bearing)), in_view);
+            let samples = states(|s| {
+                if s < 2.25 {
+                    (Vec3::X * 6.0, wrap_angle(bearing - FRAC_PI_2))
+                } else {
+                    (Vec3::NEG_Z * 6.0, wrap_angle(bearing))
+                }
+            });
+            let (frames, sampler, _) = play_jump(&with_a_gap(samples), in_view);
             assert_eq!(sampler.snaps(), 0);
             for pair in frames.windows(2) {
                 let ((_, before), (t, pose)) = (pair[0], pair[1]);
@@ -3698,6 +3681,26 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_catch_up_takes_the_angle_of_the_newest_state() {
+        // A strafe facing north that turns round from east to west while its states are lost: the
+        // avatar faces north throughout.
+        let reversed = states(|s| (Vec3::X * if s < 1.95 { 6.0 } else { -6.0 }, 0.0));
+        let (frames, _, _) = play_jump(&with_a_gap(reversed), in_view);
+        assert!(frames.iter().any(|(_, pose)| pose.offset.length() > 1.5));
+        for (t, pose) in frames {
+            assert!(pose.yaw.abs() < 1e-3, "{t}: {pose:?}");
+        }
+        // A run east that turns to face north once its states are back: the avatar does so too,
+        // with the correction still open.
+        let turned = states(|s| (Vec3::X * 6.0, if s < 2.75 { -FRAC_PI_2 } else { 0.0 }));
+        let (frames, _, _) = play_jump(&with_a_gap(turned), in_view);
+        for (t, pose) in frames.iter().filter(|(t, _)| (3.0..3.4).contains(t)) {
+            assert!(pose.offset.length() > 1.5, "{t}: {pose:?}");
+            assert!(pose.yaw.abs() < 0.02, "{t}: {pose:?}");
         }
     }
 
