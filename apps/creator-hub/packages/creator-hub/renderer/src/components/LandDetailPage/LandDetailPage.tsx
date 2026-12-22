@@ -74,7 +74,7 @@ export function LandDetailPage() {
     return (
       <DetailShell
         title={t('land_detail.title', { name })}
-        basePath={`/places/land/${encodeURIComponent(id)}`}
+        basePath={`/manage/land/${encodeURIComponent(id)}`}
         people={
           permissions.roleRow
             ? { kind: 'other', role: getRoleTag(land.role), owner: land.owner }

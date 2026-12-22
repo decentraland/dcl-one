@@ -412,7 +412,9 @@
       "places": "Lugares",
       "earn": "Ganar",
       "learn": "Aprender",
-      "more": "Más"
+      "more": "Más",
+      "analytics": "Analíticas",
+      "manage": "Gestionar"
     },
     "earn_not_joined": "EARN, aún no te uniste",
     "earn_payout_pending": "EARN, configuración de pagos sin terminar",
@@ -1156,7 +1158,9 @@
       "name": "Nombre"
     },
     "sign_in": {
-      "action": "Iniciar sesión"
+      "action": "Iniciar sesión",
+      "title": "¡Hola!",
+      "description": "Inicia sesión para empezar a gestionar tus Mundos y LANDs."
     },
     "empty_list": {
       "search": {
@@ -1210,7 +1214,8 @@
         "transfer": "Transferir"
       },
       "no_scene": {
-        "view_scenes": "Ver escenas"
+        "view_scenes": "Ver escenas",
+        "title": "No hay escena publicada"
       },
       "land": {
         "lands_count": "{count, plural, one {# LAND} other {# LANDs}}",
@@ -1229,6 +1234,20 @@
         "description": "Por favor, inténtalo de nuevo.",
         "retry": "Reintentar"
       }
+    },
+    "header": {
+      "title": "Gestionar"
+    },
+    "load_more": "Cargar más",
+    "filters": {
+      "all": "Todos",
+      "published": "Publicado",
+      "unpublished": "No publicado"
+    },
+    "view": "Ver",
+    "tabs": {
+      "worlds": "Mundos",
+      "lands": "LANDs"
     }
   },
   "menu": {
@@ -1529,7 +1548,9 @@
       "actions": {
         "create_event": "Crear Evento",
         "copy_url": "Copiar URL",
-        "jump_in": "Entrar"
+        "jump_in": "Entrar",
+        "edit_scene": "Editar Escena",
+        "edit_scene_unavailable": "Todavía no se puede abrir la escena desde acá"
       },
       "overview": {
         "title": "Resumen",
@@ -1621,7 +1642,8 @@
             "tooltip": "Solicitudes de amistad aceptadas entre visitantes de tu place."
           },
           "engaged": {
-            "label": "Visitantes Socialmente Activos"
+            "label": "Visitantes Socialmente Activos",
+            "tooltip": "Porcentaje de los visitantes de cada semana que chatearon o usaron emotes al menos una vez."
           }
         },
         "playtime": {
@@ -1631,6 +1653,17 @@
         "afk": {
           "title": "Tiempo AFK Promedio",
           "description": "Tiempo promedio que cada usuario pasa en tu place sin interactuar."
+        },
+        "vs_last_week": "{value} vs. la semana pasada",
+        "daily": {
+          "title": "Tiempo de Juego Diario Promedio",
+          "description": "Tiempo promedio que cada usuario pasa en tu place en una sola visita.",
+          "chart_title": "Tiempo de Juego Diario Promedio por semana"
+        },
+        "weekly": {
+          "title": "Tiempo de Juego Semanal Promedio",
+          "description": "Tiempo promedio que cada usuario pasa en tu place por semana.",
+          "chart_title": "Tiempo de Juego Semanal Promedio por Usuario"
         }
       },
       "platforms": {
@@ -1645,6 +1678,23 @@
         "title": "Período",
         "last_30_days": "Últimos 30 Días",
         "last_60_days": "Últimos 60 Días"
+      },
+      "title": "Analíticas - {name}",
+      "place": {
+        "access": "Acceso",
+        "private": "Privado",
+        "public": "Público",
+        "published_in": "Publicado en",
+        "last_published_by": "Última publicación por",
+        "last_update": "Última Actualización",
+        "genesis_city": "Genesis City"
+      },
+      "error": {
+        "title": "No pudimos cargar las analíticas de este Place"
+      },
+      "not_found": {
+        "title": "Escena no encontrada",
+        "description": "Esta escena no está entre las publicadas por tu cuenta."
       }
     },
     "metrics": {
@@ -1706,11 +1756,55 @@
       }
     },
     "list": {
-      "minutes": "{value} min"
+      "minutes": "{value} min",
+      "places": "{count} {count, plural, one {Place} other {Places}}",
+      "search": "Buscar",
+      "pinned": "Fijado a la Watchlist",
+      "sort": {
+        "title": "Ordenar por",
+        "name_asc": "Nombre A-Z",
+        "name_desc": "Nombre Z-A",
+        "most_visits": "Más Visitas"
+      },
+      "columns": {
+        "place": "Place",
+        "total_visits": "Visitas Totales",
+        "new_users": "Usuarios Nuevos",
+        "day_7_retention": "Retención D7",
+        "revenue": "Ingresos",
+        "median_playtime": "Mediana de Tiempo de Juego",
+        "concurrent_users": "Usuarios Simultáneos"
+      },
+      "actions": {
+        "pin_to_watchlist": "Fijar a la Watchlist",
+        "unpin_from_watchlist": "Quitar de la Watchlist"
+      },
+      "genesis_city": "Genesis City ({coords})"
     },
     "no_data_yet": "Aún no hay datos",
     "no_data_yet_description": "Esta escena no tiene datos en la última exportación. Si se publicó hace poco, vuelve a revisar después de la próxima.",
-    "exported_at": "Datos al {date}"
+    "exported_at": "Datos al {date}",
+    "header": {
+      "title": "Analíticas"
+    },
+    "empty_list": {
+      "title": "Aún no hay Places para analizar",
+      "description": "Publica una escena para empezar a medir su rendimiento. Cuando esté en vivo, vas a encontrar acá las métricas y datos clave de tu Place.",
+      "search": {
+        "title": "No se encontraron Places",
+        "description": "Ningún Place coincide con tu búsqueda. Probá con otro nombre."
+      }
+    },
+    "error": {
+      "title": "No pudimos cargar tus Places"
+    },
+    "actions": {
+      "export": "Exportar Analíticas",
+      "export_unavailable": "Vas a poder exportar cuando los datos de analíticas estén disponibles"
+    },
+    "sign_in": {
+      "title": "Inicia sesión para ver las analíticas de tus Places"
+    }
   },
   "connection": {
     "offline": {
@@ -1761,7 +1855,8 @@
       }
     },
     "terms": {
-      "updated_line": "Última actualización: {date} · Versión {version}",
+      "title": "Términos del Creator Fund",
+      "updated_line": "Última actualización: {date}",
       "region": "Términos del programa",
       "hint": "Desplázate hasta el final para revisar los términos completos.",
       "accept_checkbox": "He leído y acepto los Términos del Programa Creator Fund",
@@ -1820,7 +1915,8 @@
         "leaderboard": "Clasificación",
         "payouts": "Pagos",
         "home": "Inicio",
-        "payouts_pending": "PAGOS, configuración sin terminar"
+        "payouts_pending": "PAGOS, configuración sin terminar",
+        "my_places": "Mis lugares"
       },
       "title_prefix": "Ganar",
       "title": "Creator Fund",
@@ -1901,13 +1997,15 @@
         },
         "metrics": {
           "new_players": "Nuevos jugadores atribuibles",
-          "new_players_info": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar, en los últimos 30 días.",
+          "new_players_info": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar, en lo que va del ciclo.",
+          "new_players_info_closed": "Wallets nuevas en Decentraland cuyo primer día transcurrió mayormente en tu lugar durante este ciclo.",
           "new_players_info_label": "Acerca de los nuevos jugadores atribuibles",
           "d3_retention": "Retención D3",
           "d3_retention_info_label": "Acerca de la retención D3",
-          "playtime": "Tiempo de juego total",
-          "playtime_info": "Tiempo total que los jugadores pasaron en tu lugar en los últimos 30 días.",
-          "playtime_info_label": "Acerca del tiempo de juego total",
+          "playtime": "Tiempo de juego activo",
+          "playtime_info": "Tiempo que los jugadores pasaron en tu lugar en lo que va del ciclo, sin contar el tiempo AFK.",
+          "playtime_info_closed": "Tiempo que los jugadores pasaron en tu lugar durante este ciclo, sin contar el tiempo AFK.",
+          "playtime_info_label": "Acerca del tiempo de juego activo",
           "minutes": "{value} {minutes, plural, one {minuto} other {minutos}}",
           "no_data": "Sin datos"
         },
@@ -2047,14 +2145,8 @@
       "visitors": "Visitantes, la semana pasada",
       "live": "Personas en tus lugares ahora",
       "people": "{count, plural, one {# persona} other {# personas}}",
-      "fund": "Creator Fund en este ciclo",
-      "fund_places": "{count, plural, one {# lugar} other {# lugares}}",
-      "fund_link": "Ganar",
-      "attention": "Requieren tu atención",
       "visitors_tip": "Visitantes distintos en la última semana completa de la exportación diaria.",
-      "live_tip": "Personas en tus escenas ahora mismo.",
-      "fund_tip": "Tus lugares en el Creator Fund en este ciclo.",
-      "attention_tip": "Lugares en los que tienes algo que hacer."
+      "live_tip": "Personas en tus escenas ahora mismo."
     },
     "filters": {
       "worlds": "Worlds",
@@ -2065,7 +2157,6 @@
     "search": "Buscar lugares",
     "sort": {
       "label": "Ordenar por",
-      "attention": "Primero los que requieren atención",
       "visitors": "Más visitantes",
       "name": "Nombre"
     },
@@ -2074,16 +2165,15 @@
       "role": "Tu rol",
       "visitors": "Visitantes, la semana pasada",
       "now": "Ahora",
-      "fund": "Creator Fund",
-      "needs": "Te necesita"
+      "actions": "Acciones"
     },
     "list": {
       "pin": "Fijar {name}",
       "unpin": "Dejar de fijar {name}",
-      "no_match": "Ningún lugar coincide con este filtro."
+      "no_match": "Ningún lugar coincide con este filtro.",
+      "open": "Abrir"
     },
     "where": {
-      "world_scene": "{world} · escena {index} de {count}",
       "genesis": "Genesis City {coords} · {parcels, plural, one {# parcela} other {# parcelas}}"
     },
     "multiplayer_server": "Servidor multijugador",
@@ -2091,21 +2181,6 @@
       "owner": "Dueño",
       "land_manager": "Administrador de LAND",
       "collaborator": "Colaborador"
-    },
-    "fund": {
-      "unknown": "–",
-      "paid": "Pagado {amount} USDC",
-      "status": {
-        "in_program": "En el programa",
-        "eligible": "Elegible",
-        "not_eligible": "No elegible",
-        "replaced": "Reemplazado"
-      }
-    },
-    "needs": {
-      "nothing": "Nada",
-      "terms_outdated": "Acepta los nuevos Términos del Programa",
-      "content_policy": "Revisa la Política de Contenido"
     },
     "trend": {
       "flat": "Sin cambios",
@@ -2127,14 +2202,14 @@
     "cancel": "Cancelar",
     "not_found": {
       "title": "Lugar no encontrado",
-      "description": "Puede que se haya despublicado o que pertenezca a otra cuenta."
+      "description": "Puede que se haya despublicado o que pertenezca a otra cuenta.",
+      "back": "Volver a Lugares"
     },
     "menu": {
       "label": "Secciones del lugar",
       "performance": "Rendimiento",
       "overview": "Resumen",
       "analytics": "Analíticas",
-      "earnings": "Ganancias",
       "moderation": "Moderación",
       "admins": "Administradores",
       "bans": "Bloqueos",
@@ -2142,13 +2217,10 @@
       "streaming": "Transmisión y pantallas",
       "multiplayer": "Servidor multijugador",
       "logs": "Registros del servidor",
-      "storage": "Almacenamiento",
-      "setup": "Configuración",
-      "settings": "Ajustes"
+      "storage": "Almacenamiento"
     },
     "overview": {
       "title": "Resumen",
-      "see_earnings": "Ver Ganancias",
       "scene": "Escena",
       "where": "Dónde",
       "parcels": "Parcelas",
@@ -2161,17 +2233,6 @@
     "analytics": {
       "title": "Analíticas",
       "description": "De la exportación diaria de analíticas."
-    },
-    "earnings": {
-      "title": "Ganancias",
-      "description": "Cómo le va a este lugar en el Creator Fund en este ciclo.",
-      "program": "Creator Fund",
-      "cycle": "Ciclo",
-      "cycle_dates": "{start} – {end}",
-      "status": "Estado",
-      "reason": "Motivo",
-      "paid": "Pagado",
-      "paid_amount": "{amount} USDC"
     },
     "admins": {
       "title": "Administradores",
@@ -2264,23 +2325,10 @@
       "replace": "Reemplazar",
       "no_env": "No hay valores de entorno."
     },
-    "settings": {
-      "title": "Ajustes",
-      "description": "Quién puede entrar y quién puede publicar se configura para todo el world.",
-      "listing": "Nombre y descripción",
-      "name": "Nombre",
-      "about": "Descripción",
-      "no_description": "Sin descripción",
-      "edit_in_project": "Cámbialos en el proyecto de la escena y vuelve a publicar.",
-      "world": "World",
-      "land": "LAND",
-      "parent_description": "El acceso, los colaboradores y el espacio usado están en su propia página.",
-      "open_world": "Abrir {world}",
-      "open_land": "Abrir la LAND",
-      "unpublish": "Despublicar",
-      "unpublish_description": "Despublica esta escena. Sus administradores y bloqueos terminan con ella.",
-      "unpublish_action": "Despublicar escena",
-      "unpublish_confirm_title": "¿Despublicar {name}?"
+    "unpublish": {
+      "action": "Despublicar escena",
+      "confirm_title": "¿Despublicar {name}?",
+      "description": "Despublica esta escena. Sus administradores y bloqueos terminan con ella."
     }
   }
 }

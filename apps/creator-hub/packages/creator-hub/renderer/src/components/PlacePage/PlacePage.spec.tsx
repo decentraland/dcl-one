@@ -44,8 +44,6 @@ const GATE: Place = {
   world: 'plaza.dcl.eth',
   base: { x: 0, y: 0 },
   parcels: ['0,0'],
-  sceneIndex: 1,
-  sceneCount: 1,
   landId: null,
   role: 'owner',
   entityId: 'bafkreigate',
@@ -88,10 +86,9 @@ describe('placeMenu', () => {
   describe('when the scene runs no Multiplayer Server', () => {
     it('should group the sections and leave the Multiplayer Server group out', () => {
       expect(labels(placeMenu(GATE, ALL_SERVICES))).toEqual([
-        ['Performance', ['Overview', 'Earnings']],
+        ['Performance', ['Overview']],
         ['Moderation', ['Admins', 'Bans']],
         ['Live', ['Streaming and screens']],
-        ['Setup', ['Settings']],
       ]);
     });
   });
@@ -102,7 +99,7 @@ describe('placeMenu', () => {
         placeMenu({ ...GATE, multiplayer: true }, { ...ALL_SERVICES, analytics: true }),
       );
 
-      expect(groups[0]).toEqual(['Performance', ['Overview', 'Analytics', 'Earnings']]);
+      expect(groups[0]).toEqual(['Performance', ['Overview', 'Analytics']]);
       expect(groups[3]).toEqual(['Multiplayer Server', ['Server logs', 'Storage']]);
     });
   });
@@ -117,9 +114,8 @@ describe('placeMenu', () => {
       );
 
       expect(groups).toEqual([
-        ['Performance', ['Overview', 'Earnings']],
+        ['Performance', ['Overview']],
         ['Multiplayer Server', ['Storage']],
-        ['Setup', ['Settings']],
       ]);
     });
   });
@@ -162,6 +158,16 @@ describe('PlacePage', () => {
 
       expect(screen.getByRole('heading', { level: 1, name: 'Gate' })).toBeTruthy();
       expect(screen.getByText('overview section')).toBeTruthy();
+    });
+
+    it("should put the place's actions in the header, and offer no way to unpublish it", () => {
+      renderPage(`/places/${encodeURIComponent(GATE.key)}`);
+      const header = screen.getByRole('banner');
+
+      expect(within(header).getByRole('button', { name: 'Jump In' })).toBeTruthy();
+      expect(within(header).getByRole('button', { name: 'Copy URL' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Unpublish/ })).toBeNull();
+      expect(screen.queryByRole('link', { name: 'Settings' })).toBeNull();
     });
   });
 

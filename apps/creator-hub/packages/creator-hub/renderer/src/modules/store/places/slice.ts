@@ -2,12 +2,10 @@ import { createSelector, createSlice, type PayloadAction } from '@reduxjs/toolki
 import { settings as settingsPreload } from '#preload';
 
 import type { Async, Status } from '/shared/types/async';
-import type { CreatorFundPlace, Cycle } from '/shared/types/creator-fund';
 import { MetricsWindow } from '/shared/types/place-analytics';
 
 import { config } from '/@/config';
 import { AuthServerProvider } from '/@/lib/auth';
-import * as creatorFundApi from '/@/lib/creatorFundApi';
 import { type Land, Lands, ownedCoords } from '/@/lib/land';
 import { fetchMetrics, type LocationMetrics } from '/@/lib/metricsApi';
 import {
@@ -15,7 +13,6 @@ import {
   type Place,
   landPlaces,
   liveCounts,
-  placeKey,
   placeLocation,
   withPlaceIds,
   worldPlaces,
@@ -30,15 +27,12 @@ import { createAsyncThunk } from '/@/modules/store/thunk';
 
 /**
  * The Places store: every scene the signed-in wallet owns, manages or helps publish, read once.
- * Analytics, the Creator Fund and the live counts attach to it by place key; the Places list,
+ * Analytics and the live counts attach to it by place key; the Places list,
  * the World and LAND pages and the Place page all read from here.
  */
 
 export type PlaceFilter = 'all' | 'worlds' | 'genesis' | 'pinned';
-export type PlaceSort = 'attention' | 'visitors' | 'name';
-
-/** Something on a place only its creator can sort out. */
-export type PlaceNeed = 'terms_outdated' | 'content_policy';
+export type PlaceSort = 'visitors' | 'name';
 
 /** One attached read; `requestId` keeps an answer for a previous account out. */
 type Part = { status: Status; error: string | null; requestId: string | null };
@@ -54,10 +48,6 @@ export type PlacesState = {
   /** People in each place now, by place key, from the places catalogue. */
   liveByKey: Record<string, number>;
   catalogue: Part;
-  /** The Creator Fund's view of each place this cycle, by place key. */
-  fundByKey: Record<string, CreatorFundPlace>;
-  fundCycle: Cycle | null;
-  fund: Part;
   window: MetricsWindow;
   filter: PlaceFilter;
   sortBy: PlaceSort;
@@ -75,12 +65,9 @@ export const initialState: Async<PlacesState> = {
   metrics: idle(),
   liveByKey: {},
   catalogue: idle(),
-  fundByKey: {},
-  fundCycle: null,
-  fund: idle(),
   window: MetricsWindow.LAST_30_DAYS,
   filter: 'all',
-  sortBy: 'attention',
+  sortBy: 'visitors',
   searchQuery: '',
   pinnedPlaceIds: [],
   watchlist: { address: null, status: 'idle', requestId: null },
@@ -117,7 +104,7 @@ async function collectPlaces(address: string, lands: Land[]) {
 let reading: { address: string; places: Promise<Place[]> } | null = null;
 
 /**
- * Loads the place list, then attaches analytics, the catalogue and the Creator Fund to it. Asked
+ * Loads the place list, then attaches analytics and the catalogue to it. Asked
  * while a read for the same account runs, it shares that read's answer. The LAND list the app
  * read at sign-in is reused unless `fresh` asks for a new one, as after a stale-scene answer.
  */
@@ -146,7 +133,6 @@ export const fetchPlaces = createAsyncThunk(
     if (getState().places.requestId !== requestId) return places;
     void dispatch(fetchPlaceMetrics(places));
     void dispatch(fetchCatalogue(places));
-    void dispatch(fetchFundPlaces());
     return places;
   },
 );
@@ -202,13 +188,6 @@ export const fetchCatalogue = createAsyncThunk('places/fetchCatalogue', async (p
   return (await Promise.all(requests)).flat();
 });
 
-/** The Creator Fund's current cycle and the wallet's places in it. */
-export const fetchFundPlaces = createAsyncThunk('places/fetchFundPlaces', async () => {
-  const response = await creatorFundApi.getPlaces();
-  if (!response.ok) throw new Error(response.error);
-  return response.data;
-});
-
 export const loadPinnedPlaces = createAsyncThunk(
   'places/loadPinnedPlaces',
   async ({ address }: { address: string }) => settingsPreload.getAnalyticsWatchlist(address),
@@ -221,11 +200,6 @@ export const savePinnedPlaces = createAsyncThunk(
     settingsPreload.setAnalyticsWatchlist(address, placeIds),
   { condition: isSignedInAccount },
 );
-
-const fundKey = (place: CreatorFundPlace) => {
-  const [x, y] = place.base_position.split(',').map(Number);
-  return placeKey(place.world && place.world_name ? { world: place.world_name, x, y } : { x, y });
-};
 
 const slice = createSlice({
   name: 'places',
@@ -318,21 +292,6 @@ const slice = createSlice({
           status: 'failed',
           error: action.error.message ?? null,
         };
-      })
-      .addCase(fetchFundPlaces.pending, (state, action) => {
-        state.fund = { status: 'loading', error: null, requestId: action.meta.requestId };
-      })
-      .addCase(fetchFundPlaces.fulfilled, (state, action) => {
-        if (action.meta.requestId !== state.fund.requestId) return;
-        state.fundCycle = action.payload.cycle;
-        state.fundByKey = Object.fromEntries(
-          action.payload.places.map(place => [fundKey(place), place]),
-        );
-        state.fund = { ...state.fund, status: 'succeeded', error: null };
-      })
-      .addCase(fetchFundPlaces.rejected, (state, action) => {
-        if (action.meta.requestId !== state.fund.requestId) return;
-        state.fund = { ...state.fund, status: 'failed', error: action.error.message ?? null };
       });
   },
 });
@@ -367,17 +326,8 @@ export type PlaceRow = {
   visitors: number | null;
   trend: number | null;
   live: number | null;
-  fund: CreatorFundPlace | null;
-  needs: PlaceNeed[];
   pinned: boolean;
 };
-
-export function placeNeeds(fund: CreatorFundPlace | null | undefined): PlaceNeed[] {
-  if (!fund) return [];
-  return (['terms_outdated', 'content_policy'] as const).filter(reason =>
-    fund.reasons.includes(reason),
-  );
-}
 
 const getState = (state: AppState) => state.places;
 
@@ -385,14 +335,11 @@ export const getRows = createSelector(getState, (state): PlaceRow[] =>
   state.places.map(place => {
     const metrics = state.metricsByKey[place.key];
     const weekly = metrics ? toWeeklyVisitors(metrics, state.exportedAt) : null;
-    const fund = state.fundByKey[place.key] ?? null;
     return {
       place,
       visitors: weekly?.lastWeek ?? null,
       trend: weekly ? weeklyTrend(weekly) : null,
       live: state.liveByKey[place.key] ?? null,
-      fund,
-      needs: placeNeeds(fund),
       pinned: state.pinnedPlaceIds.includes(place.key),
     };
   }),
@@ -431,9 +378,6 @@ export function visibleRows(
     )
     .sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      if (sortBy === 'attention' && a.needs.length !== b.needs.length) {
-        return b.needs.length - a.needs.length;
-      }
       if (sortBy !== 'name') {
         const byVisitors = byNumberDesc(a.visitors, b.visitors);
         if (byVisitors !== 0) return byVisitors;
@@ -459,7 +403,6 @@ export const actions = {
   fetchPlaces,
   fetchPlaceMetrics,
   fetchCatalogue,
-  fetchFundPlaces,
   loadPinnedPlaces,
   savePinnedPlaces,
   togglePin,

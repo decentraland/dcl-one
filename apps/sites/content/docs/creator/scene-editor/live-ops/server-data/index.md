@@ -12,7 +12,7 @@ You can view all of this data from a web UI, and you can also **change it direct
 
 ## Access the storage UI
 
-You can open the storage UI directly at [decentraland.org/storage](https://decentraland.org/storage).
+You can open the storage UI directly at [decentraland.org/storage](/storage).
 
 You can also see and edit the same data in the Creator Hub:
 

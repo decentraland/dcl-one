@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import Button from '/@/atoms/Button';
 import IconButton from '/@/atoms/IconButton';
@@ -8,7 +8,7 @@ import Text from '/@/atoms/Text';
 import { useDispatch, useSelector } from '#store';
 import { useAuth } from '/@/hooks/useAuth';
 import { useFeatureFlags } from '/@/hooks/useFeatureFlags';
-import { placePath } from '/@/lib/places';
+import { placePath, type Place } from '/@/lib/places';
 import { FeatureFlag } from '/@/modules/store/featureFlags';
 import {
   actions as placesActions,
@@ -20,17 +20,18 @@ import {
 import { t } from '/@/modules/store/translation/utils';
 
 import { Container } from '../Container';
+import { Dropdown } from '../Dropdown';
 import { FiltersBar } from '../FiltersBar';
 import { FilterPills, SearchField, SelectField, type FilterOption } from '../FiltersBar/controls';
 import { Loader } from '../Loader';
 import { EmptyState } from '../ManagePage/EmptyState';
-import { SpaceUsed } from '../ManagePage/SpaceUsed';
 import { Navbar, NavbarItem } from '../Navbar';
 import { StatsRow } from '../PlacePage/Analytics/StatsRow';
 import { SignInCard } from '../SignInCard';
 import { Title } from '../Title';
-import { formatCount, formatExportDate, needLabel, placeWhere } from './format';
-import { FundStatus, LiveCount, PlaceRoleValue, Trend } from './parts';
+import { formatCount, formatExportDate, placeWhere } from './format';
+import { LiveCount, PlaceRoleValue, Trend } from './parts';
+import { UnpublishPlaceModal } from './UnpublishPlaceModal';
 import styles from './PlacesPage.module.css';
 
 type ListFilter = Exclude<PlaceFilter, 'all'>;
@@ -42,13 +43,11 @@ const FILTERS: FilterOption<ListFilter>[] = [
 ];
 
 const SORTS: FilterOption<PlaceSort>[] = [
-  { value: 'attention', label: 'places.sort.attention' },
   { value: 'visitors', label: 'places.sort.visitors' },
   { value: 'name', label: 'places.sort.name' },
 ];
 
 function Totals({ rows, analytics }: { rows: PlaceRow[]; analytics: boolean }) {
-  const fund = useSelector(state => state.places.fund.status);
   const visitors = rows.reduce<number | null>(
     (sum, row) => (row.visitors === null ? sum : (sum ?? 0) + row.visitors),
     null,
@@ -57,8 +56,6 @@ function Totals({ rows, analytics }: { rows: PlaceRow[]; analytics: boolean }) {
     (sum, row) => (row.live === null ? sum : (sum ?? 0) + row.live),
     null,
   );
-  const inProgram = rows.filter(row => row.fund?.status === 'in_program').length;
-  const attention = rows.filter(row => row.needs.length > 0).length;
   return (
     <div className={styles.totals}>
       <StatsRow
@@ -77,36 +74,34 @@ function Totals({ rows, analytics }: { rows: PlaceRow[]; analytics: boolean }) {
             tooltip: t('places.totals.live_tip'),
             value: live === null ? '–' : t('places.totals.people', { count: live }),
           },
-          {
-            label: t('places.totals.fund'),
-            tooltip: t('places.totals.fund_tip'),
-            value: (
-              <>
-                {fund === 'succeeded' ? t('places.totals.fund_places', { count: inProgram }) : '–'}{' '}
-                <Link
-                  className={styles.totalLink}
-                  to="/earn"
-                >
-                  {t('places.totals.fund_link')}
-                </Link>
-              </>
-            ),
-          },
-          {
-            label: t('places.totals.attention'),
-            tooltip: t('places.totals.attention_tip'),
-            value: attention,
-          },
         ]}
       />
     </div>
   );
 }
 
-function Row({ row, analytics }: { row: PlaceRow; analytics: boolean }) {
+/** A click on the row opens the place, unless it landed on one of the row's own controls. */
+const fromControl = (event: MouseEvent) =>
+  (event.target as HTMLElement).closest('a, button, [role="menu"], [role="menuitem"]') !== null;
+
+function Row({
+  row,
+  analytics,
+  onUnpublish,
+}: {
+  row: PlaceRow;
+  analytics: boolean;
+  onUnpublish: (place: Place) => void;
+}) {
   const dispatch = useDispatch();
+  const navigate = useNavigate();
   return (
-    <tr>
+    <tr
+      className={styles.row}
+      onClick={event => {
+        if (!fromControl(event)) navigate(placePath(row.place));
+      }}
+    >
       <td>
         <div className={styles.placeCell}>
           <IconButton
@@ -147,19 +142,19 @@ function Row({ row, analytics }: { row: PlaceRow; analytics: boolean }) {
       <td>
         <LiveCount live={row.live} />
       </td>
-      <td>
-        <FundStatus fund={row.fund} />
-      </td>
-      <td>
-        {row.needs.length ? (
-          <ul className={styles.needs}>
-            {row.needs.map(need => (
-              <li key={need}>{needLabel(need)}</li>
-            ))}
-          </ul>
-        ) : (
-          <span className={styles.where}>{t('places.needs.nothing')}</span>
-        )}
+      <td className={styles.menuCell}>
+        <Dropdown
+          label={t('menu.options_for', { name: row.place.name })}
+          options={[
+            { text: t('places.list.open'), handler: () => navigate(placePath(row.place)) },
+            {
+              text: t('place.unpublish.action'),
+              handler: () => onUnpublish(row.place),
+              tone: 'danger',
+              divider: true,
+            },
+          ]}
+        />
       </td>
     </tr>
   );
@@ -175,6 +170,7 @@ export function PlacesPage() {
     state => state.places,
   );
   const rows = useSelector(selectors.getRows);
+  const [unpublishing, setUnpublishing] = useState<Place | null>(null);
   const visible = useSelector(selectors.getVisibleRows);
   const sorts = useMemo(
     () => SORTS.filter(sort => analytics || sort.value !== 'visitors'),
@@ -254,8 +250,6 @@ export function PlacesPage() {
                 rows={rows}
                 analytics={analytics}
               />
-              {(filter === 'all' || filter === 'worlds') &&
-                rows.some(row => row.place.kind === 'world') && <SpaceUsed />}
               <FiltersBar>
                 <Text variant="h6">{t('places.results', { count: visible.length })}</Text>
                 <>
@@ -272,7 +266,7 @@ export function PlacesPage() {
                   />
                   <SelectField
                     label="places.sort.label"
-                    value={sorts.some(sort => sort.value === sortBy) ? sortBy : 'attention'}
+                    value={sorts.some(sort => sort.value === sortBy) ? sortBy : 'name'}
                     options={sorts}
                     onChange={value => dispatch(placesActions.setSortBy(value))}
                   />
@@ -285,8 +279,9 @@ export function PlacesPage() {
                     <th scope="col">{t('places.columns.role')}</th>
                     {analytics && <th scope="col">{t('places.columns.visitors')}</th>}
                     <th scope="col">{t('places.columns.now')}</th>
-                    <th scope="col">{t('places.columns.fund')}</th>
-                    <th scope="col">{t('places.columns.needs')}</th>
+                    <th scope="col">
+                      <span className={styles.visuallyHidden}>{t('places.columns.actions')}</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -295,6 +290,7 @@ export function PlacesPage() {
                       key={row.place.key}
                       row={row}
                       analytics={analytics}
+                      onUnpublish={setUnpublishing}
                     />
                   ))}
                 </tbody>
@@ -320,6 +316,12 @@ export function PlacesPage() {
           )}
         </div>
       </Container>
+      {unpublishing && (
+        <UnpublishPlaceModal
+          place={unpublishing}
+          onClose={() => setUnpublishing(null)}
+        />
+      )}
     </main>
   );
 }

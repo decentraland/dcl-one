@@ -7,10 +7,11 @@ use prost::Message;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::RpcServer;
+use super::{RpcServer, RpcServerPort};
 use crate::rpc::drpc::client::{RpcClient, RpcClientModule, ServiceClient};
 use crate::rpc::drpc::rpc_protocol::{
-    CreatePort, RequestModule, RpcMessageTypes, parse::build_message_identifier,
+    CreatePort, Request, RequestModule, Response, RpcMessageTypes, StreamMessage,
+    parse::{build_message_identifier, parse_header},
 };
 use crate::rpc::drpc::service_module_definition::ServiceModuleDefinition;
 use crate::rpc::drpc::transport::memory::MemoryTransport;
@@ -219,4 +220,123 @@ async fn a_failed_server_ready_releases_its_registered_transport() {
         );
     }
     task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn client_streams_on_two_connections_may_share_an_id_and_half_close_independently() {
+    let mut server = server();
+    let mut peers = Vec::new();
+    for id in [1, 2] {
+        let (peer, transport) = MemoryTransport::create();
+        server.register_transport(id, Arc::new(transport));
+        let mut module = ServiceModuleDefinition::new();
+        module.add_client_streams("echo", |mut input, _| {
+            Box::pin(async move {
+                let first = input.next().await.unwrap();
+                assert!(input.next().await.is_none());
+                Ok(first)
+            })
+        });
+        let mut port = RpcServerPort::new("input".into());
+        port.register_module("module".into(), module);
+        port.load_module("module".into()).unwrap();
+        server.ports.insert(id, port);
+        let request = Request {
+            message_identifier: build_message_identifier(RpcMessageTypes::Request as u32, 7),
+            port_id: id,
+            procedure_id: 1,
+            client_stream: 3,
+            ..Default::default()
+        };
+        server
+            .handle_message(id, request.encode_to_vec(), RpcMessageTypes::Request, 7)
+            .unwrap();
+        let open = peer.receive().await.unwrap();
+        assert_eq!(parse_header(&open), Some((RpcMessageTypes::StreamAck, 3)));
+        peers.push((id, peer));
+    }
+    for (id, peer) in peers {
+        let input = StreamMessage {
+            message_identifier: build_message_identifier(RpcMessageTypes::StreamMessage as u32, 3),
+            port_id: id,
+            sequence_id: 1,
+            payload: id.to_le_bytes().to_vec(),
+            ..Default::default()
+        };
+        server
+            .handle_message(id, input.encode_to_vec(), RpcMessageTypes::StreamMessage, 3)
+            .unwrap();
+        let ack = tokio::time::timeout(Duration::from_secs(1), peer.receive())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(parse_header(&ack), Some((RpcMessageTypes::StreamAck, 3)));
+        let close = StreamMessage {
+            closed: true,
+            payload: vec![],
+            ..input
+        };
+        server
+            .handle_message(id, close.encode_to_vec(), RpcMessageTypes::StreamMessage, 3)
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(1), peer.receive())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(parse_header(&reply), Some((RpcMessageTypes::Response, 7)));
+        assert_eq!(
+            Response::decode(reply.as_slice()).unwrap().payload,
+            id.to_le_bytes()
+        );
+    }
+}
+
+struct ErrorCount(Arc<AtomicUsize>);
+
+impl tracing::Subscriber for ErrorCount {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::ERROR
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stopped_notifier_reports_failed_messages_but_not_late_close_notifications() {
+    // Keep callsite interest dynamic even if another test hits the same event first.
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let errors = Arc::new(AtomicUsize::new(0));
+    let _capture = tracing::subscriber::set_default(ErrorCount(errors.clone()));
+    let mut server = server();
+    let (tx, rx) = unbounded_channel();
+    server.process_server_events(tx);
+    drop(rx);
+    for send_frame in [false, true] {
+        let (transport, client, _) = stalled(0);
+        let weak = Arc::downgrade(&transport);
+        server
+            .get_server_events_sender()
+            .send_new_transport(1, transport)
+            .unwrap();
+        if send_frame {
+            client.send(vec![42]).unwrap();
+        }
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while weak.upgrade().is_some() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(errors.load(Ordering::Relaxed), usize::from(send_frame));
+    }
 }

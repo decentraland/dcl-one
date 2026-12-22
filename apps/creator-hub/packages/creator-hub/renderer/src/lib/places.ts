@@ -25,9 +25,6 @@ export type Place = {
   world: string | null;
   base: { x: number; y: number };
   parcels: string[];
-  /** Its position among the world's scenes, from 1, and how many there are. */
-  sceneIndex: number;
-  sceneCount: number;
   /** The LAND (parcel or estate id) the scene stands on, in Genesis City. */
   landId: string | null;
   role: PlaceRole;
@@ -114,7 +111,7 @@ export function worldPlaces(
       .filter(item => item.base !== null)
       .sort((a, b) => a.base!.x - b.base!.x || a.base!.y - b.base!.y);
 
-    return scenes.map(({ scene, metadata, parcels, base }, index): Place => {
+    return scenes.map(({ scene, metadata, parcels, base }): Place => {
       const location = { world: world.name, ...base! };
       return {
         key: placeKey(location),
@@ -124,8 +121,6 @@ export function worldPlaces(
         world: world.name,
         base: base!,
         parcels,
-        sceneIndex: index + 1,
-        sceneCount: scenes.length,
         landId: null,
         role: world.role === WorldRoleType.OWNER ? 'owner' : 'collaborator',
         entityId: scene.entityId,
@@ -164,8 +159,6 @@ export function landPlaces(
           world: null,
           base,
           parcels: deployment.pointers,
-          sceneIndex: 1,
-          sceneCount: 1,
           landId: land.id,
           role: landRole(land.role),
           entityId: deployment.id,

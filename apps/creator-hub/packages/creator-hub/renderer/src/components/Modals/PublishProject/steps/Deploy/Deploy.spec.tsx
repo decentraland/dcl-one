@@ -30,7 +30,7 @@ function renderSuccess(worldName: string | undefined, onClose = vi.fn()) {
             }
           />
           <Route
-            path="/places/world/:name/:tab"
+            path="/manage/world/:name/:tab"
             element={<p>World page</p>}
           />
         </Routes>
@@ -54,7 +54,7 @@ describe('Deploy Success', () => {
       const onClose = renderSuccess('plaza.dcl.eth');
 
       const link = screen.getByRole('link', { name: 'World Settings' });
-      expect(link.getAttribute('href')).toBe('/places/world/plaza.dcl.eth/settings');
+      expect(link.getAttribute('href')).toBe('/manage/world/plaza.dcl.eth/settings');
 
       fireEvent.click(link);
 

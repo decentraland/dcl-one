@@ -25,6 +25,7 @@ export enum NavbarItem {
   COLLECTIONS = 'collections',
   LEARN = 'learn',
   PLACES = 'places',
+  MANAGE = 'manage',
   EARN = 'earn',
   MORE = 'more',
 }
@@ -135,6 +136,11 @@ export function Navbar(props: { active: NavbarItem }) {
           <MenuItem
             data-testid="navbar-menu-places"
             item={NavbarItem.PLACES}
+            active={props.active}
+          />
+          <MenuItem
+            data-testid="navbar-menu-manage"
+            item={NavbarItem.MANAGE}
             active={props.active}
           />
           <MenuItem

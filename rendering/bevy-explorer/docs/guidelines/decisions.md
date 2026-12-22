@@ -2721,8 +2721,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   client's agent surface, so people's own agents drive the deployed clients instead of rebuilding
   the plumbing. The preview-only commands stay preview-only. Same ADR.
 - **Collectible cache retention must be generic** across wearables and emotes, and an emote's
-  ownership is its membership of the avatar's animation graph. A pruning PR that special-cases
-  emotes (#1323) is parked for that reason.
+  ownership is its membership of the avatar's animation graph, together with the emotes the
+  avatar is playing or has requested and, for the player, the equipped set, so a preloaded emote
+  stays until its first press. A pruning PR that special-cases emotes (#1323) is parked for that
+  reason.
 - **Definitive failures on hash-keyed content reads are remembered for the session.** Outside
   preview, a definitive failure (404 and similar) is remembered for that URL when read by hash.
   A catalyst only activates an entity once it holds all of its files, so the answer is final.

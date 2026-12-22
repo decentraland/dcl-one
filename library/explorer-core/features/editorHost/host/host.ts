@@ -63,7 +63,7 @@ export interface DclEditorHostV1 {
   spawnEditorScene: () => Promise<{ hash: string }>
   /** fetch a url under `services.projects` or `services.signed` as the signed-in wallet. Rejects
    *  'not-allowed' for any other url, method or editor metadata, 'cancelled' when the player declines
-   *  an undeploy, and 'not-signed-in' for a guest. */
+   *  an undeploy, and 'not-signed-in' with no stored sign-in. */
   signedFetch: (url: string, init?: SignedFetchInit) => Promise<Response>
   /** fetch `path` (`/values…`, `/players/<address>/values…` or `/env/<key>`) from the previewed
    *  project's storage. Rejects 'not-allowed' for any other path or with no preview open. */
@@ -74,7 +74,7 @@ export interface DclEditorHostV1 {
   /** the open preview has new content (a build landed); its scene server restarts on it. */
   previewChanged: () => void
   /** Ask the player to confirm a Worlds deployment, then sign its entity id. Rejects 'cancelled'
-   *  when declined and 'not-signed-in' for a guest. */
+   *  when declined and 'not-signed-in' with no stored sign-in. */
   signDeployment: (request: DeploymentRequest) => Promise<AuthChainLink[]>
   /** Queue a `Creator Action` event with the page's own (lib/analytics), which the engine posts
    *  with its common fields. Any other event name is dropped. */
@@ -109,7 +109,7 @@ export interface EditorHostDeps {
   features: EditorFeatures
   engineConsole: (line: string) => Promise<string>
   identity: () => { address: string | null; isGuest: boolean }
-  /** The stored identity of the wallet the player is in-world as; null for a guest. */
+  /** The stored identity of the wallet the player is in-world as, a guest's included; null when there is none. */
   login: () => Promise<AuthIdentity | null>
   /** The player's answer to "sign this deployment as `wallet`, for `server`?". */
   confirmDeployment: (request: DeploymentRequest, wallet: string, server: string) => Promise<boolean>

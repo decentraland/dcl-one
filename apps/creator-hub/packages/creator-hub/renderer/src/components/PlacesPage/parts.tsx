@@ -4,11 +4,9 @@ import { RoleType } from '/@/lib/land';
 import type { Place, PlaceRole } from '/@/lib/places';
 import { WorldRoleType } from '/@/lib/worlds';
 import { t } from '/@/modules/store/translation/utils';
-import type { CreatorFundPlace } from '/shared/types/creator-fund';
 
-import { StatusChip } from '../EarnPage/joined/parts';
 import { getRoleTag, RoleTag } from '../ManagePage/RoleTag';
-import { formatCount, fundLabel, roleLabel } from './format';
+import { formatCount, roleLabel } from './format';
 import styles from './parts.module.css';
 
 const MANAGE_ROLE: Record<PlaceRole, WorldRoleType | RoleType> = {
@@ -21,22 +19,6 @@ const MANAGE_ROLE: Record<PlaceRole, WorldRoleType | RoleType> = {
 export function PlaceRoleValue({ place }: { place: Pick<Place, 'role'> }) {
   const tag = getRoleTag(MANAGE_ROLE[place.role]);
   return tag ? <RoleTag variant={tag} /> : <span>{roleLabel(place)}</span>;
-}
-
-/** The Creator Fund status as the Earn page's chip; "eligible" and an unknown status stay text. */
-export function FundStatus({ fund }: { fund: CreatorFundPlace | null }) {
-  if (fund?.status === 'in_program' || fund?.status === 'replaced') {
-    return <StatusChip status={fund.status} />;
-  }
-  if (fund?.status === 'not_eligible') {
-    return (
-      <StatusChip
-        status="not_eligible"
-        reasons={fund.reasons}
-      />
-    );
-  }
-  return <span>{fundLabel(fund).status}</span>;
 }
 
 /** The week-on-week change: an arrow and the percentage, named in words for screen readers. */

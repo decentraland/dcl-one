@@ -1,5 +1,7 @@
 import type { CreatorFundPlace } from '/shared/types/creator-fund';
 
+import type { LocationMetrics } from '/@/lib/metricsApi';
+
 type Located = Pick<CreatorFundPlace, 'world' | 'world_name' | 'base_position'>;
 
 /** A place as the leaderboard and the jump-in button need it. */
@@ -49,3 +51,7 @@ export const jumpInLocation = (place: Located) => {
   const [x, y] = place.base_position.split(',').map(Number);
   return { world: place.world ? (place.world_name ?? undefined) : undefined, x, y };
 };
+
+/** A metric's whole-population value (series `all`, or the single series), or `null` when absent. */
+export const metricValue = (location: LocationMetrics | undefined, name: string) =>
+  location?.metrics[name]?.find(row => row.series === 'all' || row.series === null)?.value ?? null;

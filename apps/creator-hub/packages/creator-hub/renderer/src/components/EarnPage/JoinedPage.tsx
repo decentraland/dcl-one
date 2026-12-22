@@ -13,15 +13,17 @@ import { NotificationDot } from '../NotificationDot';
 
 import { EarnHeader } from './joined/EarnHeader';
 import { LeaderboardTab } from './joined/LeaderboardTab';
+import { MyPlacesTab } from './joined/MyPlacesTab';
 import { PayoutSetupBanner } from './joined/PayoutSetupBanner';
 import { PayoutsLocked } from './joined/PayoutsLocked';
 import { PayoutsTab, type PayoutSetupRequest } from './joined/PayoutsTab';
 import styles from './JoinedPage.module.css';
 
-export type JoinedTab = 'leaderboard' | 'payouts';
+export type JoinedTab = 'leaderboard' | 'my_places' | 'payouts';
 
 const TABS: { id: JoinedTab; label: TranslationPath }[] = [
   { id: 'leaderboard', label: 'earn.joined.tabs.leaderboard' },
+  { id: 'my_places', label: 'earn.joined.tabs.my_places' },
   { id: 'payouts', label: 'earn.joined.tabs.payouts' },
 ];
 
@@ -33,6 +35,7 @@ type PanelProps = {
 
 const PANELS: Record<JoinedTab, (props: PanelProps) => React.ReactNode> = {
   leaderboard: () => <LeaderboardTab />,
+  my_places: () => <MyPlacesTab />,
   payouts: ({ payoutEnabled, setupRequest, onSetupRequestHandled }) =>
     payoutEnabled ? (
       <PayoutsTab

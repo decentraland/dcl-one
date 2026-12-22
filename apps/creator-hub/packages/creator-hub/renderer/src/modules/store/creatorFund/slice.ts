@@ -10,6 +10,7 @@ import type {
   CreatorFundBanner,
   CreatorFundCycles,
   CreatorFundNews,
+  CreatorFundPlace,
   CreatorFundTerms,
   Cycle,
   Eligibility,
@@ -25,6 +26,12 @@ import type {
 
 import * as api from '/@/lib/creatorFundApi';
 import type { CreatorFundResponse } from '/@/lib/creatorFundApi';
+import {
+  fetchMetrics,
+  type DayRange,
+  type LocationMetrics,
+  type MetricLocation,
+} from '/@/lib/metricsApi';
 import { Worlds } from '/@/lib/worlds';
 import type { AppState } from '/@/modules/store';
 import { accountChanged } from '/@/modules/store/account';
@@ -46,6 +53,14 @@ export type Resource<T> = Async<{
 
 /** A Payouts setup step: verify the email, then add the payout wallet. */
 export type PayoutSetupStep = 'verify_email' | 'add_wallet';
+
+/** The analytics export for my places, summed over `range`, keyed by place id. */
+export type PlaceMetrics = {
+  exported_at: string;
+  /** The days asked for. */
+  range: DayRange;
+  byPlaceId: Record<string, LocationMetrics>;
+};
 
 const NOT_ENROLLED = 'not enrolled';
 
@@ -111,6 +126,13 @@ export const fetchLeaderboard = createAsyncThunk(
     settle(await api.getLeaderboard(cycle), rejectWithValue),
 );
 
+/** `GET /places?cycle=`: the user's places for a cycle, no paging; with no cycle the service picks one. */
+export const fetchPlaces = createAsyncThunk(
+  'creatorFund/fetchPlaces',
+  async (cycle: number | undefined, { rejectWithValue }) =>
+    settle(await api.getPlaces(cycle), rejectWithValue),
+);
+
 /**
  * Whether one of the user's places is in the program, in the view `GET /places` gives with no cycle.
  * The service asks the same before it sends an email code, so it gates the Payouts tab's steps.
@@ -121,6 +143,36 @@ export const fetchHasActivePlace = createAsyncThunk(
     const response = await api.getPlaces();
     if (!response.ok) return rejectWithValue(response);
     return response.data.places.some(place => place.status === 'in_program');
+  },
+);
+
+const locationOf = (place: CreatorFundPlace): MetricLocation => {
+  const [x, y] = place.base_position.split(',').map(Number);
+  return place.world && place.world_name ? { world: place.world_name, x, y } : { x, y };
+};
+
+/**
+ * The analytics API's (`METRICS_API_URL`) metrics for my places, summed over `range` (a cycle's UTC
+ * days, from `cycleDayRange`) and read positionally into place ids. The range is stored with the
+ * answer, so a reader can tell which cycle the totals belong to.
+ */
+export const fetchPlaceMetrics = createAsyncThunk(
+  'creatorFund/fetchPlaceMetrics',
+  async ({
+    places,
+    range,
+  }: {
+    places: CreatorFundPlace[];
+    range: DayRange;
+  }): Promise<PlaceMetrics> => {
+    const batch = await fetchMetrics(places.map(locationOf), range);
+    return {
+      exported_at: batch.exported_at,
+      range,
+      byPlaceId: Object.fromEntries(
+        places.map((place, index) => [place.id, batch.locations[index]]),
+      ),
+    };
   },
 );
 
@@ -220,7 +272,9 @@ type Resources = {
   eligibility: Resource<Eligibility>;
   cycles: Resource<CreatorFundCycles>;
   leaderboard: Resource<Leaderboard>;
+  places: Resource<MyPlaces>;
   hasActivePlace: Resource<boolean>;
+  placeMetrics: Resource<PlaceMetrics>;
   news: Resource<CreatorFundNews>;
   banner: Resource<CreatorFundBanner>;
   payouts: Resource<PayoutRow[]>;
@@ -245,7 +299,9 @@ export const initialState: CreatorFundState = {
   eligibility: resource(),
   cycles: resource(),
   leaderboard: resource(),
+  places: resource(),
   hasActivePlace: resource(),
+  placeMetrics: resource(),
   news: resource(),
   banner: resource(),
   payouts: resource(),
@@ -321,7 +377,9 @@ const slice = createSlice({
     track(builder, 'leaderboard', fetchLeaderboard, (state, payload, cycleId) => {
       state.leaderboard.data = { ...payload, cycle_id: cycleId };
     });
+    track(builder, 'places', fetchPlaces);
     track(builder, 'hasActivePlace', fetchHasActivePlace);
+    track(builder, 'placeMetrics', fetchPlaceMetrics);
     track(builder, 'news', fetchNews);
     track(builder, 'banner', fetchBanner);
     track(builder, 'payouts', fetchPayouts);
@@ -463,7 +521,9 @@ export const actions = {
   fetchEligibility,
   fetchCycles,
   fetchLeaderboard,
+  fetchPlaces,
   fetchHasActivePlace,
+  fetchPlaceMetrics,
   fetchWorldSceneCount,
   fetchNews,
   fetchBanner,

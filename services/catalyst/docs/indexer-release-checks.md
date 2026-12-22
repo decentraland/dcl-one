@@ -110,6 +110,34 @@ baseline even for unrelated schema edits. The check deliberately excludes
 migration changes. It does not exercise schema upgrades, live providers or
 the deployed service entrypoint.
 
+### Rehearse a pending Polygon seller correction
+
+Use the same pair built with the seller fixture. To build and run only the
+seller scenario, add `--seller-rollback` to the build command above. To
+reuse the executables, run
+
+```sh
+python3 tooling/index-runtime-versions.py --bin-dir "$PAIR" --seller-rollback
+```
+
+The test runs each build alone and the previous → candidate → previous
+sequence on separate disposable databases. Each sequence keeps one
+database across all three processes. Sales sees the replacement branch
+first. NFT then rewinds to a retained checkpoint and leaves a pending
+seller correction. The returning writer must recover without another
+sale event. It checks the unavailable response during recovery, the
+seller shown by `/v1/bids` after NFT republishes, and the stored seller
+and empty correction queue after Sales runs. The open bid uses the
+owner at creation even when the NFT later changes hands. An accepted
+bid keeps the seller named by its acceptance.
+
+The test compares recovery with a database that saw only the final
+branch, repeats a pass with no new events and checks a handoff without
+a fork. It covers Polygon with a retained checkpoint. A fork beyond
+retained history requires a separate exercise.
+
+### Rehearse the deployed service
+
 Use a separate staging exercise with two actual builds and **one disposable
 database**. Stop the active writer before starting its successor. Follow
 the [version-specific deployment rules](../../../docs/adr/2026-11-20-chain-index-cursor-ownership.md#decision)

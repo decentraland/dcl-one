@@ -1,42 +1,14 @@
 import { t } from '/@/modules/store/translation/utils';
-import type { CreatorFundPlace } from '/shared/types/creator-fund';
 import type { Place } from '/@/lib/places';
-import type { PlaceNeed } from '/@/modules/store/places';
-
-import { fundReasonPath } from '../EarnPage/joined/parts';
 
 /** One count format for the list, the place page and Analytics. */
 export { formatCount, formatExportDate } from '../PlacePage/Analytics/utils';
 
-/** Where a place is: its world and which of its scenes, or its Genesis City parcel and size. */
+/** Where a place is: its world, or its Genesis City parcel and size. */
 export function placeWhere(place: Place): string {
+  if (place.world) return place.world;
   const coords = `${place.base.x},${place.base.y}`;
-  if (place.world) {
-    return place.sceneCount > 1
-      ? t('places.where.world_scene', {
-          world: place.world,
-          index: place.sceneIndex,
-          count: place.sceneCount,
-        })
-      : place.world;
-  }
   return t('places.where.genesis', { coords, parcels: place.parcels.length });
 }
 
 export const roleLabel = (place: Pick<Place, 'role'>) => t(`places.role.${place.role}`);
-
-/** The Creator Fund status of a place, and its reason when it is not in the program. */
-export function fundLabel(fund: CreatorFundPlace | null): { status: string; reason?: string } {
-  if (!fund) return { status: t('places.fund.unknown') };
-  const reason = fund.reasons[0];
-  return {
-    status: t(`places.fund.status.${fund.status}`),
-    reason: reason
-      ? t(fundReasonPath(reason))
-      : fund.payout
-        ? t('places.fund.paid', { amount: fund.payout.amount_usdc })
-        : undefined,
-  };
-}
-
-export const needLabel = (need: PlaceNeed) => t(`places.needs.${need}`);

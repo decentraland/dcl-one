@@ -28,6 +28,7 @@ import { CollectionsPage } from '/@/components/CollectionsPage';
 import { PlacesPage } from '/@/components/PlacesPage';
 import { PlacePage } from '/@/components/PlacePage';
 import { RedirectParams } from '/@/components/RedirectParams';
+import { ManagePage } from '/@/components/ManagePage';
 import { LandDetailPage } from '/@/components/LandDetailPage';
 import { WorldDetailPage } from '/@/components/WorldDetailPage';
 import { EarnPage } from '/@/components/EarnPage';
@@ -152,27 +153,22 @@ if (isAiChatWindow || isConsoleWindow) {
                         element={<PlacesPage />}
                       />
                       <Route
-                        path="/places/world/:name/:tab?"
+                        path="/manage/world/:name/:tab?"
                         element={<WorldDetailPage />}
                       />
                       <Route
-                        path="/places/land/:id/:tab?"
+                        path="/manage/land/:id/:tab?"
                         element={<LandDetailPage />}
                       />
                       <Route
                         path="/places/:placeId/:section?"
                         element={<PlacePage />}
                       />
-                      {/* The pages Places replaced, for links and saved routes that still name them. */}
                       <Route
                         path="/manage"
-                        element={
-                          <Navigate
-                            to="/places"
-                            replace
-                          />
-                        }
+                        element={<ManagePage />}
                       />
+                      {/* The Analytics pages Places replaced, for links and saved routes that still name them. */}
                       <Route
                         path="/analytics"
                         element={
@@ -186,22 +182,6 @@ if (isAiChatWindow || isConsoleWindow) {
                         path="/analytics/:placeId"
                         element={
                           <RedirectParams to={({ placeId }) => `/places/${placeId}/analytics`} />
-                        }
-                      />
-                      <Route
-                        path="/manage/world/:name/:tab?"
-                        element={
-                          <RedirectParams
-                            to={({ name, tab }) => `/places/world/${name}${tab ? `/${tab}` : ''}`}
-                          />
-                        }
-                      />
-                      <Route
-                        path="/manage/land/:id/:tab?"
-                        element={
-                          <RedirectParams
-                            to={({ id, tab }) => `/places/land/${id}${tab ? `/${tab}` : ''}`}
-                          />
                         }
                       />
                       <Route

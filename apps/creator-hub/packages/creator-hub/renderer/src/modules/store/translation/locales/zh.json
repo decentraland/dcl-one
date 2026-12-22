@@ -412,7 +412,9 @@
       "places": "地点",
       "earn": "赚取",
       "learn": "学习",
-      "more": "更多"
+      "more": "更多",
+      "analytics": "数据分析",
+      "manage": "管理"
     },
     "earn_not_joined": "EARN，尚未加入",
     "earn_payout_pending": "EARN，付款设置未完成",
@@ -1156,7 +1158,9 @@
       "name": "名称"
     },
     "sign_in": {
-      "action": "登录"
+      "action": "登录",
+      "title": "你好！",
+      "description": "登录以开始管理您的世界和 LAND。"
     },
     "empty_list": {
       "search": {
@@ -1210,7 +1214,8 @@
         "transfer": "转让"
       },
       "no_scene": {
-        "view_scenes": "查看场景"
+        "view_scenes": "查看场景",
+        "title": "未发布场景"
       },
       "land": {
         "lands_count": "{count, plural, other {# 块 LAND}}",
@@ -1229,6 +1234,20 @@
         "description": "请重试。",
         "retry": "重试"
       }
+    },
+    "header": {
+      "title": "管理"
+    },
+    "load_more": "加载更多",
+    "filters": {
+      "all": "全部",
+      "published": "已发布",
+      "unpublished": "未发布"
+    },
+    "view": "查看",
+    "tabs": {
+      "worlds": "世界",
+      "lands": "LANDs"
     }
   },
   "menu": {
@@ -1529,7 +1548,9 @@
       "actions": {
         "create_event": "创建活动",
         "copy_url": "复制链接",
-        "jump_in": "进入"
+        "jump_in": "进入",
+        "edit_scene": "编辑场景",
+        "edit_scene_unavailable": "暂时无法从此处打开场景"
       },
       "overview": {
         "title": "概览",
@@ -1621,7 +1642,8 @@
             "tooltip": "访客之间在你的 Place 中接受的好友请求。"
           },
           "engaged": {
-            "label": "社交互动访客"
+            "label": "社交互动访客",
+            "tooltip": "每周访客中至少聊天或使用过一次表情的用户占比。"
           }
         },
         "playtime": {
@@ -1631,6 +1653,17 @@
         "afk": {
           "title": "平均挂机时长",
           "description": "每位用户在你的 Place 中没有互动的平均时间。"
+        },
+        "vs_last_week": "{value}（对比上周）",
+        "daily": {
+          "title": "平均每日游玩时长",
+          "description": "每位用户单次访问在你的 Place 中停留的平均时间。",
+          "chart_title": "每周的平均每日游玩时长"
+        },
+        "weekly": {
+          "title": "平均每周游玩时长",
+          "description": "每位用户每周在你的 Place 中停留的平均时间。",
+          "chart_title": "每位用户的平均每周游玩时长"
         }
       },
       "platforms": {
@@ -1645,6 +1678,23 @@
         "title": "时间范围",
         "last_30_days": "最近 30 天",
         "last_60_days": "最近 60 天"
+      },
+      "title": "数据分析 - {name}",
+      "place": {
+        "access": "访问权限",
+        "private": "私密",
+        "public": "公开",
+        "published_in": "发布于",
+        "last_published_by": "最后发布者",
+        "last_update": "最后更新",
+        "genesis_city": "创世城"
+      },
+      "error": {
+        "title": "无法加载该 Place 的分析数据"
+      },
+      "not_found": {
+        "title": "未找到场景",
+        "description": "该场景不在你的账户已发布的场景中。"
       }
     },
     "metrics": {
@@ -1706,11 +1756,55 @@
       }
     },
     "list": {
-      "minutes": "{value} 分钟"
+      "minutes": "{value} 分钟",
+      "places": "{count} 个 Place",
+      "search": "搜索",
+      "pinned": "已固定到关注列表",
+      "sort": {
+        "title": "排序方式",
+        "name_asc": "名称 A-Z",
+        "name_desc": "名称 Z-A",
+        "most_visits": "访问量最高"
+      },
+      "columns": {
+        "place": "Place",
+        "total_visits": "总访问量",
+        "new_users": "新用户",
+        "day_7_retention": "7 日留存",
+        "revenue": "收入",
+        "median_playtime": "游玩时长中位数",
+        "concurrent_users": "同时在线用户"
+      },
+      "actions": {
+        "pin_to_watchlist": "固定到关注列表",
+        "unpin_from_watchlist": "从关注列表移除"
+      },
+      "genesis_city": "创世城 ({coords})"
     },
     "no_data_yet": "暂无数据",
     "no_data_yet_description": "该场景在最新导出的数据中没有数值。如果是最近发布的，请在下次导出后再查看。",
-    "exported_at": "截至 {date} 的数据"
+    "exported_at": "截至 {date} 的数据",
+    "header": {
+      "title": "数据分析"
+    },
+    "empty_list": {
+      "title": "暂无可分析的 Place",
+      "description": "发布一个场景即可开始追踪其表现。上线后，你可以在这里查看该 Place 的关键指标和数据洞察。",
+      "search": {
+        "title": "未找到 Place",
+        "description": "没有符合搜索条件的 Place。请尝试其他名称。"
+      }
+    },
+    "error": {
+      "title": "无法加载你的 Place"
+    },
+    "actions": {
+      "export": "导出分析数据",
+      "export_unavailable": "分析数据上线后即可导出"
+    },
+    "sign_in": {
+      "title": "登录以查看你的 Place 数据分析"
+    }
   },
   "connection": {
     "offline": {
@@ -1761,7 +1855,8 @@
       }
     },
     "terms": {
-      "updated_line": "最后更新：{date} · 版本 {version}",
+      "title": "Creator Fund 条款",
+      "updated_line": "最后更新：{date}",
       "region": "计划条款",
       "hint": "滚动到底部以查看完整条款。",
       "accept_checkbox": "我已阅读并接受 Creator Fund 计划条款",
@@ -1820,7 +1915,8 @@
         "leaderboard": "排行榜",
         "payouts": "付款",
         "home": "首页",
-        "payouts_pending": "付款，设置未完成"
+        "payouts_pending": "付款，设置未完成",
+        "my_places": "我的地点"
       },
       "title_prefix": "赚取",
       "title": "Creator Fund",
@@ -1901,13 +1997,15 @@
         },
         "metrics": {
           "new_players": "可归因的新玩家",
-          "new_players_info": "过去 30 天内，首次进入 Decentraland、且第一天大部分时间都在你的地点度过的钱包。",
+          "new_players_info": "本周期至今，首次进入 Decentraland、且第一天大部分时间都在你的地点度过的钱包。",
+          "new_players_info_closed": "在本周期内首次进入 Decentraland、且第一天大部分时间都在你的地点度过的钱包。",
           "new_players_info_label": "关于可归因的新玩家",
           "d3_retention": "D3 留存率",
           "d3_retention_info_label": "关于 D3 留存率",
-          "playtime": "总游戏时长",
-          "playtime_info": "过去 30 天内玩家在你的地点停留的总时长。",
-          "playtime_info_label": "关于总游玩时长",
+          "playtime": "活跃游戏时长",
+          "playtime_info": "本周期至今玩家在你的地点停留的时长，不含挂机（AFK）时间。",
+          "playtime_info_closed": "本周期内玩家在你的地点停留的时长，不含挂机（AFK）时间。",
+          "playtime_info_label": "关于活跃游戏时长",
           "minutes": "{value} {minutes, plural, other {分钟}}",
           "no_data": "无数据"
         },
@@ -2047,14 +2145,8 @@
       "visitors": "上周访客",
       "live": "当前在你地点中的人数",
       "people": "{count, plural, other {# 人}}",
-      "fund": "本周期 Creator Fund",
-      "fund_places": "{count, plural, other {# 个地点}}",
-      "fund_link": "收益",
-      "attention": "需要你处理",
       "visitors_tip": "每日导出中最近一个完整周的独立访客数。",
-      "live_tip": "此刻在你的场景中的人数。",
-      "fund_tip": "本周期加入 Creator Fund 的地点。",
-      "attention_tip": "需要你处理的地点。"
+      "live_tip": "此刻在你的场景中的人数。"
     },
     "filters": {
       "worlds": "Worlds",
@@ -2065,7 +2157,6 @@
     "search": "搜索地点",
     "sort": {
       "label": "排序方式",
-      "attention": "需要处理的优先",
       "visitors": "访客最多",
       "name": "名称"
     },
@@ -2074,16 +2165,15 @@
       "role": "你的角色",
       "visitors": "上周访客",
       "now": "当前",
-      "fund": "Creator Fund",
-      "needs": "需要你"
+      "actions": "操作"
     },
     "list": {
       "pin": "置顶 {name}",
       "unpin": "取消置顶 {name}",
-      "no_match": "没有符合此筛选条件的地点。"
+      "no_match": "没有符合此筛选条件的地点。",
+      "open": "打开"
     },
     "where": {
-      "world_scene": "{world} · 第 {index} 个场景，共 {count} 个",
       "genesis": "Genesis City {coords} · {parcels, plural, other {# 个地块}}"
     },
     "multiplayer_server": "多人服务器",
@@ -2091,21 +2181,6 @@
       "owner": "所有者",
       "land_manager": "LAND 管理员",
       "collaborator": "协作者"
-    },
-    "fund": {
-      "unknown": "–",
-      "paid": "已支付 {amount} USDC",
-      "status": {
-        "in_program": "已加入计划",
-        "eligible": "符合条件",
-        "not_eligible": "不符合条件",
-        "replaced": "已替换"
-      }
-    },
-    "needs": {
-      "nothing": "无",
-      "terms_outdated": "接受更新后的计划条款",
-      "content_policy": "查看内容政策"
     },
     "trend": {
       "flat": "无变化",
@@ -2127,14 +2202,14 @@
     "cancel": "取消",
     "not_found": {
       "title": "未找到地点",
-      "description": "它可能已被取消发布，或属于其他账户。"
+      "description": "它可能已被取消发布，或属于其他账户。",
+      "back": "返回地点"
     },
     "menu": {
       "label": "地点分区",
       "performance": "表现",
       "overview": "概览",
       "analytics": "分析",
-      "earnings": "收益",
       "moderation": "管理",
       "admins": "管理员",
       "bans": "封禁",
@@ -2142,13 +2217,10 @@
       "streaming": "直播与屏幕",
       "multiplayer": "多人服务器",
       "logs": "服务器日志",
-      "storage": "存储",
-      "setup": "设置",
-      "settings": "设置"
+      "storage": "存储"
     },
     "overview": {
       "title": "概览",
-      "see_earnings": "查看收益",
       "scene": "场景",
       "where": "位置",
       "parcels": "地块",
@@ -2161,17 +2233,6 @@
     "analytics": {
       "title": "分析",
       "description": "来自每日分析导出。"
-    },
-    "earnings": {
-      "title": "收益",
-      "description": "此地点在本周期 Creator Fund 中的表现。",
-      "program": "Creator Fund",
-      "cycle": "周期",
-      "cycle_dates": "{start} – {end}",
-      "status": "状态",
-      "reason": "原因",
-      "paid": "已支付",
-      "paid_amount": "{amount} USDC"
     },
     "admins": {
       "title": "管理员",
@@ -2264,23 +2325,10 @@
       "replace": "替换",
       "no_env": "没有环境变量。"
     },
-    "settings": {
-      "title": "设置",
-      "description": "谁可以进入、谁可以发布，是为整个 world 设置的。",
-      "listing": "名称和描述",
-      "name": "名称",
-      "about": "描述",
-      "no_description": "无描述",
-      "edit_in_project": "请在场景项目中修改后重新发布。",
-      "world": "World",
-      "land": "LAND",
-      "parent_description": "访问权限、协作者和已用空间在其独立页面中。",
-      "open_world": "打开 {world}",
-      "open_land": "打开 LAND",
-      "unpublish": "取消发布",
-      "unpublish_description": "取消发布此场景。其管理员和封禁也会随之结束。",
-      "unpublish_action": "取消发布场景",
-      "unpublish_confirm_title": "取消发布 {name}？"
+    "unpublish": {
+      "action": "取消发布场景",
+      "confirm_title": "取消发布 {name}？",
+      "description": "取消发布此场景。其管理员和封禁也会随之结束。"
     }
   }
 }

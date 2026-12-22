@@ -130,8 +130,6 @@ function seedWalletState(store: ReturnType<typeof createTestStore>, address: str
           world: null,
           base: { x: 96, y: 15 },
           parcels: ['96,15'],
-          sceneIndex: 1,
-          sceneCount: 1,
           landId: land.id,
           role: 'owner',
           entityId: 'bafkreiexample',

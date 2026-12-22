@@ -15,30 +15,28 @@ import { t } from '/@/modules/store/translation/utils';
 import { DetailMissing, DetailPage } from '../DetailShell';
 import tabStyles from '../DetailTabs/DetailTabs.module.css';
 import { Loader } from '../Loader';
+import { NavbarItem } from '../Navbar';
 import { placeWhere } from '../PlacesPage/format';
 import { PlaceRoleValue } from '../PlacesPage/parts';
+import { PlaceActions } from './PlaceActions';
 import { SignInCard } from '../SignInCard';
 import { Title } from '../Title';
 import { AnalyticsSection } from './Analytics';
-import { EarningsSection } from './sections/Earnings';
 import { LiveSection } from './sections/Live';
 import { AdminsSection, BansSection } from './sections/Moderation';
 import { OverviewSection } from './sections/Overview';
 import { ServerLogsSection } from './sections/ServerLogs';
-import { SettingsSection } from './sections/Settings';
 import { StorageSection } from './sections/Storage';
 import styles from './PlacePage.module.css';
 
 export type PlaceSection =
   | 'overview'
   | 'analytics'
-  | 'earnings'
   | 'admins'
   | 'bans'
   | 'live'
   | 'logs'
-  | 'storage'
-  | 'settings';
+  | 'storage';
 
 type MenuGroup = { label: string; items: { value: PlaceSection; label: string }[] };
 
@@ -59,7 +57,6 @@ export function placeMenu(place: Place, options: MenuOptions): MenuGroup[] {
         ...(options.analytics
           ? [{ value: 'analytics' as const, label: t('place.menu.analytics') }]
           : []),
-        { value: 'earnings', label: t('place.menu.earnings') },
       ],
     },
   ];
@@ -84,10 +81,6 @@ export function placeMenu(place: Place, options: MenuOptions): MenuGroup[] {
       ],
     });
   }
-  groups.push({
-    label: t('place.menu.setup'),
-    items: [{ value: 'settings', label: t('place.menu.settings') }],
-  });
   return groups;
 }
 
@@ -103,8 +96,6 @@ function SectionBody({
   switch (section) {
     case 'analytics':
       return <AnalyticsSection place={place} />;
-    case 'earnings':
-      return <EarningsSection place={place} />;
     case 'admins':
       return (
         <AdminsSection
@@ -130,8 +121,6 @@ function SectionBody({
       return <ServerLogsSection place={place} />;
     case 'storage':
       return <StorageSection place={place} />;
-    case 'settings':
-      return <SettingsSection place={place} />;
     default:
       return <OverviewSection place={place} />;
   }
@@ -188,6 +177,8 @@ export function PlacePage() {
       <DetailMissing
         message={status === 'failed' ? t('places.error') : t('place.not_found.title')}
         description={status === 'failed' ? (error ?? undefined) : t('place.not_found.description')}
+        backTo="/places"
+        backLabel={t('place.not_found.back')}
       />
     );
   } else if (!sections.includes(section) && section === 'analytics' && !flagsSettled) {
@@ -242,12 +233,15 @@ export function PlacePage() {
   }
 
   return (
-    <DetailPage>
+    <DetailPage active={NavbarItem.PLACES}>
       <header className={styles.header}>
-        <Title
-          value={place?.name ?? t('places.title')}
-          onBack={() => navigate('/places')}
-        />
+        <div className={styles.titleRow}>
+          <Title
+            value={place?.name ?? t('places.title')}
+            onBack={() => navigate('/places')}
+          />
+          {place && <PlaceActions place={place} />}
+        </div>
         {place && (
           <div className={styles.subline}>
             <Text

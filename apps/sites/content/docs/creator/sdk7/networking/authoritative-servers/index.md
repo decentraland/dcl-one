@@ -761,7 +761,7 @@ One value can hold at most 512 KB, so start a new part (`results-2-`) before a p
 
 You can see and edit the live stored data on your server via the storage UI, by entering this link:
 
-[decentraland.org/storage](https://decentraland.org/storage)
+[decentraland.org/storage](/storage)
 
 You can also see and edit this data in the Creator Hub. Open **Places**, open your scene, and select **Storage** under **Multiplayer Server**.
 
@@ -824,7 +824,7 @@ The flip side is that the data sitting in storage was written by an older versio
 
 - _Write back the migrated value_. Once you've upgraded a record in memory, save it back so the next read is already in the new format. Over time this drains the pool of old-shape records without needing a one-shot migration script.
 
-- _For breaking changes, use a new key_. If the new structure is genuinely incompatible and migrating isn't worth it, write to a new storage key (for example `progress_v2`) and ignore the old one. The old key sits harmlessly in storage and you avoid any read path that has to interpret it. You can clean up the old keys later via the [storage UI](https://decentraland.org/storage) or the `npx sdk-commands storage` commands.
+- _For breaking changes, use a new key_. If the new structure is genuinely incompatible and migrating isn't worth it, write to a new storage key (for example `progress_v2`) and ignore the old one. The old key sits harmlessly in storage and you avoid any read path that has to interpret it. You can clean up the old keys later via the [storage UI](/storage) or the `npx sdk-commands storage` commands.
 
 - _Test against real production data_. Before deploying a structural change, pull a few real records from the storage UI and run your new parsing code against them. The corner cases that cause problems are usually records you didn't know existed.
 
@@ -875,7 +875,7 @@ The easiest way to change the values of your environment variables is via the st
 
 You can access the data that is stored by the scene's storage by entering this link:
 
-[decentraland.org/storage](https://decentraland.org/storage)
+[decentraland.org/storage](/storage)
 
 You can also see and edit this data in the Creator Hub. Open **Places**, open your scene, and select **Storage** under **Multiplayer Server**.
 
@@ -1263,7 +1263,7 @@ The [Scene Insights guide](/docs/creator/sdk7/debugging/scene-insights/) covers 
 
 You can access the data that is stored by the scene's storage by entering this link:
 
-[decentraland.org/storage](https://decentraland.org/storage)
+[decentraland.org/storage](/storage)
 
 You can also see and edit this data in the Creator Hub. Open **Places**, open your scene, and select **Storage** under **Multiplayer Server**.
 

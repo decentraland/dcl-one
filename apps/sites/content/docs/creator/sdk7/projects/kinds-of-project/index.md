@@ -50,7 +50,7 @@ The space in the Foundation Worlds Content Server can be used to host scenes as 
 
 You can check how much of your storage budget is used and how much remains in two places:
 
-- The **Places** section of the Creator Hub. Click **View Details** for a breakdown of how your MANA, LAND, and NAME holdings add up.
+- The **Manage** section of the Creator Hub. Click **View Details** for a breakdown of how your MANA, LAND, and NAME holdings add up.
 - The **Worlds** tab of the [Builder](https://decentraland.org/builder/worlds), which also shows how much space each of your Worlds is using.
 
 **Worlds from ENS Domains**

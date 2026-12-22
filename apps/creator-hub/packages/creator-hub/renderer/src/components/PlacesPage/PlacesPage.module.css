@@ -33,12 +33,6 @@
   background: var(--card);
 }
 
-.totalLink {
-  color: var(--dcl);
-  font-size: var(--type-body14-size);
-  font-weight: 400;
-}
-
 .table {
   width: 100%;
   border-collapse: collapse;
@@ -61,6 +55,31 @@
 
 .table th:first-child {
   width: 28%;
+}
+
+.row {
+  cursor: pointer;
+}
+
+.row:hover td {
+  background: var(--palette-whiteTransparent-faint);
+}
+
+.table th:last-child {
+  width: 56px;
+}
+
+.menuCell {
+  text-align: right;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .placeCell {
@@ -107,13 +126,6 @@
 
 .number {
   font-variant-numeric: tabular-nums;
-}
-
-.needs {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  color: var(--warning);
 }
 
 .noMatch {

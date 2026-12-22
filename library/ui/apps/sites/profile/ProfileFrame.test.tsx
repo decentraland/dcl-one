@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { TabsLinkProps } from '../../../index'
+import { SitesLocaleContext, type SitesLocale } from '../chrome/sites-locale'
 import { ProfileFrame, ProfileMenuAction, type ProfileMobileNav } from './ProfileFrame'
 
 const TABS = [
@@ -170,5 +171,52 @@ describe('ProfileFrame phone focus', () => {
     expect(document.activeElement?.getAttribute('aria-label')).toBe(
       'Places, back to the profile menu'
     )
+  })
+})
+
+describe('ProfileFrame language', () => {
+  it("names its tab bar, menu and back row in the site's language", () => {
+    const view = (locale: SitesLocale) => (
+      <SitesLocaleContext.Provider value={{ locale, onSelect: () => {} }}>
+        <ProfileFrame
+          header={<h1>Member</h1>}
+          tabs={TABS}
+          active="places"
+          onTab={() => {}}
+          linkComponent={Anchor}
+          mobile={{
+            view: 'section',
+            items: TABS.map((tab) => ({ ...tab, icon: <svg /> })),
+            title: 'Lugares',
+            menuHref: '/profile/0xabc',
+            onMenu: () => {}
+          }}
+        >
+          <p>Section</p>
+        </ProfileFrame>
+      </SitesLocaleContext.Provider>
+    )
+    const { rerender } = render(view('es'))
+    expect(screen.getByRole('tablist', { name: 'Secciones del perfil' })).toBeTruthy()
+    expect(screen.getByRole('navigation', { name: 'Menú del perfil', hidden: true })).toBeTruthy()
+    expect(
+      screen.getByRole('link', { name: 'Lugares, volver al menú del perfil', hidden: true })
+    ).toBeTruthy()
+
+    rerender(view('fr'))
+    expect(screen.getByRole('tablist', { name: 'Sections du profil' })).toBeTruthy()
+    rerender(view('zh'))
+    expect(screen.getByRole('tablist', { name: '个人资料分区' })).toBeTruthy()
+    rerender(view('ko'))
+    expect(screen.getByRole('tablist', { name: '프로필 섹션' })).toBeTruthy()
+    rerender(view('ja'))
+    expect(screen.getByRole('tablist', { name: 'プロフィールのセクション' })).toBeTruthy()
+    rerender(view('en'))
+    expect(screen.getByRole('tablist', { name: 'Profile sections' })).toBeTruthy()
+  })
+
+  it('stays in English outside a Sites locale provider', () => {
+    frame('menu')
+    expect(screen.getByRole('tablist', { name: 'Profile sections' })).toBeTruthy()
   })
 })

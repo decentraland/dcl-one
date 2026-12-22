@@ -26,6 +26,7 @@ vi.mock('/@/lib/creatorFundApi', () => ({
   getPlaces: vi.fn(),
 }));
 vi.mock('./joined/LeaderboardTab', () => ({ LeaderboardTab: () => <p>leaderboard panel</p> }));
+vi.mock('./joined/MyPlacesTab', () => ({ MyPlacesTab: () => <p>my places panel</p> }));
 vi.mock('./joined/PayoutsTab', () => ({
   PayoutsTab: () => {
     const dispatch = useDispatch();
@@ -132,14 +133,14 @@ describe('JoinedPage', () => {
   });
 
   describe('when the Payouts flag is off', () => {
-    it('should still offer both tabs', async () => {
+    it('should still offer all three tabs', async () => {
       const { container } = await renderPage('leaderboard', { payout: false });
 
       expect(
         within(container)
           .getAllByRole('tab')
           .map(tab => tab.textContent),
-      ).toEqual(['Leaderboard', 'Payouts']);
+      ).toEqual(['Leaderboard', 'My Places', 'Payouts']);
     });
 
     it('should show the payout wallet setup date in the Payouts tab and request no payouts', async () => {
@@ -197,7 +198,7 @@ describe('JoinedPage', () => {
       const payouts = screen.getByRole('tab', { name: 'Payouts', selected: true });
       expect(dot(payouts)).toBeNull();
 
-      fireEvent.click(screen.getByRole('tab', { name: 'Leaderboard' }));
+      fireEvent.click(screen.getByRole('tab', { name: 'My Places' }));
       expect(dot(screen.getByRole('tab', { name: PENDING }))).toBeTruthy();
     });
 
@@ -251,15 +252,15 @@ describe('JoinedPage', () => {
       expect(screen.queryByText(/^Joined on/)).toBeNull();
     });
 
-    it.each([['payouts', 'Payouts', 'payouts panel']] as const)(
-      'should show the selected tab panel for %s',
-      async (tab, name, panel) => {
-        await renderPage(tab);
+    it.each([
+      ['my_places', 'My Places', 'my places panel'],
+      ['payouts', 'Payouts', 'payouts panel'],
+    ] as const)('should show the selected tab panel for %s', async (tab, name, panel) => {
+      await renderPage(tab);
 
-        expect(screen.getByRole('tab', { name, selected: true })).toBeTruthy();
-        expect(screen.getByRole('tabpanel').textContent).toBe(panel);
-      },
-    );
+      expect(screen.getByRole('tab', { name, selected: true })).toBeTruthy();
+      expect(screen.getByRole('tabpanel').textContent).toBe(panel);
+    });
 
     it('should name the first tab Leaderboard once a cycle has closed', async () => {
       await renderPage();
@@ -281,11 +282,12 @@ describe('JoinedPage', () => {
       expect(screen.getByRole('tab', { name: 'Home', selected: true })).toBeTruthy();
     });
 
-    it('should list Payouts second, after Leaderboard', async () => {
+    it('should list Payouts third, after My Places', async () => {
       await renderPage();
 
       expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual([
         'Leaderboard',
+        'My Places',
         'Payouts',
       ]);
     });
@@ -296,14 +298,14 @@ describe('JoinedPage', () => {
       const { onTabChange } = await renderPage();
       const tablist = screen.getByRole('tablist', { name: 'Creator Fund sections' });
       const leaderboard = within(tablist).getByRole('tab', { name: 'Leaderboard' });
-      const payouts = within(tablist).getByRole('tab', { name: 'Payouts' });
+      const myPlaces = within(tablist).getByRole('tab', { name: 'My Places' });
 
       leaderboard.focus();
       fireEvent.keyDown(leaderboard, { key: 'ArrowRight' });
-      expect(document.activeElement).toBe(payouts);
+      expect(document.activeElement).toBe(myPlaces);
 
-      pressEnter(payouts);
-      expect(onTabChange).toHaveBeenCalledWith('payouts');
+      pressEnter(myPlaces);
+      expect(onTabChange).toHaveBeenCalledWith('my_places');
     });
   });
 
@@ -352,7 +354,7 @@ describe('JoinedPage', () => {
       expect(screen.queryByRole('region', { name: 'Program Terms' })).toBeNull();
     });
 
-    it.each(['leaderboard', 'payouts'] as const)(
+    it.each(['leaderboard', 'my_places', 'payouts'] as const)(
       'should open support in the browser from Contact Support on %s',
       async tab => {
         await renderPage(tab);
@@ -396,7 +398,11 @@ describe('JoinedPage', () => {
     it('should name the first tab Home', async () => {
       await renderPage();
 
-      expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Home', 'Payouts']);
+      expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual([
+        'Home',
+        'My Places',
+        'Payouts',
+      ]);
     });
 
     it('should offer support only from the More options menu, not from a header button', async () => {
@@ -410,16 +416,16 @@ describe('JoinedPage', () => {
       expect(misc.openExternal).toHaveBeenCalledWith('https://decentraland.org/help/');
     });
 
-    it('should keep focus and the header in place when Payouts is selected', async () => {
+    it('should keep focus and the header in place when My Places is selected', async () => {
       await renderPage();
       const header = screen.getByRole('banner');
-      const payouts = screen.getByRole('tab', { name: 'Payouts' });
+      const myPlaces = screen.getByRole('tab', { name: 'My Places' });
 
-      payouts.focus();
-      pressEnter(payouts);
+      myPlaces.focus();
+      pressEnter(myPlaces);
 
-      expect(screen.getByRole('tab', { name: 'Payouts', selected: true })).toBe(payouts);
-      expect(document.activeElement).toBe(payouts);
+      expect(screen.getByRole('tab', { name: 'My Places', selected: true })).toBe(myPlaces);
+      expect(document.activeElement).toBe(myPlaces);
       expect(screen.getByRole('banner')).toBe(header);
     });
   });
@@ -428,10 +434,12 @@ describe('JoinedPage', () => {
     it('should report each tab the user selects, the first as Leaderboard once a cycle has closed', async () => {
       await renderPage();
 
+      fireEvent.click(screen.getByRole('tab', { name: 'My Places' }));
       fireEvent.click(screen.getByRole('tab', { name: 'Payouts' }));
       fireEvent.click(screen.getByRole('tab', { name: 'Leaderboard' }));
 
       expect(tracked('Creator Fund Tab Viewed')).toEqual([
+        { tab: 'my_places' },
         { tab: 'payouts' },
         { tab: 'leaderboard' },
       ]);
@@ -441,7 +449,7 @@ describe('JoinedPage', () => {
       vi.mocked(api.getCycles).mockResolvedValue(
         ok({ cycles: CYCLES.cycles.filter(cycle => cycle.status !== 'closed') }),
       );
-      await renderPage('payouts');
+      await renderPage('my_places');
 
       fireEvent.click(screen.getByRole('tab', { name: 'Home' }));
 
@@ -454,7 +462,7 @@ describe('JoinedPage', () => {
           cycles: CYCLES.cycles.map(cycle => ({ ...cycle, leaderboard_published_at: null })),
         }),
       );
-      const { container } = await renderPage('payouts');
+      const { container } = await renderPage('my_places');
 
       fireEvent.click(screen.getByRole('tab', { name: 'Home' }));
 

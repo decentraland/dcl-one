@@ -412,7 +412,9 @@
       "places": "Places",
       "earn": "Earn",
       "learn": "Learn",
-      "more": "More"
+      "more": "More",
+      "analytics": "Analytics",
+      "manage": "Manage"
     },
     "earn_not_joined": "EARN, not joined yet",
     "earn_payout_pending": "EARN, payout setup not finished",
@@ -1156,7 +1158,9 @@
       "name": "Name"
     },
     "sign_in": {
-      "action": "Sign In"
+      "action": "Sign In",
+      "title": "Hi there!",
+      "description": "Sign In to start managing your Worlds and LANDs."
     },
     "empty_list": {
       "search": {
@@ -1210,7 +1214,8 @@
         "transfer": "Transfer"
       },
       "no_scene": {
-        "view_scenes": "View Scenes"
+        "view_scenes": "View Scenes",
+        "title": "No Scene Published"
       },
       "land": {
         "lands_count": "{count, plural, one {# LAND} other {# LANDs}}",
@@ -1229,6 +1234,20 @@
         "description": "Please, try again.",
         "retry": "Try again"
       }
+    },
+    "header": {
+      "title": "Manage"
+    },
+    "load_more": "Load more",
+    "filters": {
+      "all": "All",
+      "published": "Published",
+      "unpublished": "Not Published"
+    },
+    "view": "View",
+    "tabs": {
+      "worlds": "Worlds",
+      "lands": "LANDs"
     }
   },
   "menu": {
@@ -1529,7 +1548,9 @@
       "actions": {
         "create_event": "Create Event",
         "copy_url": "Copy URL",
-        "jump_in": "Jump In"
+        "jump_in": "Jump In",
+        "edit_scene": "Edit Scene",
+        "edit_scene_unavailable": "Opening the scene from here is not available yet"
       },
       "overview": {
         "title": "Overview",
@@ -1621,7 +1642,8 @@
             "tooltip": "Friend requests accepted between visitors in your place."
           },
           "engaged": {
-            "label": "Socially Engaged Visitors"
+            "label": "Socially Engaged Visitors",
+            "tooltip": "Share of each week’s visitors who chatted or emoted at least once."
           }
         },
         "playtime": {
@@ -1631,6 +1653,17 @@
         "afk": {
           "title": "Average AFK Time",
           "description": "Average time each user spends in your place without interacting."
+        },
+        "vs_last_week": "{value} vs. last week",
+        "daily": {
+          "title": "Average Daily Playtime",
+          "description": "Average time each user spends in your place on a single visit.",
+          "chart_title": "Average Daily Playtime each week"
+        },
+        "weekly": {
+          "title": "Average Weekly Playtime",
+          "description": "Average time each user spends in your place per week.",
+          "chart_title": "Average Weekly Playtime per User"
         }
       },
       "platforms": {
@@ -1645,6 +1678,23 @@
         "title": "Window",
         "last_30_days": "Last 30 Days",
         "last_60_days": "Last 60 Days"
+      },
+      "title": "Analytics - {name}",
+      "place": {
+        "access": "Access",
+        "private": "Private",
+        "public": "Public",
+        "published_in": "Published in",
+        "last_published_by": "Last published by",
+        "last_update": "Last Update",
+        "genesis_city": "Genesis City"
+      },
+      "error": {
+        "title": "We couldn't load this Place's analytics"
+      },
+      "not_found": {
+        "title": "Scene not found",
+        "description": "This scene is not among the ones published by your account."
       }
     },
     "metrics": {
@@ -1706,11 +1756,55 @@
       }
     },
     "list": {
-      "minutes": "{value} min"
+      "minutes": "{value} min",
+      "places": "{count} {count, plural, one {Place} other {Places}}",
+      "search": "Search",
+      "pinned": "Pinned to Watchlist",
+      "sort": {
+        "title": "Sort by",
+        "name_asc": "Name A-Z",
+        "name_desc": "Name Z-A",
+        "most_visits": "Most Visits"
+      },
+      "columns": {
+        "place": "Place",
+        "total_visits": "Total Visits",
+        "new_users": "New Users",
+        "day_7_retention": "D7 Retention",
+        "revenue": "Revenue",
+        "median_playtime": "Median Playtime",
+        "concurrent_users": "Concurrent Users"
+      },
+      "actions": {
+        "pin_to_watchlist": "Pin to Watchlist",
+        "unpin_from_watchlist": "Unpin from Watchlist"
+      },
+      "genesis_city": "Genesis City ({coords})"
     },
     "no_data_yet": "No data yet",
     "no_data_yet_description": "This scene has no numbers in the latest export. If it was published recently, check back after the next one.",
-    "exported_at": "Data as of {date}"
+    "exported_at": "Data as of {date}",
+    "header": {
+      "title": "Analytics"
+    },
+    "sign_in": {
+      "title": "Sign in to see your Places analytics"
+    },
+    "empty_list": {
+      "title": "No Places to analyse yet",
+      "description": "Publish a scene to start tracking its performance. Once it's live, you'll find key insights and metrics about your Place here.",
+      "search": {
+        "title": "No Places found",
+        "description": "No Place matches your search. Try a different name."
+      }
+    },
+    "error": {
+      "title": "We couldn't load your Places"
+    },
+    "actions": {
+      "export": "Export Analytics",
+      "export_unavailable": "Exporting will be available once analytics data is live"
+    }
   },
   "connection": {
     "offline": {
@@ -1761,7 +1855,8 @@
       }
     },
     "terms": {
-      "updated_line": "Last updated: {date} · Version {version}",
+      "title": "Creator Fund Terms",
+      "updated_line": "Last updated: {date}",
       "region": "Program Terms",
       "hint": "Scroll to the bottom to review the full terms.",
       "accept_checkbox": "I have read and accept the Creator Fund Program Terms",
@@ -1820,7 +1915,8 @@
         "leaderboard": "Leaderboard",
         "payouts": "Payouts",
         "home": "Home",
-        "payouts_pending": "PAYOUTS, setup not finished"
+        "payouts_pending": "PAYOUTS, setup not finished",
+        "my_places": "My Places"
       },
       "title_prefix": "Earn",
       "title": "Creator Fund",
@@ -1901,13 +1997,15 @@
         },
         "metrics": {
           "new_players": "New Players Attributable",
-          "new_players_info": "Wallets new to Decentraland whose first day was spent mostly in your place, over the last 30 days.",
+          "new_players_info": "Wallets new to Decentraland whose first day was spent mostly in your place, so far this cycle.",
+          "new_players_info_closed": "Wallets new to Decentraland whose first day was spent mostly in your place during this cycle.",
           "new_players_info_label": "About New Players Attributable",
           "d3_retention": "D3 Retention",
           "d3_retention_info_label": "About D3 Retention",
-          "playtime": "Total Playtime",
-          "playtime_info": "Total time players spent in your place over the last 30 days.",
-          "playtime_info_label": "About Total Playtime",
+          "playtime": "Active Playtime",
+          "playtime_info": "Time players spent in your place so far this cycle, not counting AFK.",
+          "playtime_info_closed": "Time players spent in your place during this cycle, not counting AFK.",
+          "playtime_info_label": "About Active Playtime",
           "minutes": "{value} {minutes, plural, one {minute} other {minutes}}",
           "no_data": "No data"
         },
@@ -2047,14 +2145,8 @@
       "visitors": "Visitors, last week",
       "live": "People in your places now",
       "people": "{count, plural, one {# person} other {# people}}",
-      "fund": "Creator Fund this cycle",
-      "fund_places": "{count, plural, one {# place} other {# places}}",
-      "fund_link": "Earn",
-      "attention": "Need your attention",
       "visitors_tip": "Distinct visitors in the last complete week of the daily export.",
-      "live_tip": "People in your scenes right now.",
-      "fund_tip": "Your places in the Creator Fund this cycle.",
-      "attention_tip": "Places with something for you to do."
+      "live_tip": "People in your scenes right now."
     },
     "filters": {
       "worlds": "Worlds",
@@ -2065,7 +2157,6 @@
     "search": "Search places",
     "sort": {
       "label": "Sort by",
-      "attention": "Needs attention first",
       "visitors": "Most visitors",
       "name": "Name"
     },
@@ -2074,16 +2165,15 @@
       "role": "Your role",
       "visitors": "Visitors, last week",
       "now": "Now",
-      "fund": "Creator Fund",
-      "needs": "Needs you"
+      "actions": "Actions"
     },
     "list": {
       "pin": "Pin {name}",
       "unpin": "Unpin {name}",
-      "no_match": "No place matches this filter."
+      "no_match": "No place matches this filter.",
+      "open": "Open"
     },
     "where": {
-      "world_scene": "{world} · scene {index} of {count}",
       "genesis": "Genesis City {coords} · {parcels, plural, one {# parcel} other {# parcels}}"
     },
     "multiplayer_server": "Multiplayer Server",
@@ -2091,21 +2181,6 @@
       "owner": "Owner",
       "land_manager": "LAND manager",
       "collaborator": "Collaborator"
-    },
-    "fund": {
-      "unknown": "–",
-      "paid": "Paid {amount} USDC",
-      "status": {
-        "in_program": "In program",
-        "eligible": "Eligible",
-        "not_eligible": "Not eligible",
-        "replaced": "Replaced"
-      }
-    },
-    "needs": {
-      "nothing": "Nothing",
-      "terms_outdated": "Accept the updated Program Terms",
-      "content_policy": "Review the Content Policy"
     },
     "trend": {
       "flat": "No change",
@@ -2127,14 +2202,14 @@
     "cancel": "Cancel",
     "not_found": {
       "title": "Place not found",
-      "description": "It may have been unpublished, or it belongs to another account."
+      "description": "It may have been unpublished, or it belongs to another account.",
+      "back": "Back to Places"
     },
     "menu": {
       "label": "Place sections",
       "performance": "Performance",
       "overview": "Overview",
       "analytics": "Analytics",
-      "earnings": "Earnings",
       "moderation": "Moderation",
       "admins": "Admins",
       "bans": "Bans",
@@ -2142,13 +2217,10 @@
       "streaming": "Streaming and screens",
       "multiplayer": "Multiplayer Server",
       "logs": "Server logs",
-      "storage": "Storage",
-      "setup": "Setup",
-      "settings": "Settings"
+      "storage": "Storage"
     },
     "overview": {
       "title": "Overview",
-      "see_earnings": "See Earnings",
       "scene": "Scene",
       "where": "Where",
       "parcels": "Parcels",
@@ -2161,17 +2233,6 @@
     "analytics": {
       "title": "Analytics",
       "description": "From the daily analytics export."
-    },
-    "earnings": {
-      "title": "Earnings",
-      "description": "How this place does in the Creator Fund this cycle.",
-      "program": "Creator Fund",
-      "cycle": "Cycle",
-      "cycle_dates": "{start} – {end}",
-      "status": "Status",
-      "reason": "Why",
-      "paid": "Paid",
-      "paid_amount": "{amount} USDC"
     },
     "admins": {
       "title": "Admins",
@@ -2264,23 +2325,10 @@
       "replace": "Replace",
       "no_env": "No environment values."
     },
-    "settings": {
-      "title": "Settings",
-      "description": "Who can enter and who can publish are set for the whole world.",
-      "listing": "Name and description",
-      "name": "Name",
-      "about": "Description",
-      "no_description": "No description",
-      "edit_in_project": "Change them in the scene's project and publish again.",
-      "world": "World",
-      "land": "LAND",
-      "parent_description": "Access, collaborators and space used are on its own page.",
-      "open_world": "Open {world}",
-      "open_land": "Open the LAND",
-      "unpublish": "Unpublish",
-      "unpublish_description": "Unpublish this scene. Its admins and bans end with it.",
-      "unpublish_action": "Unpublish scene",
-      "unpublish_confirm_title": "Unpublish {name}?"
+    "unpublish": {
+      "action": "Unpublish scene",
+      "confirm_title": "Unpublish {name}?",
+      "description": "Unpublish this scene. Its admins and bans end with it."
     }
   }
 }

@@ -7,6 +7,7 @@ import type {
   MyPlaces,
 } from '../../../../../shared/types/creator-fund';
 import * as api from '../../../lib/creatorFundApi';
+import * as metricsApi from '../../../lib/metricsApi';
 import { Worlds } from '../../../lib/worlds';
 import { createTestStore } from '../../../../tests/utils/testStore';
 import { FeatureFlag, fetchFeatureFlags } from '../featureFlags';
@@ -27,6 +28,7 @@ vi.mock('../../../lib/creatorFundApi', () => ({
   postEmailVerification: vi.fn(),
   putEmailVerification: vi.fn(),
 }));
+vi.mock('../../../lib/metricsApi', () => ({ fetchMetrics: vi.fn() }));
 vi.mock('../../../lib/worlds', () => ({ Worlds: vi.fn() }));
 Worlds.prototype.fetchWorldScenes = vi.fn();
 
@@ -412,6 +414,35 @@ describe('creatorFund slice', () => {
     });
   });
 
+  describe('when fetching my places', () => {
+    it('should ask for the cycle and store the list', async () => {
+      vi.mocked(api.getPlaces).mockResolvedValue(ok(places(RUNNING, [place('a')])));
+
+      await store.dispatch(actions.fetchPlaces(RUNNING.id));
+
+      expect(api.getPlaces).toHaveBeenCalledWith(RUNNING.id);
+      expect(store.getState().creatorFund.places.data?.places.map(entry => entry.id)).toEqual([
+        'a',
+      ]);
+    });
+
+    it('should keep the newer answer when an older request answers last', async () => {
+      let answerSlow: (value: unknown) => void = () => {};
+      vi.mocked(api.getPlaces)
+        .mockReturnValueOnce(new Promise(resolve => (answerSlow = resolve)) as any)
+        .mockResolvedValueOnce(ok(places(CLOSED_NEW, [place('new')])));
+
+      const slow = store.dispatch(actions.fetchPlaces(RUNNING.id));
+      await store.dispatch(actions.fetchPlaces(CLOSED_NEW.id));
+      answerSlow(ok(places(RUNNING, [place('stale')])));
+      await slow;
+
+      expect(store.getState().creatorFund.places.data?.places.map(entry => entry.id)).toEqual([
+        'new',
+      ]);
+    });
+  });
+
   describe('when checking for a place in the program', () => {
     it('should ask for the places with no cycle', async () => {
       vi.mocked(api.getPlaces).mockResolvedValue(ok(places(RUNNING, [place('a')])));
@@ -444,6 +475,53 @@ describe('creatorFund slice', () => {
 
       expect(store.getState().creatorFund.hasActivePlace.status).toBe('failed');
       expect(store.getState().creatorFund.hasActivePlace.data).toBeNull();
+    });
+  });
+
+  describe('when fetching the metrics of my places', () => {
+    it('should ask by world name or base position over the cycle days, and key the answer by place', async () => {
+      vi.mocked(metricsApi.fetchMetrics).mockResolvedValue({
+        exported_at: '2026-11-03T15:24:00Z',
+        source: 'test',
+        locations: [
+          { location_key: 'k1', builder_project_id: null, x: 23, y: -14, metrics: { a: [] } },
+          {
+            location_key: 'k2',
+            builder_project_id: null,
+            world: 'example-world.dcl.eth',
+            x: 0,
+            y: 0,
+            metrics: { b: [] },
+          },
+        ],
+      });
+
+      await store.dispatch(
+        actions.fetchPlaceMetrics({
+          places: [
+            place('genesis'),
+            place('world', {
+              world: true,
+              world_name: 'example-world.dcl.eth',
+              base_position: '0,0',
+            }),
+          ],
+          range: { from: '2026-11-15', to: '2026-11-30' },
+        }),
+      );
+
+      expect(metricsApi.fetchMetrics).toHaveBeenCalledWith(
+        [
+          { x: 23, y: -14 },
+          { world: 'example-world.dcl.eth', x: 0, y: 0 },
+        ],
+        { from: '2026-11-15', to: '2026-11-30' },
+      );
+      const { data } = store.getState().creatorFund.placeMetrics;
+      expect(data?.exported_at).toBe('2026-11-03T15:24:00Z');
+      expect(data?.range).toEqual({ from: '2026-11-15', to: '2026-11-30' });
+      expect(Object.keys(data?.byPlaceId ?? {})).toEqual(['genesis', 'world']);
+      expect(data?.byPlaceId.world.metrics).toEqual({ b: [] });
     });
   });
 

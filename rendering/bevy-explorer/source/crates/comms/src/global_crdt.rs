@@ -716,7 +716,7 @@ pub struct PlayerPositionEvent {
     /// `is_jumping` or `is_long_jump`. Pulse sends no `is_jumping`.
     pub jumping: bool,
     /// The sender's `movement_blend_value`: 0 to 3 over idle, walk, jog and run (see `gait`).
-    /// On Pulse's far tier it is the value of the last nearer state.
+    /// On Pulse, a delta that leaves it out leaves it unchanged.
     pub movement_blend: f32,
     /// This update is a discontinuous reposition, such as a Pulse `TeleportPerformed` or the
     /// first snapshot for a newly observed join. The avatar snaps to this position.

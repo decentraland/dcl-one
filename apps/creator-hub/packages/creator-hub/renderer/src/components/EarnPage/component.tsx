@@ -101,7 +101,7 @@ function EarnContent() {
 
   const handleExit = useCallback((outcome: JoinOutcome) => {
     setJoining(false);
-    if (outcome === 'joined') setTab('leaderboard');
+    if (outcome === 'joined') setTab('my_places');
     if (outcome === 'conflict') setAttempt(value => value + 1);
   }, []);
 
@@ -116,7 +116,7 @@ function EarnContent() {
       );
       if (actions.saveEnrollment.fulfilled.match(result)) {
         setReaccepting(false);
-        setTab('leaderboard');
+        setTab('my_places');
         return;
       }
       const failure = result.payload;

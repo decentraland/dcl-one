@@ -30,14 +30,12 @@ The list shows one row per scene, with the following fields:
 - **Your role**: Owner, World collaborator, or LAND manager.
 - **Visitors, last week**: Distinct users who visited your scene in the last complete week of the daily export, and the change from the week before.
 - **Now**: People in the scene right now.
-- **Creator Fund**: Whether the scene is in the Creator Fund this cycle, and why not when it isn't.
-- **Needs you**: What you have to do, such as accepting updated Program Terms.
 
-You can filter the list to Worlds, Genesis City or your pinned scenes, sort it, search by name, and pin the scenes you care about most to the top.
+Click a row to open its place page. You can filter the list to Worlds, Genesis City or your pinned scenes, sort it, search by name, and pin the scenes you care about most to the top. A row's **⋮** menu unpublishes its scene.
 
 ## The place page
 
-Click on any scene in the list to open its page. Its **Overview** shows the same headline numbers, where the scene is published, when it was last published, and whether it runs a Multiplayer Server. You can also jump into the scene, copy its URL, or create an event for it from there.
+Click on any scene in the list to open its page. The buttons at the top of the page jump into the scene, copy its URL and create an event for it. Its **Overview** shows the same headline numbers, where the scene is published, when it was last published, and whether it runs a Multiplayer Server.
 
 Select **Analytics** under **Performance** for the full set of metrics, organized into tabs. Use the **Date Range** selector to compute them over the last 30 or 60 days.
 

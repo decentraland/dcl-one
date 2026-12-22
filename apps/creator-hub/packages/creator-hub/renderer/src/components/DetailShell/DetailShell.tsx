@@ -20,7 +20,7 @@ import tabStyles from '../DetailTabs/DetailTabs.module.css';
 import styles from './DetailShell.module.css';
 
 const PANEL_ID = 'detail-panel';
-const PLACES = '/places';
+const MANAGE = '/manage';
 
 export type HeaderPeople =
   | { kind: 'self'; owner: string }
@@ -37,10 +37,17 @@ type Props = {
 };
 
 /** The Manage detail page frame: navbar, container and content column. */
-export function DetailPage({ children }: { children: ReactNode }) {
+/** A detail page's frame; `active` is the navbar entry it belongs to, Manage unless told. */
+export function DetailPage({
+  children,
+  active = NavbarItem.MANAGE,
+}: {
+  children: ReactNode;
+  active?: NavbarItem;
+}) {
   return (
     <main className={styles.page}>
-      <Navbar active={NavbarItem.PLACES} />
+      <Navbar active={active} />
       <Container>
         <div className={styles.content}>{children}</div>
       </Container>
@@ -49,16 +56,26 @@ export function DetailPage({ children }: { children: ReactNode }) {
 }
 
 /** The detail page's not-found state, with the way back to Manage. */
-export function DetailMissing({ message, description }: { message: string; description?: string }) {
+export function DetailMissing({
+  message,
+  description,
+  backTo = MANAGE,
+  backLabel = t('land_detail.back_to_manage'),
+}: {
+  message: string;
+  description?: string;
+  backTo?: string;
+  backLabel?: string;
+}) {
   const navigate = useNavigate();
   return (
     <EmptyState
       title={message}
       description={description}
       action={{
-        label: t('land_detail.back_to_manage'),
+        label: backLabel,
         variant: 'secondary',
-        onClick: () => navigate(PLACES),
+        onClick: () => navigate(backTo),
       }}
     />
   );
@@ -167,7 +184,7 @@ export function DetailShell({ title, basePath, people, menu, tabs, activeTab, ch
           <Title
             id={titleId}
             value={title}
-            onBack={() => leave(PLACES, false)}
+            onBack={() => leave(MANAGE, false)}
           />
           {people && <PeopleRow people={people} />}
         </div>

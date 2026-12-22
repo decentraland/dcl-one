@@ -571,7 +571,7 @@ export async function registerNameWithEthereumMana(
   const approvalKey = `${chainId}:${buyer}`;
   const earlier = unconfirmedApprovals.get(approvalKey);
   // Looked at before the allowance is read: one that confirms in between shows in it, or still holds the next one back.
-  const held = earlier && !(await hasEnded(input.provider, earlier.hash)) ? earlier : null;
+  const held = earlier && !(await hasEnded(input.provider, earlier.hash, { chainId, reader })) ? earlier : null;
   const hash = await submitNameWithMana(
     { chainId, buyer, name: input.name, reader },
     input.review,

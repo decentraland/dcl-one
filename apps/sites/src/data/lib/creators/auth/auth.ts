@@ -1,5 +1,6 @@
 // The creators code's session, on Sites' sign-in: the signed identity Sites keeps, and the wallet that signs
 // for it (a browser wallet, or the in-app signer of an email or social account).
+import { signEntityId } from '../../catalyst/deployment'
 import { getIdentity, subscribe } from '../../auth/session'
 import { isIdentityExpired } from '../../auth/expiry'
 import { browserProvider, currentWalletKind, managedShopProvider } from '../../auth/shop-wallet'
@@ -57,9 +58,7 @@ export function isSocialLogin(session: Pick<Session, 'kind'>): boolean {
 export async function signWithIdentity(address: string, payload: string): Promise<AuthChain | null> {
   const identity = activeIdentity(address)
   if (!identity) return null
-  const { privateKeyToAccount } = await import('viem/accounts')
-  const signature = await privateKeyToAccount(identity.ephemeral.privateKey).signMessage({ message: payload })
-  return [...identity.authChain, { type: 'ECDSA_SIGNED_ENTITY', payload, signature }]
+  return signEntityId(identity, payload)
 }
 
 export async function createAuthHeaders(

@@ -3,8 +3,8 @@ import { matchPath } from 'react-router';
 // The app's routes (`renderer/src/index.tsx`), most specific first; `pages.spec.ts` checks that
 // the two lists match.
 export const PAGES = [
-  '/places/world/:name/:tab?',
-  '/places/land/:id/:tab?',
+  '/manage/world/:name/:tab?',
+  '/manage/land/:id/:tab?',
   '/places/:placeId/:section?',
   '/learn/videos',
   '/learn/docs',
@@ -13,6 +13,7 @@ export const PAGES = [
   '/templates',
   '/collections',
   '/places',
+  '/manage',
   '/earn',
   '/learn',
   '/more',

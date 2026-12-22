@@ -656,7 +656,7 @@ export function Success({ info, url, worldName, onClick, onClose }: SuccessProps
         {worldName && (
           <Link
             className={styles.settingsLink}
-            to={`/places/world/${encodeURIComponent(worldName)}/settings`}
+            to={`/manage/world/${encodeURIComponent(worldName)}/settings`}
             onClick={onClose}
           >
             {t('modal.publish_project.deploy.success.world_settings')}

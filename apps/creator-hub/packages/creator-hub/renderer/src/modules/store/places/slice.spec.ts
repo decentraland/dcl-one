@@ -3,9 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { settings as settingsPreload } from '#preload';
 
 import { watchlistFor, withWatchlist } from '../../../../../shared/types/analytics-watchlist';
-import type { CreatorFundPlace } from '../../../../../shared/types/creator-fund';
 import { AuthServerProvider } from '../../../lib/auth';
-import * as creatorFundApi from '../../../lib/creatorFundApi';
 import { fetchMetrics, type LocationMetrics } from '../../../lib/metricsApi';
 import type { Place } from '../../../lib/places';
 import { WorldRoleType, type WorldScene } from '../../../lib/worlds';
@@ -13,13 +11,12 @@ import { createTestStore } from '../../../../tests/utils/testStore';
 import type * as ManagementUtils from '../management/utils';
 import { fetchDeployedWorlds } from '../management/utils';
 import { accountChanged } from '../account';
-import { actions, placeNeeds, selectors, visibleRows, type PlaceRow } from './slice';
+import { actions, selectors, visibleRows, type PlaceRow } from './slice';
 
 const WALLET = '0x00000000000000000000000000000000000000aa';
 
 vi.mock('../../../lib/auth', () => ({ AuthServerProvider: { getAccount: vi.fn() } }));
 vi.mock('../../../lib/metricsApi', () => ({ fetchMetrics: vi.fn() }));
-vi.mock('../../../lib/creatorFundApi', () => ({ getPlaces: vi.fn() }));
 vi.mock('/@/config', () => ({
   config: { get: (key: string) => (key === 'PLACES_API_URL' ? 'https://places.example' : '') },
 }));
@@ -59,22 +56,6 @@ const worlds = [
   },
 ] as unknown as Awaited<ReturnType<typeof fetchDeployedWorlds>>;
 
-const fundPlace = (overrides: Partial<CreatorFundPlace>): CreatorFundPlace => ({
-  id: 'fund-1',
-  title: 'Gate',
-  image: null,
-  world: true,
-  world_name: 'plaza.dcl.eth',
-  base_position: '0,0',
-  positions: ['0,0'],
-  owner: WALLET,
-  role: 'owner',
-  status: 'not_eligible',
-  reasons: ['terms_outdated'],
-  payout: null,
-  ...overrides,
-});
-
 const weekly = (lastWeek: number, before: number): LocationMetrics =>
   ({
     location_key: 'unused',
@@ -100,11 +81,6 @@ describe('places slice', () => {
     vi.mocked(fetchMetrics).mockResolvedValue({
       exported_at: '2026-12-15T00:00:00.000Z',
       locations: [weekly(120, 100), weekly(5, 10)],
-    } as never);
-    vi.mocked(creatorFundApi.getPlaces).mockResolvedValue({
-      ok: true,
-      status: 200,
-      data: { cycle: null, places: [fundPlace({})] },
     } as never);
     fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(
@@ -132,21 +108,14 @@ describe('places slice', () => {
     beforeEach(async () => {
       await store.dispatch(actions.fetchPlaces());
       await vi.waitFor(() => {
-        const { metrics, catalogue, fund } = store.getState().places;
-        expect([metrics.status, catalogue.status, fund.status]).toEqual([
-          'succeeded',
-          'succeeded',
-          'succeeded',
-        ]);
+        const { metrics, catalogue } = store.getState().places;
+        expect([metrics.status, catalogue.status]).toEqual(['succeeded', 'succeeded']);
       });
     });
 
-    it('should list one place per world scene, ordered by base parcel and numbered in the world', () => {
+    it('should list one place per world scene, ordered by base parcel', () => {
       const places = store.getState().places.places;
-      expect(places.map(p => [p.name, p.sceneIndex, p.sceneCount])).toEqual([
-        ['Gate', 1, 2],
-        ['Market', 2, 2],
-      ]);
+      expect(places.map(p => p.name)).toEqual(['Gate', 'Market']);
     });
 
     it('should know which scene runs a Multiplayer Server', () => {
@@ -172,13 +141,6 @@ describe('places slice', () => {
         [120, 20],
         [5, -50],
       ]);
-    });
-
-    it("should attach the Creator Fund's view and what needs the creator", () => {
-      const [gate, market] = selectors.getRows(store.getState());
-      expect(gate.fund?.status).toBe('not_eligible');
-      expect(gate.needs).toEqual(['terms_outdated']);
-      expect(market.fund).toBeNull();
     });
 
     it('should find a place by its place id or by its key', () => {
@@ -275,8 +237,6 @@ const row = (name: string, overrides: Partial<PlaceRow> = {}, place: Partial<Pla
     visitors: null,
     trend: null,
     live: null,
-    fund: null,
-    needs: [],
     pinned: false,
     ...overrides,
   }) as PlaceRow;
@@ -285,18 +245,18 @@ describe('visibleRows', () => {
   const rows = [
     row('alpha', { visitors: 10 }),
     row('bravo', { visitors: 50 }, { kind: 'land', world: null }),
-    row('charlie', { visitors: 5, needs: ['terms_outdated'] }),
+    row('charlie', { visitors: 5 }),
     row('delta', { pinned: true }),
   ];
   const names = (list: PlaceRow[]) => list.map(r => r.place.name);
 
-  describe('when sorting by what needs attention', () => {
-    it('should list pinned places first, then places that need the creator, then by visitors', () => {
-      expect(names(visibleRows(rows, 'all', '', 'attention'))).toEqual([
+  describe('when sorting by visitors', () => {
+    it('should list pinned places first, then the most visited', () => {
+      expect(names(visibleRows(rows, 'all', '', 'visitors'))).toEqual([
         'delta',
-        'charlie',
         'bravo',
         'alpha',
+        'charlie',
       ]);
     });
   });
@@ -327,17 +287,6 @@ describe('visibleRows', () => {
       expect(names(visibleRows(rows, 'all', 'CHAR', 'name'))).toEqual(['charlie']);
       expect(names(visibleRows(rows, 'all', 'alpha.dcl', 'name'))).toEqual(['alpha']);
     });
-  });
-});
-
-describe('placeNeeds', () => {
-  it('should name only the reasons the creator can act on', () => {
-    expect(
-      placeNeeds({
-        reasons: ['not_owner', 'content_policy', 'terms_outdated'],
-      } as CreatorFundPlace),
-    ).toEqual(['terms_outdated', 'content_policy']);
-    expect(placeNeeds(null)).toEqual([]);
   });
 });
 
