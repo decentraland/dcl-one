@@ -9,6 +9,7 @@ import { CopyAddress } from '../CopyAddress'
 
 import styles from './ProfileHeader.module.css'
 import { PROFILE_GRADIENT } from './profileGradient'
+import { useProfileCopy } from './profile-copy'
 
 // The header sits on the lighter end of the profile gradient.
 const NAME_SURFACES = [PROFILE_GRADIENT.start, PROFILE_GRADIENT.middle]
@@ -36,6 +37,7 @@ export function ProfileHeader({
   avatarUrl,
   actions
 }: ProfileHeaderProps) {
+  const copy = useProfileCopy()
   return (
     // The member's colour, lifted toward white only as far as the name needs to read on the gradient.
     <header
@@ -48,7 +50,12 @@ export function ProfileHeader({
           <div className={styles.nameRow}>
             <h1 className={styles.name}>{name}</h1>
             {hasClaimedName ? (
-              <span className={styles.verified} role="img" aria-label="Verified" title="Verified">
+              <span
+                className={styles.verified}
+                role="img"
+                aria-label={copy.verified}
+                title={copy.verified}
+              >
                 <GeneralVerified size={20} aria-hidden="true" />
               </span>
             ) : (
