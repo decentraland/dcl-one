@@ -3524,16 +3524,22 @@ async fn a_failed_run_frees_the_build_lock_too() {
         .unwrap();
     let mut other = connect(&db.pool).await;
     for round in 0..3 {
+        // The proxy resumes 300 ms after the work has stalled it, however long
+        // the lock's connection took to open.
+        let (stalled, on_stall) = tokio::sync::oneshot::channel::<()>();
+        let proxy = &proxy;
         let (failed, ()) = tokio::join!(
             async {
-                let ran = with_build_lock(&through, || async {
+                let ran = with_build_lock(&through, move || async move {
                     proxy.stall();
+                    let _ = stalled.send(());
                     Err::<(), _>(anyhow::anyhow!("refused"))
                 })
                 .await;
                 (ran, build_lock_free(&mut other).await)
             },
             async {
+                let _ = on_stall.await;
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 proxy.resume();
             },
