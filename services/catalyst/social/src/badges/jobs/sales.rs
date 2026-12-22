@@ -164,7 +164,18 @@ impl Log {
         }
     }
 
+    /// The log's table and the rows the job reads there. The quiet check and
+    /// the reader share them, so a range can't look empty to one alone.
+    fn reads(self) -> (&'static str, &'static str) {
+        match self {
+            Log::Sale => ("sale_event", "kind IN ('mint', 'bid_accepted')"),
+            Log::Trade => ("trade_event", "kind = 'traded'"),
+            Log::Order => ("nft_event", "kind = 'order_successful'"),
+        }
+    }
+
     fn rows_sql(self) -> String {
+        let (_, kinds) = self.reads();
         match self {
             Log::Sale => format!(
                 "SELECT e.block_number, e.log_index, e.block_time, e.buyer, e.tx_hash, \
@@ -175,19 +186,18 @@ impl Log {
                  FROM shop.sale_event e \
                  LEFT JOIN shop.items i ON i.network = e.network AND i.contract_address = e.contract_address \
                    AND i.item_id = CASE WHEN e.kind = 'mint' THEN e.item_id ELSE div(e.token_id, {ITEM_SHIFT}) END \
-                 WHERE e.network = 'matic' AND e.kind IN ('mint', 'bid_accepted') \
+                 WHERE e.network = 'matic' AND e.{kinds} \
                    AND (e.block_number, e.log_index) > ($1, $2) AND e.block_number <= $3 \
                  ORDER BY e.block_number, e.log_index LIMIT $4"
             ),
-            Log::Trade => {
+            Log::Trade => format!(
                 "SELECT e.block_number, e.log_index, e.block_time, e.signer AS buyer, e.tx_hash, \
-                        NULL::text AS contract_address, NULL::text AS token_id, e.assets, e.caller, '{}'::text[] AS item_types, false AS paid, false AS bid \
+                        NULL::text AS contract_address, NULL::text AS token_id, e.assets, e.caller, '{{}}'::text[] AS item_types, false AS paid, false AS bid \
                  FROM shop.trade_event e \
-                 WHERE e.network = 'matic' AND e.kind = 'traded' \
+                 WHERE e.network = 'matic' AND e.{kinds} \
                    AND (e.block_number, e.log_index) > ($1, $2) AND e.block_number <= $3 \
                  ORDER BY e.block_number, e.log_index LIMIT $4"
-                    .to_string()
-            }
+            ),
             Log::Order => format!(
                 "SELECT e.block_number, e.log_index, e.block_time, e.to_address AS buyer, \
                         coalesce(e.tx_hash, 'nft_event:matic:' || e.block_number || ':' || e.log_index) AS tx_hash, \
@@ -198,7 +208,7 @@ impl Log {
                  FROM shop.nft_event e \
                  LEFT JOIN shop.items i ON i.network = e.network AND i.contract_address = e.contract_address \
                    AND i.item_id = div(e.token_id, {ITEM_SHIFT}) \
-                 WHERE e.network = 'matic' AND e.kind = 'order_successful' \
+                 WHERE e.network = 'matic' AND e.{kinds} \
                    AND (e.block_number, e.log_index) > ($1, $2) AND e.block_number <= $3 \
                  ORDER BY e.block_number, e.log_index LIMIT $4"
             ),
@@ -590,11 +600,7 @@ static QUIET_RANGES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         catalogue::published_sql_on("c", "$1::timestamp", ETHEREUM_CHAIN, super::POLYGON_CHAIN);
     Log::ALL
         .map(|log| {
-            let (table, kind) = match log {
-                Log::Sale => ("sale_event", "kind IN ('mint', 'bid_accepted')"),
-                Log::Trade => ("trade_event", "kind = 'traded'"),
-                Log::Order => ("nft_event", "kind = 'order_successful'"),
-            };
+            let (table, kind) = log.reads();
             let range = format!(
                 "FROM shop.{table} WHERE network = 'matic' \
              AND (block_number, log_index) > (b.position, b.log_index) \

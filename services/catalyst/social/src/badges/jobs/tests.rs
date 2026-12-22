@@ -1000,6 +1000,41 @@ async fn idle_sales_skip_locked_cursors_and_recheck_the_publication() {
 }
 
 #[tokio::test]
+async fn one_eligible_row_in_a_short_range_is_read_on_every_log() {
+    let Some(pool) = private_pool("short_sales").await else {
+        return;
+    };
+    let p = pass(&pool);
+    let cancel = super::CancellationToken::new();
+    for index in ["sales", "trade_events", "nft"] {
+        chain_ready(&pool, index, 100).await;
+    }
+    sales::run(&p, &cancel).await.unwrap();
+    let c = contract();
+    item(&pool, &c, 1, "emote_v1", &c).await;
+    sqlx::query(
+        "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, item_id, buyer, tx_hash, price) \
+         VALUES ('matic', 101, 5, 1700000000, 'mint', $1, $1, 1, 1, $1, '0x' || repeat('1', 64), 0)",
+    ).bind(&c).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, hashed_signature, signer, assets, tx_hash) \
+         VALUES ('matic', 101, 6, 1700000000, $1, 'traded', $1, 'short', $1, '{\"sent\":[],\"received\":[]}'::jsonb, '0x' || repeat('2', 64))",
+    ).bind(&c).execute(&pool).await.unwrap();
+    nft_event(&pool, 101, 7, "order_successful", &c, 1, &c, None, Some(1)).await;
+    for index in ["sales", "trade_events", "nft"] {
+        chain_ready(&pool, index, 101).await;
+    }
+    sales::run(&p, &cancel).await.unwrap();
+    for (log, index) in Log::ALL.into_iter().zip([5, 6, 7]) {
+        assert_eq!(
+            cursor(&pool, log.source()).await,
+            Some((101, index)),
+            "{log:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn sales_count_each_transaction_once_per_category() {
     let Some(pool) = private_pool("badges_sales").await else {
         return;
