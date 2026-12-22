@@ -81,6 +81,8 @@ const COURSE_SPEED_MIN: f32 = 1.0;
 /// A sender whose velocity across the ground changes faster than this, m/s², is turning, starting or
 /// stopping: its body turns sooner than its velocity, so the angle between them is none it holds.
 const COURSE_ACCELERATION_MAX: f32 = 5.0;
+/// A sender whose yaw differs by more than this across a loss, radians, may still be turning.
+const COURSE_YAW_KEPT: f32 = 0.1;
 /// How much longer than a run-on's reach an offset is before it is a large correction, m: a stop
 /// decodes a few centimetres off the running states before it, by the grid it is sent on.
 const COURSE_OFFSET_MARGIN: f64 = 0.1;
@@ -1181,20 +1183,24 @@ fn course(velocity: Vec3) -> Option<f32> {
     (horizontal(velocity).length() > COURSE_SPEED_MIN).then(|| (-velocity.x).atan2(-velocity.z))
 }
 
-/// The angle from the sender's course to its yaw at the newest of `points`, radians. While its
-/// velocity changes ([`COURSE_ACCELERATION_MAX`]), which only a pair of the regular stream shows, it
-/// is `held`, the one before; without a course too, but only in a `large` correction.
+/// The angle from the sender's course to its yaw at the newest of `points`, radians. It is `held`,
+/// the one before, while the sender turns: its velocity changes ([`COURSE_ACCELERATION_MAX`]), or
+/// across a loss, whose length hides that, its yaw did ([`COURSE_YAW_KEPT`]). Without a course it is
+/// `held` too, but only in a `large` correction.
 fn sent_bearing(points: &[Point], held: Option<f32>, large: bool) -> Option<f32> {
     let newest = points.last()?;
     let Some(course) = newest.velocity.and_then(course) else {
         return held.filter(|_| large);
     };
-    let before = points.iter().nth_back(1).filter(|_| newest.continuous);
-    let changes = before.is_some_and(|before| {
-        let change = newest.velocity.unwrap_or_default() - before.velocity.unwrap_or_default();
-        horizontal(change).length() > COURSE_ACCELERATION_MAX * (newest.s - before.s) as f32
+    let turns = points.iter().nth_back(1).is_some_and(|before| {
+        if newest.continuous {
+            let change = newest.velocity.unwrap_or_default() - before.velocity.unwrap_or_default();
+            horizontal(change).length() > COURSE_ACCELERATION_MAX * (newest.s - before.s) as f32
+        } else {
+            wrap_angle(newest.yaw - before.yaw).abs() > COURSE_YAW_KEPT
+        }
     });
-    if changes {
+    if turns {
         held
     } else {
         Some(newest.yaw - course)
@@ -3732,29 +3738,34 @@ mod tests {
 
     #[test]
     fn a_runner_that_turns_in_a_catch_up_is_turned_no_further_than_it_turned() {
-        // Runs east, its states back at 2.5 s, that turn at 2.75 s with the correction open: the
-        // body at 10 rad/s, the velocity at 20 m/s², so a reversal looks like backing up at first.
-        // The state halfway into a turn's start leaves a little to spare.
-        for (speed, to, turn) in [
-            (6.0, Vec3::NEG_X, PI),
-            (10.0, Vec3::NEG_X, PI),
-            (6.0, Vec3::NEG_Z, FRAC_PI_2),
-            (10.0, Vec3::NEG_Z, FRAC_PI_2),
-        ] {
-            let (from, to) = (Vec3::X * speed, to * speed);
-            let samples = states(|s| {
-                let since = (s - 2.75).max(0.0) as f32;
-                let share = (20.0 * since / (to - from).length()).min(1.0);
-                let yaw = (10.0 * since).min(turn) - FRAC_PI_2;
-                (from.lerp(to, share), wrap_angle(yaw))
-            });
-            let (frames, sampler, _) = play_jump(&with_a_gap(samples), in_view);
-            assert_eq!(sampler.snaps(), 0);
-            let travel: f32 = frames
-                .windows(2)
-                .map(|w| wrap_angle(w[1].1.yaw - w[0].1.yaw).abs())
-                .sum();
-            assert!(travel < turn + 0.5, "{to}: turned {travel} rad in all");
+        // Runs east, its states back at 2.5 s, and turns in the loss, as they come back or with the
+        // correction open: the body at 10 rad/s, the velocity at 20 m/s², so a reversal looks like
+        // backing up at first.
+        for start in [2.15, 2.25, 2.35, 2.45, 2.55, 2.75] {
+            for (speed, to, turn) in [
+                (6.0, Vec3::NEG_X, PI),
+                (10.0, Vec3::NEG_X, PI),
+                (6.0, Vec3::NEG_Z, FRAC_PI_2),
+                (10.0, Vec3::NEG_Z, FRAC_PI_2),
+            ] {
+                let (from, to) = (Vec3::X * speed, to * speed);
+                let samples = states(|s| {
+                    let since = (s - start).max(0.0) as f32;
+                    let share = (20.0 * since / (to - from).length()).min(1.0);
+                    let yaw = (10.0 * since).min(turn) - FRAC_PI_2;
+                    (from.lerp(to, share), wrap_angle(yaw))
+                });
+                let (frames, sampler, _) = play_jump(&with_a_gap(samples), in_view);
+                assert_eq!(sampler.snaps(), 0);
+                let travel: f32 = frames
+                    .windows(2)
+                    .map(|w| wrap_angle(w[1].1.yaw - w[0].1.yaw).abs())
+                    .sum();
+                assert!(
+                    travel < turn + 0.1,
+                    "{to} from {start} s: turned {travel} rad in all"
+                );
+            }
         }
     }
 
