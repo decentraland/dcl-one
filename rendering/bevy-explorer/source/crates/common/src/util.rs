@@ -1053,6 +1053,17 @@ impl Curve {
     }
 }
 
+pub fn watch_send_if_modified<T: PartialEq>(
+    watch: &tokio::sync::watch::Sender<T>,
+    value: T,
+) -> bool {
+    watch.send_if_modified(|old_value| {
+        let diff = old_value != &value;
+        *old_value = value;
+        diff
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1419,15 +1430,4 @@ mod tests {
         make_test!(Vec3::new(1., -1., -1.), false);
         make_test!(Vec3::new(-1., -1., -1.), true);
     }
-}
-
-pub fn watch_send_if_modified<T: PartialEq>(
-    watch: &tokio::sync::watch::Sender<T>,
-    value: T,
-) -> bool {
-    watch.send_if_modified(|old_value| {
-        let diff = old_value != &value;
-        *old_value = value;
-        diff
-    })
 }

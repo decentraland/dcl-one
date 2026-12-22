@@ -383,7 +383,11 @@ fn init_asset_cmd(
 /// (`platform::check_scene_path`).
 fn import_base_dir(asset_id: &str, base_dir: Option<String>) -> Result<String, String> {
     let base_dir = match base_dir {
-        Some(base_dir) => base_dir.trim_end_matches('/').to_owned(),
+        // `/` alone stays as given, so its refusal names what was typed
+        Some(base_dir) => match base_dir.trim_end_matches('/') {
+            "" => base_dir,
+            trimmed => trimmed.to_owned(),
+        },
         None => format!("assets/imported/{asset_id}"),
     };
     platform::check_scene_path(&base_dir)
@@ -473,6 +477,10 @@ mod tests {
                 "base dir /tmp/outside refused: an absolute path is outside the scene folder"
                     .to_owned()
             )
+        );
+        assert_eq!(
+            import_base_dir("2f9c", Some("/".to_owned())),
+            Err("base dir / refused: an absolute path is outside the scene folder".to_owned())
         );
         // the asset id makes the default folder, so it is held to the same rule
         assert_eq!(
