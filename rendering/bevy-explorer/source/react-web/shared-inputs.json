@@ -13994,7 +13994,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
-      "sha256": "66a5ec6d77cbf1dc9b90f2d4253703baacb424ae4a66426d67f8d5cc64bd4c29"
+      "sha256": "b71ead707dd459cdcb3484e791cdcded01b1524733aec65782235bd29f84ccbb"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bindings.ts",
@@ -14914,7 +14914,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "d1fd3073f6db86565c98a0ee2857d8fabbb7bd0cb0b9e7133753ec11b7214858"
+      "sha256": "cd9171a21ae5cee32ba0a6c0047ab4da9a1ee76b0db48faccdfed3281000861a"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -17834,7 +17834,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "sha256": "61b4ba861874a4d81ce45283232267706e4989bac41ec76d06122b8a83a6e437"
+      "sha256": "7405850c0b8bee6b988c0153986b8ebe0a37c707ce2fdc77c7963fd0ad633c60"
     },
     {
       "path": "library/ui/apps/hud/features/engine/BootProgress.module.css",
@@ -18694,7 +18694,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "17609f20e2c2a51ac9b86fb8440daa26296972929d41130740cec2b997d647ab"
+      "sha256": "0e0f9bf75b33970da4b3e3cc618ba1346652f6484f187dfc8dcc4edcffe06986"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",

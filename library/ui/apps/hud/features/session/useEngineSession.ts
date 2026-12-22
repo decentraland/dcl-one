@@ -307,7 +307,7 @@ export interface BackpackState {
   setColor: (target: AvatarColorTarget, hex: string) => void
   /** Preview a set on the avatar without equipping it (selecting); null reverts to the look. */
   preview: (urns: string[] | null) => void
-  /** The built-in outfit fits the ordinary whole-body view, including during a try-on. */
+  /** Fallback for built-in outfits when no mesh measurement is available. */
   fitAtNormalSize?: boolean
   /** Frame part of the preview avatar (follows the selected category). */
   focus: (focus: PreviewFocus) => void
@@ -321,8 +321,6 @@ export interface BackpackState {
   emote: (urn: string | null) => void
   /** Turn the preview avatar by `degrees` about its vertical axis (a drag over it). */
   rotate: (degrees: number) => void
-  /** Zoom the preview avatar's camera: `zoom` × the framing in use, PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM, keeping the
-   *  height `anchor` (0 top, 1 bottom of the camera's view) where it is (the wheel over it); zoomed out, about the feet. */
   zoom: ZoomPreview
   /** The wheel over the Backpack's preview avatar (previewScroll). */
   scroll: (delta: number) => void
@@ -5227,8 +5225,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const previewOutfit = useCallback((slot: number) => {
     const driver = driverRef.current
     if (driver == null) return
-    // Saved previews update the equipped list through sendEquipped. Drop a Shop try-on
-    // before the draft takes over so its classification cannot mask that list.
+    // Clear the Shop override so the saved outfit determines the fallback scale.
     previewWearables(null)
     setOutfitEquipping(slot)
     driver.send({ kind: 'previewOutfit', slot })

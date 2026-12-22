@@ -181,8 +181,7 @@ let previewClip: Rect | null = null
 // Bumped for every emote the Shop plays: the engine plays a trigger whose timestamp is new.
 let emoteTrigger = 0
 let lastShapeKey = ''
-// One measurement for this look, shared by repeated Fit clicks. A later camera
-// command can cancel application without changing the measured geometry.
+// A camera command cancels the request. Only a new look invalidates the measurement.
 let pendingFit: PreviewZoomRequest['fit']
 let measuredTurn: ReturnType<NonNullable<typeof BevyApi.getAvatarTurnBounds>> | null = null
 let cheerPending = false
@@ -675,8 +674,7 @@ export function syncShape(): void {
     )
     setShape(avatarEntity, shape)
     if (stage === 'lobby') shownKey = key
-    // The renderer keeps the previous avatar on screen until the replacement finishes.
-    // Watch replacements as well as the initial load, without closing the preview again.
+    // A replacement loads behind the visible avatar without reopening the loading cover.
     if (first || stage === 'lobby') shownLoaded = false
     if (!shownLoaded) showLoad = watchLoad(avatarEntity)
     else if (changed) showLoad = { ...watchLoad(avatarEntity), holdReset: showLoad?.holdReset }
@@ -820,7 +818,7 @@ async function fitAvatar(ctx: Ctx, request: NonNullable<PreviewZoomRequest['fit'
   const current = (): boolean => pendingFit === request && avatar === avatarEntity
   let value = fallback
   if (BevyApi.getAvatarTurnBounds != null) {
-    // The old build can still be visible. Wait for the same report as an equip reset.
+    // Measure only after the replacement is visible.
     while (current() && showLoad != null) await waitFrames(1)
     if (!current()) return
     try {
@@ -842,11 +840,9 @@ async function fitAvatar(ctx: Ctx, request: NonNullable<PreviewZoomRequest['fit'
   ctx.send({ kind: 'previewFitted', requestId: request.requestId, zoom })
 }
 
-// A later camera command takes precedence over the outfit reset. The first load still
-// owns the opening cover, even if the page or viewport has changed.
 function cancelReplacement(): void {
   pendingFit = undefined
-  // A new Fit can still need the load report after a wheel event or resize.
+  // Release the camera while keeping the load report available for Fit.
   if (shownLoaded && showLoad != null) showLoad.holdReset = false
 }
 

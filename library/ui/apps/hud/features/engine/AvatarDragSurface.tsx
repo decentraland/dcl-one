@@ -1,13 +1,6 @@
-// AvatarDragSurface — the page's own hold on the engine's preview avatar: a drag layer and optional
-// fit button, both positioned by the page. The layer turns the avatar on drag, lets it
-// coast after release (avatarTurner), and passes the wheel to the camera.
-// The bridge scene's onMouseDragLocked doesn't reach the preview in every host, so the page
-// batches drag and wheel motion once a frame and the scene applies it.
-//
-// The scene handles Backpack scroll and pan. Both pages use onZoom to fit the avatar, and the Shop uses it
-// for wheel zoom too. Unmounting gives back the last zoom sent, even with a change waiting for its frame.
-// Either way the turn is given back on unmount, coasting stopped, so the next page starts at its own facing
-// and framing.
+// The HUD batches pointer input once per frame because some hosts do not forward
+// locked drags to the scene. Backpack delegates scroll and pan to the scene.
+// Shop sends zoom directly and resumes from the scale returned by Fit.
 
 import { useLayoutEffect, useRef } from 'react'
 import { Button, Tooltip } from '@dcl/one-ui'
@@ -50,8 +43,6 @@ export function AvatarDragSurface({
 }: {
   /** Turns the avatar by these degrees about its vertical axis. */
   onRotate: (degrees: number) => void
-  /** Zooms the camera to this many times the framing in use, PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM, keeping the height
-   *  `anchor` of the camera's view (0 its top, 1 its bottom) where it is (the scene widens a zoomed-out view about the feet). */
   onZoom?: ZoomPreview
   /** Supply the position of the fit button to show it. */
   fitClassName?: string
@@ -74,13 +65,12 @@ export function AvatarDragSurface({
   const self = useRef<HTMLDivElement>(null)
   // The pointer dragging, and where it was when the last move was counted: the left button turns, the right pans.
   const drag = useRef<{ pointer: number; x: number; y: number; pan: boolean } | null>(null)
-  // A Shop wheel event can reach the same zoom without a fit request.
+  // Only a fitted Backpack view intercepts pan and the first inward scroll.
   const fitted = useRef(false)
   const fitting = useRef(false)
   // Unmounting resets the last zoom sent, even when a newer wheel event is queued.
   const zoom = useRef(1)
   const sent = useRef(1)
-  // The turn, which counts the degrees it sent: given back on unmount.
   const turner = useRef<AvatarTurner | null>(null)
   turner.current ??= createAvatarTurner((degrees) => handlers.current.onRotate(degrees))
   const pending = useRef({ dy: 0, wheel: 0, zoom: null as number | null, anchor: 0.5, frame: 0 })
@@ -109,8 +99,7 @@ export function AvatarDragSurface({
     if (pending.current.frame === 0) pending.current.frame = nextFrame(flush)
   }
 
-  // Given back in the layout cleanup: before the next page's EngineViewport reports its region (in its layout
-  // effect), so the scene turns this page's avatar back, not one the next page already stood up (the lobby's).
+  // Undo rotation and zoom before the next page claims the preview in its layout effect.
   useLayoutEffect(
     () => () => {
       const p = pending.current
@@ -130,8 +119,7 @@ export function AvatarDragSurface({
     if (drag.current?.pointer === pointer) drag.current = null
   }
 
-  // A different outfit or category starts at its normal framing. Drop wheel and pan
-  // input queued for the previous look, but preserve the angle the player chose.
+  // Changing the outfit or category resets framing but preserves rotation.
   useLayoutEffect(() => {
     clearCameraInput()
     fitted.current = false
