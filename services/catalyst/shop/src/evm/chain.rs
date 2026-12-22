@@ -175,7 +175,7 @@ impl ChainComponent {
         contract: Address,
     ) -> Result<Option<B256>, ChainError> {
         self.domain_separators
-            .get_or_fetch(contract, || self.fetch_domain_separator(contract))
+            .get_or_fetch_shared(contract, || self.fetch_domain_separator(contract))
             .await
     }
 
@@ -199,7 +199,7 @@ impl ChainComponent {
 
     pub async fn get_chain_id(&self) -> Result<u64, ChainError> {
         self.chain_id
-            .get_or_fetch((), || async {
+            .get_or_fetch_shared((), || async {
                 let hex_id = self.rpc.call_hex("eth_chainId", json!([])).await?;
                 Ok(parse_quantity_u64(&hex_id)?)
             })
@@ -280,7 +280,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    async fn spawn_counting_rpc() -> (String, Arc<AtomicUsize>) {
+    async fn spawn_counting_rpc(fail_first: bool) -> (String, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
         let app = axum::Router::new().route(
@@ -288,9 +288,10 @@ mod tests {
             axum::routing::post(move |axum::Json(req): axum::Json<Value>| {
                 let counter = counter.clone();
                 async move {
-                    counter.fetch_add(1, Ordering::SeqCst);
+                    let attempt = counter.fetch_add(1, Ordering::SeqCst);
                     let id = req.get("id").cloned().unwrap_or(json!(1));
                     let result = match req["method"].as_str() {
+                        Some("eth_chainId") if fail_first && attempt == 0 => json!("invalid"),
                         Some("eth_chainId") => json!("0x89"),
                         Some("eth_call") => {
                             let data = req["params"][0]["data"].as_str().unwrap_or("");
@@ -495,8 +496,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_chain_id_read_only_reaches_current_waiters() {
+        let (url, calls) = spawn_counting_rpc(true).await;
+        let chain = ChainComponent::new(Outbound::for_tests(), &url, Duration::from_secs(5));
+        let (a, b) = tokio::join!(chain.get_chain_id(), chain.get_chain_id());
+        assert_eq!(a.unwrap_err(), b.unwrap_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(chain.get_chain_id().await.unwrap(), 137);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn domain_separator_and_chain_id_are_fetched_once_per_contract() {
-        let (url, calls) = spawn_counting_rpc().await;
+        let (url, calls) = spawn_counting_rpc(false).await;
         let chain = ChainComponent::new(Outbound::for_tests(), &url, Duration::from_secs(5));
         let contract = Address::repeat_byte(0x11);
 

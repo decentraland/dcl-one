@@ -5,7 +5,7 @@ are external. Explorer images: pipeline.
 
 | Output (local tag) | Command | State |
 | --- | --- | --- |
-| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
+| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `linker`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
@@ -89,6 +89,7 @@ are external. Explorer images: pipeline.
   reader password and nothing else secret. Open 5000 to the gateway alone (it trusts the gateway's single
   `X-Real-IP`, `SCENE_INSIGHTS_TRUSTED_PROXY_CIDRS`) and probe 5001.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
+- Run [`catalyst linker`](../../services/catalyst/docs/linker.md) separately. Mount the read-only operator key only in that container. It needs no database.
 - Profile pictures are drawn by `catalyst profile-images`, a process beside `serve`
   ([decision](../../docs/adr/2026-12-01-profile-image-worker.md)). The APIs image does not carry its
   renderer, the Explorer's `avatar_render`; the profile-images image does (`.#image-profile-images`,
@@ -1131,6 +1132,16 @@ Apply the schema before starting Pulse. Its root process holds a PostgreSQL sess
 lease and commits a fresh UUID/epoch binding before opening admissions; another Pulse
 for that audience cannot acquire the lease concurrently. Database errors fail closed.
 The local development launcher waits for the schema-ready API before starting Pulse.
+
+The APIs image carries the data behind the `region` label of Pulse's
+`pulse_peer_rtt_seconds` (the `pulseGeoDb` derivation in `images.nix`) at
+`share/dcl-one/geo`, and sets `PULSE_GEO_DB_DIR` to its store path. Both sources are pinned by
+hash: the two address-range files of the npm package `@ip-location-db/geo-whois-asn-country`
+at one version (NRO statistics under CC BY 4.0, attribution to nro.net; the package metadata
+says CC0-1.0, but its `NRO_LICENSE` governs the data), and GeoNames' `countryInfo.txt` (CC BY
+4.0, attribution to GeoNames) from one Wayback Machine snapshot. The folder also holds
+`NRO_LICENSE` and a `NOTICE` naming both attributions, which Pulse ignores. [Pulse metrics](../../services/catalyst/docs/metrics/pulse.md#peer-region-data) names the licences and
+how to move the pins.
 
 Upgrade Pulse and every Gatekeeper writer together while admissions are stopped;
 older binaries do not enforce generation guards and cannot safely share this deployment.
