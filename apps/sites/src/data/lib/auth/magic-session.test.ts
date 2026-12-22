@@ -13,7 +13,7 @@ vi.mock("magic-sdk", () => ({
 }));
 vi.mock("@magic-ext/oauth2", () => ({ OAuthExtension: class {} }));
 
-import { endMagicSession, magicAccountState, markMagicSession, requireMagicAccount } from "./magic-session";
+import { endMagicSession, magicAccountState, magicSessionMark, markMagicSession, requireMagicAccount } from "./magic-session";
 import { WalletError } from "./wallet";
 
 beforeEach(() => localStorage.clear());
@@ -39,12 +39,25 @@ describe("ending Magic's session on sign-out", () => {
 
   it("tries again on the next sign-out when Magic could not be reached", async () => {
     markMagicSession();
+    const mark = magicSessionMark();
     sdk.logout.mockRejectedValueOnce(new Error("offline"));
     await expect(endMagicSession()).resolves.toBeUndefined();
-    expect(localStorage.getItem("dcl:auth:magic-session")).toBe("1");
+    expect(magicSessionMark()).toBe(mark);
     await endMagicSession();
     expect(sdk.logout).toHaveBeenCalledTimes(2);
     expect(localStorage.getItem("dcl:auth:magic-session")).toBeNull();
+  });
+});
+
+describe("the mark of a sign-in through Magic", () => {
+  it("is new for each sign-in, the same account's included, and gone once Magic logs out", async () => {
+    markMagicSession();
+    const first = magicSessionMark();
+    expect(first).toMatch(/./);
+    markMagicSession();
+    expect(magicSessionMark()).not.toBe(first);
+    await endMagicSession();
+    expect(magicSessionMark()).toBeNull();
   });
 });
 
@@ -57,12 +70,10 @@ describe("what Magic says of an account's login", () => {
     rpcProvider: { request: vi.fn(async () => (typeof accounts === "function" ? accounts() : accounts)) },
   });
 
-  it.each<[string, unknown, unknown]>([
-    ["it is the account, in any case", true, [ACCOUNT.toUpperCase().replace("0X", "0x")]],
-    ["it is the account under a login answer that isn't a boolean", "yes", [ACCOUNT]],
-  ])("should be current when %s", async (_, loggedIn, accounts) => {
-    await expect(magicAccountState(magic(loggedIn, accounts), ACCOUNT)).resolves.toBe("current");
-    await expect(requireMagicAccount(magic(loggedIn, accounts), ACCOUNT)).resolves.toBeUndefined();
+  it("should be current when it is the account, in any case", async () => {
+    const login = () => magic(true, [ACCOUNT.toUpperCase().replace("0X", "0x")]);
+    await expect(magicAccountState(login(), ACCOUNT)).resolves.toBe("current");
+    await expect(requireMagicAccount(login(), ACCOUNT)).resolves.toBeUndefined();
   });
 
   it.each<[string, unknown, unknown]>([
@@ -83,6 +94,17 @@ describe("what Magic says of an account's login", () => {
     await expect(magicAccountState(magic(loggedIn, accounts), ACCOUNT)).resolves.toBe("unknown");
   });
 
+  // Every caller signs on the answer, so only a login answer of exactly `true` proves the login.
+  it.each<[string, unknown]>([
+    ["a string", "yes"],
+    ["a number", 1],
+    ["an object", {}],
+  ])("should be unknown under a login answer that is %s, asking Magic for no accounts", async (_, loggedIn) => {
+    const login = magic(loggedIn, [ACCOUNT]);
+    await expect(magicAccountState(login, ACCOUNT)).resolves.toBe("unknown");
+    expect(login.rpcProvider.request).not.toHaveBeenCalled();
+  });
+
   it("should throw what a failed read threw, whatever its code", async () => {
     const refused = new WalletError("refused", 4100);
     await expect(magicAccountState(magic(true, () => Promise.reject(refused)), ACCOUNT)).rejects.toBe(refused);
@@ -90,10 +112,19 @@ describe("what Magic says of an account's login", () => {
     await expect(magicAccountState(magic(() => Promise.reject(down), [ACCOUNT]), ACCOUNT)).rejects.toBe(down);
   });
 
-  it("should keep requiring the account with the same refusal for every answer but current", async () => {
-    for (const [loggedIn, accounts] of [[false, [ACCOUNT]], [true, []], [true, [OTHER]], [true, null], [true, ["not-an-address"]], [null, [ACCOUNT]]] as const) {
-      await expect(requireMagicAccount(magic(loggedIn, accounts), ACCOUNT)).rejects.toMatchObject({ code: 4100 });
-    }
+  it.each<[string, unknown, unknown]>([
+    ["Magic is logged out", false, [ACCOUNT]],
+    ["Magic holds no account", true, []],
+    ["Magic holds another address", true, [OTHER]],
+    ["the accounts are no list", true, null],
+    ["the first account is no address", true, ["not-an-address"]],
+    ["the login answer is neither yes nor no", null, [ACCOUNT]],
+    ["the login answer is truthy but not true", "yes", [ACCOUNT]],
+  ])("should refuse to require the account with the same refusal when %s", async (_, loggedIn, accounts) => {
+    await expect(requireMagicAccount(magic(loggedIn, accounts), ACCOUNT)).rejects.toMatchObject({ code: 4100 });
+  });
+
+  it("should ask Magic for no accounts once it answered that it is logged out", async () => {
     const login = magic(false, [ACCOUNT]);
     await requireMagicAccount(login, ACCOUNT).catch(() => undefined);
     expect(login.rpcProvider.request).not.toHaveBeenCalled();

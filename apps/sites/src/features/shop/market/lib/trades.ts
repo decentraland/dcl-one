@@ -508,7 +508,9 @@ export class ApprovalNotShownError extends Error {
  * relayed with, once the reads show it hasn't run (Polygon); otherwise it throws `OutcomeUnknownError`. One decision runs at
  * a time for each chain, owner, contract and operator: the next starts once the earlier one ended or kept its permission,
  * so two calls never both read it missing and ask for it twice. Resolves null when the wallet was asked nothing; otherwise
- * the hash of the permission it was asked for, or an empty string when the relay gave none.
+ * the hash of the permission it was asked for, or an empty string when the relay gave none: compare it with null, not by
+ * truthiness. That hash may be of a transaction that reverted, when an earlier permission at the same nonce ran first and
+ * gave it.
  */
 export async function ensureApproval(opts: {
   provider: Eip1193Provider;
@@ -566,9 +568,10 @@ async function decidePermission(
     }
     if (current < lostAt && Date.now() - (earlier?.at ?? 0) < LOST_NONCE_TRUST_MS) throw new OutcomeUnknownError();
     if (current === lostAt) again = lostAt;
-    // Past it: it can never run, and the permission is asked for as any other. So is one whose nonce the chain stayed
-    // below for longer than a node is taken to be behind.
-    else forget();
+    // Past it: it can never run, and the permission is asked for as any other.
+    else if (current > lostAt) forget();
+    // Below it for longer than a node is taken to be behind: asked for as any other too, but its nonce is kept until a new
+    // record replaces it, since an attempt that ends with nothing sent leaves a later call that may sign at it.
   } else if (earlier) {
     if (!(await permissionEnded(opts.chainId, owner, collection, earlier, readTimeoutMs))) {
       // Over once the permission shows, whatever hash gave it.
