@@ -5426,9 +5426,10 @@ same statement, bounded by the slowest index. Trade events use the configured
 chain for each network. Bids and sales may use the latest published fold
 while the walk advances. Sales also keep the pass's original ceiling.
 Transfers and rental starts require fully caught-up folds. Replay seeds
-stay unchanged. A late backfill or reorg rewind locks every affected
+stay unchanged. An NFT backfill or reorg rewind locks every affected
 cursor before it commits, even one still below the range, so a page
-cannot step past the changed logs.
+cannot step past the changed logs. The sales history repair takes no
+cursor lock and announces no sale below a cursor.
 A zero lag gauge includes a verified absence of pending events even when
 the stored cursor trails the publication.
 A signed `shop.tip_claim` is required for a tip. A MANA publication with

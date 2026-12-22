@@ -160,8 +160,9 @@ fn log_source(producer: &str) -> sqlx::Result<(&'static str, &'static str)> {
 /// Finish a locked, empty page. A long tail of unrelated logs would
 /// otherwise force another locked scan on every wake. Recheck the common
 /// published bound and absence of a match together. The bound can move
-/// between the page and this statement. Replay and backfill take the same
-/// cursor lock. Never change the seed or step past a catalogue wait.
+/// between the page and this statement. Rewinds and the NFT backfill take
+/// the same cursor lock. The sales history repair does not. Never change the
+/// seed or step past a catalogue wait.
 pub(crate) async fn finish_empty(
     tx: sqlx::Transaction<'_, sqlx::Postgres>,
     producer: &'static str,
