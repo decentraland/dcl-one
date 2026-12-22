@@ -185,8 +185,10 @@ const FLIGHT_WAIT: Duration = Duration::from_secs(30);
 const FLIGHT_WAITERS: usize = 256;
 /// The leased operation that retires what the node no longer holds.
 pub const HOLDING_SWEEP_JOB: &str = "ab-cdn-holding-sweep";
-/// How often [`HOLDING_SWEEP_JOB`] runs.
+/// How often [`HOLDING_SWEEP_JOB`] runs, whichever replica holds its lease.
 pub const HOLDING_SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
+/// The file under the store's root that records when its last pass started.
+const HOLDING_SWEEP_MARKER: &str = ".holding-sweep-v1";
 /// Stored keys one pass of [`HOLDING_SWEEP_JOB`] retires at most, manifests
 /// and files together, so a catalogue that reads wrongly cannot empty the
 /// store in one pass.
@@ -2306,26 +2308,36 @@ impl Cache {
     }
 }
 
-fn holding_sweep_schedule() -> crate::jobs::PeriodicCfg {
-    crate::jobs::PeriodicCfg::every(HOLDING_SWEEP_INTERVAL)
-        .with_jitter(Duration::from_secs(300))
-        .after_first_interval()
-}
-
 /// Register the holding sweep before file maintenance starts. It changes
-/// published content and requires the fleet lease.
+/// published content and requires the fleet lease. A new holder of the lease
+/// asks the store when the next pass is due, so a lease that moves more often
+/// than [`HOLDING_SWEEP_INTERVAL`] neither starves the sweep nor repeats it.
 pub fn spawn_jobs(state: &Shared, jobs: &crate::jobs::Jobs) {
-    if state.ab_cdn.published.is_none() {
+    let Some(published) = state.ab_cdn.published.clone() else {
         return;
-    }
+    };
     let state = state.clone();
-    jobs.register_file_sweep(
+    jobs.register_file_sweep_with_delay(
         HOLDING_SWEEP_JOB,
-        holding_sweep_schedule(),
+        crate::jobs::PeriodicCfg::every(HOLDING_SWEEP_INTERVAL),
         move |ctx| {
-            let state = state.clone();
+            let (state, published) = (state.clone(), published.clone());
             async move {
-                let swept = state.ab_cdn.sweep_not_held().await?;
+                if let Some(wait) = published
+                    .claim_pass(HOLDING_SWEEP_MARKER, HOLDING_SWEEP_INTERVAL)
+                    .await?
+                {
+                    ctx.progress(format!("not due for {} s", wait.as_secs()));
+                    return Ok(wait);
+                }
+                // Each retirement runs in a task of its own, so none is cut half way.
+                let swept = tokio::select! {
+                    biased;
+                    _ = ctx.cancel.cancelled() => {
+                        return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                    }
+                    swept = state.ab_cdn.sweep_not_held() => swept?,
+                };
                 if swept.refused {
                     tracing::warn!(
                         "asset-bundle holding sweep refused: the content catalogue is empty or its sync is not complete"
@@ -2366,7 +2378,7 @@ pub fn spawn_jobs(state: &Shared, jobs: &crate::jobs::Jobs) {
                     swept.lists_filled,
                     if swept.lists_missing { "; shared bundle retirement held back by a manifest without a list" } else { "" },
                 ));
-                Ok(())
+                Ok(HOLDING_SWEEP_INTERVAL)
             }
         },
     );
@@ -2616,12 +2628,22 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    const COUNT_NOT_HELD: &str = include_str!("ab_cdn_not_held.sql");
+
+    /// The count an operator runs before a first pass keeps the sweep's rule.
     #[test]
-    fn holding_sweep_waits_for_the_first_hourly_interval() {
-        let schedule = holding_sweep_schedule();
-        assert_eq!(schedule.interval, Duration::from_secs(3600));
-        assert_eq!(schedule.jitter, Duration::from_secs(300));
-        assert!(!schedule.run_on_start);
+    fn the_count_of_keys_not_held_is_written_with_the_sweeps_rule() {
+        let words = |sql: &str| {
+            sql.replace('(', " ( ")
+                .replace(')', " ) ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let count = words(COUNT_NOT_HELD);
+        for rule in [not_held_sql!("n.entity_id"), catalogue_live_sql!()] {
+            assert!(count.contains(&words(rule)), "{rule}");
+        }
     }
 
     #[test]
@@ -6170,6 +6192,12 @@ mod tests {
                 )
             }
         };
+        let counted = async || -> Vec<(String, i64, i64)> {
+            sqlx::query_as(COUNT_NOT_HELD)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
         let refused = Swept {
             refused: true,
             ..Default::default()
@@ -6178,6 +6206,7 @@ mod tests {
         // A complete sync over an empty content catalogue: a wiped database.
         sync.set_state(crate::content::SyncState::Syncing);
         assert_eq!(a.sweep_not_held().await.unwrap(), refused);
+        assert_eq!(counted().await, []);
         assert!(
             retire_manifests_not_held(&pool, 10)
                 .await
@@ -6211,6 +6240,7 @@ mod tests {
         };
         assert_eq!(worlds_state(&pool).await.unwrap(), Worlds::NoScene);
         assert_eq!(a.sweep_not_held().await.unwrap(), no_scene);
+        assert_eq!(counted().await, []);
         assert_eq!(stored(&left).await, (true, true, true));
         assert_eq!(stored(&world).await, (true, true, true));
         sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, 'test')")
@@ -6329,6 +6359,18 @@ mod tests {
             "the second replica does not run"
         );
         assert_eq!(
+            counted().await,
+            [
+                ("files".to_string(), 2, 8),
+                (
+                    "manifests".to_string(),
+                    1,
+                    i64::try_from(body.len()).unwrap()
+                ),
+            ],
+            "the count names what the pass then retires"
+        );
+        assert_eq!(
             a.sweep_not_held().await.unwrap(),
             Swept {
                 manifests: 1,
@@ -6343,6 +6385,7 @@ mod tests {
             .unwrap()
             .expect("the lease is free");
         assert_eq!(b.sweep_not_held().await.unwrap(), Swept::default());
+        assert_eq!(counted().await, []);
         next.release().await;
 
         assert_eq!(stored(&left).await, (false, false, false));

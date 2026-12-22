@@ -341,8 +341,8 @@ deadlines and reports. A slow mount delays only its own next pass.
     the configured interval and reports failures to the dispatcher.
   - `community-content-gc` collects orphaned community bodies every 15
     minutes with startup jitter and a 30-minute maximum error backoff.
-  - `ab-cdn-holding-sweep` retires obsolete published files after its
-    first hourly interval and startup jitter, then hourly.
+  - `ab-cdn-holding-sweep` retires obsolete published files hourly, on the
+    deadline its store's marker records.
 
   On lease acquisition the two partial-upload operations independently add
   up to 10% of their configured interval, capped at 15 seconds, before the
@@ -565,14 +565,25 @@ source answers 404 or 403 for is served from its row.
   and a later request streams it from the sources, since a bundle's key
   names no entity. Denial stops a shared bundle being stored, not served.
 - **The holding sweep.** The leased operation `ab-cdn-holding-sweep` runs every hour
-  (first pass one interval after start, up to 5 minutes of jitter) on one
-  replica.
+  on one replica.
+  - *Schedule.* The empty `.holding-sweep-v1` file at the store's root records
+    when the last pass started; a new lease holder waits only what is left of
+    the hour. The file is written before the pass removes anything, so holders
+    that follow one another start at most one pass an hour, and an interrupted
+    pass goes on in the next one. The file is no lock: only the lease keeps two
+    replicas from starting a pass at the same moment. A store without the
+    file waits one interval first, which leaves time to run
+    `ab_cdn_not_held.sql`, the read-only count of what the passes would
+    retire. Losing the file costs that wait.
   - *Guard.* It retires nothing unless the content sync is complete (state
     `Syncing`, on a node that is no unsynced copy of a peer) and
     `content.deployments` holds a live row. The live-row condition is also
     part of the manifest statement and of each batch's holding read, and the
-    guard is asked again before each batch of files. A wiped, restoring or
-    bootstrapping catalogue therefore removes nothing.
+    guard is asked again before each batch of files. A wiped or
+    bootstrapping catalogue therefore removes nothing. A node that serves
+    unsynced as its own authority is always `Syncing`, so a catalogue a
+    restore has partly filled passes: stop such a node while its database is
+    restored.
   - *Worlds guard.* An entity absent from the worlds catalogue counts as not
     held only while `worlds.world_scenes` holds a row and no `scenes` row of
     `worlds.mirror_passes` is incomplete (`pass_completed_at` null or `cursor`
@@ -730,7 +741,7 @@ touches `ops.imposter_bakes`.
 | Wait of a manifest's write for the shared bundles' ledger rows | 5 s | `RELIED_LOCK_WAIT` |
 | Holding answer lifetime, entries | 60 s, 65,536 | `HELD_TTL`, `HELD_ENTRIES` |
 | Holding and manifest row read timeout | 5 s | `STORE_READ_TIMEOUT` |
-| Holding sweep interval, jitter | 1 hour, up to 300 s | `HOLDING_SWEEP_INTERVAL`, the job's registration |
+| Holding sweep interval, counted from the start of the last pass | 1 hour | `HOLDING_SWEEP_INTERVAL`, `.holding-sweep-v1` |
 | Holding sweep cap per pass, rows per statement | 1,000, 1,000 | `HOLDING_SWEEP_CAP`, `HOLDING_SWEEP_BATCH` |
 | Conversion publication deadline per entity | 10 minutes | `PUBLICATION_DEADLINE` |
 | Request storing | on | `AB_CDN_STORE_ON_REQUEST` |
@@ -918,7 +929,7 @@ and the manifest rows fail instead of skipping under `GITHUB_ACTIONS`. Sub-rules
 | A results CDN that fails or does not answer turns a key gone upstream into a quick 404, remembered 10 s, and holds no upstream slot | `a_results_outage_answers_gone_keys_404_and_holds_no_upstream_slot`, `a_failed_results_read_after_gone_is_a_miss_and_without_upstream_a_failure` |
 | A denial retires the shared bundles only its manifest listed, across replicas and races; not held keeps them | `a_denial_retires_the_shared_bundles_only_its_manifest_listed`, `the_postgres_sweep_retires_a_denied_manifests_unlisted_bundles`, `an_entity_denied_after_publication_is_404_and_retired_on_both_replicas`, `a_shared_bundle_a_manifest_written_meanwhile_relies_on_outlives_a_denial`, `a_manifest_write_after_a_retirement_of_its_shared_bundle_stores_nothing_until_republished`, `a_manifest_relying_on_an_unrecorded_shared_bundle_adopts_it_and_is_stored`, `a_retirement_refuses_a_refresh_started_before_it`, `the_holding_sweep_retires_what_is_not_held_and_leaves_shared_bundles`, `the_sweep_fills_missing_manifest_lists_before_a_denial_retires_bundles` |
 | A refresh of the same bytes at the generation read takes no lock | `a_same_bytes_refresh_takes_no_lock` |
-| The holding sweep: guard, worlds guard with its reason and counts, shared bundles left, cap, walk past one batch | `the_holding_sweep_retires_what_is_not_held_and_leaves_shared_bundles`, `the_holding_sweep_stops_at_its_cap_and_the_next_pass_goes_on`, `the_holding_sweep_on_postgres_guards_the_catalogue_and_retires_once`, `the_holding_sweep_retires_what_the_node_stopped_holding_and_a_source_404_nothing`, `the_holding_sweep_retires_for_both_processes`, `the_holding_sweep_retires_only_denied_entities_while_worlds_cannot_decide`, `the_holding_sweep_walks_the_ledger_past_one_batch` |
+| The holding sweep: guard, worlds guard with its reason and counts, shared bundles left, cap, walk past one batch | `the_holding_sweep_retires_what_is_not_held_and_leaves_shared_bundles`, `the_holding_sweep_stops_at_its_cap_and_the_next_pass_goes_on`, `the_holding_sweep_on_postgres_guards_the_catalogue_and_retires_once`, `the_holding_sweep_retires_what_the_node_stopped_holding_and_a_source_404_nothing`, `the_holding_sweep_retires_for_both_processes`, `the_holding_sweep_retires_only_denied_entities_while_worlds_cannot_decide`, `the_holding_sweep_walks_the_ledger_past_one_batch`, `a_due_holding_sweep_runs_whoever_takes_its_lease`, `the_count_of_keys_not_held_is_written_with_the_sweeps_rule` |
 | The conversion job publishes through the same path | `a_converted_result_is_published_with_its_files`, `a_result_denied_during_its_publication_is_not_published`, `a_result_whose_holding_cannot_be_read_is_not_published`, `a_holding_lost_during_a_publication_stores_no_later_manifest`, `a_result_retired_during_its_publication_stays_retired`, `a_result_with_a_listed_file_unavailable_publishes_no_manifest`, `a_result_file_cut_short_oversized_or_compressed_is_not_published`, `a_stalled_result_publication_is_cut_and_the_next_entity_publishes` |
 | Realm table: names, spellings, implicit `main`, startup checks and the unread-directory warning | `a_request_resolves_by_name_or_by_any_form_of_a_configured_spelling`, `the_implicit_spellings_join_main_unless_an_entry_names_them`, `the_realm_a_client_of_this_node_names_resolves_to_main`, `the_realm_the_web_client_names_resolves_without_a_realm_table`, `an_invalid_table_is_refused`, `the_realm_table_is_checked_at_startup`, `settings_resolve_defaults_and_require_a_realm_to_bake`, `a_realm_with_no_publication_directory_is_refused_at_startup`, `publication_directories_stay_apart_from_bakes`, `unread_realm_directories_are_listed_bounded` |
 | An unknown realm is read through to the upstream and keeps, bakes and publishes nothing durable; without an upstream it is a 404 | `an_unknown_realm_is_read_through_and_keeps_nothing`, `an_unknown_realm_without_an_upstream_is_a_404`, `an_unknown_realm_leaves_no_file_and_no_ledger_row`, `the_realm_the_web_client_names_resolves_without_a_realm_table` |

@@ -1737,6 +1737,25 @@ impl PublishedStore {
         Ok((removed, bytes))
     }
 
+    /// Claims the next pass of the series `marker` names, a dot-prefixed file
+    /// under the root (so never a key) that every owner of the store shares:
+    /// `None` when a pass is due, else how long to wait. The pass is recorded
+    /// before it runs, so owners that take turns start one per `interval`. The
+    /// caller's lease keeps claims apart: of two at the same moment, both or
+    /// neither can be due. A store without the marker waits its first interval.
+    pub(crate) async fn claim_pass(
+        &self,
+        marker: &'static str,
+        interval: Duration,
+    ) -> Result<Option<Duration>> {
+        let path = self.root.join(marker);
+        tokio::task::spawn_blocking(move || {
+            claim_pass_at(&path, interval).with_context(|| format!("claiming {}", path.display()))
+        })
+        .await
+        .context("pass marker task")?
+    }
+
     /// Explicit retirement of the key `rel` by its publisher, in a task of
     /// its own: under the key's hold the file is removed, the directory
     /// synced and the row deleted, so no publication interleaves (one that
@@ -1966,6 +1985,42 @@ fn holds(target: &Path, expected: Record) -> bool {
         return false;
     }
     hash_reader(&mut file).is_ok_and(|found| found == expected)
+}
+
+/// [`PublishedStore::claim_pass`] on the empty file `marker`, whose
+/// modification time is when the last pass was claimed.
+fn claim_pass_at(marker: &Path, interval: Duration) -> std::io::Result<Option<Duration>> {
+    use std::io::ErrorKind::{AlreadyExists, NotFound};
+    let record = || match std::fs::File::create_new(marker) {
+        Ok(_) => Ok(true),
+        // Another owner recorded it meanwhile.
+        Err(e) if e.kind() == AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    };
+    // By open: a lookup on a network mount can answer from a stale cached entry.
+    let meta = match open_no_follow(marker).and_then(|file| file.metadata()) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == NotFound => return record().map(|_| Some(interval)),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_file() || meta.len() != 0 {
+        return Err(std::io::Error::other("not an empty regular file"));
+    }
+    let wait = match std::time::SystemTime::now().duration_since(meta.modified()?) {
+        Ok(age) => interval.checked_sub(age).filter(|left| !left.is_zero()),
+        // The mount's clock runs a little ahead of this one's.
+        Err(ahead) if ahead.duration() < interval => Some(interval),
+        Err(_) => None,
+    };
+    if wait.is_some() {
+        return Ok(wait);
+    }
+    match std::fs::remove_file(marker) {
+        Ok(()) => {}
+        Err(e) if e.kind() == NotFound => return Ok(Some(interval)),
+        Err(e) => return Err(e),
+    }
+    Ok((!record()?).then_some(interval))
 }
 
 fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {

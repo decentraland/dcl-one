@@ -944,6 +944,44 @@ async fn the_staging_sweep_spares_young_files_and_quarantine() {
     assert_eq!(names(&quarantined), vec!["k.abc"]);
 }
 
+/// Owners that take turns claim one pass per interval between them, a store
+/// without the marker waits its first interval, and a marker nobody wrote
+/// this way claims nothing.
+#[tokio::test]
+async fn a_pass_is_claimed_once_per_interval_across_owners() {
+    const MARKER: &str = ".test-pass-v1";
+    let hour = Duration::from_secs(3600);
+    let dir = tempdir("publication-claim-pass");
+    let (a, b) = (store_at(&dir.0), store_at(&dir.0));
+    let marker = dir.0.join(MARKER);
+
+    assert_eq!(a.claim_pass(MARKER, hour).await.unwrap(), Some(hour));
+    let left = b.claim_pass(MARKER, hour).await.unwrap().unwrap();
+    assert!(
+        left <= hour && left > hour - Duration::from_secs(60),
+        "{left:?}"
+    );
+
+    age(&marker, hour);
+    assert_eq!(b.claim_pass(MARKER, hour).await.unwrap(), None);
+    assert!(a.claim_pass(MARKER, hour).await.unwrap().is_some());
+
+    std::fs::write(&marker, b"not a marker").unwrap();
+    age(&marker, hour * 2);
+    assert!(a.claim_pass(MARKER, hour).await.is_err());
+    assert_eq!(std::fs::read(&marker).unwrap(), b"not a marker");
+    #[cfg(unix)]
+    {
+        let outside = dir.0.join("outside");
+        std::fs::write(&outside, b"").unwrap();
+        age(&outside, hour * 2);
+        std::fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink(&outside, &marker).unwrap();
+        assert!(a.claim_pass(MARKER, hour).await.is_err());
+        assert_eq!(std::fs::read_link(&marker).unwrap(), outside);
+    }
+}
+
 /// A lone publication store uses the same scheduler as a full node.
 #[tokio::test]
 async fn the_staging_sweep_runs_under_file_maintenance() {
