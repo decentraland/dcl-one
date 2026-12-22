@@ -2056,6 +2056,8 @@
           "processing": "Processing",
           "not_eligible": "Not Eligible",
           "not_eligible_tooltip": "Not enough activity in the cycle to be eligible for rewards.",
+          "included": "Included in World Reward",
+          "included_tooltip": "A World earns one reward. This scene's activity counted towards it.",
           "usdc": "{amount} USDC",
           "view_transaction": "View transaction",
           "cycle_error": "Couldn't load this cycle."
