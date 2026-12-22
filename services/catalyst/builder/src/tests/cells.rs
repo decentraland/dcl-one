@@ -64,18 +64,8 @@ where
 /// A pool over a fresh scratch database for one world, whose sessions
 /// commit without waiting for the disk.
 pub async fn world_pool(connections: u32) -> Option<sqlx::PgPool> {
-    let pool = crate::db::scratch::isolated_pool(connections).await?;
-    let options = pool
-        .connect_options()
-        .as_ref()
-        .clone()
-        .options([("synchronous_commit", "off")]);
-    pool.close().await;
-    Some(
-        sqlx::postgres::PgPoolOptions::new()
-            .max_connections(connections)
-            .connect_lazy_with(options),
-    )
+    crate::db::scratch::isolated_pool_with_options(connections, &[("synchronous_commit", "off")])
+        .await
 }
 
 /// Appends the line `line` makes to the `BUILDER_MATRIX_CELLS` file, when
