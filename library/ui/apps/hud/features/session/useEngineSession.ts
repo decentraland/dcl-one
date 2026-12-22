@@ -4703,7 +4703,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         // the lobby asked for the home before the engine knew the account: ask again for its own
         if (login != null) driver.send({ kind: 'getHomeScene' })
         welcomeLink.current = urlDestination.current
-        urlDestination.current = null
+        if (urlDestination.current?.kind !== 'world') urlDestination.current = null
         // only a sign-in that ran lands it: a run with nothing pending answers no /hud_login, and
         // one whose command was already answered keeps the stored sign-in it set
         if (login != null && hudStored.current != null) hudStored.current.landed = true
@@ -4945,9 +4945,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // ?position shadow ?realm made a reload in a custom realm respawn in Genesis at the same
   // coordinates (a parcel launch passes DEFAULT_REALM explicitly). The engine's URL sync only
   // writes ?position when the realm honours one; realms with fixed scene urns (worlds) spawn at
-  // their base scene and ignore it anyway. Consumed by the first successful login — a failed one
-  // retries to the same destination, the engine having already launched there unheld, where the
-  // lobby can't work; after a sign-out the picker shows normally.
+  // their base scene and ignore it anyway. Keep a realm link until entry. Back from welcome or
+  // signing out under a ban must leave the next login on the link the engine still holds.
   const urlDestination = useRef<Destination>(
     (() => {
       const q = new URLSearchParams(location.search)
@@ -5613,7 +5612,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setWelcomeSaving(false)
     setWelcomeError(null)
     welcomeLink.current = null
-    heldDest.current = undefined
+    // A link launched under the terms hold is still waiting for its first trip.
+    if (urlDestination.current?.kind !== 'world') heldDest.current = undefined
     visitedTitle.current = ''
     pendingLogin.current = null
     // nothing to put back: a /hud_login's sign-in the engine still holds goes with the rest
@@ -5798,6 +5798,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       // desktop that is every sign-in: the engine puts its own realm in the address.
       if (urlDestination.current != null) {
         setWelcomePending(welcomeShown())
+        // The engine still has this link. Resume login without another web
+        // preflight or launch, either of which could strand the existing hold.
+        if (urlDestination.current.kind === 'world' && launchedRef.current) {
+          setDestinationPicked(true)
+          setBusy(true)
+          runPendingLogin(driver)
+        }
         return true
       }
       // Otherwise the lobby: launch now holding the world back, so signing in, the avatar and
@@ -6176,6 +6183,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       : loaderActive
         ? 'entering'
         : 'world'
+
+  useEffect(() => {
+    if (phase === 'world') urlDestination.current = null
+  }, [phase])
 
   // Verifying your account: signed in to the lobby's held world, waiting for the sign-in and the
   // account's welcome answer (and an existing account's terms, answered for it). It gives up after

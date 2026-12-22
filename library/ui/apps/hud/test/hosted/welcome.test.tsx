@@ -293,6 +293,36 @@ describe('welcome page', () => {
     })
   })
 
+  it.each([
+    { native: false, accepted: true },
+    { native: false, accepted: false },
+    { native: true, accepted: true },
+    { native: true, accepted: false }
+  ])('keeps an unentered World link through sign-out (native $native, terms accepted $accepted)', async ({ native, accepted }) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=4,-2', async () => {
+      const driver = native ? manual() : new LaunchRecordingDriver(accepted)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: !accepted, newProfile: !accepted })
+      await waitFor(() => expect(h.session().phase).toBe(accepted ? 'entering' : 'welcome'))
+      act(() => h.session().logout())
+      await waitFor(() => expect(h.session().phase).toBe('login'))
+      driver.clearSent()
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: !accepted, newProfile: false })
+      if (!accepted) {
+        await waitFor(() => expect(driver.sentOf('acceptWelcome')).toHaveLength(1))
+        driver.emit({ kind: 'welcomeAccepted', ok: true })
+      }
+      await waitFor(() => expect(h.session().phase).toBe('entering'))
+      // With the terms already accepted the engine retries the link itself.
+      if (driver instanceof LaunchRecordingDriver) expect(driver.hosts).toHaveLength(1)
+      expect(driver.sentOf('teleport')).toHaveLength(accepted ? 0 : 1)
+      if (!accepted) expect(driver.last('teleport')).toMatchObject({ realm: 'club.dcl.eth', x: 4, y: -2 })
+    })
+  })
+
   it('forgets the page on sign-out', async () => {
     const h = renderSession(undefined, manual())
     await signIn(h)
