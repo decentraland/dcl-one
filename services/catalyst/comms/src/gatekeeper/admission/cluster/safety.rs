@@ -1192,7 +1192,10 @@ pub(crate) async fn sample_held(pool: &PgPool) -> Result<(), sqlx::Error> {
                                WHERE g.source_incarnation::text = d.pulse_source))),
          superseded AS (
              SELECT r.wallet, r.created_at FROM social.island_takeover_receipts r
+             LEFT JOIN social.island_cleanup_dispatches d
+                    ON d.dispatch_id = r.latest_dispatch AND d.wallet = r.wallet
              WHERE NOT r.acknowledged AND r.retired_by_source IS NULL
+               AND d.state IS DISTINCT FROM 'confirmed'
                AND EXISTS (SELECT 1 FROM social.pulse_authority_generation)
                AND NOT EXISTS (SELECT 1 FROM social.pulse_authority_generation g
                                WHERE g.source_incarnation::text = r.source_incarnation)
@@ -2113,6 +2116,21 @@ mod durable_tests {
                 .unwrap()
                 .unwrap();
         }
+        // A confirmed removal holds nobody: admission lets this wallet in.
+        store
+            .prepare_takeover("confirmed", &old, "next", &takeover("one"))
+            .await
+            .unwrap();
+        let removed = store
+            .begin_takeover("confirmed", &old, &takeover("one"), 0)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .settle(removed.dispatch_id, Settlement::Confirmed)
+            .await
+            .unwrap();
+        store.snapshot("confirmed").await.unwrap();
         sqlx::query("UPDATE social.island_takeover_receipts SET created_at=timezone('UTC',now())-interval '1 hour'").execute(&store.pool).await.unwrap();
         sqlx::query("UPDATE social.island_cleanup_dispatches SET created_at=timezone('UTC',now())-interval '2 hours' WHERE wallet='uncertain'").execute(&store.pool).await.unwrap();
         // Without a registered Pulse nothing proves the receipts' own was replaced.
