@@ -81,6 +81,11 @@ export interface ToolContext {
      * scene folder (see `RendererToolSurface.preview`). The tool deletes them when done.
      */
     writeUntracked(files: Record<string, Uint8Array>): Promise<void>;
+    /**
+     * Which of the tool's own files no code, composite or JSON of the scene names. Empty when that
+     * can't be told. The editor reads those files itself; the tool learns only about its own.
+     */
+    unnamed(paths: string[]): Promise<string[]>;
     /** Delete files outside the undo history (housekeeping such as orphaned outputs). */
     removeUntracked(paths: string[]): Promise<void>;
   };
@@ -132,6 +137,12 @@ export interface EditorTool<State = any, Action = any> {
   /** Shown only when the host lists the tool in `experimentalTools` (Creator Hub's Experimental settings). */
   experimental?: boolean;
   activate(ctx: ToolContext): Promise<ToolSession<State, Action>>;
+  /** A way in from a selected entity's model: a button that opens the tool on that entity. */
+  editModel?: {
+    label: string;
+    applies(src: string): boolean;
+    action(entity: Entity): Action;
+  };
   /** Ground for placing items, from a context with no viewport surface. */
   ground?(ctx: ToolContext): ToolGround;
   /** Controls in the side panel. A tool has a `Panel`, an `Overlay`, or both. */

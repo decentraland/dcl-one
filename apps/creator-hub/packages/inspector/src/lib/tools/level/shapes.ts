@@ -1,0 +1,128 @@
+import type { Solid, Vec3 } from './solid';
+import { bounds, boxSolid, round, volume } from './solid';
+
+export type ShapeKind = 'box' | 'ramp' | 'stairs';
+
+/** The way a ramp or a flight of stairs rises. */
+export type Rise = 'x+' | 'x-' | 'z+' | 'z-';
+
+/** The height of a step the tool aims for, in metres. */
+const STEP_HEIGHT = 0.25;
+/** The shallowest step it makes. */
+const MIN_TREAD = 0.2;
+export const MIN_STEPS = 2;
+const MAX_STEPS = 64;
+
+/** A side profile (metres along the rise, metres up) as wide as the block, in the block's space. */
+function prism(profile: Array<[number, number]>, width: number, rise: Rise, material: string) {
+  const sign = rise[1] === '+' ? 1 : -1;
+  const place = (along: number, up: number, across: number): Vec3 =>
+    round(rise[0] === 'x' ? [along * sign, up, across] : [across, up, along * sign]);
+  const n = profile.length;
+  const near = profile.map((_, i) => i);
+  const loops = [
+    near,
+    near.map(i => i + n).reverse(),
+    ...near.map(i => [(i + 1) % n, i, i + n, ((i + 1) % n) + n]),
+  ];
+  const solid: Solid = {
+    vertices: [-width / 2, width / 2].flatMap(across =>
+      profile.map(([along, up]) => place(along, up, across)),
+    ),
+    faces: loops.map((loop, i) => ({ id: i + 1, loop, material })),
+    nextFaceId: loops.length + 1,
+  };
+  if (volume(solid) > 0) return solid;
+  return { ...solid, faces: solid.faces.map(f => ({ ...f, loop: f.loop.slice().reverse() })) };
+}
+
+type Size = { x: number; y: number; z: number };
+
+const lengthOf = (size: Size, rise: Rise) => (rise[0] === 'x' ? size.x : size.z);
+const widthOf = (size: Size, rise: Rise) => (rise[0] === 'x' ? size.z : size.x);
+
+export function rampSolid(size: Size, rise: Rise, material: string): Solid {
+  const half = lengthOf(size, rise) / 2;
+  const profile: Array<[number, number]> = [
+    [-half, 0],
+    [half, 0],
+    [half, size.y],
+  ];
+  return prism(profile, widthOf(size, rise), rise, material);
+}
+
+export function stepCount(size: Size, rise: Rise): number {
+  const most = Math.min(MAX_STEPS, Math.floor(lengthOf(size, rise) / MIN_TREAD));
+  return Math.max(MIN_STEPS, Math.min(most, Math.round(size.y / STEP_HEIGHT)));
+}
+
+export function stairsSolid(size: Size, rise: Rise, material: string): Solid {
+  const steps = stepCount(size, rise);
+  const depth = lengthOf(size, rise);
+  const profile: Array<[number, number]> = [[-depth / 2, 0]];
+  for (let i = 0; i < steps; i++) {
+    const along = -depth / 2 + (depth * i) / steps;
+    profile.push([along, (size.y * (i + 1)) / steps]);
+    profile.push([along + depth / steps, (size.y * (i + 1)) / steps]);
+  }
+  profile.push([depth / 2, 0]);
+  return prism(profile, widthOf(size, rise), rise, material);
+}
+
+export function makeSolid(kind: ShapeKind, size: Size, rise: Rise, material: string): Solid {
+  if (kind === 'ramp') return rampSolid(size, rise, material);
+  if (kind === 'stairs') return stairsSolid(size, rise, material);
+  return boxSolid(size, material);
+}
+
+/** How steep a ramp or a flight of stairs is, in degrees. */
+export const steepness = (size: Size, rise: Rise) =>
+  (Math.atan2(size.y, lengthOf(size, rise)) * 180) / Math.PI;
+
+/**
+ * The smooth ramp a player walks up instead of the steps: as steep as the line over the steps'
+ * edges, from the foot of the first step, then level to the back. Null once the block has been
+ * reshaped so that such a ramp no longer follows it; it then collides as it looks.
+ */
+export function stairsRamp(solid: Solid, rise: Rise): Solid | null {
+  const k = rise[0] === 'x' ? 0 : 2;
+  const sign = rise[1] === '+' ? 1 : -1;
+  const { min, max } = bounds(solid.vertices);
+  const front = sign > 0 ? min[k] : -max[k];
+  const back = sign > 0 ? max[k] : -min[k];
+  const height = max[1] - min[1];
+  // The front edge of the first step and of the top one.
+  const at = (v: Vec3) => v[k] * sign - front;
+  const first = Math.max(...solid.vertices.filter(v => at(v) < 1e-3).map(v => v[1] - min[1]));
+  const top = Math.min(...solid.vertices.filter(v => max[1] - v[1] < 1e-3).map(at));
+  if (first <= 0 || first >= height || top <= 0) return null;
+  const run = (height * top) / (height - first);
+  const depth = back - front;
+  const profile: Array<[number, number]> =
+    run < depth - 1e-3
+      ? [
+          [0, 0],
+          [depth, 0],
+          [depth, height],
+          [run, height],
+        ]
+      : [
+          [0, 0],
+          [depth, 0],
+          [depth, height],
+        ];
+  const w = 2 - k;
+  const ramp = prism(profile, max[w] - min[w], rise, '');
+  const share = volume(ramp) / volume(solid);
+  if (share < 0.6 || share > 1.02) return null;
+  const middle = (min[w] + max[w]) / 2;
+  return {
+    ...ramp,
+    vertices: ramp.vertices.map(v => {
+      const moved: Vec3 = [v[0], v[1] + min[1], v[2]];
+      moved[k] += front * sign;
+      moved[w] += middle;
+      return round(moved);
+    }),
+  };
+}

@@ -4,12 +4,18 @@ import {
   faceNormal,
   findFace,
   isSound,
-  pushPull,
+  pushPull as tryPushPull,
   raycastSolid,
   solidEdges,
   triangulate,
   volume,
 } from './solid';
+
+/** The moved solid, or null when the move is refused. */
+const pushPull = (...args: Parameters<typeof tryPushPull>) => {
+  const result = tryPushPull(...args);
+  return 'solid' in result ? result.solid : null;
+};
 
 const box = () => boxSolid({ x: 2, y: 2, z: 2 }, 'grey');
 const facing = (solid: Solid, dir: Vec3) =>
@@ -103,7 +109,7 @@ describe('when pushing or pulling a face', () => {
     solid = pushPull(solid, roofs[2].id, 2)!;
     const inner = facing(solid, [1, 0, 0]).find(f => centreOf(solid, f.loop, 0) < 2)!;
     expect(pushPull(solid, inner.id, 1)).not.toBeNull();
-    expect(pushPull(solid, inner.id, 2)).toBeNull();
+    expect(tryPushPull(solid, inner.id, 2)).toEqual({ problem: 'touches' });
     expect(pushPull(solid, inner.id, 3)).toBeNull();
   });
 

@@ -35,6 +35,7 @@ import {
   spawnsMultiplayerServer,
   usesRealmServer,
 } from './realm-server-logs';
+import { clearUnusedLevelFiles, ignoreUnusedLevelFiles } from './level-files';
 import {
   addDependencyOverrides,
   clearTemplateDescription,
@@ -386,6 +387,8 @@ async function getServerMode(path: string): Promise<'none' | 'realm' | 'own'> {
 
 async function doStart(path: string, opts: StartOptions, generation: number): Promise<string> {
   const { retry = true } = opts;
+  // A deploy that crashed may have left block files out of what the preview serves.
+  restoreLevelFiles(path);
   const stopped = () => stopGeneration(path) !== generation;
 
   // The scene-level landscapeTerrain opt-out overrides the preview preference
@@ -609,6 +612,29 @@ function excludeEditorFiles(path: string) {
   }
 }
 
+// Run a deploy's file collection without the level editor's unused files: the CLI has read every
+// file it will upload by the time it reports it is ready. A failure deploys them too.
+async function withoutUnusedLevelFiles<T>(path: string, collect: () => Promise<T>): Promise<T> {
+  try {
+    ignoreUnusedLevelFiles(path);
+  } catch (error) {
+    log.warn('[CLI] Could not leave out the unused level editor files', { path, error });
+  }
+  try {
+    return await collect();
+  } finally {
+    restoreLevelFiles(path);
+  }
+}
+
+function restoreLevelFiles(path: string) {
+  try {
+    clearUnusedLevelFiles(path);
+  } catch (error) {
+    log.warn('[CLI] Could not restore .dclignore', { path, error });
+  }
+}
+
 // ############################################################################################
 // TODO: Remove this after a couple of months...
 export async function legacyDeploy({
@@ -621,22 +647,25 @@ export async function legacyDeploy({
   }
   excludeEditorFiles(path);
   const port = await getAvailablePort();
-  const process = run('@dcl/sdk-commands', 'sdk-commands', {
-    args: [
-      'deploy',
-      '--no-browser',
-      '--port',
-      port.toString(),
-      ...(target ? ['--target', target] : []),
-      ...(targetContent ? ['--target-content', targetContent] : []),
-    ],
-    cwd: path,
-    env: await getEnv(path),
-    workspace: path,
-  });
+  const process = await withoutUnusedLevelFiles(path, async () => {
+    const deploying = run('@dcl/sdk-commands', 'sdk-commands', {
+      args: [
+        'deploy',
+        '--no-browser',
+        '--port',
+        port.toString(),
+        ...(target ? ['--target', target] : []),
+        ...(targetContent ? ['--target-content', targetContent] : []),
+      ],
+      cwd: path,
+      env: await getEnv(path),
+      workspace: path,
+    });
 
-  // App ready at
-  await process.waitFor(/listening/i, /error:/i, { reject: 'stderr' });
+    // App ready at
+    await deploying.waitFor(/listening/i, /error:/i, { reject: 'stderr' });
+    return deploying;
+  });
 
   process.waitFor(/close the terminal/gi).then(() => process.kill());
 
@@ -791,22 +820,24 @@ async function startDeploy({
   const port = await getAvailablePort();
   const deployToken = support.deployResource && support.deployToken ? randomUUID() : undefined;
 
-  const { stop } = await runDeployCommand(
-    path,
-    [
-      '--dir',
+  const { stop } = await withoutUnusedLevelFiles(path, () =>
+    runDeployCommand(
       path,
-      '--no-browser',
-      '--port',
-      port.toString(),
-      ...(target ? ['--target', target] : []),
-      ...(targetContent ? ['--target-content', targetContent] : []),
-      '--programmatic',
-      '--yes',
-      ...(support.multiScene ? ['--multi-scene'] : []),
-      ...(language ? ['--language', language] : []),
-    ],
-    deployToken,
+      [
+        '--dir',
+        path,
+        '--no-browser',
+        '--port',
+        port.toString(),
+        ...(target ? ['--target', target] : []),
+        ...(targetContent ? ['--target-content', targetContent] : []),
+        '--programmatic',
+        '--yes',
+        ...(support.multiScene ? ['--multi-scene'] : []),
+        ...(language ? ['--language', language] : []),
+      ],
+      deployToken,
+    ),
   );
 
   deployServer = { stop };

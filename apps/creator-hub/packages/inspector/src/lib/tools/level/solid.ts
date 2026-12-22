@@ -6,7 +6,22 @@
  */
 export type Vec3 = [number, number, number];
 
-export type SolidFace = { id: number; loop: number[]; material: string };
+/**
+ * How a texture lies on a face, in metres of the block's own space, so it stays where it is
+ * when a face moves. `axes` are the directions its width and height run along; without them
+ * they follow from the face's normal: level on a wall, east and north on a floor.
+ */
+export type FaceUv = {
+  /** Metres one repeat covers, across and up. */
+  scale: [number, number];
+  /** Metres. */
+  offset: [number, number];
+  /** Degrees. */
+  rotation: number;
+  axes?: [Vec3, Vec3];
+};
+
+export type SolidFace = { id: number; loop: number[]; material: string; uv?: FaceUv };
 
 export type Solid = { vertices: Vec3[]; faces: SolidFace[]; nextFaceId: number };
 
@@ -32,7 +47,7 @@ export const normalize = (a: Vec3): Vec3 => {
   return [a[0] / l, a[1] / l, a[2] / l];
 };
 
-const round = (v: Vec3): Vec3 => v.map(n => Math.round(n * 1e5) / 1e5 + 0) as Vec3;
+export const round = (v: Vec3): Vec3 => v.map(n => Math.round(n * 1e5) / 1e5 + 0) as Vec3;
 
 export function boxSolid(size: { x: number; y: number; z: number }, material: string): Solid {
   const [x, y, z] = [size.x / 2, size.y, size.z / 2];
@@ -58,6 +73,12 @@ export function boxSolid(size: { x: number; y: number; z: number }, material: st
     faces: loops.map((loop, i) => ({ id: i + 1, loop, material })),
     nextFaceId: loops.length + 1,
   };
+}
+
+/** The lowest and highest corner of a set of points. */
+export function bounds(points: Vec3[]): { min: Vec3; max: Vec3 } {
+  const pick = (of: typeof Math.min) => [0, 1, 2].map(k => of(...points.map(p => p[k]))) as Vec3;
+  return { min: pick(Math.min), max: pick(Math.max) };
 }
 
 /** Twice the face's area, pointing out of the block. */
@@ -163,21 +184,87 @@ export function solidEdges(solid: Solid): Array<[number, number]> {
   return edges;
 }
 
+/** Why a shape is not a sound block. */
+export type SolidProblem =
+  /** Nothing, or nearly nothing, is left. */
+  | 'empty'
+  /** A part runs into another. */
+  | 'collides'
+  /** A part ends flat against another, which would leave a hidden wall between them. */
+  | 'touches'
+  /** The faces don't close: a move this editor can't work out. */
+  | 'unsupported';
+
+export type PushPull = { solid: Solid } | { problem: SolidProblem };
+
+/**
+ * The same shape written one way: faces numbered in order, corners in order of first use. Two
+ * blocks edited into the same shape then make the same file. Face `n` of the list gets id `n + 1`.
+ */
+export function canonical(solid: Solid): Solid {
+  const { vertices, loops } = compact(
+    solid.vertices,
+    solid.faces.map(f => f.loop),
+  );
+  return {
+    vertices,
+    faces: solid.faces.map((f, i) => ({ ...f, id: i + 1, loop: loops[i] })),
+    nextFaceId: solid.faces.length + 1,
+  };
+}
+
+/** Only the vertices the loops use, in order of first use. */
+function compact(vertices: Vec3[], loops: number[][]): { vertices: Vec3[]; loops: number[][] } {
+  const index = new Map<number, number>();
+  const kept: Vec3[] = [];
+  const keep = (v: number) => {
+    if (!index.has(v)) index.set(v, kept.push(vertices[v]) - 1);
+    return index.get(v)!;
+  };
+  return { loops: loops.map(loop => loop.map(keep)), vertices: kept };
+}
+
 /**
  * Move a face along its normal by `distance` metres, out (positive) or in. A side that
  * already runs along the normal grows or shrinks with it; elsewhere a new side appears.
  * `newSides` always adds new sides when pulling out, so the added part can be shaped on its
- * own. Returns null when the result would not be a sound block.
+ * own. Says why when the result would not be a sound block.
  */
 export function pushPull(
   solid: Solid,
   faceId: number,
   distance: number,
   newSides = false,
-): Solid | null {
+): PushPull {
   const face = findFace(solid, faceId);
-  if (!face) return null;
-  if (Math.abs(distance) < WELD) return solid;
+  if (!face) return { problem: 'unsupported' };
+  if (Math.abs(distance) < WELD) return { solid };
+  const direct = slide(solid, faceId, distance, newSides);
+  if ('solid' in direct) return direct;
+  // The way there may pass the end of a side, where the face starts to run along another one:
+  // stop at each such height and go on from there.
+  const normal = faceNormal(solid, face);
+  const start = solid.vertices[face.loop[0]];
+  const heights = solid.vertices
+    .map(v => dot(normal, sub(v, start)) * Math.sign(distance))
+    .filter(h => h > WELD && h < Math.abs(distance) - WELD)
+    .sort((a, b) => a - b)
+    .filter((h, i, all) => i === 0 || h - all[i - 1] > WELD);
+  let done = 0;
+  let current = solid;
+  for (const height of [...heights, Math.abs(distance)]) {
+    const next = slide(current, faceId, (height - done) * Math.sign(distance), newSides && !done);
+    if ('problem' in next) return heights.length > 0 ? next : direct;
+    current = next.solid;
+    done = height;
+  }
+  return { solid: current };
+}
+
+/** {@link pushPull} in one go, for a face that meets the same sides all the way. */
+function slide(solid: Solid, faceId: number, distance: number, newSides: boolean): PushPull {
+  const face = findFace(solid, faceId);
+  if (!face) return { problem: 'unsupported' };
   const normal = faceNormal(solid, face);
   const vertices = solid.vertices.slice();
   const faces = solid.faces.map(f => ({ ...f, loop: f.loop.slice() }));
@@ -194,25 +281,59 @@ export function pushPull(
   face.loop.forEach((v, i) => {
     const w = face.loop[(i + 1) % face.loop.length];
     const [v2, w2] = [moved.get(v)!, moved.get(w)!];
-    const edgeAt = (loop: number[]) =>
-      loop.findIndex((a, k) => a === w && loop[(k + 1) % loop.length] === v);
-    const neighbour = faces.find(f => f.id !== faceId && edgeAt(f.loop) >= 0);
-    const original = neighbour && findFace(solid, neighbour.id);
+    const original = acrossEdge(solid, face, v, w);
+    const neighbour = original && faces.find(f => f.id === original.id)!;
+    const at = neighbour?.loop.findIndex(
+      (a, k, loop) => a === w && loop[(k + 1) % loop.length] === v,
+    );
+    const side = original && faceNormal(solid, original);
+    // A wall that stands on this edge is covered as the face rises, so it always follows.
+    const inward = cross(normal, sub(solid.vertices[w], solid.vertices[v]));
+    const wall = side && dot(side, inward) > 0;
     const slides =
-      original &&
-      !(newSides && distance > 0) &&
-      Math.abs(dot(faceNormal(solid, original), normal)) < PARALLEL;
-    if (slides) neighbour.loop.splice(edgeAt(neighbour.loop) + 1, 0, w2, v2);
-    else faces.push({ id: nextFaceId++, loop: [v, w, w2, v2], material: face.material });
+      side && (wall || !(newSides && distance > 0)) && Math.abs(dot(side, normal)) < PARALLEL;
+    if (slides && at! >= 0) neighbour!.loop.splice(at! + 1, 0, w2, v2);
+    else
+      faces.push({
+        id: nextFaceId++,
+        loop: [v, w, w2, v2],
+        material: face.material,
+        // A side runs in directions of its own, so it takes the size of the texture only.
+        ...(face.uv ? { uv: { scale: face.uv.scale, offset: [0, 0], rotation: 0 } } : {}),
+      });
   });
 
   const result = tidy({ vertices, faces, nextFaceId });
+  if (volume(result) < 1e-6 || !findFace(result, faceId)) return { problem: 'empty' };
   const normals = new Map(solid.faces.map(f => [f.id, faceNormal(solid, f)]));
-  const kept = result.faces.every(f => {
+  const turned = result.faces.some(f => {
     const before = normals.get(f.id);
-    return !before || dot(before, faceNormal(result, f)) > 0.99;
+    return before && dot(before, faceNormal(result, f)) < 0.99;
   });
-  return kept && findFace(result, faceId) && isSound(result) ? result : null;
+  if (turned) return { problem: 'collides' };
+  const problem = solidProblem(result);
+  return problem ? { problem } : { solid: result };
+}
+
+/**
+ * The face on the other side of an edge. Where parts of a block touch along an edge, four
+ * faces meet there: it is the first one reached going through the inside of the block.
+ */
+function acrossEdge(solid: Solid, face: SolidFace, v: number, w: number): SolidFace | undefined {
+  const candidates = solid.faces.filter(({ id, loop }) => {
+    if (id === face.id) return false;
+    return loop.some((a, k) => a === w && loop[(k + 1) % loop.length] === v);
+  });
+  if (candidates.length < 2) return candidates[0];
+  const normal = faceNormal(solid, face);
+  const edge = sub(solid.vertices[w], solid.vertices[v]);
+  const inward = cross(normal, normalize(edge));
+  const angle = (other: SolidFace) => {
+    const dir = cross(faceNormal(solid, other), normalize(sub([0, 0, 0], edge)));
+    const a = Math.atan2(-dot(dir, normal), dot(dir, inward));
+    return a > 1e-6 ? a : a + 2 * Math.PI;
+  };
+  return candidates.reduce((best, f) => (angle(f) < angle(best) ? f : best));
 }
 
 /** Whether b lies on the line through a and c. */
@@ -220,6 +341,18 @@ function collinear(a: Vec3, b: Vec3, c: Vec3): boolean {
   const ab = sub(b, a);
   const bc = sub(c, b);
   return length(cross(ab, bc)) <= WELD * Math.max(length(ab), length(bc));
+}
+
+/** How often each directed edge is used. */
+function edgeCounts(faces: SolidFace[]): Map<string, number> {
+  const count = new Map<string, number>();
+  for (const { loop } of faces) {
+    loop.forEach((a, i) => {
+      const key = `${a},${loop[(i + 1) % loop.length]}`;
+      count.set(key, (count.get(key) ?? 0) + 1);
+    });
+  }
+  return count;
 }
 
 /** Weld, drop folded-back edges, split edges where a corner meets them, drop spare corners. */
@@ -248,14 +381,14 @@ function tidy(solid: Solid): Solid {
   }
   faces = faces.filter(f => f.loop.length > 2);
 
-  const directed = new Set<string>();
   const eachEdge = (loop: number[], cb: (a: number, b: number) => void) =>
     loop.forEach((a, i) => cb(a, loop[(i + 1) % loop.length]));
-  for (const { loop } of faces) eachEdge(loop, (a, b) => directed.add(`${a},${b}`));
+  const count = edgeCounts(faces);
+  const isOpen = (a: number, b: number) => count.get(`${a},${b}`) !== count.get(`${b},${a}`);
   const open = new Set<number>();
   for (const { loop } of faces) {
     eachEdge(loop, (a, b) => {
-      if (!directed.has(`${b},${a}`)) open.add(a).add(b);
+      if (isOpen(a, b)) open.add(a).add(b);
     });
   }
   if (open.size > 0) {
@@ -263,7 +396,7 @@ function tidy(solid: Solid): Solid {
       const loop: number[] = [];
       eachEdge(face.loop, (a, b) => {
         loop.push(a);
-        if (directed.has(`${b},${a}`)) return;
+        if (!isOpen(a, b)) return;
         const edge = sub(vertices[b], vertices[a]);
         const size = dot(edge, edge);
         const between = [...open]
@@ -294,15 +427,13 @@ function tidy(solid: Solid): Solid {
     if (spare) for (const face of using) face.loop = face.loop.filter(o => o !== v);
   }
 
-  const index = new Map<number, number>();
-  const kept: Vec3[] = [];
-  const keep = (v: number) => {
-    if (!index.has(v)) index.set(v, kept.push(vertices[v]) - 1);
-    return index.get(v)!;
-  };
+  const { vertices: kept, loops } = compact(
+    vertices,
+    faces.map(f => f.loop),
+  );
   return {
     vertices: kept,
-    faces: faces.map(f => ({ ...f, loop: f.loop.map(keep) })),
+    faces: faces.map((f, i) => ({ ...f, loop: loops[i] })),
     nextFaceId: solid.nextFaceId,
   };
 }
@@ -316,22 +447,20 @@ export function volume(solid: Solid): number {
   return six / 6;
 }
 
-/** Closed, flat-faced, with no face crossing another, touching its back or itself. */
-export function isSound(solid: Solid): boolean {
+/** What is wrong with a shape, or null for a sound one. */
+export function solidProblem(solid: Solid): SolidProblem | null {
   const { vertices, faces } = solid;
-  if (faces.length < 4 || volume(solid) < 1e-6) return false;
-  const directed = new Set<string>();
+  if (faces.length < 4 || volume(solid) < 1e-6) return 'empty';
   const ids = new Set<number>();
   for (const { id, loop } of faces) {
-    if (ids.has(id) || new Set(loop).size !== loop.length) return false;
+    if (ids.has(id) || new Set(loop).size !== loop.length) return 'unsupported';
     ids.add(id);
-    for (let i = 0; i < loop.length; i++) {
-      const key = `${loop[i]},${loop[(i + 1) % loop.length]}`;
-      if (directed.has(key)) return false;
-      directed.add(key);
-    }
   }
-  for (const key of directed) if (!directed.has(key.split(',').reverse().join(','))) return false;
+  // Every edge is walked as often each way: once, or twice where two parts touch along it.
+  const count = edgeCounts(faces);
+  for (const [key, n] of count) {
+    if (count.get(key.split(',').reverse().join(',')) !== n) return 'unsupported';
+  }
 
   const info = faces.map(face => {
     const normal = faceNormal(solid, face);
@@ -339,18 +468,20 @@ export function isSound(solid: Solid): boolean {
     return { face, normal, offset: dot(normal, vertices[face.loop[0]]), triangles };
   });
   for (const { face, normal, offset, triangles } of info) {
-    if (triangles.length !== (face.loop.length - 2) * 3) return false;
-    if (length(areaVector(vertices, face.loop)) < 1e-6) return false;
-    if (face.loop.some(v => Math.abs(dot(normal, vertices[v]) - offset) > 1e-3)) return false;
+    if (triangles.length !== (face.loop.length - 2) * 3) return 'unsupported';
+    if (length(areaVector(vertices, face.loop)) < 1e-6) return 'unsupported';
+    if (face.loop.some(v => Math.abs(dot(normal, vertices[v]) - offset) > 1e-3))
+      return 'unsupported';
   }
   const edges = solidEdges(solid);
+  let touches = false;
   for (const { face, normal, offset } of info) {
     for (const [a, b] of edges) {
       const da = dot(normal, vertices[a]) - offset;
       const db = dot(normal, vertices[b]) - offset;
       if (Math.abs(da) < WELD || Math.abs(db) < WELD || da > 0 === db > 0) continue;
       const point = along(vertices[a], sub(vertices[b], vertices[a]), da / (da - db));
-      if (insideFace(vertices, face.loop, normal, point)) return false;
+      if (insideFace(vertices, face.loop, normal, point)) return 'collides';
     }
     // A part pushed flat: two faces back to back in one plane.
     for (const other of info) {
@@ -358,9 +489,11 @@ export function isSound(solid: Solid): boolean {
       for (let t = 0; t < other.triangles.length; t += 3) {
         const [p, q, r] = other.triangles.slice(t, t + 3).map(v => vertices[v]);
         const centre = [0, 1, 2].map(k => (p[k] + q[k] + r[k]) / 3) as Vec3;
-        if (insideFace(vertices, face.loop, normal, centre)) return false;
+        touches ||= insideFace(vertices, face.loop, normal, centre);
       }
     }
   }
-  return true;
+  return touches ? 'touches' : null;
 }
+
+export const isSound = (solid: Solid) => solidProblem(solid) === null;

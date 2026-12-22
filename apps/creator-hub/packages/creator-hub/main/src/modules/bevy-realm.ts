@@ -15,6 +15,7 @@ import { MAIN_WINDOW_ID } from '../mainWindow';
 import { run, type Child, type StreamType } from './bin';
 import { getAvailablePort } from './port';
 import { getProjectId, track } from './analytics';
+import { deleteUnusedLevelFiles } from './level-files';
 import { getWindow } from './window';
 import { createLineBuffer, parseSceneBuildEvents } from './bevy-realm-build-events';
 import { clearAllRealmDown, clearRealmDown, markRealmDown } from './realm-status';
@@ -243,6 +244,15 @@ async function startInternal(path: string): Promise<{ url: string; wsUrl: string
   const spawnsServer = await spawnsMultiplayerServer(path);
   const env = await getEnv(path);
   if ((deliberateStops.get(path) ?? 0) !== stopsBefore) throw new StartCancelled();
+  // The first start for this editor: no undo history yet that could bring an old block back. A
+  // restart has an editor beside it, whose last edit may not be in the saved scene.
+  if (!dependencyWatches.has(path)) {
+    try {
+      deleteUnusedLevelFiles(path);
+    } catch (error) {
+      log.warn('[BevyRealm] Could not delete the unused level editor files', { path, error });
+    }
+  }
   watchDependencies(path);
   // A preview that already runs its own server keeps it; a second one would lose the room.
   const leavesServer = spawnsServer && (previewRunsServer(path) || serverUnavailable.has(path));

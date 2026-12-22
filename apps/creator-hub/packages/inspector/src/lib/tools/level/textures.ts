@@ -1,0 +1,74 @@
+import type { ToolContext } from '../types';
+import { fitTexture, readImageInfo, textureProblem } from '../terrain/image';
+import { BUILTIN_TEXTURES, starterTextureBytes } from '../terrain/layers';
+import { LEVEL_DIR, imageType, textureName } from './block';
+import { baseName } from './stale';
+
+/** A texture to put on a face: one the editor ships, an image of the scene, or a file picked. */
+export type TextureChoice =
+  | { builtin: string }
+  | { path: string }
+  | { name: string; bytes: Uint8Array };
+
+/** The textures blocks show, read once each; blocks name them by file, in the model's folder. */
+export function createTextures(files: ToolContext['files']) {
+  const loaded = new Map<string, { bytes: Uint8Array; url: string }>();
+
+  const keep = (name: string, bytes: Uint8Array) => {
+    if (loaded.has(name)) return;
+    const blob = new Blob([bytes as BlobPart], { type: imageType(name) });
+    loaded.set(name, { bytes, url: URL.createObjectURL(blob) });
+  };
+
+  return {
+    /** Load the textures of a model that sits in `folder`; one that is missing shows as colour. */
+    async load(names: string[], folder: string) {
+      await Promise.all(
+        names.map(async name => {
+          if (loaded.has(name)) return;
+          const bytes = await files.read(`${folder}/${name}`);
+          if (bytes) keep(name, bytes);
+        }),
+      );
+    },
+    /** Bring an image to the texture rules; returns its file name, and what was changed. */
+    async take(choice: TextureChoice): Promise<{ name: string; note: string | null }> {
+      let source: { name: string; bytes: Uint8Array | null };
+      if ('builtin' in choice) {
+        const builtin = BUILTIN_TEXTURES.find(t => t.id === choice.builtin);
+        if (!builtin) throw new Error('That texture is not part of the editor.');
+        source = { name: `${builtin.id}.jpg`, bytes: await starterTextureBytes(builtin) };
+      } else if ('path' in choice) {
+        source = { name: baseName(choice.path), bytes: await files.read(choice.path) };
+      } else source = choice;
+      if (!source.bytes) throw new Error(`${source.name} could not be read.`);
+      const { bytes, note } = await fitTexture(source.name, source.bytes);
+      const problem = textureProblem(source.name, bytes);
+      if (problem) throw new Error(problem);
+      const name = await textureName(source.name, bytes, readImageInfo(bytes)!.format);
+      keep(name, bytes);
+      return { name, note };
+    },
+    /** For the previews: Babylon loads the URL, Bevy the scene file. */
+    of(name: string) {
+      const texture = loaded.get(name);
+      return texture ? { url: texture.url, path: `${LEVEL_DIR}/${name}` } : null;
+    },
+    /** The files a model saved in `assets/level` needs beside it that aren't there. */
+    async missing(names: string[]): Promise<Record<string, Uint8Array>> {
+      if (names.length === 0) return {};
+      const there = new Set(await files.list(LEVEL_DIR));
+      const out: Record<string, Uint8Array> = {};
+      for (const name of names) {
+        const path = `${LEVEL_DIR}/${name}`;
+        const texture = loaded.get(name);
+        if (texture && !there.has(path)) out[path] = texture.bytes;
+      }
+      return out;
+    },
+    dispose() {
+      for (const { url } of loaded.values()) URL.revokeObjectURL(url);
+      loaded.clear();
+    },
+  };
+}

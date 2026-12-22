@@ -1,25 +1,52 @@
-import React from 'react';
-import { TbArrowsVertical, TbBox, TbStackPush, TbX } from 'react-icons/tb';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  TbArrowsVertical,
+  TbBox,
+  TbCopy,
+  TbStackPush,
+  TbStairs,
+  TbTrash,
+  TbTriangle,
+  TbX,
+} from 'react-icons/tb';
 
 import { deactivateTool } from '../../../lib/tools/active';
-import { PALETTE } from '../../../lib/tools/level/block';
+import type { Budget } from '../../../lib/tools/level/limits';
 import type { LevelAction, LevelMode, LevelState } from '../../../lib/tools/level/session';
+import { GRID_SIZES } from '../../../lib/tools/level/session';
+import type { TextureChoice } from '../../../lib/tools/level/textures';
+import { BUILTIN_TEXTURES } from '../../../lib/tools/terrain/layers';
 import type { ToolPanelProps } from '../../../lib/tools/types';
+import { Button } from '../../Button';
+import { CheckboxField, ColorPicker, Dropdown } from '../../ui';
+import { CommitRange, Segmented, useImagePicker } from '../TerrainPanel/controls';
+import { Hint } from '../TerrainPanel/Hint';
+import { Section } from '../TerrainPanel/Section';
 
 import styles from './LevelPanel.module.css';
 
+type Props = ToolPanelProps<LevelState, LevelAction>;
+
+const DRAW = 'Drag a footprint on the ground or on a block, move for the height, then click.';
 const MODES: Array<{ mode: LevelMode; label: string; icon: React.ReactNode; help: string }> = [
+  { mode: 'box', label: 'Box', icon: <TbBox />, help: DRAW },
   {
-    mode: 'box',
-    label: 'Box',
-    icon: <TbBox />,
-    help: 'Drag a footprint on the ground, move for the height, then click.',
+    mode: 'ramp',
+    label: 'Ramp',
+    icon: <TbTriangle />,
+    help: `${DRAW} It rises the way you drag the longer side.`,
+  },
+  {
+    mode: 'stairs',
+    label: 'Stairs',
+    icon: <TbStairs />,
+    help: `${DRAW} They rise the way you drag the longer side.`,
   },
   {
     mode: 'push',
     label: 'Push / pull',
     icon: <TbArrowsVertical />,
-    help: 'Drag a face in or out. Its sides follow.',
+    help: 'Click a face to select it, or drag it in or out. Its sides follow.',
   },
   {
     mode: 'extrude',
@@ -29,38 +56,279 @@ const MODES: Array<{ mode: LevelMode; label: string; icon: React.ReactNode; help
   },
 ];
 
-/** Linear to a CSS colour, for a swatch. */
-const css = (color: number[]) =>
-  `rgb(${color
-    .slice(0, 3)
-    .map(c => Math.round(255 * c ** (1 / 2.2)))
-    .join(' ')})`;
+/** How long the colour rests before it is saved: one undo step per colour, not per pixel. */
+const COLOR_DELAY_MS = 400;
 
-export const LevelPanel: React.FC<ToolPanelProps<LevelState, LevelAction>> = ({
+const FaceColor: React.FC<{ value: string; onCommit(color: string): void }> = ({
+  value,
+  onCommit,
+}) => {
+  const [local, setLocal] = useState(value);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const commitRef = useRef(onCommit);
+  commitRef.current = onCommit;
+  useEffect(() => setLocal(value), [value]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return (
+    <ColorPicker
+      aria-label="Colour"
+      value={local}
+      onChange={e => {
+        const next = String((e.target as HTMLInputElement).value).toLowerCase();
+        setLocal(next);
+        clearTimeout(timer.current);
+        if (!/^#[0-9a-f]{6}$/.test(next)) return;
+        timer.current = setTimeout(() => commitRef.current(next), COLOR_DELAY_MS);
+      }}
+    />
+  );
+};
+
+/** Colour and texture of the selected face, or of its whole block. */
+const Material: React.FC<Props & { selected: NonNullable<LevelState['selected']> }> = ({
   state,
   perform,
+  selected,
 }) => {
-  const current = MODES.find(m => m.mode === state.mode)!;
+  const [whole, setWhole] = useState(false);
+  const { material, uv } = selected;
+  const setTexture = (texture: TextureChoice | null) =>
+    void perform({ type: 'texture', texture, whole });
+  const picker = useImagePicker('Import a texture', file => {
+    void file
+      .arrayBuffer()
+      .then(buffer => setTexture({ name: file.name, bytes: new Uint8Array(buffer) }));
+  });
+  const performRef = useRef(perform);
+  performRef.current = perform;
+  useEffect(() => {
+    void performRef.current({ type: 'listImages' });
+  }, [material.texture]);
+  const set = (patch: Extract<LevelAction, { type: 'uv' }>['uv']) =>
+    void perform({ type: 'uv', uv: patch, whole });
+
+  return (
+    <>
+      <Segmented
+        label="Paint"
+        value={whole ? 'block' : 'face'}
+        options={[
+          { value: 'face', label: 'This face' },
+          { value: 'block', label: 'Whole block' },
+        ]}
+        onChange={value => setWhole(value === 'block')}
+      />
+      <FaceColor
+        value={material.color}
+        onCommit={color => void perform({ type: 'color', color, whole })}
+      />
+      <div
+        className={styles.textures}
+        role="group"
+        aria-label="Textures"
+      >
+        {BUILTIN_TEXTURES.map(texture => (
+          <Hint
+            key={texture.id}
+            label={texture.name}
+          >
+            <button
+              type="button"
+              className={styles.texture}
+              style={{ backgroundImage: `url("${texture.url}")` }}
+              aria-label={`${texture.name} texture`}
+              aria-pressed={!!material.texture?.startsWith(`${texture.id}-`)}
+              disabled={state.busy}
+              onClick={() => setTexture({ builtin: texture.id })}
+            />
+          </Hint>
+        ))}
+      </div>
+      {state.sceneImages.length > 0 && (
+        <Dropdown
+          label="Texture from the scene"
+          placeholder="Choose an image"
+          searchable
+          disabled={state.busy}
+          options={state.sceneImages.map(path => ({ value: path, label: path }))}
+          value=""
+          onChange={e => setTexture({ path: String(e.target.value) })}
+        />
+      )}
+      <div className={styles.row}>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={state.busy}
+          onClick={picker.open}
+        >
+          Import image…
+        </Button>
+        {material.texture && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={state.busy}
+            onClick={() => setTexture(null)}
+          >
+            Remove texture
+          </Button>
+        )}
+      </div>
+      {picker.input}
+      {material.texture && (
+        <Section label="Texture position">
+          <CommitRange
+            label="Width (m)"
+            min={0.1}
+            max={16}
+            step={0.1}
+            value={uv.scale[0]}
+            onCommit={x => set({ scale: [x, uv.scale[1]] })}
+          />
+          <CommitRange
+            label="Height (m)"
+            min={0.1}
+            max={16}
+            step={0.1}
+            value={uv.scale[1]}
+            onCommit={y => set({ scale: [uv.scale[0], y] })}
+          />
+          <CommitRange
+            label="Move across (m)"
+            min={-8}
+            max={8}
+            step={0.05}
+            value={uv.offset[0]}
+            onCommit={x => set({ offset: [x, uv.offset[1]] })}
+          />
+          <CommitRange
+            label="Move up (m)"
+            min={-8}
+            max={8}
+            step={0.05}
+            value={uv.offset[1]}
+            onCommit={y => set({ offset: [uv.offset[0], y] })}
+          />
+          <CommitRange
+            label="Rotate (°)"
+            min={-180}
+            max={180}
+            step={5}
+            value={uv.rotation}
+            onCommit={rotation => set({ rotation })}
+          />
+          <Hint label="Size the texture to cover the face exactly once">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void perform({ type: 'fit', whole })}
+            >
+              Fit to face
+            </Button>
+          </Hint>
+        </Section>
+      )}
+    </>
+  );
+};
+
+const COUNTS: Array<{ key: keyof Budget; label: string }> = [
+  { key: 'triangles', label: 'Triangles' },
+  { key: 'entities', label: 'Entities' },
+  { key: 'bodies', label: 'Bodies' },
+  { key: 'materials', label: 'Materials' },
+  { key: 'textures', label: 'Textures' },
+  { key: 'files', label: 'Files' },
+];
+
+/** The scene budget as a ring that follows the count nearest its limit; opens to all of them. */
+const Gauge: React.FC<{ usage: Budget; budget: Budget }> = ({ usage, budget }) => {
+  const [open, setOpen] = useState(false);
+  const shares = COUNTS.map(count => ({
+    ...count,
+    share: usage[count.key] / Math.max(1, budget[count.key]),
+  }));
+  const worst = shares.reduce((a, b) => (b.share > a.share ? b : a));
+  const levelOf = (share: number) => (share > 1 ? 'over' : share >= 0.8 ? 'near' : 'ok');
+  const level = levelOf(worst.share);
+  const text = `${usage[worst.key].toLocaleString()} / ${budget[worst.key].toLocaleString()} ${worst.label.toLowerCase()}`;
+  return (
+    <div className={styles.budget}>
+      <button
+        type="button"
+        className={styles.gauge}
+        data-level={level}
+        aria-expanded={open}
+        aria-label={`Scene budget: ${text}${
+          level === 'over' ? ', over the limit' : level === 'near' ? ', near the limit' : ''
+        }`}
+        onClick={() => setOpen(!open)}
+      >
+        <span
+          className={styles.ring}
+          style={{ ['--pct' as string]: `${Math.min(100, Math.round(worst.share * 100))}%` }}
+          aria-hidden="true"
+        />
+        {text}
+      </button>
+      {open && (
+        <dl className={styles.counts}>
+          {shares.map(({ key, label, share }) => (
+            <div
+              key={key}
+              data-level={levelOf(share)}
+            >
+              <dt>{label}</dt>
+              <dd>
+                {usage[key].toLocaleString()} / {budget[key].toLocaleString()}
+              </dd>
+            </div>
+          ))}
+          <p>
+            Entities count the whole scene and files its assets; the rest count its blocks. Files of
+            deleted or replaced blocks are cleaned up when the scene is next opened.
+          </p>
+        </dl>
+      )}
+    </div>
+  );
+};
+
+export const LevelPanel: React.FC<Props> = ({ state, perform }) => {
+  const { selected } = state;
   const help =
-    state.drawing === 'height' ? 'Move for the height, then click. Esc cancels.' : current.help;
+    state.drawing === 'height'
+      ? 'Move for the height, then click. Esc cancels.'
+      : MODES.find(m => m.mode === state.mode)!.help;
   return (
     <section
       className={styles.panel}
       aria-label="Level editor"
     >
       <div className={styles.row}>
-        {MODES.map(({ mode, label, icon }) => (
-          <button
-            key={mode}
-            type="button"
-            className={styles.button}
-            aria-pressed={mode === state.mode}
-            onClick={() => void perform({ type: 'mode', mode })}
-          >
-            {icon}
-            {label}
-          </button>
-        ))}
+        <div
+          className={styles.modes}
+          role="toolbar"
+          aria-label="Level editor tools"
+        >
+          {MODES.map(({ mode, label, icon }) => (
+            <Hint
+              key={mode}
+              label={label}
+            >
+              <button
+                type="button"
+                className={styles.button}
+                aria-label={label}
+                aria-pressed={mode === state.mode}
+                onClick={() => void perform({ type: 'mode', mode })}
+              >
+                {icon}
+              </button>
+            </Hint>
+          ))}
+        </div>
         <button
           type="button"
           className={styles.button}
@@ -75,35 +343,15 @@ export const LevelPanel: React.FC<ToolPanelProps<LevelState, LevelAction>> = ({
           ? help
           : 'This viewport can’t draw live shapes, so blocks can’t be edited.'}
       </p>
-      {state.selected && (
-        <div className={styles.row}>
-          {Object.entries(PALETTE).map(([name, { color }]) => (
-            <button
-              key={name}
-              type="button"
-              className={styles.swatch}
-              style={{ backgroundColor: css(color) }}
-              aria-label={`Paint the face ${name}`}
-              aria-pressed={state.selected?.material === name}
-              onClick={() => void perform({ type: 'material', material: name })}
-            />
-          ))}
-          <button
-            type="button"
-            className={styles.button}
-            aria-pressed={state.outline === 'mesh'}
-            onClick={() =>
-              void perform({
-                type: 'outline',
-                outline: state.outline === 'mesh' ? 'lines' : 'mesh',
-              })
-            }
-          >
-            Thin outline
-          </button>
-        </div>
-      )}
       <output className={styles.readout}>{state.readout}</output>
+      {state.notice && (
+        <p
+          className={styles.notice}
+          role="status"
+        >
+          {state.notice}
+        </p>
+      )}
       {state.error && (
         <p
           className={styles.error}
@@ -111,6 +359,64 @@ export const LevelPanel: React.FC<ToolPanelProps<LevelState, LevelAction>> = ({
         >
           {state.error}
         </p>
+      )}
+      <div className={styles.snapping}>
+        <CheckboxField
+          label="Snap to grid (m)"
+          checked={state.snapping}
+          onChange={e => void perform({ type: 'snapping', on: e.target.checked })}
+        />
+        <Segmented
+          label="Grid size in metres"
+          value={String(state.grid)}
+          disabled={!state.snapping}
+          options={GRID_SIZES.map(size => ({ value: String(size), label: String(size) }))}
+          onChange={size => void perform({ type: 'grid', grid: Number(size) })}
+        />
+      </div>
+      <Gauge
+        usage={state.usage}
+        budget={state.budget}
+      />
+      {selected && (
+        <div className={styles.selected}>
+          <div className={styles.row}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void perform({ type: 'duplicate' })}
+            >
+              <TbCopy aria-hidden="true" /> Duplicate
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void perform({ type: 'delete' })}
+            >
+              <TbTrash aria-hidden="true" /> Delete
+            </Button>
+            <Hint label="Shift+click other blocks, then merge them into one entity">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={selected.others === 0}
+                onClick={() => void perform({ type: 'merge' })}
+              >
+                {selected.others > 0 ? `Merge ${selected.others + 1} blocks` : 'Merge'}
+              </Button>
+            </Hint>
+          </div>
+          <CheckboxField
+            label="Players collide with it"
+            checked={selected.collides}
+            onChange={e => void perform({ type: 'collision', on: e.target.checked })}
+          />
+          <Material
+            state={state}
+            perform={perform}
+            selected={selected}
+          />
+        </div>
       )}
     </section>
   );

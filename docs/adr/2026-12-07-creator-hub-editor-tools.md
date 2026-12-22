@@ -108,7 +108,8 @@ terrain is its first tool.
 
 A tool can be marked experimental. The editor then shows it only when the host lists its id in
 the `experimentalTools` config parameter. Creator Hub passes `dcl.terrain` when the creator
-turns on "Terrain tool" in the Experimental tab of its settings. The toggle is in every build,
+turns on "Terrain tool" in the Experimental tab of its settings, and `dcl.level` for "Level
+editor". Each toggle is in every build,
 production releases included, and is off by default. A change reloads the open editor. The
 host's list is the only gate: a page that loads the published inspector with
 `experimentalTools` in its address gets the tool, as with any other config parameter. Nothing
@@ -355,6 +356,44 @@ The tools' pictures (presets, textures) are files beside the bundle
   with heights rounded as for saving, writes the chunk and shows it on that parcel's entity.
   When the stroke is saved, the entities show their saved chunks again and the tool deletes the
   preview files that neither the scene nor an undo step uses. Fill has no preview.
+
+### Level editor
+
+The tool `dcl.level` draws boxes, ramps and stairs and reshapes them by moving or extruding
+their faces.
+
+- **Source and output are one file.** A block is an entity with a `GltfContainer` on
+  `assets/level/block-<hash>.glb`. The model holds the drawn mesh, a collider and, in its
+  `extras`, the source: corners, faces and a material with a texture placement for each face.
+  So copying the model, by a duplicate or a custom item, copies what is needed to edit it. The
+  name is a hash of the block, so identical blocks share a file. An edit writes a new file and
+  points only the edited entity at it.
+- **Textures are files beside the models**, `assets/level/<name>-<hash>.<png|jpg>`, shared by
+  every block that shows them, with the terrain tool's rules for images. A face keeps its
+  texture's size in metres and place while it moves.
+- **Edits stay valid.** A move or extrusion that would give a face no area, turn the shape
+  inside out, or make two of its parts cross or touch is refused, and the panel says why. So is
+  one that takes a block out of the scene's parcels or above its height limit; a block already
+  outside can still be edited. Faces that end flat against another part of the same block are
+  refused too, though some of those would leave a valid volume.
+- **Collision:** the collider is the shape itself. Stairs collide as a ramp, so a player climbs
+  them smoothly, until a reshape leaves no ramp that fits, when they collide as drawn.
+- **Merge** joins blocks into one entity and one model, whose parts stay editable.
+- **Limits:** a gauge shows triangles, entities, bodies, materials, textures and files against
+  the scene's limits and leads with the count nearest its own. The creator docs give 200 files
+  a parcel; the content server in this repository caps a deployment at 3,000 files.
+- **Clean-up:** the files of replaced and deleted blocks stay on disk while an undo can point
+  back at them. They are deleted when a scene is next opened: by the tool while the host has no
+  undo history, and by Creator Hub before it starts a Bevy scene host, since that host counts
+  loading the scene as a step to undo. A block file stays while an entity shows it, or while
+  the scene's code, a composite, a custom item or any JSON file names it; a texture stays while
+  a model that stays shows it. When something can't be read, nothing is deleted. A tool learns
+  which of its own files are named through `files.unnamed` and is not given the files that name
+  them.
+- **Deployment:** Creator Hub lists the unused files in the scene's `.dclignore` for the time
+  of a deploy, so a deploy in the same session does not upload them.
+- **Edit shape:** a tool can offer a way in from an entity's model (`EditorTool.editModel`).
+  The inspector shows its button on the entity's GLTF section.
 
 ## Consequences
 

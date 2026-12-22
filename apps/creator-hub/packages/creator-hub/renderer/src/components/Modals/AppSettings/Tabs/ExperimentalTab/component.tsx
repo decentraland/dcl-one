@@ -39,6 +39,13 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
     [settings, updateSettings],
   );
 
+  const handleLevelEditorChange = useCallback(
+    (checked: boolean) => {
+      updateSettings({ ...settings, experimentalLevelEditor: checked });
+    },
+    [settings, updateSettings],
+  );
+
   const handleDclDevPlayChange = useCallback(
     (checked: boolean) => {
       updateSettings({ ...settings, useDclDevPlay: checked });
@@ -112,6 +119,19 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
           className="SettingsHint"
         >
           {t('modal.app_settings.fields.experimental_terrain.help')}
+        </Text>
+      </div>
+      <div className="SettingsToggleField">
+        <ToggleRow
+          checked={!!settings.experimentalLevelEditor}
+          label={t('modal.app_settings.fields.experimental_level_editor.toggle')}
+          onChange={handleLevelEditorChange}
+        />
+        <Text
+          variant="body2"
+          className="SettingsHint"
+        >
+          {t('modal.app_settings.fields.experimental_level_editor.help')}
         </Text>
       </div>
       {/* Dev/QA only: shown solely in non-production builds, so unreleased smart items can be tested

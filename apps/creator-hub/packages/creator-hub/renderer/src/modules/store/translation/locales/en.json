@@ -756,6 +756,10 @@
           "toggle": "Terrain tool",
           "help": "Adds a Terrain button to the scene editor toolbar, to sculpt the ground of your scene. The terrain is saved as ordinary models, so it shows in every Decentraland client. Open scenes reload when you change this."
         },
+        "experimental_level_editor": {
+          "toggle": "Level editor",
+          "help": "Adds a Level editor button to the scene editor toolbar, to draw boxes, ramps and stairs and shape them by pulling their faces. The blocks are saved as ordinary models, so they show in every Decentraland client. Open scenes reload when you change this."
+        },
         "dcl_dev_play": {
           "toggle": "Use dcl.dev/play for the web preview",
           "help": "Open the Web (Bevy) preview in dcl.dev/play instead of the older version on decentraland.org. Applies the next time you press Play. If the browser asks to access apps on your device, allow it so the scene can load. Development builds only."

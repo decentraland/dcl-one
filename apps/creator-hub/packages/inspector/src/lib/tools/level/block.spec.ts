@@ -1,15 +1,35 @@
 import { readGlbJson } from '../terrain/glb';
 import type { Block } from './block';
-import { PALETTE, bakeBlock, blockMesh, blockPath, isBlockPath, readBlock } from './block';
+import {
+  bakeBlock,
+  blockMesh,
+  blockPath,
+  canonicalBlock,
+  isBlockPath,
+  modelTextures,
+  readBlock,
+} from './block';
 import type { Placement } from './place';
 import { closestOnAxis, toLocal, toScene } from './place';
 import type { Vec3 } from './solid';
+import type { Solid } from './solid';
 import { boxSolid, pushPull } from './solid';
+import { plainMaterial } from './surface';
+
+const pulled = (solid: Solid, by: number, newSides = false) => {
+  const result = pushPull(solid, 1, by, newSides);
+  if ('problem' in result) throw new Error(result.problem);
+  return result.solid;
+};
 
 const twoColours = (): Block => {
-  const solid = pushPull(boxSolid({ x: 2, y: 1, z: 1 }, 'grey'), 1, 1.25, true)!;
+  const solid = pulled(boxSolid({ x: 2, y: 1, z: 1 }, 'grey'), 1.25, true);
   solid.faces[2] = { ...solid.faces[2], material: 'brick' };
-  return { solid, materials: { grey: PALETTE.grey, brick: PALETTE.brick } };
+  const materials = {
+    grey: plainMaterial('#c4c4c4'),
+    brick: plainMaterial('#ffffff', 'brick-0123456789abcdef.jpg'),
+  };
+  return { shapes: [{ solid }], materials };
 };
 
 describe('when saving a block as a model', () => {
@@ -26,11 +46,22 @@ describe('when saving a block as a model', () => {
     expect(json.meshes[1].primitives[0].material).toBeUndefined();
   });
 
+  it('should name its texture by file, once', () => {
+    expect(modelTextures(bakeBlock(twoColours()))).toEqual(['brick-0123456789abcdef.jpg']);
+  });
+
+  it('should make the same file for a shape reached another way', () => {
+    const block = twoColours();
+    const solid = pulled(pulled(block.shapes[0].solid, 0.5), -0.5);
+    const there = bakeBlock(canonicalBlock(block));
+    expect(bakeBlock(canonicalBlock({ ...block, shapes: [{ solid }] }))).toEqual(there);
+  });
+
   it('should name the file by its content', async () => {
     const block = twoColours();
     const path = await blockPath(bakeBlock(block));
     expect(await blockPath(bakeBlock(block))).toBe(path);
-    const other = { ...block, solid: pushPull(block.solid, 1, 0.25)! };
+    const other = { ...block, shapes: [{ solid: pulled(block.shapes[0].solid, 0.25) }] };
     expect(await blockPath(bakeBlock(other))).not.toBe(path);
     expect(isBlockPath(path)).toBe(true);
     expect(isBlockPath(path.replace('assets/level', 'assets/custom/my_item'))).toBe(true);
@@ -39,7 +70,8 @@ describe('when saving a block as a model', () => {
 
   it('should find no block in a model without a sound source', () => {
     const block = twoColours();
-    const broken = { ...block, solid: { ...block.solid, faces: block.solid.faces.slice(1) } };
+    const { solid } = block.shapes[0];
+    const broken = { ...block, shapes: [{ solid: { ...solid, faces: solid.faces.slice(1) } }] };
     expect(readBlock(bakeBlock(broken))).toBeNull();
     expect(readBlock(new Uint8Array(40))).toBeNull();
   });
