@@ -75,13 +75,13 @@ The following factors can make a publication slower:
 
 ## Managing Worlds
 
-The Creator Hub enables World management via the **Manage** tab in its main panel. The **Manage** tab allows World tracking and editing. From here, you can edit World Settings, Permissions, and Scenes.
+The Creator Hub lists your Worlds in the **Places** section of its sidebar, including Worlds with nothing published yet. Click a World's row to open its page, where you can edit its Details, Scenes, Settings, and Collaborators.
 
 ### World storage budget
 
 Scenes published to Worlds count against a storage budget that is shared across all the Worlds owned by your wallet. The budget grows with your holdings: each Decentraland NAME or LAND parcel you own grants 100 MB, and every 2,000 MANA held in your wallet grants an additional 100 MB. Worlds published to ENS domains have a fixed limit of 36 MB instead.
 
-The **Manage** tab shows how much of your storage budget you're using. Click **View Details** to see how your MANA, LAND, and NAME holdings add up.
+The **Places** section shows how much of your storage budget you're using. Click **View Details** to see how your MANA, LAND, and NAME holdings add up.
 
 <img src="/docs/creator/.gitbook/assets/world-storage-budget.webp" width="300" />
 
@@ -91,7 +91,7 @@ See [Worlds size limits](/docs/creator/sdk7/projects/kinds-of-project/#size-limi
 
 ### World Settings
 
-A World Owner can edit its settings by going into the desired World **Settings** under the **Manage** panel, or by accessing it during the publishing process by clicking on **Settings** if **Multi-Scene World (Advanced)** is enabled.
+A World Owner can edit its settings in the **Settings** tab of the World's page in **Places**, or by accessing it during the publishing process by clicking on **Settings** if **Multi-Scene World (Advanced)** is enabled.
 
 <img src="/docs/creator/.gitbook/assets/world-manage-settings.webp" width="600" />
 
@@ -123,22 +123,22 @@ The information added in **Details** will be shown in Decentraland Places and in
 A World and each scene published to it have two separate sets of metadata. Both include a name, a description, and a thumbnail:
 
 - **Scene metadata**: Belongs to the scene project, stored in its `scene.json` file. You edit it via the [scene settings](/docs/creator/scene-editor/configure/scene-settings/) in the Scene Editor, and it's uploaded together with the scene every time you publish.
-- **World metadata**: Belongs to the World itself. You edit it in the World's **Settings**, in the **Manage** tab of the Creator Hub. This is the information shown in Decentraland Places and in the in-world World information.
+- **World metadata**: Belongs to the World itself. You edit it in the **Settings** tab of the World's page, in the **Places** section of the Creator Hub. This is the information shown in Decentraland Places and in the in-world World information.
 
 How these two relate depends on how many scenes the World contains:
 
 - **Empty World**: When you publish a scene to an empty World, the World's metadata is filled in from the scene's metadata.
 - **Single-scene World**: Every time you publish the scene, the World's metadata is updated to match the scene's metadata.
-- **Multi-scene World**: The World's metadata is fully independent from the metadata of each of its scenes. Publishing a scene never changes the World's metadata. The only way to change it is through the World's **Settings** in the **Manage** tab.
+- **Multi-scene World**: The World's metadata is fully independent from the metadata of each of its scenes. Publishing a scene never changes the World's metadata. The only way to change it is through the **Settings** tab of the World's page in **Places**.
 
 In practice, if your World contains a single scene, you don't need to think of the World's metadata as a separate thing: just edit your scene's settings and publish, and the World will always reflect them.
 
 
 > [!WARNING]
-> **📔 Note**: In a single-scene World, any changes you make to the World's **Settings** in the **Manage** tab will be overwritten by the scene's metadata the next time you publish the scene. To make those changes stick, edit the scene's settings instead.
+> **📔 Note**: In a single-scene World, any changes you make in the World's **Settings** will be overwritten by the scene's metadata the next time you publish the scene. To make those changes stick, edit the scene's settings instead.
 
 
-In a Multi-Scene World, the World's **Settings** in the **Manage** tab is the only place to edit the World's metadata.
+In a Multi-Scene World, the World's **Settings** tab is the only place to edit the World's metadata.
 
 ### Multi-Scene Worlds
 
@@ -159,7 +159,7 @@ Once the Multi-Scene World is published, the World Owner can publish additional 
 
 #### Adding Collaborators to a Multi-Scene World
 
-In the **Manage** panel, a World Owner can access the World's **Permissions** by clicking on the three dots. The World Owner can manage collaborators under the **Collaborators** tab.
+A World Owner manages collaborators in the **Collaborators** tab of the World's page in **Places**.
 
 <img src="/docs/creator/.gitbook/assets/world-settings-collaborators.webp" width="600" />
 
@@ -169,7 +169,7 @@ A Collaborator can have deploy rights to All Parcels or to specific Custom Coord
 
 #### Deploying to a Multi-Scene World as a Collaborator
 
-World Collaborators cannot edit its Settings or Permissions. In the **Manage** tab, a creator can see the World they are a Collaborator in but cannot access **Settings** or **Permissions**.
+World Collaborators cannot edit its Settings or Permissions. In **Places**, a creator can see the World they are a Collaborator in and open its page, but not its **Settings** or **Collaborators** tabs.
 
 <img src="/docs/creator/.gitbook/assets/world-manage-collaborator.webp" width="600" />
 
@@ -190,7 +190,7 @@ A WORLD can have different **Access** settings. It can be accessible to anyone, 
 
 #### Setting the Access of a WORLD
 
-In the **Manage** panel, a World Owner can access the World's **Permissions** by clicking on the three dots. The World Owner can manage access restrictions under the **Access** tab.
+A World Owner manages access restrictions under **Access**, in the **Settings** tab of the World's page in **Places**.
 
 ##### Access Types
 

@@ -412,9 +412,7 @@
       "places": "Lugares",
       "earn": "Ganar",
       "learn": "Aprender",
-      "more": "Más",
-      "analytics": "Analíticas",
-      "manage": "Gestionar"
+      "more": "Más"
     },
     "earn_not_joined": "EARN, aún no te uniste",
     "earn_payout_pending": "EARN, configuración de pagos sin terminar",
@@ -1163,9 +1161,7 @@
       "name": "Nombre"
     },
     "sign_in": {
-      "action": "Iniciar sesión",
-      "title": "¡Hola!",
-      "description": "Inicia sesión para empezar a gestionar tus Mundos y LANDs."
+      "action": "Iniciar sesión"
     },
     "empty_list": {
       "search": {
@@ -1219,8 +1215,7 @@
         "transfer": "Transferir"
       },
       "no_scene": {
-        "view_scenes": "Ver escenas",
-        "title": "No hay escena publicada"
+        "view_scenes": "Ver escenas"
       },
       "land": {
         "lands_count": "{count, plural, one {# LAND} other {# LANDs}}",
@@ -1239,20 +1234,6 @@
         "description": "Por favor, inténtalo de nuevo.",
         "retry": "Reintentar"
       }
-    },
-    "header": {
-      "title": "Gestionar"
-    },
-    "load_more": "Cargar más",
-    "filters": {
-      "all": "Todos",
-      "published": "Publicado",
-      "unpublished": "No publicado"
-    },
-    "view": "Ver",
-    "tabs": {
-      "worlds": "Mundos",
-      "lands": "LANDs"
     }
   },
   "menu": {
@@ -1553,9 +1534,7 @@
       "actions": {
         "create_event": "Crear Evento",
         "copy_url": "Copiar URL",
-        "jump_in": "Entrar",
-        "edit_scene": "Editar Escena",
-        "edit_scene_unavailable": "Todavía no se puede abrir la escena desde acá"
+        "jump_in": "Entrar"
       },
       "overview": {
         "title": "Resumen",
@@ -1647,8 +1626,7 @@
             "tooltip": "Solicitudes de amistad aceptadas entre visitantes de tu place."
           },
           "engaged": {
-            "label": "Visitantes Socialmente Activos",
-            "tooltip": "Porcentaje de los visitantes de cada semana que chatearon o usaron emotes al menos una vez."
+            "label": "Visitantes Socialmente Activos"
           }
         },
         "playtime": {
@@ -1658,17 +1636,6 @@
         "afk": {
           "title": "Tiempo AFK Promedio",
           "description": "Tiempo promedio que cada usuario pasa en tu place sin interactuar."
-        },
-        "vs_last_week": "{value} vs. la semana pasada",
-        "daily": {
-          "title": "Tiempo de Juego Diario Promedio",
-          "description": "Tiempo promedio que cada usuario pasa en tu place en una sola visita.",
-          "chart_title": "Tiempo de Juego Diario Promedio por semana"
-        },
-        "weekly": {
-          "title": "Tiempo de Juego Semanal Promedio",
-          "description": "Tiempo promedio que cada usuario pasa en tu place por semana.",
-          "chart_title": "Tiempo de Juego Semanal Promedio por Usuario"
         }
       },
       "platforms": {
@@ -1683,23 +1650,6 @@
         "title": "Período",
         "last_30_days": "Últimos 30 Días",
         "last_60_days": "Últimos 60 Días"
-      },
-      "title": "Analíticas - {name}",
-      "place": {
-        "access": "Acceso",
-        "private": "Privado",
-        "public": "Público",
-        "published_in": "Publicado en",
-        "last_published_by": "Última publicación por",
-        "last_update": "Última Actualización",
-        "genesis_city": "Genesis City"
-      },
-      "error": {
-        "title": "No pudimos cargar las analíticas de este Place"
-      },
-      "not_found": {
-        "title": "Escena no encontrada",
-        "description": "Esta escena no está entre las publicadas por tu cuenta."
       }
     },
     "metrics": {
@@ -1761,55 +1711,11 @@
       }
     },
     "list": {
-      "minutes": "{value} min",
-      "places": "{count} {count, plural, one {Place} other {Places}}",
-      "search": "Buscar",
-      "pinned": "Fijado a la Watchlist",
-      "sort": {
-        "title": "Ordenar por",
-        "name_asc": "Nombre A-Z",
-        "name_desc": "Nombre Z-A",
-        "most_visits": "Más Visitas"
-      },
-      "columns": {
-        "place": "Place",
-        "total_visits": "Visitas Totales",
-        "new_users": "Usuarios Nuevos",
-        "day_7_retention": "Retención D7",
-        "revenue": "Ingresos",
-        "median_playtime": "Mediana de Tiempo de Juego",
-        "concurrent_users": "Usuarios Simultáneos"
-      },
-      "actions": {
-        "pin_to_watchlist": "Fijar a la Watchlist",
-        "unpin_from_watchlist": "Quitar de la Watchlist"
-      },
-      "genesis_city": "Genesis City ({coords})"
+      "minutes": "{value} min"
     },
     "no_data_yet": "Aún no hay datos",
     "no_data_yet_description": "Esta escena no tiene datos en la última exportación. Si se publicó hace poco, vuelve a revisar después de la próxima.",
-    "exported_at": "Datos al {date}",
-    "header": {
-      "title": "Analíticas"
-    },
-    "empty_list": {
-      "title": "Aún no hay Places para analizar",
-      "description": "Publica una escena para empezar a medir su rendimiento. Cuando esté en vivo, vas a encontrar acá las métricas y datos clave de tu Place.",
-      "search": {
-        "title": "No se encontraron Places",
-        "description": "Ningún Place coincide con tu búsqueda. Probá con otro nombre."
-      }
-    },
-    "error": {
-      "title": "No pudimos cargar tus Places"
-    },
-    "actions": {
-      "export": "Exportar Analíticas",
-      "export_unavailable": "Vas a poder exportar cuando los datos de analíticas estén disponibles"
-    },
-    "sign_in": {
-      "title": "Inicia sesión para ver las analíticas de tus Places"
-    }
+    "exported_at": "Datos al {date}"
   },
   "connection": {
     "offline": {
@@ -2176,7 +2082,10 @@
       "pin": "Fijar {name}",
       "unpin": "Dejar de fijar {name}",
       "no_match": "Ningún lugar coincide con este filtro.",
-      "open": "Abrir"
+      "open": "Abrir",
+      "empty_world": "World · nada publicado",
+      "empty_land": "Genesis City · nada publicado",
+      "publish": "Publicar una escena"
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, one {# parcela} other {# parcelas}}"
@@ -2207,8 +2116,7 @@
     "cancel": "Cancelar",
     "not_found": {
       "title": "Lugar no encontrado",
-      "description": "Puede que se haya despublicado o que pertenezca a otra cuenta.",
-      "back": "Volver a Lugares"
+      "description": "Puede que se haya despublicado o que pertenezca a otra cuenta."
     },
     "menu": {
       "label": "Secciones del lugar",

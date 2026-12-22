@@ -412,9 +412,7 @@
       "places": "地点",
       "earn": "赚取",
       "learn": "学习",
-      "more": "更多",
-      "analytics": "数据分析",
-      "manage": "管理"
+      "more": "更多"
     },
     "earn_not_joined": "EARN，尚未加入",
     "earn_payout_pending": "EARN，付款设置未完成",
@@ -1163,9 +1161,7 @@
       "name": "名称"
     },
     "sign_in": {
-      "action": "登录",
-      "title": "你好！",
-      "description": "登录以开始管理您的世界和 LAND。"
+      "action": "登录"
     },
     "empty_list": {
       "search": {
@@ -1219,8 +1215,7 @@
         "transfer": "转让"
       },
       "no_scene": {
-        "view_scenes": "查看场景",
-        "title": "未发布场景"
+        "view_scenes": "查看场景"
       },
       "land": {
         "lands_count": "{count, plural, other {# 块 LAND}}",
@@ -1239,20 +1234,6 @@
         "description": "请重试。",
         "retry": "重试"
       }
-    },
-    "header": {
-      "title": "管理"
-    },
-    "load_more": "加载更多",
-    "filters": {
-      "all": "全部",
-      "published": "已发布",
-      "unpublished": "未发布"
-    },
-    "view": "查看",
-    "tabs": {
-      "worlds": "世界",
-      "lands": "LANDs"
     }
   },
   "menu": {
@@ -1553,9 +1534,7 @@
       "actions": {
         "create_event": "创建活动",
         "copy_url": "复制链接",
-        "jump_in": "进入",
-        "edit_scene": "编辑场景",
-        "edit_scene_unavailable": "暂时无法从此处打开场景"
+        "jump_in": "进入"
       },
       "overview": {
         "title": "概览",
@@ -1647,8 +1626,7 @@
             "tooltip": "访客之间在你的 Place 中接受的好友请求。"
           },
           "engaged": {
-            "label": "社交互动访客",
-            "tooltip": "每周访客中至少聊天或使用过一次表情的用户占比。"
+            "label": "社交互动访客"
           }
         },
         "playtime": {
@@ -1658,17 +1636,6 @@
         "afk": {
           "title": "平均挂机时长",
           "description": "每位用户在你的 Place 中没有互动的平均时间。"
-        },
-        "vs_last_week": "{value}（对比上周）",
-        "daily": {
-          "title": "平均每日游玩时长",
-          "description": "每位用户单次访问在你的 Place 中停留的平均时间。",
-          "chart_title": "每周的平均每日游玩时长"
-        },
-        "weekly": {
-          "title": "平均每周游玩时长",
-          "description": "每位用户每周在你的 Place 中停留的平均时间。",
-          "chart_title": "每位用户的平均每周游玩时长"
         }
       },
       "platforms": {
@@ -1683,23 +1650,6 @@
         "title": "时间范围",
         "last_30_days": "最近 30 天",
         "last_60_days": "最近 60 天"
-      },
-      "title": "数据分析 - {name}",
-      "place": {
-        "access": "访问权限",
-        "private": "私密",
-        "public": "公开",
-        "published_in": "发布于",
-        "last_published_by": "最后发布者",
-        "last_update": "最后更新",
-        "genesis_city": "创世城"
-      },
-      "error": {
-        "title": "无法加载该 Place 的分析数据"
-      },
-      "not_found": {
-        "title": "未找到场景",
-        "description": "该场景不在你的账户已发布的场景中。"
       }
     },
     "metrics": {
@@ -1761,55 +1711,11 @@
       }
     },
     "list": {
-      "minutes": "{value} 分钟",
-      "places": "{count} 个 Place",
-      "search": "搜索",
-      "pinned": "已固定到关注列表",
-      "sort": {
-        "title": "排序方式",
-        "name_asc": "名称 A-Z",
-        "name_desc": "名称 Z-A",
-        "most_visits": "访问量最高"
-      },
-      "columns": {
-        "place": "Place",
-        "total_visits": "总访问量",
-        "new_users": "新用户",
-        "day_7_retention": "7 日留存",
-        "revenue": "收入",
-        "median_playtime": "游玩时长中位数",
-        "concurrent_users": "同时在线用户"
-      },
-      "actions": {
-        "pin_to_watchlist": "固定到关注列表",
-        "unpin_from_watchlist": "从关注列表移除"
-      },
-      "genesis_city": "创世城 ({coords})"
+      "minutes": "{value} 分钟"
     },
     "no_data_yet": "暂无数据",
     "no_data_yet_description": "该场景在最新导出的数据中没有数值。如果是最近发布的，请在下次导出后再查看。",
-    "exported_at": "截至 {date} 的数据",
-    "header": {
-      "title": "数据分析"
-    },
-    "empty_list": {
-      "title": "暂无可分析的 Place",
-      "description": "发布一个场景即可开始追踪其表现。上线后，你可以在这里查看该 Place 的关键指标和数据洞察。",
-      "search": {
-        "title": "未找到 Place",
-        "description": "没有符合搜索条件的 Place。请尝试其他名称。"
-      }
-    },
-    "error": {
-      "title": "无法加载你的 Place"
-    },
-    "actions": {
-      "export": "导出分析数据",
-      "export_unavailable": "分析数据上线后即可导出"
-    },
-    "sign_in": {
-      "title": "登录以查看你的 Place 数据分析"
-    }
+    "exported_at": "截至 {date} 的数据"
   },
   "connection": {
     "offline": {
@@ -2176,7 +2082,10 @@
       "pin": "置顶 {name}",
       "unpin": "取消置顶 {name}",
       "no_match": "没有符合此筛选条件的地点。",
-      "open": "打开"
+      "open": "打开",
+      "empty_world": "World · 尚未发布",
+      "empty_land": "Genesis City · 尚未发布",
+      "publish": "发布场景"
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, other {# 个地块}}"
@@ -2207,8 +2116,7 @@
     "cancel": "取消",
     "not_found": {
       "title": "未找到地点",
-      "description": "它可能已被取消发布，或属于其他账户。",
-      "back": "返回地点"
+      "description": "它可能已被取消发布，或属于其他账户。"
     },
     "menu": {
       "label": "地点分区",

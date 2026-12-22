@@ -30,7 +30,7 @@ See [scene metadata](/docs/creator/sdk7/projects/scene-metadata/) for more detai
 
 
 > [!NOTE]
-> **📔 Note**: If you publish your scene to a [World](/docs/creator/sdk7/publishing/publishing-options/#decentraland-worlds), the World has its own name, description, and thumbnail, separate from the scene's. If the World contains a single scene, the World's metadata is updated to match the scene's details on every publish, so this panel is all you need to edit. If the World contains multiple scenes, the World's metadata can only be edited in the **Manage** section of the Creator Hub. See [World metadata vs scene metadata](/docs/creator/scene-editor/publish/publish-scene/#world-metadata-vs-scene-metadata).
+> **📔 Note**: If you publish your scene to a [World](/docs/creator/sdk7/publishing/publishing-options/#decentraland-worlds), the World has its own name, description, and thumbnail, separate from the scene's. If the World contains a single scene, the World's metadata is updated to match the scene's details on every publish, so this panel is all you need to edit. If the World contains multiple scenes, the World's metadata can only be edited on the World's page in the **Places** section of the Creator Hub. See [World metadata vs scene metadata](/docs/creator/scene-editor/publish/publish-scene/#world-metadata-vs-scene-metadata).
 
 
 

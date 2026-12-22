@@ -16,7 +16,6 @@ import { t } from '/@/modules/store/translation/utils';
 import { DetailMissing, DetailPage } from '../DetailShell';
 import tabStyles from '../DetailTabs/DetailTabs.module.css';
 import { Loader } from '../Loader';
-import { NavbarItem } from '../Navbar';
 import { placeWhere } from '../PlacesPage/format';
 import { PlaceRoleValue } from '../PlacesPage/parts';
 import { PlaceActions } from './PlaceActions';
@@ -178,8 +177,6 @@ export function PlacePage() {
       <DetailMissing
         message={status === 'failed' ? t('places.error') : t('place.not_found.title')}
         description={status === 'failed' ? (error ?? undefined) : t('place.not_found.description')}
-        backTo="/places"
-        backLabel={t('place.not_found.back')}
       />
     );
   } else if (!sections.includes(section) && section === 'analytics' && !flagsSettled) {
@@ -241,7 +238,7 @@ export function PlacePage() {
   }
 
   return (
-    <DetailPage active={NavbarItem.PLACES}>
+    <DetailPage>
       <header className={styles.header}>
         <div className={styles.titleRow}>
           <Title

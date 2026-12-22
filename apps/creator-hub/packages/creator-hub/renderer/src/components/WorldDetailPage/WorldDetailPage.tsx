@@ -96,7 +96,7 @@ export function WorldDetailPage() {
     return (
       <DetailShell
         title={t('land_detail.title', { name: title })}
-        basePath={`/manage/world/${encodeURIComponent(project.id)}`}
+        basePath={`/places/world/${encodeURIComponent(project.id)}`}
         people={people}
         menu={
           <Dropdown

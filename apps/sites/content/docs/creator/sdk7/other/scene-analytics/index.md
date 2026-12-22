@@ -23,6 +23,8 @@ The [Creator Hub](https://decentraland.org/create) includes an **Analytics** sec
 
 Data is tracked per scene. If a World contains multiple scenes, each scene appears as a separate entry in the list, with its own metrics.
 
+Worlds and LAND you can publish to but that have no scene published yet are listed after the scenes, marked **nothing published**. Click one to open its World or LAND page, where you edit its settings and collaborators.
+
 ## The places list
 
 The list shows one row per scene, with the following fields:

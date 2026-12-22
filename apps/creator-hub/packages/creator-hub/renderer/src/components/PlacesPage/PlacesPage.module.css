@@ -131,3 +131,13 @@
 .noMatch {
   padding: 24px 0;
 }
+
+/* Keeps an empty World's or LAND's name in line with the names of the pinnable rows. */
+.pinSpace {
+  flex: none;
+  width: 30px;
+}
+
+.none {
+  color: var(--dcl-silver);
+}

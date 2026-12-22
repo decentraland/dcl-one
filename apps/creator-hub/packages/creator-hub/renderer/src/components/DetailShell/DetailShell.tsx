@@ -20,7 +20,7 @@ import tabStyles from '../DetailTabs/DetailTabs.module.css';
 import styles from './DetailShell.module.css';
 
 const PANEL_ID = 'detail-panel';
-const MANAGE = '/manage';
+const PLACES = '/places';
 
 export type HeaderPeople =
   | { kind: 'self'; owner: string }
@@ -36,18 +36,11 @@ type Props = {
   children: ReactNode;
 };
 
-/** The Manage detail page frame: navbar, container and content column. */
-/** A detail page's frame; `active` is the navbar entry it belongs to, Manage unless told. */
-export function DetailPage({
-  children,
-  active = NavbarItem.MANAGE,
-}: {
-  children: ReactNode;
-  active?: NavbarItem;
-}) {
+/** A detail page's frame: navbar, container and content column. */
+export function DetailPage({ children }: { children: ReactNode }) {
   return (
     <main className={styles.page}>
-      <Navbar active={active} />
+      <Navbar active={NavbarItem.PLACES} />
       <Container>
         <div className={styles.content}>{children}</div>
       </Container>
@@ -55,27 +48,17 @@ export function DetailPage({
   );
 }
 
-/** The detail page's not-found state, with the way back to Manage. */
-export function DetailMissing({
-  message,
-  description,
-  backTo = MANAGE,
-  backLabel = t('land_detail.back_to_manage'),
-}: {
-  message: string;
-  description?: string;
-  backTo?: string;
-  backLabel?: string;
-}) {
+/** The detail page's not-found state, with the way back to Places. */
+export function DetailMissing({ message, description }: { message: string; description?: string }) {
   const navigate = useNavigate();
   return (
     <EmptyState
       title={message}
       description={description}
       action={{
-        label: backLabel,
+        label: t('land_detail.back_to_manage'),
         variant: 'secondary',
-        onClick: () => navigate(backTo),
+        onClick: () => navigate(PLACES),
       }}
     />
   );
@@ -184,7 +167,7 @@ export function DetailShell({ title, basePath, people, menu, tabs, activeTab, ch
           <Title
             id={titleId}
             value={title}
-            onBack={() => leave(MANAGE, false)}
+            onBack={() => leave(PLACES, false)}
           />
           {people && <PeopleRow people={people} />}
         </div>

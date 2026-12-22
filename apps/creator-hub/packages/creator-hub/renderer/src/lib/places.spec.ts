@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { RoleType } from './land';
+
 import {
+  emptyHoldings,
   liveCounts,
   parsePlaceKey,
   placeKey,
@@ -77,5 +80,38 @@ describe('withPlaceIds', () => {
 describe('liveCounts', () => {
   it('should count people by place key, skipping rows without a count or a parcel', () => {
     expect(liveCounts(CATALOGUE)).toEqual({ 'world:plaza.dcl.eth@0,0': 4, 'land:-10,20': 0 });
+  });
+});
+
+describe('emptyHoldings', () => {
+  const placed = [
+    { ...place('world:plaza.dcl.eth@0,0'), world: 'plaza.dcl.eth', landId: null },
+    { ...place('land:1,1'), world: null, landId: '1,1' },
+  ] as Place[];
+  const land = (id: string, extra: object = {}) =>
+    ({ id, name: '', role: RoleType.OWNER, x: 1, y: 1, ...extra }) as never;
+
+  it('should list the Worlds and LAND no place is on, and tell owned NAMEs from the others', () => {
+    const holdings = emptyHoldings(
+      [
+        { subdomain: 'plaza.dcl.eth', nftOwnerAddress: '0xME' },
+        { subdomain: 'quiet.dcl.eth', nftOwnerAddress: '0xme' },
+        { subdomain: 'friend.dcl.eth', nftOwnerAddress: '0xother' },
+        { subdomain: 'quiet.dcl.eth', nftOwnerAddress: '0xme' },
+      ],
+      [
+        land('1,1'),
+        land('2,2', { x: 2, y: 2 }),
+        land('estate-9', { name: 'Farm', role: RoleType.OPERATOR }),
+      ],
+      placed,
+      '0xMe',
+    );
+    expect(holdings.map(({ key, name, role, path }) => [key, name, role, path])).toEqual([
+      ['world:quiet.dcl.eth', 'quiet.dcl.eth', 'owner', '/places/world/quiet.dcl.eth'],
+      ['world:friend.dcl.eth', 'friend.dcl.eth', 'collaborator', '/places/world/friend.dcl.eth'],
+      ['land:2,2', '2,2', 'owner', '/places/land/2%2C2'],
+      ['land:estate-9', 'Farm', 'land_manager', '/places/land/estate-9'],
+    ]);
   });
 });

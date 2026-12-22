@@ -74,20 +74,6 @@ export function PlacesIcon() {
   );
 }
 
-export function ManageIcon() {
-  return (
-    <Outline>
-      <circle
-        cx="12"
-        cy="7.5"
-        r="3.5"
-      />
-      <path d="M5 15.5c0-1.4 3.1-2.5 7-2.5s7 1.1 7 2.5-3.1 2.5-7 2.5-7-1.1-7-2.5z" />
-      <path d="M5 15.5v2.5c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-2.5" />
-    </Outline>
-  );
-}
-
 export function EarnIcon() {
   return (
     <Outline>

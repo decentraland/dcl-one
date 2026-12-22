@@ -61,10 +61,10 @@ function Shell() {
   const { tab = 'details' } = useParams();
   return (
     <>
-      <Link to="/manage">Navbar link</Link>
+      <Link to="/places">Navbar link</Link>
       <DetailShell
         title="Places - Plaza"
-        basePath="/manage/land/96%2C15"
+        basePath="/places/land/96%2C15"
         menu={<button>Options</button>}
         tabs={[
           { value: 'details', label: 'Details' },
@@ -85,11 +85,11 @@ function Where() {
 function renderShell() {
   render(
     <Provider store={createTestStore() as never}>
-      <MemoryRouter initialEntries={['/manage/land/96%2C15/details']}>
+      <MemoryRouter initialEntries={['/places/land/96%2C15/details']}>
         <TestProviders>
           <Routes>
             <Route
-              path="/manage/land/:id/:tab?"
+              path="/places/land/:id/:tab?"
               element={<Shell />}
             />
             <Route
@@ -134,10 +134,10 @@ describe('DetailShell', () => {
       renderShell();
 
       fireEvent.click(screen.getByRole('tab', { name: 'Scenes' }));
-      expect(location()).toBe('/manage/land/96%2C15/scenes');
+      expect(location()).toBe('/places/land/96%2C15/scenes');
 
       fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-      expect(location()).toBe('/manage');
+      expect(location()).toBe('/places');
     });
   });
 
@@ -185,12 +185,12 @@ describe('DetailShell', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Scenes' }));
 
       expect(guard()).toBeTruthy();
-      expect(location()).toBe('/manage/land/96%2C15/details');
+      expect(location()).toBe('/places/land/96%2C15/details');
 
       fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
 
       expect(onCancel).toHaveBeenCalled();
-      expect(location()).toBe('/manage/land/96%2C15/scenes');
+      expect(location()).toBe('/places/land/96%2C15/scenes');
     });
 
     it('should save and continue to the requested tab', async () => {
@@ -201,7 +201,7 @@ describe('DetailShell', () => {
       fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).at(-1)!);
 
       expect(onSave).toHaveBeenCalledTimes(1);
-      await waitFor(() => expect(location()).toBe('/manage/land/96%2C15/scenes'));
+      await waitFor(() => expect(location()).toBe('/places/land/96%2C15/scenes'));
       await waitFor(() => expect(guard()).toBeNull());
     });
 
@@ -214,7 +214,7 @@ describe('DetailShell', () => {
       fireEvent.click(screen.getAllByRole('button', { name: 'Save' }).at(-1)!);
 
       expect(guard()).toBeTruthy();
-      expect(location()).toBe('/manage/land/96%2C15/details');
+      expect(location()).toBe('/places/land/96%2C15/details');
     });
 
     it('should guard a navbar link before leaving', () => {
@@ -224,11 +224,11 @@ describe('DetailShell', () => {
       fireEvent.click(screen.getByRole('link', { name: 'Navbar link' }));
 
       expect(guard()).toBeTruthy();
-      expect(location()).toBe('/manage/land/96%2C15/details');
+      expect(location()).toBe('/places/land/96%2C15/details');
 
       fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
 
-      expect(location()).toBe('/manage');
+      expect(location()).toBe('/places');
     });
 
     it('should leave a modified click to the browser', () => {
@@ -261,7 +261,7 @@ describe('DetailShell', () => {
       });
 
       await waitFor(() => expect(guard()).toBeNull());
-      expect(location()).toBe('/manage/land/96%2C15/details');
+      expect(location()).toBe('/places/land/96%2C15/details');
       expect(field()).toHaveProperty('value', 'Fixture Plaza');
     });
   });
@@ -276,7 +276,7 @@ describe('DetailShell', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
 
-      expect(location()).toBe('/manage');
+      expect(location()).toBe('/places');
     });
   });
 });

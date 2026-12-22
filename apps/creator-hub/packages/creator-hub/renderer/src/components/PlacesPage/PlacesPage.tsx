@@ -8,8 +8,9 @@ import Text from '/@/atoms/Text';
 import { useDispatch, useSelector } from '#store';
 import { useAuth } from '/@/hooks/useAuth';
 import { useFeatureFlags } from '/@/hooks/useFeatureFlags';
-import { placePath, type Place } from '/@/lib/places';
+import { placePath, type EmptyHolding, type Place } from '/@/lib/places';
 import { FeatureFlag } from '/@/modules/store/featureFlags';
+import { actions as managementActions } from '/@/modules/store/management';
 import {
   actions as placesActions,
   selectors,
@@ -25,6 +26,7 @@ import { FiltersBar } from '../FiltersBar';
 import { FilterPills, SearchField, SelectField, type FilterOption } from '../FiltersBar/controls';
 import { Loader } from '../Loader';
 import { EmptyState } from '../ManagePage/EmptyState';
+import { SpaceUsed } from '../ManagePage/SpaceUsed';
 import { Navbar, NavbarItem } from '../Navbar';
 import { StatsRow } from '../PlacePage/Analytics/StatsRow';
 import { SignInCard } from '../SignInCard';
@@ -160,6 +162,50 @@ function Row({
   );
 }
 
+/** A World or LAND with nothing published: its row opens its World or LAND page. */
+function HoldingRow({ holding, analytics }: { holding: EmptyHolding; analytics: boolean }) {
+  const navigate = useNavigate();
+  return (
+    <tr
+      className={styles.row}
+      onClick={event => {
+        if (!fromControl(event)) navigate(holding.path);
+      }}
+    >
+      <td>
+        <div className={styles.placeCell}>
+          <span className={styles.pinSpace} />
+          <div>
+            <Link
+              className={styles.placeName}
+              to={holding.path}
+            >
+              {holding.name}
+            </Link>
+            <div className={styles.where}>
+              {t(holding.kind === 'world' ? 'places.list.empty_world' : 'places.list.empty_land')}
+            </div>
+          </div>
+        </div>
+      </td>
+      <td>
+        <PlaceRoleValue place={holding} />
+      </td>
+      {analytics && <td className={styles.none}>–</td>}
+      <td className={styles.none}>–</td>
+      <td className={styles.menuCell}>
+        <Dropdown
+          label={t('menu.options_for', { name: holding.name })}
+          options={[
+            { text: t('places.list.open'), handler: () => navigate(holding.path) },
+            { text: t('places.list.publish'), handler: () => navigate('/scenes') },
+          ]}
+        />
+      </td>
+    </tr>
+  );
+}
+
 export function PlacesPage() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
@@ -172,6 +218,14 @@ export function PlacesPage() {
   const rows = useSelector(selectors.getRows);
   const [unpublishing, setUnpublishing] = useState<Place | null>(null);
   const visible = useSelector(selectors.getVisibleRows);
+  const holdings = useSelector(selectors.getVisibleHoldings);
+  const hasWorlds = useSelector(
+    state =>
+      state.places.places.some(place => place.kind === 'world') ||
+      state.places.emptyHoldings.some(holding => holding.kind === 'world'),
+  );
+  const holdingCount = useSelector(state => state.places.emptyHoldings.length);
+  const hasStorageStats = useSelector(state => state.management.storageStats !== null);
   const sorts = useMemo(
     () => SORTS.filter(sort => analytics || sort.value !== 'visitors'),
     [analytics],
@@ -187,6 +241,14 @@ export function PlacesPage() {
       dispatch(placesActions.loadPinnedPlaces({ address }));
     }
   }, [isSignedIn, wallet, watchlist.address, dispatch]);
+
+  // The Worlds storage budget is read with the World pages' data; Places asks for it itself.
+  useEffect(() => {
+    if (isSignedIn && wallet && hasWorlds && !hasStorageStats) {
+      dispatch(managementActions.fetchStorageStats({ address: wallet }));
+      dispatch(managementActions.fetchAccountHoldings({ address: wallet }));
+    }
+  }, [isSignedIn, wallet, hasWorlds, hasStorageStats, dispatch]);
 
   const handleSearch = useCallback(
     (value: string) => dispatch(placesActions.setSearchQuery(value)),
@@ -233,7 +295,7 @@ export function PlacesPage() {
                 onClick: () => dispatch(placesActions.fetchPlaces()),
               }}
             />
-          ) : rows.length === 0 ? (
+          ) : rows.length === 0 && holdingCount === 0 ? (
             <EmptyState
               icon="world"
               title={t('places.empty.title')}
@@ -250,8 +312,11 @@ export function PlacesPage() {
                 rows={rows}
                 analytics={analytics}
               />
+              {(filter === 'all' || filter === 'worlds') && hasWorlds && <SpaceUsed />}
               <FiltersBar>
-                <Text variant="h6">{t('places.results', { count: visible.length })}</Text>
+                <Text variant="h6">
+                  {t('places.results', { count: visible.length + holdings.length })}
+                </Text>
                 <>
                   <FilterPills
                     label="places.filters.label"
@@ -293,9 +358,16 @@ export function PlacesPage() {
                       onUnpublish={setUnpublishing}
                     />
                   ))}
+                  {holdings.map(holding => (
+                    <HoldingRow
+                      key={holding.key}
+                      holding={holding}
+                      analytics={analytics}
+                    />
+                  ))}
                 </tbody>
               </table>
-              {visible.length === 0 && (
+              {visible.length === 0 && holdings.length === 0 && (
                 <Text
                   variant="body2"
                   tone="secondary"

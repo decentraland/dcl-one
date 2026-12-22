@@ -10,7 +10,9 @@ import { type Land, Lands, ownedCoords } from '/@/lib/land';
 import { fetchMetrics, type LocationMetrics } from '/@/lib/metricsApi';
 import {
   type CataloguePlace,
+  type EmptyHolding,
   type Place,
+  emptyHoldings,
   landPlaces,
   liveCounts,
   placeLocation,
@@ -21,6 +23,7 @@ import { toWeeklyVisitors, weeklyTrend } from '/@/lib/placeAnalytics.adapter';
 import { Worlds } from '/@/lib/worlds';
 import type { AppState } from '/@/modules/store';
 import { accountChanged, isSignedInAccount } from '/@/modules/store/account';
+import { fetchENSList } from '/@/modules/store/ens';
 import { fetchLandList } from '/@/modules/store/land';
 import { fetchDeployedWorlds, groupLandDeployments } from '/@/modules/store/management/utils';
 import { createAsyncThunk } from '/@/modules/store/thunk';
@@ -48,6 +51,9 @@ export type PlacesState = {
   /** People in each place now, by place key, from the places catalogue. */
   liveByKey: Record<string, number>;
   catalogue: Part;
+  /** The Worlds and LAND the wallet holds with nothing published on them. */
+  emptyHoldings: EmptyHolding[];
+  holdings: Part;
   window: MetricsWindow;
   filter: PlaceFilter;
   sortBy: PlaceSort;
@@ -65,6 +71,8 @@ export const initialState: Async<PlacesState> = {
   metrics: idle(),
   liveByKey: {},
   catalogue: idle(),
+  emptyHoldings: [],
+  holdings: idle(),
   window: MetricsWindow.LAST_30_DAYS,
   filter: 'all',
   sortBy: 'visitors',
@@ -101,7 +109,7 @@ async function collectPlaces(address: string, lands: Land[]) {
 }
 
 /** The read of the place list under way, which every caller that asks meanwhile shares. */
-let reading: { address: string; places: Promise<Place[]> } | null = null;
+let reading: { address: string; read: Promise<{ places: Place[]; lands: Land[] }> } | null = null;
 
 /**
  * Loads the place list, then attaches analytics and the catalogue to it. Asked
@@ -120,19 +128,20 @@ export const fetchPlaces = createAsyncThunk(
           !args?.fresh && land.status === 'succeeded'
             ? land.data
             : (await dispatch(fetchLandList({ address })).unwrap()).land;
-        return collectPlaces(address, lands);
+        return { places: await collectPlaces(address, lands), lands };
       })();
-      reading = { address, places: read };
+      reading = { address, read };
       const done = () => {
-        if (reading?.places === read) reading = null;
+        if (reading?.read === read) reading = null;
       };
       read.then(done, done);
     }
-    const places = await reading.places;
+    const { places, lands } = await reading.read;
     // Only the latest request of the signed-in account attaches anything.
     if (getState().places.requestId !== requestId) return places;
     void dispatch(fetchPlaceMetrics(places));
     void dispatch(fetchCatalogue(places));
+    void dispatch(fetchEmptyHoldings({ address, places, lands }));
     return places;
   },
 );
@@ -171,6 +180,21 @@ async function catalogueRows(query: URLSearchParams): Promise<CataloguePlace[]> 
  * Place ids and live counts from the places catalogue: Genesis City scenes by base parcel, world
  * scenes by world name. A place the catalogue does not list keeps its key as its route.
  */
+/**
+ * The Worlds and LAND with nothing published on them. A World is empty when no place is in it,
+ * since the place list holds every scene of every World the wallet may deploy to.
+ */
+export const fetchEmptyHoldings = createAsyncThunk(
+  'places/fetchEmptyHoldings',
+  async (
+    { address, places, lands }: { address: string; places: Place[]; lands: Land[] },
+    { dispatch },
+  ) => {
+    const names = await dispatch(fetchENSList({ address })).unwrap();
+    return emptyHoldings(names, lands, places, address);
+  },
+);
+
 export const fetchCatalogue = createAsyncThunk('places/fetchCatalogue', async (places: Place[]) => {
   const positions = [...new Set(places.filter(p => !p.world).map(p => `${p.base.x},${p.base.y}`))];
   const worlds = [...new Set(places.flatMap(p => (p.world ? [p.world] : [])))];
@@ -275,6 +299,23 @@ const slice = createSlice({
       .addCase(fetchPlaceMetrics.rejected, (state, action) => {
         if (action.meta.requestId !== state.metrics.requestId) return;
         state.metrics = { ...state.metrics, status: 'failed', error: action.error.message ?? null };
+      })
+      .addCase(fetchEmptyHoldings.pending, (state, action) => {
+        state.holdings = { status: 'loading', error: null, requestId: action.meta.requestId };
+      })
+      .addCase(fetchEmptyHoldings.fulfilled, (state, action) => {
+        if (action.meta.requestId !== state.holdings.requestId) return;
+        state.emptyHoldings = action.payload;
+        state.holdings = { ...state.holdings, status: 'succeeded', error: null };
+      })
+      .addCase(fetchEmptyHoldings.rejected, (state, action) => {
+        if (action.meta.requestId !== state.holdings.requestId) return;
+        // A failed read keeps the rows it had.
+        state.holdings = {
+          ...state.holdings,
+          status: 'failed',
+          error: action.error.message ?? null,
+        };
       })
       .addCase(fetchCatalogue.pending, (state, action) => {
         state.catalogue = { status: 'loading', error: null, requestId: action.meta.requestId };
@@ -390,6 +431,29 @@ export const getVisibleRows = createSelector(getState, getRows, (state, rows) =>
   visibleRows(rows, state.filter, state.searchQuery, state.sortBy),
 );
 
+/** The empty Worlds and LAND the list shows under the places: the filter tab and the search, by name. */
+export function visibleHoldings(
+  holdings: EmptyHolding[],
+  filter: PlaceFilter,
+  searchQuery: string,
+): EmptyHolding[] {
+  const query = searchQuery.trim().toLowerCase();
+  return holdings
+    .filter(holding =>
+      filter === 'worlds'
+        ? holding.kind === 'world'
+        : filter === 'genesis'
+          ? holding.kind === 'land'
+          : filter !== 'pinned',
+    )
+    .filter(holding => !query || holding.name.toLowerCase().includes(query))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export const getVisibleHoldings = createSelector(getState, state =>
+  visibleHoldings(state.emptyHoldings, state.filter, state.searchQuery),
+);
+
 /** A place by its route: its place id, or its key when the catalogue does not list it. */
 export const getPlace = (state: AppState, id: string): Place | undefined =>
   state.places.places.find(place => place.placeId === id || place.key === id);
@@ -397,7 +461,13 @@ export const getPlace = (state: AppState, id: string): Place | undefined =>
 export const getPlaceMetrics = (state: AppState, key: string): LocationMetrics | undefined =>
   state.places.metricsByKey[key];
 
-export const selectors = { getRows, getVisibleRows, getPlace, getPlaceMetrics };
+export const selectors = {
+  getRows,
+  getVisibleRows,
+  getVisibleHoldings,
+  getPlace,
+  getPlaceMetrics,
+};
 export const actions = {
   ...slice.actions,
   fetchPlaces,

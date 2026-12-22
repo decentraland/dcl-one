@@ -1,10 +1,11 @@
 import { Provider } from 'react-redux';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { Place } from '/@/lib/places';
-import { fetchCatalogue, fetchPlaces } from '/@/modules/store/places';
+import type { EmptyHolding, Place } from '/@/lib/places';
+import { fetchStorageStats } from '/@/modules/store/management/slice';
+import { fetchCatalogue, fetchEmptyHoldings, fetchPlaces } from '/@/modules/store/places';
 import { flatten } from '/@/modules/store/translation/flatten';
 import { en } from '/@/modules/store/translation/locales';
 import { setCurrentLocale } from '/@/modules/store/translation/utils';
@@ -62,8 +63,26 @@ const FARM = place({
   multiplayer: false,
 });
 
-function renderPage(places: Place[] = [GATE, MARKET, FARM]) {
+const EMPTY_WORLD: EmptyHolding = {
+  key: 'world:quiet.dcl.eth',
+  kind: 'world',
+  name: 'quiet.dcl.eth',
+  role: 'owner',
+  path: '/places/world/quiet.dcl.eth',
+};
+const EMPTY_LAND: EmptyHolding = {
+  key: 'land:5,5',
+  kind: 'land',
+  name: '5,5',
+  role: 'owner',
+  path: '/places/land/5,5',
+};
+
+function renderPage(places: Place[] = [GATE, MARKET, FARM], holdings: EmptyHolding[] = []) {
   const store = createTestStore();
+  const args = { address: '0xdead', places, lands: [] };
+  store.dispatch(fetchEmptyHoldings.pending('seed', args));
+  store.dispatch(fetchEmptyHoldings.fulfilled(holdings, 'seed', args));
   store.dispatch(fetchPlaces.pending('seed'));
   store.dispatch(fetchPlaces.fulfilled(places, 'seed'));
   store.dispatch(fetchCatalogue.pending('seed', places));
@@ -93,6 +112,10 @@ function renderPage(places: Place[] = [GATE, MARKET, FARM]) {
           <Route
             path="/places/:placeId"
             element={<p>Place page</p>}
+          />
+          <Route
+            path="/places/world/:name"
+            element={<p>World page</p>}
           />
         </Routes>
       </MemoryRouter>
@@ -250,6 +273,59 @@ describe('PlacesPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Pinned' }));
 
       expect(screen.getByText('No place matches this filter.')).toBeTruthy();
+    });
+  });
+
+  describe('when the wallet holds a World and a LAND with nothing published', () => {
+    it('should list them after the places, by name, with no visitors', () => {
+      renderPage([GATE], [EMPTY_WORLD, EMPTY_LAND]);
+      expect(rowNames()).toEqual(['Gate', '5,5', 'quiet.dcl.eth']);
+      const row = screen.getByRole('row', { name: /quiet\.dcl\.eth/ });
+      expect(within(row).getByText('World · nothing published')).toBeTruthy();
+      expect(within(row).queryByRole('button', { name: /pin/i })).toBeNull();
+    });
+
+    it('should open the World page when its row is clicked', () => {
+      renderPage([GATE], [EMPTY_WORLD]);
+      fireEvent.click(screen.getByText('World · nothing published'));
+      expect(screen.getByText('World page')).toBeTruthy();
+    });
+
+    it('should keep only the empty World under the Worlds filter, and neither under Pinned', () => {
+      renderPage([FARM], [EMPTY_WORLD, EMPTY_LAND]);
+      fireEvent.click(screen.getByRole('button', { name: 'Worlds' }));
+      expect(rowNames()).toEqual(['quiet.dcl.eth']);
+      fireEvent.click(screen.getByRole('button', { name: 'Pinned' }));
+      expect(screen.queryByRole('row', { name: /quiet|5,5/ })).toBeNull();
+    });
+
+    it('should show the list, not the empty state, when there are no places', () => {
+      renderPage([], [EMPTY_WORLD]);
+      expect(rowNames()).toEqual(['quiet.dcl.eth']);
+    });
+  });
+
+  describe('when the Worlds storage budget is known', () => {
+    const stats = { usedSpace: '2097152', maxAllowedSpace: '10485760' } as never;
+
+    it('should show it while the list has Worlds', () => {
+      const store = renderPage();
+      act(() => {
+        store.dispatch(fetchStorageStats.pending('seed', { address: '0xdead' }));
+        store.dispatch(fetchStorageStats.fulfilled(stats, 'seed', { address: '0xdead' }));
+      });
+      expect(screen.getByText('Space Used')).toBeTruthy();
+    });
+
+    it('should leave it out of the Genesis City filter', () => {
+      const store = renderPage();
+      act(() => {
+        store.dispatch(fetchStorageStats.pending('seed', { address: '0xdead' }));
+        store.dispatch(fetchStorageStats.fulfilled(stats, 'seed', { address: '0xdead' }));
+      });
+      expect(screen.getByText('Space Used')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Genesis City' }));
+      expect(screen.queryByText('Space Used')).toBeNull();
     });
   });
 });

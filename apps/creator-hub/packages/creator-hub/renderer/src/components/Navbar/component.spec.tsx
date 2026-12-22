@@ -56,14 +56,13 @@ describe('Navbar', () => {
   });
 
   describe('when it renders', () => {
-    it('should list the eight sections in order', () => {
+    it('should list the seven sections in order', () => {
       renderNavbar(NavbarItem.HOME);
       expect(screen.getAllByRole('link').map(link => link.textContent)).toEqual([
         'Home',
         'Scenes',
         'Templates',
         'Places',
-        'Manage',
         'Earn',
         'Learn',
         'More',
@@ -92,7 +91,6 @@ describe('Navbar', () => {
         'Scenes',
         'Templates',
         'Places',
-        'Manage',
         'Learn',
         'More',
       ]);

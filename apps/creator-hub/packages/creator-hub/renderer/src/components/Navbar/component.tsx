@@ -20,7 +20,6 @@ import {
   EarnIcon,
   HomeIcon,
   LearnIcon,
-  ManageIcon,
   MoreIcon,
   PlacesIcon,
   ScenesIcon,
@@ -37,7 +36,6 @@ export enum NavbarItem {
   COLLECTIONS = 'collections',
   LEARN = 'learn',
   PLACES = 'places',
-  MANAGE = 'manage',
   EARN = 'earn',
   MORE = 'more',
 }
@@ -50,7 +48,6 @@ const ICONS: Record<NavbarItem, () => ReactNode> = {
   [NavbarItem.TEMPLATES]: TemplatesIcon,
   [NavbarItem.COLLECTIONS]: TemplatesIcon,
   [NavbarItem.PLACES]: PlacesIcon,
-  [NavbarItem.MANAGE]: ManageIcon,
   [NavbarItem.EARN]: EarnIcon,
   [NavbarItem.LEARN]: LearnIcon,
   [NavbarItem.MORE]: MoreIcon,
@@ -201,11 +198,6 @@ export function Navbar(props: { active: NavbarItem }) {
           <MenuItem
             data-testid="navbar-menu-places"
             item={NavbarItem.PLACES}
-            active={props.active}
-          />
-          <MenuItem
-            data-testid="navbar-menu-manage"
-            item={NavbarItem.MANAGE}
             active={props.active}
           />
           <MenuItem

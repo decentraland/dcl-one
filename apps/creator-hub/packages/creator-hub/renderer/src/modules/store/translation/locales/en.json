@@ -412,9 +412,7 @@
       "places": "Places",
       "earn": "Earn",
       "learn": "Learn",
-      "more": "More",
-      "analytics": "Analytics",
-      "manage": "Manage"
+      "more": "More"
     },
     "earn_not_joined": "EARN, not joined yet",
     "earn_payout_pending": "EARN, payout setup not finished",
@@ -1163,9 +1161,7 @@
       "name": "Name"
     },
     "sign_in": {
-      "action": "Sign In",
-      "title": "Hi there!",
-      "description": "Sign In to start managing your Worlds and LANDs."
+      "action": "Sign In"
     },
     "empty_list": {
       "search": {
@@ -1219,8 +1215,7 @@
         "transfer": "Transfer"
       },
       "no_scene": {
-        "view_scenes": "View Scenes",
-        "title": "No Scene Published"
+        "view_scenes": "View Scenes"
       },
       "land": {
         "lands_count": "{count, plural, one {# LAND} other {# LANDs}}",
@@ -1239,20 +1234,6 @@
         "description": "Please, try again.",
         "retry": "Try again"
       }
-    },
-    "header": {
-      "title": "Manage"
-    },
-    "load_more": "Load more",
-    "filters": {
-      "all": "All",
-      "published": "Published",
-      "unpublished": "Not Published"
-    },
-    "view": "View",
-    "tabs": {
-      "worlds": "Worlds",
-      "lands": "LANDs"
     }
   },
   "menu": {
@@ -1553,9 +1534,7 @@
       "actions": {
         "create_event": "Create Event",
         "copy_url": "Copy URL",
-        "jump_in": "Jump In",
-        "edit_scene": "Edit Scene",
-        "edit_scene_unavailable": "Opening the scene from here is not available yet"
+        "jump_in": "Jump In"
       },
       "overview": {
         "title": "Overview",
@@ -1647,8 +1626,7 @@
             "tooltip": "Friend requests accepted between visitors in your place."
           },
           "engaged": {
-            "label": "Socially Engaged Visitors",
-            "tooltip": "Share of each week’s visitors who chatted or emoted at least once."
+            "label": "Socially Engaged Visitors"
           }
         },
         "playtime": {
@@ -1658,17 +1636,6 @@
         "afk": {
           "title": "Average AFK Time",
           "description": "Average time each user spends in your place without interacting."
-        },
-        "vs_last_week": "{value} vs. last week",
-        "daily": {
-          "title": "Average Daily Playtime",
-          "description": "Average time each user spends in your place on a single visit.",
-          "chart_title": "Average Daily Playtime each week"
-        },
-        "weekly": {
-          "title": "Average Weekly Playtime",
-          "description": "Average time each user spends in your place per week.",
-          "chart_title": "Average Weekly Playtime per User"
         }
       },
       "platforms": {
@@ -1683,23 +1650,6 @@
         "title": "Window",
         "last_30_days": "Last 30 Days",
         "last_60_days": "Last 60 Days"
-      },
-      "title": "Analytics - {name}",
-      "place": {
-        "access": "Access",
-        "private": "Private",
-        "public": "Public",
-        "published_in": "Published in",
-        "last_published_by": "Last published by",
-        "last_update": "Last Update",
-        "genesis_city": "Genesis City"
-      },
-      "error": {
-        "title": "We couldn't load this Place's analytics"
-      },
-      "not_found": {
-        "title": "Scene not found",
-        "description": "This scene is not among the ones published by your account."
       }
     },
     "metrics": {
@@ -1761,55 +1711,11 @@
       }
     },
     "list": {
-      "minutes": "{value} min",
-      "places": "{count} {count, plural, one {Place} other {Places}}",
-      "search": "Search",
-      "pinned": "Pinned to Watchlist",
-      "sort": {
-        "title": "Sort by",
-        "name_asc": "Name A-Z",
-        "name_desc": "Name Z-A",
-        "most_visits": "Most Visits"
-      },
-      "columns": {
-        "place": "Place",
-        "total_visits": "Total Visits",
-        "new_users": "New Users",
-        "day_7_retention": "D7 Retention",
-        "revenue": "Revenue",
-        "median_playtime": "Median Playtime",
-        "concurrent_users": "Concurrent Users"
-      },
-      "actions": {
-        "pin_to_watchlist": "Pin to Watchlist",
-        "unpin_from_watchlist": "Unpin from Watchlist"
-      },
-      "genesis_city": "Genesis City ({coords})"
+      "minutes": "{value} min"
     },
     "no_data_yet": "No data yet",
     "no_data_yet_description": "This scene has no numbers in the latest export. If it was published recently, check back after the next one.",
-    "exported_at": "Data as of {date}",
-    "header": {
-      "title": "Analytics"
-    },
-    "sign_in": {
-      "title": "Sign in to see your Places analytics"
-    },
-    "empty_list": {
-      "title": "No Places to analyse yet",
-      "description": "Publish a scene to start tracking its performance. Once it's live, you'll find key insights and metrics about your Place here.",
-      "search": {
-        "title": "No Places found",
-        "description": "No Place matches your search. Try a different name."
-      }
-    },
-    "error": {
-      "title": "We couldn't load your Places"
-    },
-    "actions": {
-      "export": "Export Analytics",
-      "export_unavailable": "Exporting will be available once analytics data is live"
-    }
+    "exported_at": "Data as of {date}"
   },
   "connection": {
     "offline": {
@@ -2176,7 +2082,10 @@
       "pin": "Pin {name}",
       "unpin": "Unpin {name}",
       "no_match": "No place matches this filter.",
-      "open": "Open"
+      "open": "Open",
+      "empty_world": "World · nothing published",
+      "empty_land": "Genesis City · nothing published",
+      "publish": "Publish a scene"
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, one {# parcel} other {# parcels}}"
@@ -2207,8 +2116,7 @@
     "cancel": "Cancel",
     "not_found": {
       "title": "Place not found",
-      "description": "It may have been unpublished, or it belongs to another account.",
-      "back": "Back to Places"
+      "description": "It may have been unpublished, or it belongs to another account."
     },
     "menu": {
       "label": "Place sections",

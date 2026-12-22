@@ -9,8 +9,8 @@ describe('pageOf', () => {
   });
 
   it('should keep ids and world names out and report the tab', () => {
-    expect(pageOf('/manage/world/my-world.dcl.eth/settings')).toEqual({
-      page: '/manage/world/:name',
+    expect(pageOf('/places/world/my-world.dcl.eth/settings')).toEqual({
+      page: '/places/world/:name',
       tab: 'settings',
     });
     expect(pageOf('/places/0b1c2d')).toEqual({ page: '/places/:placeId', tab: null });

@@ -211,3 +211,56 @@ export function scenePlaceHref(base: string, world?: string | null): string {
   const [x, y] = base.split(',').map(Number);
   return placePath({ key: placeKey(world ? { world, x, y } : { x, y }), placeId: null });
 }
+
+/**
+ * A World or LAND the wallet holds with no scene published on it. The scene tools don't apply to
+ * it, so its row in the Places list opens its World or LAND page instead of a place page.
+ */
+export type EmptyHolding = {
+  /** `world:<name>` or `land:<id>`. */
+  key: string;
+  kind: 'world' | 'land';
+  name: string;
+  role: PlaceRole;
+  path: string;
+};
+
+/**
+ * The Worlds among `names` and the LAND among `lands` that no place in `places` is on. `names`
+ * are the NAMEs the wallet owns or may deploy to; `address` tells its own from the others.
+ */
+export function emptyHoldings(
+  names: { subdomain: string; nftOwnerAddress?: string }[],
+  lands: Land[],
+  places: Place[],
+  address: string,
+): EmptyHolding[] {
+  const worldsInUse = new Set(places.flatMap(place => (place.world ? [place.world] : [])));
+  const landsInUse = new Set(places.flatMap(place => (place.landId ? [place.landId] : [])));
+  const seen = new Set<string>();
+  const worlds = names.flatMap(({ subdomain, nftOwnerAddress }): EmptyHolding[] => {
+    if (worldsInUse.has(subdomain) || seen.has(subdomain)) return [];
+    seen.add(subdomain);
+    return [
+      {
+        key: `world:${subdomain}`,
+        kind: 'world',
+        name: subdomain,
+        role: nftOwnerAddress?.toLowerCase() === address.toLowerCase() ? 'owner' : 'collaborator',
+        path: `/places/world/${encodeURIComponent(subdomain)}`,
+      },
+    ];
+  });
+  const empty = lands
+    .filter(land => !landsInUse.has(land.id))
+    .map(
+      (land): EmptyHolding => ({
+        key: `land:${land.id}`,
+        kind: 'land',
+        name: land.name || (land.x !== undefined ? coordsToId(land.x, land.y ?? 0) : land.id),
+        role: landRole(land.role),
+        path: `/places/land/${encodeURIComponent(land.id)}`,
+      }),
+    );
+  return [...worlds, ...empty];
+}
