@@ -42,6 +42,9 @@
 //!   LiveKit refuses answers 401 on the JSON path (checked before the
 //!   download; 503 when the bot or LiveKit is unavailable) and 500 on the
 //!   multipart path, as upstream.
+//! - Each PDF or PPTX slide and embedded clip is read by a short-lived
+//!   local process. Only file bytes and an operation cross the input pipe.
+//!   See [`session`] for admission, deadlines and cancellation.
 //! - PDF and PPTX slides ([`render`] names the renderer and why), one SCREENSHARE
 //!   track, the commands `navigate`, `get-state`, `stop`,
 //!   `overlay:update` and video controls from the room's presenters,
@@ -71,6 +74,9 @@ pub mod render;
 pub mod session;
 pub mod ssrf;
 pub mod wire;
+mod worker;
+
+pub use worker::render_once;
 
 #[cfg(test)]
 mod tests;

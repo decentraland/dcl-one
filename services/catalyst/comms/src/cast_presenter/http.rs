@@ -134,6 +134,7 @@ fn create_failure(e: CreateError) -> Response {
             CreateError::MaxConcurrent(max).to_string(),
         ),
         CreateError::TokenInUse => error(StatusCode::CONFLICT, e.to_string()),
+        e @ CreateError::InvalidPptx => error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()),
         CreateError::SlideRender(message) => {
             tracing::warn!("{message}");
             error(
@@ -154,7 +155,7 @@ fn create_failure(e: CreateError) -> Response {
             internal()
         }
         CreateError::Busy => {
-            tracing::warn!("Failed to create presentation: no render thread free");
+            tracing::warn!("Failed to create presentation: no render slot free");
             error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Presentation service busy, try again later",
@@ -278,6 +279,15 @@ pub async fn create_presentation(
     let Some(file_type) = files::file_type_from_name(&file_name) else {
         return bad_request("Unsupported file type. Only .pdf and .pptx files are supported.");
     };
+    // Office encryption wraps the ZIP package in an OLE container. A
+    // renamed legacy .ppt has the same signature, so cover both cases.
+    if file_type == super::wire::FileType::Pptx
+        && parsed.file.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+    {
+        return bad_request(
+            "Encrypted or legacy PowerPoint file. Export an unencrypted .pptx and try again.",
+        );
+    }
     if !files::magic_bytes_match(&parsed.file, file_type) {
         return bad_request(format!(
             "File content does not match expected {} format",

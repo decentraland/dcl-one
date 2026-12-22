@@ -40,15 +40,11 @@
 //! LiveKit keeps its participant and last slide for about 20 s: the node
 //! sends `presentation:stopped` in its place and removes the participant.
 //!
-//! The PDF load and each render run on [`RENDER_THREADS`] blocking threads
-//! at most. A render waits up to [`RENDER_WAIT`] for a thread; with none
-//! free it is busy: a creation answers 503, a slide change is dropped and the
-//! session stays on its slide. Once it holds a thread, the render has
-//! [`RENDER_TIMEOUT`]. hayro cannot be interrupted, so a timed-out render
-//! keeps its thread until it returns, and that thread stays one of the
-//! [`RENDER_THREADS`]: the creation or that render's session fails at once
-//! and releases its slot, while stuck renders take render capacity, never
-//! more of tokio's shared blocking pool.
+//! Each render or extraction runs in a supervised child. A request waits
+//! up to [`RENDER_WAIT`] for one of [`RENDER_PROCESSES`] slots. A full
+//! pool rejects creation with 503 or leaves the current slide unchanged.
+//! Dropping the request or reaching [`RENDER_TIMEOUT`] terminates the child.
+//! Its permit is returned only after the supervisor reaps it.
 //!
 //! Client composition, with a public URL only: each render also gives the
 //! slide's PNG, the session keeps the last [`SLIDE_PICTURES`], and the state
@@ -67,21 +63,21 @@ use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use super::bot::{BotLauncher, BotLink, ClipControl, ConnectError, RoomData, RoomState};
-use super::render::{Frame, PdfDocument, Picture};
+use super::render::{Frame, Picture};
 use super::wire::{
     self, Command, Composition, DEFAULT_OVERLAY, FileType, Navigate, Overlay, PresentationInfo,
     PresentationState, Slide, SlideVideo, VideoState,
 };
+use super::worker::{self, Reply, Request};
 
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const OVERLAY_BROADCAST_INTERVAL: Duration = Duration::from_millis(250);
-/// The PDF load, and each slide render, from when it holds a thread.
+/// Time allowed for one worker, including input, output and exit.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a load or render waits for one of the [`RENDER_THREADS`].
+/// How long a request waits for one of the [`RENDER_PROCESSES`].
 pub const RENDER_WAIT: Duration = Duration::from_secs(10);
-/// The blocking threads PDF loads and renders take at once, timed-out ones
-/// included.
-pub const RENDER_THREADS: usize = 4;
+/// Concurrent local rendering processes per presenter.
+pub const RENDER_PROCESSES: usize = 4;
 /// The slide pictures a session keeps (upstream's `SLIDE_IMAGE_CACHE_SIZE`).
 pub const SLIDE_PICTURES: usize = 8;
 /// `MAX_CONCURRENT_PRESENTATIONS` when unset.
@@ -104,6 +100,9 @@ pub enum CreateError {
     /// 422: a slide failed to render.
     #[error("{0}")]
     SlideRender(String),
+    /// The container was recognized but it is not a readable presentation.
+    #[error("Invalid or unsupported PPTX. Export an unencrypted .pptx and try again.")]
+    InvalidPptx,
     /// 500: the LiveKit connect failed (upstream does not tell a refused
     /// token from any other failure on this path), the PDF did not load,
     /// or publishing failed.
@@ -117,8 +116,8 @@ pub enum CreateError {
     /// not answer.
     #[error("{0}")]
     Unavailable(String),
-    /// 503: no render thread came free within [`RENDER_WAIT`].
-    #[error("No render thread available")]
+    /// 503: no render slot came free within [`RENDER_WAIT`].
+    #[error("No render slot available")]
     Busy,
 }
 
@@ -278,7 +277,7 @@ struct Session {
     slide_count: usize,
     /// Where clients fetch slide pictures; `None` is client composition off.
     public_url: Option<String>,
-    doc: Arc<PdfDocument>,
+    doc: bytes::Bytes,
     renders: Arc<RenderPool>,
     bot: Arc<dyn BotLink>,
     /// Where the bot is.
@@ -391,9 +390,9 @@ fn release_seat(seats: &Mutex<HashSet<String>>, identity: &str) {
 /// Why a render did not give a slide.
 pub(super) enum RenderError {
     Failed(String),
-    /// The render held a thread for [`RENDER_TIMEOUT`] without a result.
+    /// The render held a slot for [`RENDER_TIMEOUT`] without a result.
     TimedOut,
-    /// No thread came free within [`RENDER_WAIT`]; nothing ran.
+    /// No slot came free within [`RENDER_WAIT`]; nothing ran.
     Busy,
 }
 
@@ -405,86 +404,23 @@ impl RenderError {
                 "Failed to render slide {index}: no result in {}s",
                 RENDER_TIMEOUT.as_secs()
             ),
-            RenderError::Busy => "No render thread available".to_string(),
+            RenderError::Busy => "No render slot available".to_string(),
         }
     }
 }
 
-/// The blocking threads PDF work runs on: at most `threads` at once, each
-/// held until its work returns, whether or not anyone still waits for it.
-pub(super) struct RenderPool {
-    threads: Arc<Semaphore>,
-    wait: Duration,
-    timeout: Duration,
+/// Every started renderer owns one slot through process exit.
+struct RenderPool {
+    slots: Arc<Semaphore>,
 }
 
 impl RenderPool {
-    pub(super) fn new(threads: usize, wait: Duration, timeout: Duration) -> Self {
-        Self {
-            threads: Arc::new(Semaphore::new(threads)),
-            wait,
-            timeout,
-        }
-    }
-
-    /// `work` on one of the pool's threads: [`RenderError::Busy`] when no
-    /// thread came free within `wait`, [`RenderError::TimedOut`] when the
-    /// work gave no result within `timeout` of starting.
-    pub(super) async fn run<T: Send + 'static>(
-        &self,
-        work: impl FnOnce() -> T + Send + 'static,
-    ) -> Result<T, RenderError> {
-        let Ok(thread) =
-            tokio::time::timeout(self.wait, self.threads.clone().acquire_owned()).await
-        else {
-            return Err(RenderError::Busy);
-        };
-        let thread = thread.expect("never closed");
-        let running = tokio::task::spawn_blocking(move || {
-            let _thread = thread;
-            work()
-        });
-        match tokio::time::timeout(self.timeout, running).await {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(e)) => Err(RenderError::Failed(e.to_string())),
-            Err(_) => Err(RenderError::TimedOut),
-        }
-    }
-
-    /// The slide, its video links and, when `picture`, its PNG.
-    async fn render(
-        &self,
-        doc: &Arc<PdfDocument>,
-        index: usize,
-        picture: bool,
-    ) -> Result<(Frame, Vec<SlideVideo>, Option<Picture>), RenderError> {
-        let doc = doc.clone();
-        let render = move || -> Result<_, String> {
-            let (frame, videos) = doc.render(index)?;
-            let picture = picture.then(|| frame.picture()).transpose()?;
-            Ok((frame, videos, picture))
-        };
-        match self.run(render).await {
-            Ok(result) => result.map_err(RenderError::Failed),
-            Err(RenderError::Failed(e)) => Err(RenderError::Failed(format!(
-                "Failed to render slide {index}: {e}"
-            ))),
-            Err(e) => Err(e),
-        }
-    }
-
-    async fn load(&self, file: Vec<u8>) -> Result<PdfDocument, CreateError> {
-        let pptx = file.starts_with(b"PK\x03\x04");
-        match self.run(move || PdfDocument::load(file)).await {
-            Ok(result) if pptx => result.map_err(CreateError::SlideRender),
-            Ok(result) => result.map_err(CreateError::Internal),
-            Err(RenderError::Failed(e)) => Err(CreateError::Internal(e)),
-            Err(RenderError::TimedOut) => Err(CreateError::Internal(format!(
-                "PDF did not load in {}s",
-                self.timeout.as_secs()
-            ))),
-            Err(RenderError::Busy) => Err(CreateError::Busy),
-        }
+    async fn run(&self, file: &bytes::Bytes, request: Request) -> Result<Reply, RenderError> {
+        let permit = tokio::time::timeout(RENDER_WAIT, self.slots.clone().acquire_owned())
+            .await
+            .map_err(|_| RenderError::Busy)?
+            .expect("never closed");
+        worker::run(permit, RENDER_TIMEOUT, request, file.clone()).await
     }
 }
 
@@ -511,17 +447,19 @@ impl Presenter {
             seats: Mutex::default(),
             room_service: OnceLock::new(),
             uploads: max_concurrent.map(|max| Arc::new(Semaphore::new(max))),
-            renders: Arc::new(RenderPool::new(RENDER_THREADS, RENDER_WAIT, RENDER_TIMEOUT)),
+            renders: Arc::new(RenderPool {
+                slots: Arc::new(Semaphore::new(RENDER_PROCESSES)),
+            }),
         })
     }
 
-    /// Every render thread, held until the permit drops.
+    /// Every render slot, held until the permit drops.
     #[cfg(test)]
-    pub(super) async fn hold_render_threads(&self) -> OwnedSemaphorePermit {
+    pub(super) async fn hold_render_slots(&self) -> OwnedSemaphorePermit {
         self.renders
-            .threads
+            .slots
             .clone()
-            .acquire_many_owned(u32::try_from(RENDER_THREADS).unwrap())
+            .acquire_many_owned(u32::try_from(RENDER_PROCESSES).unwrap())
             .await
             .expect("never closed")
     }
@@ -846,19 +784,38 @@ impl Presenter {
         bot.update_metadata(wire::bot_metadata(id, None))
             .await
             .map_err(|e| CreateError::Internal(e.to_string()))?;
-        let doc = Arc::new(self.renders.load(file).await?);
-        let slide_count = doc.page_count();
-        if slide_count == 0 {
-            return Err(CreateError::Internal("PDF contains no pages".into()));
-        }
-        let (frame, slide_videos, picture) = self
+        let file_type = if file.starts_with(b"PK\x03\x04") {
+            FileType::Pptx
+        } else {
+            FileType::Pdf
+        };
+        let doc = bytes::Bytes::from(file);
+        let slide = self
             .renders
-            .render(&doc, 0, self.public_url.is_some())
+            .run(
+                &doc,
+                Request::Slide {
+                    index: 0,
+                    picture: self.public_url.is_some(),
+                },
+            )
             .await
-            .map_err(|e| match e {
+            .map_err(|error| match error {
                 RenderError::Busy => CreateError::Busy,
-                e => CreateError::SlideRender(e.message(0)),
+                other => CreateError::SlideRender(other.message(0)),
             })?;
+        let Reply::Slide(worker::Slide {
+            count: slide_count,
+            frame,
+            videos: slide_videos,
+            picture,
+        }) = slide
+        else {
+            return Err(match file_type {
+                FileType::Pdf => CreateError::Internal("Invalid PDF".into()),
+                FileType::Pptx => CreateError::InvalidPptx,
+            });
+        };
         bot.publish_video(frame.width, frame.height)
             .await
             .map_err(|e| CreateError::Internal(e.to_string()))?;
@@ -869,7 +826,7 @@ impl Presenter {
         Ok(Arc::new(Session {
             id: id.to_string(),
             file_name: super::files::presentation_name(file_name),
-            file_type: doc.file_type(),
+            file_type,
             playback: Mutex::default(),
             slide_count,
             public_url: self.public_url.clone(),
@@ -930,6 +887,9 @@ impl Presenter {
     /// read before the packets that follow it.
     async fn commands(&self, session: &Session, mut data: mpsc::Receiver<RoomData>) {
         let mut room = session.room.clone();
+        // During a render only a verified stop may jump the queue.
+        // Replay other commands in order, with the same cap as the inbox.
+        let mut queued = VecDeque::new();
         // Keep just one upload in this loop. Dropping it cancels future chunks
         // and prevents late acknowledgements from changing the next slide.
         let mut upload: BoxFuture<'_, anyhow::Result<u64>> = Box::pin(pending());
@@ -982,7 +942,12 @@ impl Presenter {
                     session.broadcast_state().await;
                     continue;
                 }
-                packet = data.recv() => packet,
+                packet = async {
+                    match queued.pop_front() {
+                        Some(packet) => Some(packet),
+                        None => data.recv().await,
+                    }
+                } => packet,
             };
             let Some(RoomData { identity, payload }) = packet else {
                 tracing::warn!(presentation = %session.id, "bot gone");
@@ -1013,7 +978,14 @@ impl Presenter {
                 }
                 other => {
                     let was_playing = session.playback.lock().state == VideoState::Playing;
-                    if !session.handle(other, &mut upload).await {
+                    let rendering = matches!(other, Command::Navigate(_) | Command::VideoPlay(_));
+                    let work = session.handle(other, &mut upload);
+                    let keep = if rendering {
+                        session.interruptible(work, &mut data, &mut queued).await
+                    } else {
+                        work.await
+                    };
+                    if !keep {
                         self.stop(&session.id).await;
                         break;
                     }
@@ -1226,8 +1198,44 @@ impl Session {
         Some(command)
     }
 
+    /// A verified stop, replacement or loss of this room cancels even a
+    /// render blocked on admission. Dropping `work` tells its supervisor to
+    /// kill and reap the child. Other packets wait for normal authorization.
+    async fn interruptible(
+        &self,
+        work: impl Future<Output = bool>,
+        data: &mut mpsc::Receiver<RoomData>,
+        queued: &mut VecDeque<RoomData>,
+    ) -> bool {
+        let mut stopped = self.announced.subscribe();
+        let mut lifecycle = self.room.clone();
+        tokio::pin!(work);
+        loop {
+            let packet = tokio::select! {
+                biased;
+                _ = stopped.wait_for(|done| *done) => return false,
+                _ = lifecycle.wait_for(|state| state.sid != self.room_sid) => return false,
+                keep = &mut work => return keep,
+                packet = data.recv(), if queued.len() < data.max_capacity() => packet,
+            };
+            let Some(packet) = packet else { return false };
+            let command =
+                wire::decode_packet(&packet.payload).and_then(|p| wire::parse_command(&p.message));
+            if !matches!(command, Some(Command::Stop)) {
+                queued.push_back(packet);
+                continue;
+            }
+            if matches!(
+                self.authorize(&packet.identity, &packet.payload).await,
+                Some(Command::Stop)
+            ) {
+                return false;
+            }
+        }
+    }
+
     /// Handles a command; `false` when the session must stop (its own render
-    /// timed out). A slide change with no render thread free is dropped: the
+    /// timed out). A slide change with no render slot free is dropped: the
     /// session stays on its slide and broadcasts that state.
     async fn handle<'a>(
         &'a self,
@@ -1246,7 +1254,7 @@ impl Session {
                     tracing::warn!(presentation = %self.id, "navigate failed: {e}");
                 }
                 Err(RenderError::Busy) => {
-                    tracing::warn!(presentation = %self.id, "navigate dropped: no render thread free");
+                    tracing::warn!(presentation = %self.id, "navigate dropped: no render slot free");
                 }
             },
             Command::VideoPlay(index) => self.play(index, upload).await,
@@ -1371,7 +1379,11 @@ impl Session {
                 ..Default::default()
             };
             if video.client.is_none() {
-                let Some(bytes) = self.doc.embedded_video(&url) else {
+                let Ok(Reply::Clip(bytes)) = self
+                    .renders
+                    .run(&self.doc, Request::Clip(url.clone()))
+                    .await
+                else {
                     return self.playback_error(index, wire::UNSUPPORTED_VIDEO).await;
                 };
                 video.state = VideoState::Loading;
@@ -1433,10 +1445,29 @@ impl Session {
         }
         let rendered = self
             .renders
-            .render(&self.doc, target, self.public_url.is_some())
-            .await;
+            .run(
+                &self.doc,
+                Request::Slide {
+                    index: target,
+                    picture: self.public_url.is_some(),
+                },
+            )
+            .await
+            .and_then(|reply| match reply {
+                Reply::Slide(slide) if slide.count == self.slide_count => Ok(slide),
+                _ => Err(RenderError::Failed("Invalid presentation".into())),
+            });
+        let ended = self.ended.lock().await;
+        if *ended {
+            return Ok(());
+        }
         match rendered {
-            Ok((frame, videos, picture)) => {
+            Ok(worker::Slide {
+                frame,
+                videos,
+                picture,
+                ..
+            }) => {
                 self.clear_video().await;
                 if let Err(e) = self.bot.push_frame(&frame).await {
                     tracing::warn!(presentation = %self.id, "frame push failed: {e}");
@@ -1454,6 +1485,7 @@ impl Session {
                         }
                     }
                 }
+                drop(ended);
                 tracing::info!(presentation = %self.id, slide = target, "navigated");
                 self.broadcast_state().await;
                 Ok(())
@@ -1462,6 +1494,7 @@ impl Session {
             Err(e) => {
                 let last_frame = self.state.lock().await.last_frame.clone();
                 let _ = self.bot.push_frame(&last_frame).await;
+                drop(ended);
                 self.broadcast_state().await;
                 Err(e)
             }
