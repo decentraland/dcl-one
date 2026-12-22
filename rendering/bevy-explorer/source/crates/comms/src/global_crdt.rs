@@ -1867,8 +1867,8 @@ fn handle_foreign_audio(
         // silenced, and taken back once it is on. Their streams stay known meanwhile.
         if in_call_with || blocked_or_banned || !audio.hear_nearby_voice {
             if let Some(current) = source.current_transport {
-                source.audio_receiver = None;
-                // A full control channel keeps the track: the release is sent again next frame.
+                // A full control channel keeps the track, and the stream it asked for, until the
+                // release is sent again next frame: hearing back on meanwhile keeps the voice.
                 let released = transports.get(&current).is_none_or(|control| {
                     !matches!(
                         control.try_send(ChannelControl::VoiceUnsubscribe(player.address)),
@@ -1877,6 +1877,7 @@ fn handle_foreign_audio(
                 });
                 if released {
                     source.current_transport = None;
+                    source.audio_receiver = None;
                 }
             }
         } else if source.current_transport.is_none() {
@@ -3377,6 +3378,35 @@ mod tests {
             .unwrap()
             .current_transport
             .is_none());
+    }
+
+    #[test]
+    fn hearing_back_on_before_a_full_release_goes_out_keeps_the_voice() {
+        let (mut app, _, transport, mut controls) = voice_app();
+        app.update();
+        assert_eq!(voice_controls(&mut controls), ["subscribe"]);
+        let control = app
+            .world()
+            .get::<Transport>(transport)
+            .unwrap()
+            .control
+            .clone()
+            .unwrap();
+        while control
+            .try_send(ChannelControl::VoiceUnsubscribe(Address::ZERO))
+            .is_ok()
+        {}
+
+        set_hear_others(&mut app, false);
+        app.update();
+        set_hear_others(&mut app, true);
+        app.update();
+
+        let mut sources = app.world_mut().query::<&ForeignAudioSource>();
+        let source = sources.single(app.world()).unwrap();
+        assert_eq!(source.current_transport, Some(transport));
+        // the stream it asked for still arrives: the voice was never released
+        assert!(source.audio_receiver.is_some());
     }
 
     #[test]
