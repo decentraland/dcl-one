@@ -384,6 +384,8 @@ class FileServer:
 
     def __init__(self, command, sock):
         self.command, self.sock = command, sock
+        self.process = None
+        self.failed = False
         self.start()
 
     def start(self):
@@ -391,17 +393,30 @@ class FileServer:
         self.process = subprocess.Popen([*self.command, "-g", "daemon off;"], start_new_session=True)
 
     def stop(self):
+        if self.process is None:
+            return
         try:
             os.killpg(self.process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         self.process.wait()
+        self.process = None
 
     def ensure(self):
-        if self.process.poll() is not None:
+        if self.process is not None:
+            if self.process.poll() is None:
+                return
             print("warning: the gateway file server exited; restarting it", file=sys.stderr, flush=True)
             self.stop()
+        try:
             self.start()
+        except OSError as error:
+            # Such as the container's process limit. Every other route still works, so retry on the next pass.
+            if not self.failed:
+                print(f"warning: the gateway file server did not start; retrying: {error}", file=sys.stderr, flush=True)
+            self.failed = True
+        else:
+            self.failed = False
 
 
 def supervise(cfg, command, conf, render, files=None):

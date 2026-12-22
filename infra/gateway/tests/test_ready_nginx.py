@@ -617,6 +617,24 @@ class FileServerTest(GatewayFixture):
         self.assertIn("file server exited; restarting it", self.log.read_text())
         self.assertEqual(self.request("/ping")[0], 200)
 
+    @unittest.skipUnless(sys.platform == "linux", "needs a second loopback address")
+    def test_one_address_cannot_take_every_download(self):
+        self.expect_pool("/ping", b"A", b"B")
+
+        def download(path, address=LOOPBACK):
+            conn = HTTPConnection(*self.address, timeout=4, source_address=(address, 0))
+            self.addCleanup(conn.close)
+            conn.request("GET", path, headers={"Host": "localhost"})
+            return conn.getresponse()
+
+        slow = [download("/contents/large") for _ in range(128)]
+        self.assertEqual({response.status for response in slow}, {200})
+        refused = download("/contents/available")
+        self.assertEqual((refused.status, refused.headers["Retry-After"], refused.headers.get_all("Cache-Control")),
+                         (503, "5", ["no-store"]))
+        self.assertEqual(self.request("/ping")[0], 200)
+        self.assertEqual(download("/contents/available", "127.0.0.9").status, 200)
+
     def test_a_killed_gateway_starts_again_in_the_same_directory(self):
         self.expect_pool("/contents/available", b"blob")
         groups = {self.gateway.pid}
@@ -639,6 +657,9 @@ class FileServerTest(GatewayFixture):
         modified = self.headers["Last-Modified"]
         for headers, expected in (({"Range": "bytes=0-1"}, (200, b"blob")),
                                   ({"If-Modified-Since": modified}, (304, b"")),
+                                  # The API answers 304 to its own tag. The pointer moved to a file of the same second.
+                                  ({"If-Modified-Since": modified, "If-None-Match": '"old"'}, (200, b"blob")),
+                                  ({"If-None-Match": '"old"'}, (200, b"blob")),
                                   ({"X-Accel-Redirect": "/__protected_storage/large"}, (200, b"blob"))):
             conn = HTTPConnection(*self.address, timeout=4)
             self.addCleanup(conn.close)

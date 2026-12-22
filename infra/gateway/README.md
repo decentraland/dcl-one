@@ -366,12 +366,14 @@ With active readiness a second nginx, started by the supervisor, reads the
 files. The gateway asks it over a private Unix socket in `/tmp/gateway`.
 If the mount hangs, only that nginx waits for it. A new download gets the 503
 above after 30 seconds, one already in progress is cut after 30 seconds, and
-health checks, Sites and API requests keep working. At most 256 downloads per
-nginx worker can be in flight, slow clients included. More get the 503 at once,
-so waiting downloads never use up the gateway's connections. Each download
-takes two of a worker's 1,024 connection slots and a 32 KiB buffer. The
-supervisor restarts the file server if it exits. Alert on `file server exited`
-in its log. Without active readiness the gateway's own workers read the files,
+health checks, Sites and API requests keep working. At most 256 downloads times
+the number of nginx workers can be in flight, slow clients included, and at most
+128 from one address. More get the 503 at once. Each download takes two of a
+worker's 1,024 connection slots and a 32 KiB buffer, so waiting downloads leave
+half of the slots to other requests while nginx spreads connections evenly. The
+workers share the count, so a very uneven spread can still fill one of them. The
+supervisor restarts the file server if it exits, and keeps trying if it can't
+start. Alert on `file server exited` in its log. Without active readiness the gateway's own workers read the files,
 and a hung mount can block every request. Use a local disk there, or turn
 off file handoff.
 

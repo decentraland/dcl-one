@@ -57,9 +57,12 @@ STORAGE_TOO_LARGE = {"error": "Payload Too Large",
 # budget (reads and trusted callers are not counted): each body is buffered in
 # the gateway's temp space before the service answers.
 STORAGE_UPLOADS_PER_ADDRESS = 10
-# File downloads in flight per nginx worker. Each takes two of its 1,024 connection
-# slots, so downloads waiting on a hung mount leave half of them to other requests.
+# File downloads in flight, on average per nginx worker: the workers share one count. Each
+# takes two of a worker's 1,024 connection slots, so while nginx spreads them evenly,
+# downloads waiting on a hung mount leave half of the slots to other requests.
 FILE_CONNECTIONS_PER_WORKER = 256
+# File downloads one address may have in flight. The Explorer asks for at most 64 at once.
+FILE_CONNECTIONS_PER_ADDRESS = 128
 # Uploads one address may have in flight on a deploy route: each holds a
 # connection to the app (content deploys stream through) or a body in the
 # gateway's temp space (worlds deploys are buffered). Above upstream
@@ -765,17 +768,19 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
             # or read() can't block the workers that serve every other request.
             upstreams += (f"upstream files {{ zone files 64k; server unix:{folder}/files.sock "
                           f"max_conns={FILE_CONNECTIONS_PER_WORKER * (os.cpu_count() or 1)}; }}\n")
+            storage += f"limit_conn downloads {FILE_CONNECTIONS_PER_ADDRESS}; limit_conn_status 503;\n"
             storage += """proxy_pass http://files/;
                 proxy_pass_request_headers off; proxy_pass_request_body off;
                 proxy_set_header If-Modified-Since $http_if_modified_since;
                 proxy_set_header If-Unmodified-Since $http_if_unmodified_since;
                 proxy_set_header If-Match $http_if_match;
+                proxy_set_header If-None-Match $http_if_none_match;
                 proxy_hide_header Content-Type;
                 proxy_buffer_size 32k; proxy_buffers 4 32k; proxy_busy_buffers_size 32k;
                 proxy_read_timeout 30s;
                 proxy_next_upstream off;
                 proxy_intercept_errors on;
-                error_page 502 504 = @storage_unavailable;"""
+                error_page 502 503 504 = @storage_unavailable;"""
         else:
             storage += read_files(cfg)
         # Only a response authorized by the API can reach a mounted file.
@@ -965,6 +970,7 @@ http {{
     limit_req_zone $binary_remote_addr zone=read:10m rate={read_rate}r/s;
     limit_req_zone $binary_remote_addr zone=webhook:10m rate={WEBHOOK_RATE}r/s;
     limit_req_zone $content_limit_key zone=content:10m rate=100r/s;
+    limit_conn_zone $content_limit_key zone=downloads:10m;
     limit_req_zone $storage_limit_key zone=storage:10m rate=100r/s;
     limit_req_zone $binary_remote_addr zone=deploy:10m rate=5r/s;
     limit_req_status 429;
