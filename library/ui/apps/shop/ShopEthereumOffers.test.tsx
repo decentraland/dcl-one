@@ -233,8 +233,27 @@ describe('ShopEthereumSend for a transfer', () => {
   describe('of a NAME whose record went first', () => {
     const given = { step: 'record', state: 'confirmed', fee: 10n ** 14n } as const
     const LEFT = 'The NAME is still yours, but the other account already decides where it points. Trying again takes one step.'
-    const halfway = (state: object, stillHeld: boolean | null) =>
-      render(<ShopEthereumSend purpose="transfer" stillHeld={stillHeld} state={{ kind: 'failed', reason: 'rejected', steps: [], ...state } as ShopEthereumSendState} onClose={noop} />)
+    const halfway = (state: object, stillHeld: boolean | null, stillGiven: boolean | null = true) =>
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld={stillHeld}
+          stillGiven={stillGiven}
+          state={{ kind: 'failed', reason: 'rejected', steps: [], ...state } as ShopEthereumSendState}
+          onClose={noop}
+        />
+      )
+    const feeMoved = (stillGiven: boolean | null) =>
+      render(
+        <ShopEthereumSend
+          purpose="transfer"
+          stillHeld
+          stillGiven={stillGiven}
+          state={{ kind: 'fee-moved', steps: [given, { step: 'transfer', state: 'waiting' }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n }}
+          onConfirmFee={noop}
+          onClose={noop}
+        />
+      )
 
     it.each([
       ['turned down', { reason: 'reverted', steps: [given, { step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, "The network turned the transfer down, so it didn't go to that address."],
@@ -271,17 +290,51 @@ describe('ShopEthereumSend for a transfer', () => {
       expect(screen.getByRole('status')).not.toHaveTextContent(/already decides/)
     })
 
-    it('should say it too before the new fee is turned away', () => {
-      render(
-        <ShopEthereumSend
-          purpose="transfer"
-          stillHeld
-          state={{ kind: 'fee-moved', steps: [given, { step: 'transfer', state: 'waiting' }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n }}
-          onConfirmFee={noop}
-          onClose={noop}
-        />
+    it('should not say it was handed over when it was already the other account\'s at the review', () => {
+      halfway({ cause: 'record-moved', steps: [{ step: 'transfer', state: 'waiting' }] }, null, null)
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Control of the NAME changed after you reviewed this, so nothing was sent. Nothing was charged. Trying again hands over control first.'
       )
+      expect(screen.getByRole('status')).not.toHaveTextContent(/handed over/)
+    })
+
+    it('should say it too before the new fee is turned away', () => {
+      feeMoved(true)
       expect(screen.getByRole('dialog')).toHaveTextContent(LEFT)
+    })
+
+    describe('when the other account no longer controls it', () => {
+      it.each([
+        [true, 'The NAME is still yours, but control of it changed after it was handed over. Trying again hands over control first.'],
+        [null, "Control of the NAME changed after it was handed over. We couldn't check who has the NAME now."]
+      ] as const)('should say that a new try hands control over again, not that one step is left (%s)', (stillHeld, text) => {
+        halfway({ steps: [given, { step: 'transfer', state: 'waiting' }] }, stillHeld, false)
+        expect(screen.getByRole('status')).toHaveTextContent(`The transfer was stopped before it was sent. ${text}`)
+        expect(screen.getByRole('status')).not.toHaveTextContent(/one step|already decides/)
+      })
+
+      it('should say so before the new fee is confirmed', () => {
+        feeMoved(false)
+        expect(screen.getByRole('dialog')).toHaveTextContent('control of it changed after it was handed over. Trying again hands over control first.')
+        expect(screen.getByRole('dialog')).not.toHaveTextContent(/one step|already decides/)
+      })
+    })
+
+    describe("when who controls it couldn't be read", () => {
+      it.each([
+        [true, "The NAME is still yours. We couldn't check who controls it now."],
+        [null, "We couldn't check who has the NAME or who controls it now."]
+      ] as const)('should name no one and no steps left (%s)', (stillHeld, text) => {
+        halfway({ reason: 'reverted', steps: [given, { step: 'transfer', state: 'failed' }] }, stillHeld, null)
+        expect(screen.getByRole('status')).toHaveTextContent(text)
+        expect(screen.getByRole('status')).not.toHaveTextContent(/step|other account|Trying again/)
+      })
+
+      it('should say so before the new fee is confirmed', () => {
+        feeMoved(null)
+        expect(screen.getByRole('dialog')).toHaveTextContent("The NAME is still yours. We couldn't check who controls it now.")
+        expect(screen.getByRole('dialog')).not.toHaveTextContent(/one step|already decides/)
+      })
     })
   })
 })

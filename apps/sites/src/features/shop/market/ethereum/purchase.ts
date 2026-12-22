@@ -33,7 +33,7 @@ import { dismissRecords, feeFloor, minedFloor, notePrice, onChain, recordsOf, se
 import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, standingOf } from "./resolve";
 import { ethereumWalletNow, holdWallet, type EthereumWallet } from "./capability";
 import { SendRefusedError } from "./sender";
-import { ethereumMana, isUsdPegged, pairedCause, purchaseKey, screenStep, spenderLabel, transfersOf, venueOf, venueState, whyItFailed, type EthereumPurchase } from "./venue";
+import { ethereumMana, isUsdPegged, pairedCause, purchaseKey, recordIsWith, screenStep, spenderLabel, transfersOf, venueOf, venueState, whyItFailed, type EthereumPurchase } from "./venue";
 
 /**
  * The gas a purchase step may take before its approve has landed, when it can't be estimated yet. Measured on a fork of
@@ -149,6 +149,8 @@ export type PurchaseView = {
    * once it stopped. Null when that couldn't be read, and for anything else.
    */
   stillHeld: boolean | null;
+  /** The same transfer: whether its recipient still controls the NAME's record, as read then. Null when that couldn't be read, and for anything else. */
+  stillGiven: boolean | null;
   mustStayOpen: boolean;
   busy: boolean;
 };
@@ -171,7 +173,7 @@ export type PurchaseDeps = {
   signedIn: () => boolean;
 };
 
-export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, mustStayOpen: false, busy: false };
+export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null, mustStayOpen: false, busy: false };
 
 /** How a purchase that buys nothing ends; the approval of the offers for any other that can be done. */
 const DONE_KIND: Partial<Record<EthereumPurchase["kind"], Done["kind"]>> = { cancel: "cancelled", transfer: "transferred" };
@@ -290,7 +292,7 @@ export class EthereumPurchaseStore {
       if (found) return;
       if (kept) return this.unsure();
     }
-    this.set({ busy: true, funds: "checking", review: null, done: null, replaceable: false, historyBlocked: !this.readable(), waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null });
+    this.set({ busy: true, funds: "checking", review: null, done: null, replaceable: false, historyBlocked: !this.readable(), waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, stillGiven: null });
     const result = await this.latestPlan();
     this.plan = result.kind === "plan" ? result.plan : null;
     const wentTo = result.kind === "ended" && result.cause === "moved" ? await this.whereItWent() : null;
@@ -661,18 +663,24 @@ export class EthereumPurchaseStore {
   /** A step wasn't sent. A transfer says where the token went, when that is this account's doing: to its own recipient, it is done. */
   private async refused(cause: ShopEthereumRefusal | null): Promise<void> {
     const wentTo = await this.whereItWent();
-    const stillHeld = await this.heldHalfway();
-    this.set({ wentTo, stillHeld });
+    const halfway = await this.halfway();
+    this.set({ wentTo, ...halfway });
     if (wentTo !== null && wentTo === this.recipient()) return this.set({ send: null, done: { kind: "transferred", steps: [] }, mustStayOpen: false, busy: false });
-    this.fail("rejected", stillHeld === false ? "moved" : cause);
+    this.fail("rejected", halfway.stillHeld === false ? "moved" : cause);
   }
 
-  /** Whether the account still has a NAME whose record it gave and whose own step didn't go through; null when it isn't known, or isn't so. */
-  private async heldHalfway(): Promise<boolean | null> {
+  /**
+   * A NAME whose record the account gave and whose own step didn't go through: whether the account still has it, and whether
+   * the recipient still controls its record, each null when it can't be read. Both null for anything else.
+   */
+  private async halfway(): Promise<Pick<PurchaseView, "stillHeld" | "stillGiven">> {
+    const { purchase, deps } = this;
     const went = (step: SendStep) => this.steps.some((s) => s.step === step && s.state === "confirmed");
-    if (this.purchase.kind !== "transfer" || !went("approve") || went("buy")) return null;
+    if (purchase.kind !== "transfer" || !went("approve") || went("buy")) return { stillHeld: null, stillGiven: null };
     const owner = await this.ownerNow();
-    return owner === null ? null : owner === this.deps.account.toLowerCase();
+    const block = await this.head().catch(() => null);
+    const stillGiven = block === null ? null : await recordIsWith(purchase.contractAddress, BigInt(purchase.tokenId), purchase.to, deps.chainId, block, deps.sleep);
+    return { stillHeld: owner === null ? null : owner === deps.account.toLowerCase(), stillGiven };
   }
 
   private async send(intent: ConfirmedIntent<EthereumPurchaseIntent>, plan: Plan): Promise<void> {
@@ -686,8 +694,9 @@ export class EthereumPurchaseStore {
       if (current.state === "confirmed") continue;
       const tx = await this.stepTransaction(intent, plan, step);
       if (tx.kind === "moved") {
-        this.set({ stillHeld: await this.heldHalfway() });
-        return this.feeMoved(intent, tx.plan);
+        const halfway = await this.halfway();
+        this.set(halfway);
+        return controlLeft(halfway) ? this.fail("rejected", "record-moved") : this.feeMoved(intent, tx.plan);
       }
       if (tx.kind === "failed") return this.refused(tx.cause);
       let hash: Hex;
@@ -698,7 +707,9 @@ export class EthereumPurchaseStore {
         if (e instanceof SendRefusedError && e.reason === "pending") return this.leaveToRecords(mine, () => this.fail("rejected", null));
         if (e instanceof SendRefusedError && e.reason === "fee") {
           const moved = await this.replan(intent, plan, step);
-          this.set({ stillHeld: await this.heldHalfway() });
+          const halfway = await this.halfway();
+          this.set(halfway);
+          if (controlLeft(halfway)) return this.fail("rejected", "record-moved");
           return moved ? this.feeMoved(intent, moved) : this.fail("rejected", null);
         }
         if (e instanceof SendRefusedError && e.reason === "storage") this.set({ historyBlocked: true });
@@ -716,7 +727,7 @@ export class EthereumPurchaseStore {
       current.state = outcome.kind === "success" ? "confirmed" : "failed";
       if (outcome.fee !== null) current.fee = outcome.fee;
       if (outcome.kind === "reverted") {
-        this.set({ stillHeld: await this.heldHalfway() });
+        this.set(await this.halfway());
         return this.fail("reverted", null);
       }
       this.set({ send: { kind: "sending", steps: this.screenSteps() } });
@@ -946,16 +957,22 @@ export class EthereumPurchaseStore {
       this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, ...(price !== undefined ? { price } : {}), steps: this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
       return true;
     }
-    const stillHeld = await this.heldHalfway();
+    const halfway = await this.halfway();
     if (!mine()) return true;
-    this.set({ txUrlHash: hash, replaceable: false, wentTo, stillHeld });
+    this.set({ txUrlHash: hash, replaceable: false, wentTo, ...halfway });
     const ended = (outcome: SendRecord["outcome"]) => [buy, approve, reset].some((r) => r?.outcome === outcome);
     // Neither: an approve (or its reset) went through and the rest was never sent (the page closed in between).
     const reason = ended("reverted") ? "reverted" : ended("dropped") ? "dropped" : "rejected";
-    this.fail(reason, reason === "rejected" && stillHeld === false ? "moved" : null);
+    this.fail(reason, reason === "rejected" && halfway.stillHeld === false ? "moved" : null);
     return true;
   }
 }
+
+/**
+ * A NAME's record that went and isn't the recipient's anymore, with the NAME not known to have left: its own step would only
+ * be refused for that, whatever fee is confirmed for it.
+ */
+const controlLeft = ({ stillHeld, stillGiven }: Pick<PurchaseView, "stillHeld" | "stillGiven">) => stillHeld !== false && stillGiven === false;
 
 function stateOf(record: SendRecord): ShopEthereumSentStep["state"] {
   if (record.outcome === "success") return "confirmed";

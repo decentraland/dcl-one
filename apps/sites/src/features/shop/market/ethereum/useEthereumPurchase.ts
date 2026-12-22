@@ -71,6 +71,8 @@ export type EthereumPurchaseView = {
   stillOut: readonly string[];
   /** A NAME's transfer that stopped with only its record given: whether the account still has the NAME. Null when that isn't known. */
   stillHeld: boolean | null;
+  /** The same transfer: whether its recipient still controls the NAME's record. Null when that isn't known. */
+  stillGiven: boolean | null;
   txUrl: string | null;
   mustStayOpen: boolean;
   busy: boolean;
@@ -169,6 +171,7 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     wentTo: view.wentTo,
     stillOut: view.stillOut,
     stillHeld: view.stillHeld,
+    stillGiven: view.stillGiven,
     txUrl: view.txUrlHash && chainId !== null ? explorerTxUrl(chainId, view.txUrlHash) : null,
     mustStayOpen: view.mustStayOpen,
     busy: view.busy,

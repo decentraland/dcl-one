@@ -93,6 +93,8 @@ export type ShopEthereumSendProps = {
   stillOut?: readonly string[]
   /** A NAME's transfer that stopped with only its record given: whether the account still has the NAME; null when that couldn't be read. */
   stillHeld?: boolean | null
+  /** The same transfer: whether the other account still controls the NAME; null when that couldn't be read. */
+  stillGiven?: boolean | null
   /** `fee-moved` only: confirm the new fee. */
   onConfirmFee?: () => void
   /**
@@ -242,7 +244,11 @@ function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, ch
       ? "The network turned the purchase down (someone may have bought it first). Your MANA wasn't spent."
       : // "for it": the transaction that was dropped. A step before it may have cost its fee.
         'Another transaction from your account took its place. Nothing was charged for it.'
-  if (!charged) return state.cause ? `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.` : 'It was stopped before anything was sent. Nothing was charged.'
+  if (!charged) {
+    // Nothing went, so the record wasn't handed over now: it was already the other account's when this was reviewed.
+    if (state.cause === 'record-moved') return 'Control of the NAME changed after you reviewed this, so nothing was sent. Nothing was charged.'
+    return state.cause ? `${REFUSED[state.cause]}, so nothing was sent. Nothing was charged.` : 'It was stopped before anything was sent. Nothing was charged.'
+  }
   const rest = purpose === 'purchase' ? 'the rest of your purchase' : purpose === 'transfer' ? 'the transfer' : 'the rest of the authorization'
   if (state.cause) return `${REFUSED[state.cause]}, so ${rest} wasn't sent.`
   return `T${rest.slice(1)} was stopped before it was sent${purpose === 'offer' ? ', and so was your offer' : ''}.`
@@ -251,22 +257,33 @@ function whyFailed(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, ch
 const isRecordGiven = ({ step, state }: ShopEthereumSentStep) => step === 'record' && state === 'confirmed'
 
 /**
- * What a NAME's transfer that stopped halfway leaves: its ENS record went first, and the NAME didn't. Whose the NAME is now is
- * said only as it was read: it can have left from another device.
+ * What a NAME's transfer that stopped halfway leaves: its ENS record went first, and the NAME didn't. Whose the NAME is now,
+ * and who controls it, are said only as they were read: either can have changed since, from another device or account.
  */
-function recordLeft(stillHeld: boolean | null): string {
+function recordLeft(stillHeld: boolean | null, stillGiven: boolean | null): string {
   if (stillHeld === false) return "The NAME isn't in your account anymore."
+  if (stillGiven === false)
+    return stillHeld
+      ? 'The NAME is still yours, but control of it changed after it was handed over. Trying again hands over control first.'
+      : "Control of the NAME changed after it was handed over. We couldn't check who has the NAME now."
+  if (stillGiven === null) return stillHeld ? "The NAME is still yours. We couldn't check who controls it now." : "We couldn't check who has the NAME or who controls it now."
   if (stillHeld === null) return 'The other account already decides where the NAME points.'
   return 'The NAME is still yours, but the other account already decides where it points. Trying again takes one step.'
 }
 
 /** Why it stopped, and what that leaves the account's other offers, or a NAME, with. */
-function failedLead(state: Extract<ShopEthereumSendState, { kind: 'failed' }>, charged: boolean, purpose: ShopEthereumPurpose, stillHeld: boolean | null): string {
+function failedLead(
+  state: Extract<ShopEthereumSendState, { kind: 'failed' }>,
+  charged: boolean,
+  purpose: ShopEthereumPurpose,
+  stillHeld: boolean | null,
+  stillGiven: boolean | null
+): string {
   // The record went, and isn't the recipient's anymore: a new try hands it over again.
   if (state.reason === 'rejected' && state.cause === 'record-moved') return `${whyFailed(state, charged, purpose)} ${stillHeld ? 'The NAME is still yours. ' : ''}Trying again hands over control first.`
   // One refused because it moved has said so already.
   const said = state.reason === 'rejected' && state.cause === 'moved'
-  if (!said && state.steps.some(isRecordGiven)) return `${whyFailed(state, charged, purpose)} ${recordLeft(stillHeld)}`
+  if (!said && state.steps.some(isRecordGiven)) return `${whyFailed(state, charged, purpose)} ${recordLeft(stillHeld, stillGiven)}`
   const left = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
   return left ? `${whyFailed(state, charged, purpose)} ${OFFERS_LEFT}` : whyFailed(state, charged, purpose)
 }
@@ -318,6 +335,7 @@ function Body({
   wentTo,
   stillOut = [],
   stillHeld = null,
+  stillGiven = null,
   purpose = 'purchase',
   onClose
 }: Omit<ShopEthereumSendProps, 'returnFocusRef'>): ReactNode {
@@ -407,7 +425,7 @@ function Body({
             Cancel
           </Button>
           {approved ? <p className={dialog.footnote}>If you cancel, the approval stays: a new try skips it.</p> : null}
-          {state.steps.some(isRecordGiven) ? <p className={dialog.footnote}>{recordLeft(stillHeld)}</p> : null}
+          {state.steps.some(isRecordGiven) ? <p className={dialog.footnote}>{recordLeft(stillHeld, stillGiven)}</p> : null}
         </div>
       </>
     )
@@ -426,7 +444,7 @@ function Body({
             ? `Your earlier transfer already took it to ${wentTo}, so this one didn't go through.`
             : stillOut.length > 0 && state.reason === 'rejected'
               ? notSentLead(state, stillOut)
-              : failedLead(state, charged, purpose, stillHeld)}
+              : failedLead(state, charged, purpose, stillHeld, stillGiven)}
         </Status>
         {state.steps.length > 0 ? <Steps steps={state.steps} /> : null}
         <div className={dialog.action}>

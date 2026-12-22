@@ -641,7 +641,7 @@ describe("a transfer on Ethereum", () => {
         return broadcast(raw);
       };
       expect(await s.confirm()).toBe(false);
-      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "failed" }] }, stillHeld: true });
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "failed" }] }, stillHeld: true, stillGiven: true });
       expect(owner).toBe(account);
       expect(kept()).toEqual({ to: ANA, others: [], halfway: true });
       chain.broadcast = broadcast;
@@ -669,7 +669,7 @@ describe("a transfer on Ethereum", () => {
       const again = store(name());
       again.start();
       await until(() => again.snapshot().send !== null);
-      expect(again.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] }, wentTo: null, stillHeld: true });
+      expect(again.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] }, wentTo: null, stillHeld: true, stillGiven: true });
       await again.refresh();
       expect(again.snapshot().review?.steps).toEqual(["transfer"]);
     });
@@ -790,6 +790,7 @@ describe("a transfer on Ethereum", () => {
       expect(s.snapshot().review?.steps).toEqual(["transfer"]);
       controller = SOMEBODY;
       expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "record-moved" });
       expect(signer.signed).toEqual([]);
       await s.refresh();
       expect(s.snapshot().review?.steps).toEqual(["record", "transfer"]);
@@ -828,7 +829,7 @@ describe("a transfer on Ethereum", () => {
       expect(await s.confirm()).toBe(false);
       chain.broadcast = broadcast;
       expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }], confirmedMax: 156_000n * 21_000_000_000n });
-      expect(s.snapshot().stillHeld).toBe(true);
+      expect(s.snapshot()).toMatchObject({ stillHeld: true, stillGiven: true });
       expect(await s.confirmFee()).toBe(true);
       expect(raws.map(isRecord)).toEqual([true, false]);
       expect(owner).toBe(ANA);
@@ -919,6 +920,60 @@ describe("a transfer on Ethereum", () => {
         expect(signer.signed).toHaveLength(2);
         expect(raws.map(isRecord)).toEqual([true]);
         expect(owner).toBe(account);
+      });
+    });
+
+    describe("when its record leaves the recipient while the NAME waits for its turn", () => {
+      /** Its record goes and is handed on from another device; `then` runs once it went. */
+      const recordGoesAndMoves = (then = () => {}) => {
+        const broadcast = chain.broadcast;
+        chain.broadcast = (raw) => {
+          const hash = broadcast(raw);
+          if (isRecord(raw)) {
+            controller = SOMEBODY;
+            then();
+          }
+          return hash;
+        };
+        return () => void (chain.broadcast = broadcast);
+      };
+
+      it("should say so when the fee goes up, with no new fee to confirm for a NAME that can't go", async () => {
+        const s = store(name());
+        await s.refresh();
+        const restoreBroadcast = recordGoesAndMoves(() => void (chain.baseFee = 60_000_000_000n));
+        expect(await s.confirm()).toBe(false);
+        restoreBroadcast();
+        expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "record-moved", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] }, stillHeld: true, stillGiven: false });
+        expect(await s.confirmFee()).toBe(false);
+        expect(signer.signed).toHaveLength(1);
+        expect(raws.map(isRecord)).toEqual([true]);
+        await s.refresh();
+        expect(s.snapshot().review?.steps).toEqual(["record", "transfer"]);
+      });
+
+      it("should say after a reload that the record isn't the recipient's anymore", async () => {
+        const first = store(name());
+        await first.refresh();
+        const restoreBroadcast = recordGoesAndMoves(() => first.end());
+        await first.confirm();
+        restoreBroadcast();
+        expect(raws.map(isRecord)).toEqual([true]);
+        const again = store(name());
+        again.start();
+        await until(() => again.snapshot().send !== null);
+        expect(again.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] }, stillHeld: true, stillGiven: false });
+        await again.refresh();
+        expect(again.snapshot().review?.steps).toEqual(["record", "transfer"]);
+      });
+
+      it("should say after a reload that it couldn't read who controls it", async () => {
+        await leaveHalfway();
+        chain.calls.delete(`${ENS}:${toFunctionSelector("owner(bytes32)")}`);
+        const again = store(name());
+        again.start();
+        await until(() => again.snapshot().send !== null);
+        expect(again.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected" }, stillHeld: true, stillGiven: null });
       });
     });
 

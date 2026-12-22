@@ -306,6 +306,25 @@ export function tradeSignatureKeys(trade: OnChainTrade, marketplace: string, cha
   return keys;
 }
 
+type ReadAt = (call: { address: string; abi: Abi; functionName: string; args?: readonly unknown[] }) => Promise<unknown>;
+
+/** Who controls the ENS record of the NAME `tokenId` of `registrar`, at the block `at` reads. */
+async function nameController(at: ReadAt, registrar: string, tokenId: bigint): Promise<string> {
+  const read = (functionName: "registry" | "domainNameHash") => at({ address: registrar, abi: registrarAbi, functionName, args: [] });
+  const [registry, domain] = (await Promise.all([read("registry"), read("domainNameHash")])) as readonly [Hex, Hex];
+  return ((await at({ address: registry, abi: ensRegistryAbi, functionName: "owner", args: [nameRecordOf(domain, tokenId)] })) as string).toLowerCase();
+}
+
+/** Whether `to` controls the ENS record of the NAME `tokenId` of `registrar` at `block`; null when that can't be read. */
+export async function recordIsWith(registrar: string, tokenId: bigint, to: string, chainId: EthereumChainId, block: bigint, sleep: Sleep): Promise<boolean | null> {
+  const at: ReadAt = (call) => onceBlockIsThere(() => callAt(chainId, block, call as never), sleep);
+  try {
+    return (await nameController(at, registrar.toLowerCase(), tokenId)) === to.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Whether the venue would still sell at `block`, apart from the allowance: `live`, or `ended` with the cause the reads
  * prove (null when they prove the listing can't be bought but not why), or `unknown` when a read failed. A cause names
@@ -396,12 +415,9 @@ export async function venueState(venue: EthereumVenue, account: string, chainId:
         if (owner === venue.to) return { kind: "over" };
         if (owner !== account.toLowerCase()) return { kind: "ended", cause: "moved" };
         if (venue.contract === landNetwork(chainId).nameRegistrar.toLowerCase()) {
-          const registrar = (functionName: "registry" | "domainNameHash") => at({ address: venue.contract, abi: registrarAbi, functionName, args: [] });
-          const [registry, domain] = (await Promise.all([registrar("registry"), registrar("domainNameHash")])) as readonly [Hex, Hex];
-          const controller = (await at({ address: registry, abi: ensRegistryAbi, functionName: "owner", args: [nameRecordOf(domain, venue.tokenId)] })) as string;
-          const given = controller.toLowerCase() === venue.to;
-          // Reviewed with the record given, and it isn't any more: it would stay behind.
-          return given || venue.record ? { kind: "live", given } : { kind: "ended", cause: null };
+          const given = (await nameController(at, venue.contract, venue.tokenId)) === venue.to;
+          // Handed over (found so by its review, or by its own first step) and it isn't the recipient's any more: it would stay behind.
+          return given || venue.record ? { kind: "live", given } : { kind: "ended", cause: "record-moved" };
         }
         if (venue.fingerprint === null) return { kind: "live" };
         const estate = (functionName: "getEstateSize" | "verifyFingerprint", args: readonly unknown[]) => at({ address: venue.contract, abi: ESTATE_REGISTRY_ABI, functionName, args });
