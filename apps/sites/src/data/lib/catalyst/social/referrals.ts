@@ -1,4 +1,4 @@
-import { clearReferrer } from "@/core/lib/referrer";
+import { clearReferrer, REFERRER_TTL_MS } from "@/core/lib/referrer";
 import type { AuthIdentity } from "../../auth/types";
 import { withDeadline } from "../../request-deadline";
 import { CatalystError, postJSON, signedGetJSON } from "../client";
@@ -58,6 +58,66 @@ async function postReferral(
   }
 }
 
+// The signed POST records an invitation before a profile exists. Keep a
+// wallet-scoped receipt across navigation, without persisting the identity.
+function signupKey(identity: AuthIdentity) {
+  return "dcl:referral:pending:" + identity.signer.toLowerCase();
+}
+
+function rememberSignup(identity: AuthIdentity) {
+  try {
+    localStorage.setItem(signupKey(identity), String(Date.now() + REFERRER_TTL_MS));
+  } catch {
+    // Referral tracking must not interrupt sign-in when storage is disabled.
+  }
+}
+
+const completing = new Map<string, Promise<void>>();
+
+async function confirmSignup(identity: AuthIdentity, key: string, signal?: AbortSignal) {
+  const expires = localStorage.getItem(key);
+  if (!expires) return;
+  if (Number(expires) > Date.now()) {
+    try {
+      await withDeadline(
+        deadline => postJSON(PATH, undefined, { identity, method: "PATCH", signal: deadline }),
+        ATTRIBUTION_TIMEOUT_MS,
+        signal,
+      );
+    } catch (err) {
+      // A timeout may have landed. Retry on the next confirmed profile read.
+      if (classifyReferralFailure(err) === "transient") return;
+    }
+  }
+  if (localStorage.getItem(key) === expires) localStorage.removeItem(key);
+}
+
+async function finishOnce(identity: AuthIdentity, key: string, signal?: AbortSignal) {
+  try {
+    if (!localStorage.getItem(key)) return;
+    // Don't make a sign-in wait for another tab that's already confirming this wallet.
+    if (navigator.locks) {
+      await navigator.locks.request(key, { ifAvailable: true }, async lock => {
+        if (lock) await confirmSignup(identity, key, signal);
+      });
+    } else {
+      await confirmSignup(identity, key, signal);
+    }
+  } catch {
+    // Storage and locks may be unavailable. Returning to the site takes priority.
+  }
+}
+
+/** Only after a named profile was read back for this wallet. */
+export function completeReferralSignup(identity: AuthIdentity, signal?: AbortSignal): Promise<void> {
+  const key = signupKey(identity);
+  const existing = completing.get(key);
+  if (existing) return existing;
+  const work = finishOnce(identity, key, signal).finally(() => completing.delete(key));
+  completing.set(key, work);
+  return work;
+}
+
 /**
  * Attributes a brand-new account signing in from an invite link (`POST /v1/referral-progress`).
  * Best effort under a single 5 s budget: clears the stored inviter on any final answer (accepted,
@@ -84,6 +144,7 @@ export async function attributeInvitedSignIn(
         }
         if (profile !== "new") return false;
         const outcome = await postReferral(identity, inviter, deadline);
+        if (outcome === "accepted") rememberSignup(identity);
         if (outcome !== "transient") clearReferrer();
         return outcome === "accepted";
       },

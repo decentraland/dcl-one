@@ -19,13 +19,14 @@ tokio::task_local! {
     static PROGRESS: Cell<Progress>;
 }
 
-pub(crate) fn is_solo() -> bool {
+/// Whether this future runs inside a solo admission deadline.
+pub fn is_solo() -> bool {
     PROGRESS.try_with(|_| ()).is_ok()
 }
 
 /// Leave the same write reserve as optional work when deciding whether
 /// another read can fit before the next durable checkpoint.
-pub(crate) fn flush_deadline(target: Instant) -> Instant {
+pub fn flush_deadline(target: Instant) -> Instant {
     PROGRESS
         .try_with(|state| target.min(state.get().expires - Duration::from_secs(1)))
         .unwrap_or(target)
@@ -33,13 +34,13 @@ pub(crate) fn flush_deadline(target: Instant) -> Instant {
 
 /// Report a completed unit of work, never a send, retry or timer tick.
 /// Outside a solo gate (including shared walks) this has no effect.
-pub(crate) fn completed(step: &'static str) {
+pub fn completed(step: &'static str) {
     let _ = PROGRESS.try_with(|state| {
         let now = Instant::now();
         let previous = state.get();
         if now < previous.expires {
             state.set(Progress {
-                expires: now + previous.idle,
+                expires: (now + previous.idle).min(previous.stop),
                 last: step,
                 ..previous
             });
@@ -49,7 +50,7 @@ pub(crate) fn completed(step: &'static str) {
 
 /// Leave time to split a stalled batch. No progress is recorded here.
 /// Shared attempts and readers outside admission retain the RPC timeout.
-pub(crate) async fn splittable<T>(child: bool, request: impl Future<Output = T>) -> Option<T> {
+pub async fn splittable<T>(child: bool, request: impl Future<Output = T>) -> Option<T> {
     let Ok(progress) = PROGRESS.try_with(Cell::get) else {
         return Some(request.await);
     };
@@ -72,7 +73,7 @@ pub(crate) async fn splittable<T>(child: bool, request: impl Future<Output = T>)
 /// Give optional work a fixed budget within the solo limit. Recheck the
 /// moving idle deadline after each wake so only completed steps extend it.
 /// Shared gates remain subject to their existing outer deadline.
-pub(crate) async fn optional<T>(
+pub async fn optional<T>(
     budget: Duration,
     reserve: Duration,
     work: impl Future<Output = T>,
@@ -93,12 +94,15 @@ pub(crate) async fn optional<T>(
     }
 }
 
-pub(crate) async fn solo<T>(
+/// Bound a solo admission by its idle allowance and five times that
+/// allowance overall. Only validated completions renew the idle timer.
+/// The caller owns admission criteria and the retry policy after expiry.
+pub async fn solo<T>(
     idle: Duration,
     gate: impl Future<Output = anyhow::Result<T>>,
 ) -> anyhow::Result<T> {
     let start = Instant::now();
-    // Five minutes in production, even if successful reads continue.
+    // Five idle allowances bound the attempt even if successful reads continue.
     let limit = idle * 5;
     let stop = start + limit;
     let progress = Progress {
@@ -132,8 +136,8 @@ pub(crate) async fn solo<T>(
     }).await
 }
 
-#[cfg(test)]
-pub(crate) fn last_step() -> &'static str {
+#[cfg(any(test, feature = "test-support"))]
+pub fn last_step() -> &'static str {
     PROGRESS.with(|state| state.get().last)
 }
 
@@ -143,6 +147,29 @@ mod tests {
     use tokio::time::sleep;
 
     const IDLE: Duration = Duration::from_secs(60);
+
+    #[tokio::test(start_paused = true)]
+    async fn progress_keeps_the_total_deadline_for_flush_and_split_children() {
+        let start = Instant::now();
+        solo(IDLE, async {
+            for _ in 0..5 {
+                sleep(Duration::from_secs(50)).await;
+                completed("factory chunk commit");
+            }
+            let stop = start + IDLE * 5;
+            assert_eq!(flush_deadline(stop), stop - Duration::from_secs(1));
+            sleep(Duration::from_millis(49_500)).await;
+            completed("factory chunk commit");
+            assert!(
+                splittable(true, async { panic!("late child send") })
+                    .await
+                    .is_none()
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_child_with_less_than_one_second_never_sends() {

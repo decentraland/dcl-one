@@ -482,16 +482,17 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
                              f'access_log off; add_header Cache-Control no-store always; return {status} "{status}\\n";')
         if cfg.get("headless"):
             complete = members.get("rollout")
+            commit = None
             if complete:
                 commit, = complete
                 if not re.fullmatch("[0-9a-f]{40}", commit):
                     raise ValueError("invalid rollout revision")
-                result = json.dumps({"commitHash": commit, "replicas": len(members["apis"])})
-                response = f"return 200 '{result}';"
-            else:
-                response = "return 503;"
-            readiness += location("= /_gateway/rollout", "access_log off; add_header Cache-Control no-store always; "
-                                  "default_type application/json; " + response)
+            rollout = {"commitHash": commit, "replicas": len(members["apis"])}
+            headers = "access_log off; add_header Cache-Control no-store always; default_type application/json; "
+            response = f"return 200 '{json.dumps(rollout)}';" if complete else "return 503;"
+            readiness += location("= /_gateway/rollout", headers + response)
+            progress = json.dumps({"complete": bool(complete), **rollout})
+            readiness += location("= /_gateway/rollout-status", headers + f"return 200 '{progress}';")
         locations += readiness
         # A draining worker can spend minutes receiving a body. Open a fresh
         # connection after buffering so a current worker selects the backend.

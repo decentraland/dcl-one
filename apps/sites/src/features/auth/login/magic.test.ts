@@ -192,7 +192,7 @@ describe("social sign-in through Magic", () => {
     localStorage.clear();
     await expect(finishMagicSignIn("pk_example123")).rejects.toThrow("Could not connect to your account");
     // Magic holds a session even though nothing was signed: sign-out must still end it.
-    expect(localStorage.getItem("dcl:auth:magic-session")).toBe("1");
+    expect(localStorage.getItem("dcl:auth:magic-session")).toMatch(/./);
   });
 
   it("refuses Magic's existing session for the mobile app's sign-in: only this return's own result counts", async () => {

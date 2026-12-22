@@ -55,9 +55,9 @@ import { usePlatformBanNotices } from './features/session/PlatformBanDialog'
 import { useEngineSession, type EngineSession, type OpenItemPurchase } from './features/session/useEngineSession'
 import { useWindowKeyDown } from './lib/useWindowKeyDown'
 import { useHudInsetReport } from './lib/hudInset'
-import { isMobile, isChromiumBased, hasBypassCookie } from '@explorer-core/lib/isMobile'
+import { bootGpu, webGateReason } from '@explorer-core/lib/enginePreload'
 import { inShell } from '@explorer-core/lib/shell'
-import { probeGpu, type GpuAdapterInfo } from '@explorer-core/lib/gpu'
+import type { GpuAdapterInfo } from '@explorer-core/lib/gpu'
 import { integratedGpuOnWindows } from '@explorer-core/lib/integratedGpu'
 import { getPref, PREF, setPref } from '@explorer-core/lib/prefs'
 import { MobileGate, GateChecking } from './features/gate/MobileGate'
@@ -107,21 +107,7 @@ const HIDE_HUD = bootMode().hideHud
 // 0%). `?gate=1` forces the mobile variant, `?gate=browser` the browser variant, `?gate=gpu` the
 // no-GPU variant (all for testing); `?nogate=1` bypasses. The mobile/browser checks are synchronous
 // (UA); the real no-GPU detection is async (see useGpuProbe) — `?gate=gpu` short-circuits it here for a deterministic gate.
-function gateReason(): 'mobile' | 'browser' | 'gpu' | null {
-  // Precedence: a real device constraint wins over a test override — mobile is checked before
-  // `?gate=browser`, so on an actual phone that param still (correctly) yields the mobile variant.
-  // Native (CEF webview over native bevy): no browser/mobile gate — the host app IS the platform.
-  if (MODE === 'native') return null
-  if (params.get('nogate') === '1') return null
-  if (isMobile() || params.get('gate') === '1') return 'mobile'
-  if (params.get('gate') === 'browser') return 'browser'
-  if (params.get('gate') === 'gpu') return 'gpu'
-  if (!isChromiumBased()) return 'browser'
-  // inside the shell the engine's SharedArrayBuffer needs Document-Isolation-Policy (Chrome 137+)
-  if (inShell && !crossOriginIsolated) return 'browser'
-  return null
-}
-const GATE_REASON = gateReason()
+const GATE_REASON = MODE === 'native' ? null : webGateReason(params, inShell)
 // `?gpuGuide=1` shows the integrated-GPU guide (features/gate/IntegratedGpuGuide.tsx) whatever the
 // machine, for a look at it (mock mode included); otherwise the probe's adapter decides.
 const GPU_GUIDE_FORCED = params.get('gpuGuide') === '1'
@@ -263,18 +249,14 @@ function useFpsToggle(): boolean {
 // Async pre-boot GPU probe. 'checking' → 'ok' (boot) or 'blocked' (→ the no-GPU gate), with what the
 // adapter reports about itself once known. `skip` (a sync gate already decided, mock, native, or
 // showcase) resolves immediately to 'ok'. `?nogate=1` and the shared bypass cookie skip the gate too;
-// `?gate=gpu` is handled synchronously in gateReason(), so this only runs the real detection path.
+// `?gate=gpu` is handled synchronously in webGateReason(), so this only runs the real detection path.
 type GpuProbeState = { state: 'checking' | 'ok' | 'blocked'; adapter: GpuAdapterInfo | null }
 function useGpuProbe(skip: boolean): GpuProbeState {
   const [probe, setProbe] = useState<GpuProbeState>({ state: skip ? 'ok' : 'checking', adapter: null })
   useEffect(() => {
     if (skip) return
-    if (params.get('nogate') === '1' || hasBypassCookie()) {
-      setProbe({ state: 'ok', adapter: null })
-      return
-    }
     let cancelled = false
-    void probeGpu().then((result) => {
+    void bootGpu(params).then((result) => {
       if (!cancelled) setProbe({ state: result.usable ? 'ok' : 'blocked', adapter: result.adapter })
     })
     return () => {
