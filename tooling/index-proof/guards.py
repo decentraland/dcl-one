@@ -3,6 +3,34 @@ from pathlib import Path
 import re
 
 SERVICE = Path(__file__).resolve().parents[2] / "services/catalyst"
+TOKEN = re.compile(r"""//[^\n]*|/\*|\b(?:r|br|cr)(\#*)"|"(?:\\.|[^"\\])*"|'(?:\\(?:x..|u\{[^}]*\}|.)|[^'\\])'|["]""", re.S)
+
+
+def uncommented(source):
+    """Drop Rust comments. Literals keep their contents, even ones resembling comments."""
+    kept, at = [], 0
+    while token := TOKEN.search(source, at):
+        start, end = token.span()
+        kept.append(source[at:start])
+        if token[0] == "/*":
+            depth = 1
+            while depth:
+                edge = re.compile(r"/\*|\*/").search(source, end)
+                if not edge:
+                    raise ValueError("Unterminated Rust comment")
+                depth += 1 if edge[0] == "/*" else -1
+                end = edge.end()
+            kept.append(" ")
+        elif not token[0].startswith("//"):
+            if token[1] is not None:
+                end = source.find('"' + token[1], end) + 1 + len(token[1])
+                if end <= len(token[1]):
+                    raise ValueError("Unterminated Rust raw string")
+            elif token[0] == '"':
+                raise ValueError("Unterminated Rust string")
+            kept.append(source[start:end])
+        at = end
+    return "".join(kept) + source[at:]
 
 
 def guards():

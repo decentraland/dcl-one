@@ -286,8 +286,10 @@ when recipients exist and the collector is disabled. The test compares
 504 cases across both collector settings, including negative and excessive
 rates and the maximum unsigned 256-bit amount. It persists the accepted
 cases in PostgreSQL. Each attempted unbalanced write must leave its
-payment unsettled. The model assumes the correct receipt, rates, parties
-and currency have been selected. The refund proofs cover a single return and a list of partial returns. Each debit must fit its corresponding balance. This ledger records retained
+payment unsettled. The write theorem requires a payment without payouts,
+as the fold only settles executions whose receipt is unread. The model
+assumes the correct receipt, rates, parties and currency have been
+selected. The refund proofs cover a single return and a list of partial returns. Each debit must fit its corresponding balance. This ledger records retained
 rounding. It has no explicit refund event. Card refunds and disputes are
 outside the chain index.
 
@@ -542,11 +544,18 @@ with the locked snapshot. For classified payments the split list must pair
 exactly and each sum must match. Creator updates require a single matched
 row. This does not prove receipt classification or remote creator identity.
 
+The guard check ignores Rust comments. Text in string literals still counts.
+
 Interrupted lock changes invalidate the shared session. Cancellation while
 waiting for its mutex leaves sibling leases intact. A later generation
 fences earlier holders. This model assumes that the local cancellation check
 and the database fence run before commit. An interruption after the final
 check does not itself revoke a transaction already holding the database lock.
+A connector candidate that defers to a planned handoff returns the advisory
+lock within the same change, before claiming a generation. Its owners and
+generation stay the same, so the model has no separate step for it. If that
+unlock fails, the shared session is invalidated like an interrupted change.
+Index leases never take part in a handoff.
 
 ### Collections pages and concurrent verified reads
 
@@ -571,5 +580,6 @@ assumptions. The model does not establish that an RPC server tells the truth.
 
 The selector compares the clap declarations and runtime assignments for
 adaptive windows and shared timestamps, so unrelated settings edits alone
-do not trigger a proof run. CI exercises the default-off test and the
+do not trigger a proof run. Each file must declare each switch exactly once
+in the supported form. CI exercises the default-off test and the
 Collections test suite in addition to the chain-index tests.

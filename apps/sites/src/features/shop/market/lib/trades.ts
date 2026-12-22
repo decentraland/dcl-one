@@ -22,7 +22,7 @@ import {
 import { nonceUsed } from "@shop/market/lib/sent";
 import { MetaTransactionError, readNonce, sendMetaTransaction } from "./metaTx";
 import { readContract, rpc } from "./rpc";
-import { bounded, chainSalt, declined, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, signTypedData, TxPendingError, waitForReceipt, walletAccount, WalletAccountChangedError, walletRefused, type WaitOptions } from "./tx";
+import { bounded, chainSalt, declined, isTxPending, isTxReverted, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, signTypedData, TxPendingError, waitForReceipt, walletAccount, WalletAccountChangedError, walletRefused, type WaitOptions } from "./tx";
 import { serialized } from "@web-core/approvalQueue";
 import { shopClient } from "@play/shop/api";
 
@@ -435,15 +435,23 @@ export async function hasApproval(opts: { contractAddress: string; chainId: Chai
 
 /**
  * A marketplace permission this page asked for whose end it hasn't seen, per chain, owner, contract and operator: its hash,
- * and on Polygon the meta-transaction nonce it signed. While it may still confirm, the same permission isn't asked for again:
- * on Ethereum that would cost a second fee, and on Polygon it would be a second signature at the same nonce. It is over once
- * its receipt says it mined or reverted, once the owner's nonce is past it, or once the permission shows, whatever hash gave
- * it. One whose send may have gone out without telling its hash has none: on Polygon it keeps the nonce it signed, and on
- * Ethereum it is over once nothing of the owner's waits at the Shop's node. It lives in this page's memory.
+ * and on Polygon the meta-transaction nonce it signed. While it may still confirm, the same permission isn't asked for with
+ * a new one: on Ethereum that would cost a second fee, and on Polygon it is asked for again only at the nonce it signed, once
+ * its hash was lost, so at most one of the two runs. It is over once its receipt says it mined or reverted, once the owner's
+ * nonce is past it, or once the permission shows, whatever hash gave it. One whose send may have gone out without telling
+ * its hash has none: on Polygon it keeps the nonce it signed and when, and on Ethereum it is over once nothing of the owner's
+ * waits at the Shop's node. It lives in this page's memory.
  */
-type PendingPermission = { hash?: string; nonce?: bigint };
+type PendingPermission = { hash?: string; nonce?: bigint; at?: number };
 const pendingPermissions = new Map<string, PendingPermission>();
 const permissionKey = (chainId: ChainId, owner: string, contractAddress: string, operator: string) => [chainId, owner, contractAddress, operator].join(":").toLowerCase();
+
+/**
+ * How long a node that reads the owner's nonce below the one a lost permission signed is taken to be behind. Past it, that
+ * nonce may never have been the chain's (read from a node ahead, or in a block reorganized away), and the permission is
+ * asked for as any other: at worst both run, and the second gives a permission that is already there.
+ */
+const LOST_NONCE_TRUST_MS = 120_000;
 
 export function resetPendingPermissionsForTests(): void {
   pendingPermissions.clear();
@@ -493,12 +501,16 @@ export class ApprovalNotShownError extends Error {
  * owner's key. `shown: false`: the owner wasn't told what the permission covers, so a missing one throws
  * `ApprovalNotShownError` instead of being asked for. `beforeAsk`: the permission is missing and is about to be asked for;
  * the decision may have waited behind another one, so a caller reads again there what asking depends on, and throws to ask
- * for nothing. `onAsk`: the wallet is about to be asked for it. Each read is bounded (`wait.readTimeoutMs`): a wallet or a
- * node that never answers fails it, with nothing sent. While a permission this page asked for earlier may still confirm
- * (`pendingPermissions`), it throws `TxPendingError` with that one's hash and asks for nothing, unless the permission already
- * shows. One whose hash it never learnt is asked for again at the nonce it was relayed with, once the reads show it hasn't
- * run (Polygon); otherwise it throws `OutcomeUnknownError`. One decision runs at a time for each chain, owner, contract and operator: the next starts once the earlier
- * one ended or kept its permission, so two calls never both read it missing and ask for it twice.
+ * for nothing; it is bounded like a read. `onAsk`: the wallet is about to be asked for it. Each read is bounded
+ * (`wait.readTimeoutMs`): a wallet or a node that never answers fails it, with nothing sent. While a permission this page
+ * asked for earlier may still confirm (`pendingPermissions`), it throws `TxPendingError` with that one's hash and asks for
+ * nothing, unless the permission already shows. One whose hash it never learnt is asked for again at the nonce it was
+ * relayed with, once the reads show it hasn't run (Polygon); otherwise it throws `OutcomeUnknownError`. One decision runs at
+ * a time for each chain, owner, contract and operator: the next starts once the earlier one ended or kept its permission,
+ * so two calls never both read it missing and ask for it twice. Resolves null when the wallet was asked nothing; otherwise
+ * the hash of the permission it was asked for, or an empty string when the relay gave none: compare it with null, not by
+ * truthiness. That hash may be of a transaction that reverted, when an earlier permission at the same nonce ran first and
+ * gave it.
  */
 export async function ensureApproval(opts: {
   provider: Eip1193Provider;
@@ -535,40 +547,57 @@ async function decidePermission(
   const granted = () => bounded(hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator }), readTimeoutMs);
   const collection = collectionV2(opts.chainId, opts.contractAddress);
   const earlier = pendingPermissions.get(key);
-  // The nonce of a relayed permission whose answer was lost: it is asked for again at that nonce.
+  const forget = () => {
+    if (earlier !== undefined && pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
+  };
+  // The nonce of a relayed permission whose answer was lost before its hash.
+  const lostAt = earlier?.hash === undefined ? earlier?.nonce : undefined;
+  // That nonce, once the reads show it is still to run: the permission is asked for again at it.
   let again: bigint | undefined;
-  if (earlier) {
+  if (lostAt !== undefined) {
+    // A meta-transaction runs at most once at the nonce it was signed with: signing it again at that nonce lets at most one
+    // of the two through, so the permission is never given twice and nothing holds it until a reload. Asked again only once
+    // both reads answer, the permission missing and the owner's nonce still that one: a read that fails, or a node behind
+    // that nonce, tells neither, so it stays unknown, unless the permission shows.
+    const read = await Promise.all([bounded(readNonce(collection, owner), readTimeoutMs), granted()]).catch(() => null);
+    if (read === null) {
+      if (!(await granted().catch(() => false))) throw new OutcomeUnknownError();
+      forget();
+      return null;
+    }
+    const [current, shows] = read;
+    if (shows) {
+      forget();
+      return null;
+    }
+    if (current < lostAt && Date.now() - (earlier?.at ?? 0) < LOST_NONCE_TRUST_MS) throw new OutcomeUnknownError();
+    if (current === lostAt) again = lostAt;
+    // Past it: it can never run, and the permission is asked for as any other.
+    else if (current > lostAt) forget();
+    // Below it for longer than a node is taken to be behind: asked for as any other too, but its nonce is kept until a new
+    // record replaces it, since an attempt that ends with nothing sent leaves a later call that may sign at it.
+  } else if (earlier) {
     if (!(await permissionEnded(opts.chainId, owner, collection, earlier, readTimeoutMs))) {
       // Over once the permission shows, whatever hash gave it.
       if (await granted().catch(() => false)) {
-        if (pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
+        forget();
         return null;
       }
       if (earlier.hash !== undefined) throw new TxPendingError(earlier.hash, "The approval");
-      // A meta-transaction runs at most once at the nonce it was signed with: signing it again at that nonce lets at most
-      // one of the two through, so the permission is never given twice and nothing holds it until a reload. A send on
-      // Ethereum has no such nonce, and a second one would cost a second fee: it stays unknown.
-      if (earlier.nonce === undefined) throw new OutcomeUnknownError();
-      // Asked again only once both reads answer, the permission missing and the owner's nonce still the one it was signed
-      // with: a read that fails tells neither, so it stays unknown.
-      const read = await Promise.all([bounded(readNonce(collection, owner), readTimeoutMs), granted()]).catch(() => null);
-      if (read === null) throw new OutcomeUnknownError();
-      const [current, shows] = read;
-      if (shows) {
-        if (pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
-        return null;
-      }
-      if (current === earlier.nonce) again = earlier.nonce;
-      // Past it: it can never run, and the permission is asked for as any other.
-      else if (pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
-    } else if (pendingPermissions.get(key) === earlier) {
-      // Ended: it no longer holds another permission back.
-      pendingPermissions.delete(key);
+      // A send on Ethereum whose hash it never learnt has no nonce to be asked for again at, and a second one would cost a
+      // second fee: it stays unknown.
+      throw new OutcomeUnknownError();
     }
+    // Ended: it no longer holds another permission back.
+    forget();
   }
-  if (again === undefined && (await granted())) return null;
+  if (again === undefined && (await granted())) {
+    // A lost one kept below its nonce holds nothing back once the permission shows.
+    forget();
+    return null;
+  }
   if (opts.shown === false) throw new ApprovalNotShownError();
-  await opts.beforeAsk?.();
+  if (opts.beforeAsk) await bounded(opts.beforeAsk(), readTimeoutMs);
   opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   let record: PendingPermission & { hash: string };
@@ -584,8 +613,15 @@ async function decidePermission(
       const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collection, kind: "collection", functionData: data, nonce, fetchImpl: posting, ...bound });
       record = { hash, nonce };
     } catch (e) {
+      // Refused once handed to the relay, or its answer lost: another meta-transaction at that nonce may have run meanwhile,
+      // a lost one included, and given the permission. The wallet was asked, so this isn't null: a caller reads again what
+      // the wait may have changed.
+      if (posted && (await granted().catch(() => false))) {
+        forget();
+        return "";
+      }
       // Handed to the relay, which didn't say it sent nothing: it may still run at that nonce.
-      if (posted && !(e instanceof MetaTransactionError && e.notSent)) pendingPermissions.set(key, { nonce });
+      if (posted && !(e instanceof MetaTransactionError && e.notSent)) pendingPermissions.set(key, { nonce, at: Date.now() });
       throw e;
     }
   } else {
@@ -622,6 +658,8 @@ async function decidePermission(
   } catch (e) {
     // Reverted: ended. Still pending (an unanswered read included): kept for the next decision to reconcile.
     if (!isTxPending(e) && pendingPermissions.get(key) === record) pendingPermissions.delete(key);
+    // A meta-transaction reverts once another ran at its nonce, which may have given the permission.
+    if (isPolygon(opts.chainId) && isTxReverted(e) && (await granted().catch(() => false))) return record.hash;
     throw e;
   }
 }

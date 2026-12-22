@@ -152,12 +152,23 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   Two consecutive passes end that preference. If every ready replica has
   failing diagnostics, all HTTP-ready processes remain eligible. Cast stays
   on its single primary. These probes never trigger process restarts.
-- Sampling starts at most once per second. Each round waits up to one second
-  for DNS and 2.5 seconds for concurrent HTTP checks. The supervisor applies
-  the latest membership through graceful nginx reloads at least two seconds
-  apart. When the only change adds peers to pools that can still serve
-  traffic, it waits at least ten seconds after the last reload. Sampling
-  continues during both intervals.
+- Sampling rounds start at most once per second. Each round waits up to
+  one second for DNS and 2.5 seconds for HTTP checks. The first connector
+  must pass in two regular rounds. During handoff, if the old owner is
+  gone and exactly one candidate passes for the first time, the gateway
+  checks that candidate's `/health/connector` again. It waits up to 250 ms
+  within the same HTTP budget. Two successful HTTP requests can switch
+  owners in one reload. Catalyst rechecks the listener, restart and broker
+  state on each request. It can reuse a positive lease generation check for
+  200 ms. Registration verifies the generation again under lock.
+- If the extra check fails or times out, the candidate needs two regular
+  passes. A refusal in a regular round lets the gateway try the extra
+  check again on a later handoff. Late replies cannot qualify a candidate.
+  API, Cast and diagnostic checks keep their usual cadence.
+- The supervisor applies the latest membership through graceful nginx reloads
+  at least two seconds apart. When the only change adds peers to pools that
+  can still serve traffic, it waits at least ten seconds after the last
+  reload. Sampling continues during both intervals.
 - Buffered POST, PUT, PATCH and DELETE requests to the ordinary API pool
   select a replica after the gateway has received the entire body. The
   receiving worker applies the public route, limits and trusted headers.
@@ -270,6 +281,13 @@ response reflects the last applied nginx configuration. Compare with the
 expected image revision and deployment size. An unpublished revision
 prevents verification. This check covers the API pool only.
 
+Poll `GET /_gateway/rollout-status` to observe progress without counting
+an expected wait as a load balancer error. It returns HTTP 200 and JSON
+from the same nginx configuration. While the check is pending, `complete`
+is `false`, `commitHash` is `null` and `replicas` counts the admitted API
+addresses. Require `complete: true` and compare both the commit and replica
+count before accepting a release. Both endpoints set `Cache-Control: no-store`.
+
 ### Connector handoff
 
 Before setting `GATEWAY_CONNECTOR_UPSTREAMS`, deploy Catalyst with
@@ -307,6 +325,15 @@ peers and bound the handshake wait in the client.
 With a single destination the client must retry. Existing
 connections still require client reconnection when the owner exits.
 Cast uploads and slides remain pinned to `GATEWAY_PRIMARY_UPSTREAMS`.
+
+For each active gateway process, use the timestamps on `gateway revision`
+log entries. The supervisor logs each revision after nginx confirms it.
+After a nonzero connector count, measure from the first `connector=0`
+entry until the next nonzero count. Repeated zeros belong to the same
+interval. Exclude cold starts and intervals cut short by a restart, missing
+revisions or the edges of the log window. Report these durations separately
+from HTTP 5xx responses on WebSocket handshakes and the time clients take
+to reconnect after disconnection.
 
 On a planned withdrawal, measure the interval from readiness loss to the
 last new assignment at every gateway. Allow for probe intervals, discovery

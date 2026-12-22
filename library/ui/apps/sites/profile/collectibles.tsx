@@ -49,6 +49,7 @@ import {
 import { TextArrow } from '../../../components/TextArrow/TextArrow'
 
 import styles from './collectibles.module.css'
+import { profileCopy, useProfileCopy, type CollectiblesCopy } from './profile-copy'
 
 export type CollectibleLinkProps = {
   to: string
@@ -73,17 +74,18 @@ export function LoadMore({
   failed: boolean
   onRequest: () => void
 }) {
+  const { collectibles: copy, tryAgain } = useProfileCopy()
   return (
     <>
       <span role="status">
         {fetching ? (
-          <span className={styles.visuallyHidden}>{`Loading more ${noun}`}</span>
+          <span className={styles.visuallyHidden}>{copy.loadingMore(noun)}</span>
         ) : failed ? (
-          `More ${noun} could not be loaded.`
+          copy.moreFailed(noun)
         ) : null}
       </span>
       <Button variant="secondary" size="md" loading={fetching} onClick={onRequest}>
-        {failed ? 'Try again' : 'Load more'}
+        {failed ? tryAgain : copy.loadMore}
       </Button>
     </>
   )
@@ -421,38 +423,51 @@ function Badge({ icon: Icon, label }: { icon: IconComponent; label: string }) {
   )
 }
 
-/** A wearable's slot glyph for the card's corner, named for assistive technology; none for a slot without one. */
-export function categoryGlyph(category: string | undefined): ReactNode | undefined {
-  const slot = category ? CATEGORY_ICON[category] : undefined
-  return slot && category ? <Badge icon={slot} label={categoryLabel(category)} /> : undefined
+/**
+ * A wearable's slot glyph for the card's corner, named for assistive technology; none for a slot without one.
+ * `copy` names it (English by default); a slot it does not list keeps its derived English name.
+ */
+export function categoryGlyph(
+  category: string | undefined,
+  copy: Pick<CollectiblesCopy, 'categories'> = profileCopy.en.collectibles
+): ReactNode | undefined {
+  if (!category || !Object.hasOwn(CATEGORY_ICON, category)) return undefined
+  const slot = CATEGORY_ICON[category]
+  return slot ? (
+    <Badge icon={slot} label={copy.categories[category] ?? categoryLabel(category)} />
+  ) : undefined
 }
 
 /**
  * A wearable's body shape and smart badges, each named for assistive technology (`BaseMale` and
  * `BaseFemale` together are unisex); none without either.
  */
-export function collectibleBadges({
-  bodyShapes,
-  isSmart
-}: {
-  bodyShapes: readonly string[]
-  isSmart: boolean
-}): ReactNode | undefined {
+export function collectibleBadges(
+  {
+    bodyShapes,
+    isSmart
+  }: {
+    bodyShapes: readonly string[]
+    isSmart: boolean
+  },
+  copy: Pick<CollectiblesCopy, 'unisex' | 'forMale' | 'forFemale' | 'smartWearable'> = profileCopy
+    .en.collectibles
+): ReactNode | undefined {
   const male = bodyShapes.some((shape) => shape.toLowerCase().includes('basemale'))
   const female = bodyShapes.some((shape) => shape.toLowerCase().includes('basefemale'))
   const body =
     male && female
-      ? { icon: BackpackGenderUnisex, label: 'Unisex' }
+      ? { icon: BackpackGenderUnisex, label: copy.unisex }
       : male
-        ? { icon: BackpackGenderMale, label: 'For male' }
+        ? { icon: BackpackGenderMale, label: copy.forMale }
         : female
-          ? { icon: BackpackGenderFemale, label: 'For female' }
+          ? { icon: BackpackGenderFemale, label: copy.forFemale }
           : null
   if (!body && !isSmart) return undefined
   return (
     <>
       {body ? <Badge icon={body.icon} label={body.label} /> : null}
-      {isSmart ? <Badge icon={GeneralSmartItem} label="Smart wearable" /> : null}
+      {isSmart ? <Badge icon={GeneralSmartItem} label={copy.smartWearable} /> : null}
     </>
   )
 }
@@ -472,7 +487,7 @@ type CreationCardItem = {
   traits: { category?: string; bodyShapes: readonly string[]; isSmart: boolean }
 }
 
-function creationPrice(item: CreationCardItem) {
+function creationPrice(item: CreationCardItem, copy: CollectiblesCopy) {
   const payment = item.payment
   if (payment.kind === 'resalesUnknown') return undefined
   if (payment.kind === 'credits') return <ShopCardPrice kind="credits" amount={payment.credits} />
@@ -482,7 +497,7 @@ function creationPrice(item: CreationCardItem) {
   return (
     <ShopCardPrice
       kind="none"
-      label={payment.kind === 'creditsUnavailable' ? 'Credits price unavailable' : 'Not for sale'}
+      label={payment.kind === 'creditsUnavailable' ? copy.creditsUnavailable : copy.notForSale}
     />
   )
 }
@@ -496,9 +511,10 @@ export function ViewItemAction({
   onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void
   name: string
 }) {
+  const copy = useProfileCopy()
   return (
-    <Button href={href} onClick={onNavigate} size="md" aria-label={`View ${name}`}>
-      View
+    <Button href={href} onClick={onNavigate} size="md" aria-label={copy.viewItem(name)}>
+      {copy.view}
     </Button>
   )
 }
@@ -522,15 +538,16 @@ export function CreationCard({
   onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void
   linkComponent: ComponentType<ShopCardLinkProps>
 }) {
+  const copy = useProfileCopy().collectibles
   return (
     <ShopCard
       name={item.name}
       image={item.thumbnail}
       rarity={item.rarity}
       creator={creator}
-      price={creationPrice(item)}
-      categoryIcon={categoryGlyph(item.traits.category)}
-      badges={collectibleBadges(item.traits)}
+      price={creationPrice(item, copy)}
+      categoryIcon={categoryGlyph(item.traits.category, copy)}
+      badges={collectibleBadges(item.traits, copy)}
       href={href}
       linkComponent={linkComponent}
       variant="catalogue"
@@ -540,8 +557,8 @@ export function CreationCard({
           <ViewItemAction href={href} onNavigate={onNavigate} name={item.name} />
         ) : !actions ? undefined : item.payment.kind !== 'none' &&
           item.payment.kind !== 'resalesUnknown' ? (
-          <Button href={href} onClick={onNavigate} size="md" aria-label={`Buy ${item.name}`}>
-            Buy
+          <Button href={href} onClick={onNavigate} size="md" aria-label={copy.buyItem(item.name)}>
+            {copy.buy}
           </Button>
         ) : (
           <Button
@@ -549,9 +566,9 @@ export function CreationCard({
             onClick={onNavigate}
             variant="secondary"
             size="md"
-            aria-label={`View in Shop: ${item.name}`}
+            aria-label={copy.viewInShopItem(item.name)}
           >
-            View in Shop
+            {copy.viewInShop}
           </Button>
         )
       }
