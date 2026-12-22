@@ -1,7 +1,7 @@
 use bevy::math::Vec3;
 
 use super::{
-    curve::{sender_speed, START_CATCH_UP},
+    curve::{sender_speed, CLOSING_SHARE},
     legacy_animation::Announced,
     wrap_angle, Sample, SampleKind,
 };
@@ -25,6 +25,9 @@ pub(super) const REST_POSITION: f32 = 0.01;
 /// Bounds of the acceleration a start from rest is given, seconds.
 const START_MIN_SECS: f64 = 1.0 / 60.0;
 const START_MAX_SECS: f64 = 0.1;
+/// A start from rest reaches at most this many times the sender's speed from its packets, so the
+/// travel a gap hid is run over, not dashed; the `catch-up` setting caps the drawn speed alone.
+const START_SPEED_SHARE: f64 = 1.0 + CLOSING_SHARE;
 /// A pair is a discontinuity, not interpolated, with the pose snapping at its end, when it is
 /// longer than this and lands further than this from where its own velocities carry its start,
 /// `Δs·(v0 + v1)/2`, m. Motion as fast as its velocities say is not cut, across lost deltas too;
@@ -393,13 +396,12 @@ fn unexplained(jump: Vec3, v0: Option<Vec3>, v1: Option<Vec3>, gap: f64) -> Vec3
 /// How long before the first moving sample after a rest, `gap` seconds after the state before
 /// it, the avatar starts: the time to cover `jump` from standing to `velocity` at constant
 /// acceleration, `2·|Δp|/|v|`, within a frame and 100 ms (100 ms without a velocity), and no
-/// less than the same start to [`START_CATCH_UP`] times `speed`, the sender's speed by its
+/// less than the same start to [`START_SPEED_SHARE`] times `speed`, the sender's speed by its
 /// packets, the gap's chord over its length at least. A start from rest at constant acceleration
 /// ends at twice its mean speed, and the cubic drawn through it moves no faster than that or the
-/// sent velocity, so the travel the gap hid is run over as a correction would be, not dashed: no
-/// faster than that bound (the `catch-up` setting caps the drawn speed alone). `None` when that
-/// takes the whole gap: the start would lie before the gap began, and the pair is drawn across the
-/// gap instead.
+/// sent velocity, so the travel the gap hid is drawn no faster than the catch-up's bound. `None`
+/// when that takes the whole gap: the start would lie before the gap began, and the pair is
+/// drawn across the gap instead.
 fn start_secs(jump: Vec3, velocity: Option<Vec3>, speed: f32, gap: f64) -> Option<f64> {
     let length = f64::from(jump.length());
     let sent = velocity.map_or(0.0, Vec3::length);
@@ -409,7 +411,7 @@ fn start_secs(jump: Vec3, velocity: Option<Vec3>, speed: f32, gap: f64) -> Optio
         (2.0 * length / f64::from(sent)).clamp(START_MIN_SECS, START_MAX_SECS)
     };
     let catch_up = if speed > 0.0 {
-        2.0 * length / (START_CATCH_UP * f64::from(speed))
+        2.0 * length / (START_SPEED_SHARE * f64::from(speed))
     } else {
         0.0
     };

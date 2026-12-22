@@ -43,19 +43,14 @@ const OFFSET_UNSEEN_SNAP: f64 = 4.0;
 /// tens of seconds, during which the avatar shows somewhere its sender left long ago. A nearer one
 /// in view is run over.
 const OFFSET_SNAP: f64 = 100.0;
-/// An offset closes no faster than this many times the path's speed ([`path_speed`]), and path and
-/// offset together are drawn no faster than [`DRAWN_CATCH_UP`] times it.
-const CLOSING_SHARE: f64 = 0.7;
-/// The least either of those two caps falls to, m/s, two thirds of a walk: an offset still closes
-/// on a path that stands or crawls, where a multiple of the path's speed would never reach it.
-const CLOSING_FLOOR: f64 = 1.0;
-/// A start after a gap runs the path the gap hid no faster than this many times the sender's
-/// speed (`buffer::start_secs`): the path and an offset closing at [`CLOSING_SHARE`] on top of
-/// it.
-pub(super) const START_CATCH_UP: f64 = 1.0 + CLOSING_SHARE;
+/// An offset closes no faster than this many times the path's speed ([`path_speed`]).
+pub(super) const CLOSING_SHARE: f64 = 0.7;
+/// Both caps on a path that stands, m/s: its speed is under [`REST_SPEED`], and a multiple of it
+/// would never reach it. 5 m/s is a jog, a pace a standing avatar plausibly covers ground at.
+const CLOSING_FLOOR: f64 = 5.0;
 /// The avatar is drawn no faster than this many times its path's speed ([`path_speed`]), path and
 /// offset together: a walk caught up at that pace still reads as the sender's walk hurried, while a
-/// faster one reads as a different motion. A start after a gap runs at up to [`START_CATCH_UP`],
+/// faster one reads as a different motion. A start after a gap runs faster (`buffer::start_secs`),
 /// and what this cap holds back of it stays as an offset that closes over the next frames. In the
 /// replication rig, 1.3 rather than 1.7 all but removed the frames drawn faster than 1.4 times the
 /// sender's speed on lossy and jittery links, and passed stops no further. The `catch-up` setting
@@ -98,7 +93,8 @@ pub(crate) struct Shaping {
     pub(crate) unseen_snap: bool,
     /// An offset closes no faster than this share of the path's speed ([`CLOSING_SHARE`]).
     pub(crate) closing_share: f64,
-    /// The least the closing speed's and the drawn speed's caps fall to, m/s ([`CLOSING_FLOOR`]).
+    /// The closing speed's and the drawn speed's caps on a path that stands, m/s
+    /// ([`CLOSING_FLOOR`]).
     pub(crate) closing_floor: f64,
     /// The avatar is drawn no faster than this many times its path's speed
     /// ([`DRAWN_CATCH_UP`]).
@@ -130,9 +126,13 @@ impl Shaping {
             || self.reach != other.reach
     }
 
-    /// `share` times the path's `speed`, m/s, and no less than the floor.
+    /// `share` times the path's `speed`, m/s, or the closing floor for a path that stands.
     fn share_of(&self, speed: f32, share: f64) -> f64 {
-        (share * f64::from(speed)).max(self.closing_floor)
+        if speed < REST_SPEED {
+            self.closing_floor
+        } else {
+            share * f64::from(speed)
+        }
     }
 }
 
@@ -793,7 +793,7 @@ pub(crate) struct RenderedPose {
 /// since it, not on the frames drawn in between.
 ///
 /// The position's offset closes no faster than the closing share ([`CLOSING_SHARE`]) of the path's
-/// speed, read from the states' own positions ([`path_speed`]): a large correction is run over at
+/// speed ([`path_speed`]): a large correction is run over at
 /// that speed, not snapped. A jump the path cannot draw (a snap point that is no teleport) is such a
 /// correction once the playhead passes it. A correction snaps instead past [`OFFSET_SNAP`], past
 /// [`OFFSET_UNSEEN_SNAP`] while neither the drawn avatar nor its path is in view, and at a teleport
@@ -1191,41 +1191,35 @@ impl Settling {
     }
 }
 
-/// How fast the path through `points` goes, m/s, as the caps read it: the chord speed, in three
-/// dimensions, of a pair of neighbouring points, the middle one of three pairs in a row, 0.3 s of the
-/// regular stream, and the fastest such three. The points lie on the sender's clock, so a chord is
-/// how the body went, the platform, lift or slope under it included, whatever velocity it sent. The
-/// middle of three passes over a pair that alone jumps or is stamped close, and follows a turn
-/// round, which the chord across all three would read as standing. The fastest three reach back as
-/// far as the buffer does, 0.6 s behind the playhead. A pair closer than the sender's regular spacing
-/// counts as that long: its states were sent so far apart, and a queue on the sender's uplink packed
-/// their stamps past what the sender's clock undoes. A pair that is a snap moves nobody. With fewer
-/// than three pairs it is the fastest of them.
+/// How fast the path through `points` goes, m/s, as the caps read it: the fastest the sender says it
+/// moved at a point ([`sender_speed`]), and no less than its chords show, in three dimensions: a
+/// platform or a lift carries it further than the velocity it sends. A chord's speed is that of the
+/// middle one of three pairs in a row, which passes over a pair that alone jumps or is stamped
+/// close. A pair closer than the sender's regular spacing counts as that long: a queue on the
+/// sender's uplink longer than the server undoes still packs its states' stamps. A pair that is a
+/// snap moves nobody.
 fn path_speed(points: &[Point]) -> f32 {
-    let speed = |a: &Point, b: &Point| {
+    let sent = (0..points.len())
+        .map(|i| sender_speed(points, i))
+        .fold(0.0, f32::max);
+    let chord = |a: &Point, b: &Point| {
         if b.snap {
             0.0
         } else {
             b.position.distance(a.position) / (b.s - a.s).max(NOMINAL_INTERVAL_SECS) as f32
         }
     };
-    if points.len() < 4 {
-        return points
-            .windows(2)
-            .map(|w| speed(&w[0], &w[1]))
-            .fold(0.0, f32::max);
-    }
     points
         .windows(4)
         .map(|w| {
             let (a, b, c) = (
-                speed(&w[0], &w[1]),
-                speed(&w[1], &w[2]),
-                speed(&w[2], &w[3]),
+                chord(&w[0], &w[1]),
+                chord(&w[1], &w[2]),
+                chord(&w[2], &w[3]),
             );
             a.min(b).max(a.max(b).min(c))
         })
-        .fold(0.0, f32::max)
+        .fold(sent, f32::max)
 }
 
 /// How fast the sender moved at point `i` of `points` by its packets, m/s: the larger of its sent
@@ -3280,18 +3274,12 @@ mod tests {
     #[test]
     fn a_standing_target_is_run_to_at_the_floor_speed() {
         // A sender standing still whose position jumps 5 m in view: a multiple of no speed would
-        // never reach it, so it is run to at the floor speed, no faster.
+        // never reach it, so it is run to at a jog, 5 m/s, no faster.
         let (frames, sampler, _) = play_jump(&run_with_jump(0.0, 5.0), in_view);
         assert_eq!(sampler.snaps(), 0);
         let (fastest, left) = fastest_and_left(&frames);
-        assert!(
-            fastest <= CLOSING_FLOOR as f32 + 0.01,
-            "drawn at {fastest} m/s"
-        );
-        assert!(
-            fastest > 0.9 * CLOSING_FLOOR as f32,
-            "drawn at {fastest} m/s"
-        );
+        assert!(fastest <= 5.01, "drawn at {fastest} m/s");
+        assert!(fastest > 4.5, "drawn at {fastest} m/s");
         assert!(left < 1e-3, "{left} m left");
     }
 
@@ -3477,7 +3465,7 @@ mod tests {
     }
 
     #[test]
-    fn the_path_s_speed_is_the_middle_of_three_pairs_and_the_fastest_such_three() {
+    fn the_path_s_speed_is_the_sent_one_or_the_middle_of_three_chords() {
         let speed_of = |xy: &[(f64, f32, f32)]| {
             path_speed(
                 buffer_of(
@@ -3529,15 +3517,71 @@ mod tests {
                 1.0,
             ),
             (
-                "two pairs only",
-                vec![(0.0, 0.0, 0.0), (0.1, 0.8, 0.0), (0.2, 0.8, 0.0)],
-                8.0,
+                "a new avatar whose third state is far off",
+                vec![(0.0, 0.0, 0.0), (0.1, 0.1, 0.0), (0.2, 9.0, 0.0)],
+                1.0,
             ),
-            ("one state", vec![(0.0, 0.0, 0.0)], 0.0),
+            ("one state", vec![(0.0, 0.0, 0.0)], 1.0),
         ] {
             let read = speed_of(&states);
             assert!((read - speed).abs() < 1e-3, "{what}: {read} m/s");
         }
+    }
+
+    #[test]
+    fn a_start_from_rest_is_caught_up_at_the_run_s_pace() {
+        // A sender that stands and then runs at 8 m/s from 1.0 s, its second moving state lost, on
+        // the near tier and on the far one. The cap reads the run from the first moving state, so
+        // the avatar starts with its path instead of trailing it.
+        for (period, behind) in [(0.1, 0.2), (0.2, 0.3)] {
+            let arrivals: Vec<Arrival> = (0..=20)
+                .map(|k| period * f64::from(k))
+                .filter(|s| (s - (1.0 + 2.0 * period)).abs() > 1e-9)
+                .map(|s| {
+                    let speed = if s > 1.0 + 1e-9 { 8.0 } else { 0.0 };
+                    let position = Vec3::X * 8.0 * (s - 1.0).max(0.0) as f32;
+                    Arrival {
+                        r: s + 0.02,
+                        sample: sample(
+                            s,
+                            SampleKind::Delta,
+                            moving(position, Vec3::X * speed, true),
+                        ),
+                    }
+                })
+                .collect();
+            let frames = play_behind(Shaping::default(), &arrivals, 20.0 * period, behind);
+            let largest = frames
+                .iter()
+                .map(|(_, pose)| pose.offset.length())
+                .fold(0.0, f32::max);
+            assert!(largest < 0.2, "every {period} s: {largest} m behind");
+        }
+    }
+
+    #[test]
+    fn a_run_an_outage_hid_is_caught_up_at_its_pace() {
+        // A sender that stands and still sends its states runs 8 m in a second while its states
+        // from 1.1 to 2.1 s are lost, and stands again. Every state is at rest, and only the gap's
+        // chord shows the run: the avatar runs it over at that pace, not at a crawl.
+        let arrivals: Vec<Arrival> = (0..=60)
+            .filter(|k| !(11..=21).contains(k))
+            .map(|k| {
+                let s = 0.1 * f64::from(k);
+                let position = Vec3::X * 8.0 * (s - 1.1).clamp(0.0, 1.0) as f32;
+                Arrival {
+                    r: s + 0.02,
+                    sample: sample(s, SampleKind::Delta, moving(position, Vec3::ZERO, true)),
+                }
+            })
+            .collect();
+        let frames = play_behind(Shaping::default(), &arrivals, 5.9, 0.2);
+        let off = frames
+            .iter()
+            .filter(|(_, pose)| pose.offset.length() > 0.5)
+            .count() as f32
+            / 60.0;
+        assert!(off < 2.5, "over 0.5 m off its path for {off} s");
     }
 
     #[test]

@@ -264,8 +264,8 @@ fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Result<f64, Str
 /// closes as one in view), `closing-share` (0.1 to 3, 0.7: a correction closes at most this share
 /// of its path's speed), `catch-up` (1 to 3, 1.3: the avatar is drawn no faster than this many
 /// times its path's speed, whatever `closing-share` is; at 1 an avatar behind a moving sender stays
-/// behind) and `closing-floor` (0.5 to 50, 1: m/s, the least those two caps fall to on a path that
-/// stands or crawls). Switches take `on` or `off`
+/// behind) and `closing-floor` (0.5 to 50, 5: m/s, both caps on a path that stands). Switches take
+/// `on` or `off`
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/remote_playback")]
 struct RemotePlaybackCommand {
@@ -571,7 +571,7 @@ mod tests {
                 "dilation": true, "rateMin": 0.75, "rateMax": 1.25, "rateChange": 0.5,
                 "landing": 2.0, "jumpAheadMs": 700.0, "edges": "two-piece", "spring": true,
                 "extrapolation": true, "extrapolationMs": 200.0, "snapM": 100.0,
-                "offscreenSnap": true, "closingShare": 0.7, "closingFloor": 1.0,
+                "offscreenSnap": true, "closingShare": 0.7, "closingFloor": 5.0,
                 "catchUp": 1.3,
             })
         );

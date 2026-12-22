@@ -35,8 +35,8 @@ const HANG_S: f64 = 0.5;
 /// pelvis drop.
 const OFF_THE_GROUND_M: f32 = 0.15;
 /// The share of the sender's speed a correction closes at, the speed below which the sender
-/// stands, both the playback's (`CLOSING_SHARE`, `REST_SPEED`), and how fast the avatar may move for
-/// a sender that stands, m/s.
+/// stands, and how fast a correction closes for a sender that stands, m/s: the playback's
+/// `CLOSING_SHARE`, `REST_SPEED` and `CLOSING_FLOOR`.
 const CLOSING_SHARE: f32 = 0.7;
 const REST_SPEED: f32 = 0.05;
 const CLOSING_FLOOR: f32 = 5.0;
@@ -227,8 +227,9 @@ macro_rules! bad_network_cells {
 // Each cell but `jump_n9` lists no miss, so each is held to the bounds. A start after a gap (jog, zigzag and
 // jump under N7, N8 and N10) runs the travel the gap hid no faster than 1.7 times the sender's
 // speed by its packets, the gap's chord over its length at least, and starts no earlier than the
-// gap began (`buffer::start_secs`). Path and correction together are drawn no faster than the
-// same bound (`curve::path_speed`): a correction closing on top of a start, a dilated playhead, and
+// gap began (`buffer::start_secs`). Path and correction together are drawn no faster than
+// 1.3 times the path's speed (`curve::path_speed`), inside that bound: a correction closing on
+// top of a start, a dilated playhead, and
 // a pair whose receive stamps N7's queue packed into milliseconds leave the rest behind. An
 // avatar placed by a late teleport that the playhead then jumps past (N8, N10) runs to the path
 // instead of snapping there (`curve::crosses_teleport`). An avatar in the air through an outage
