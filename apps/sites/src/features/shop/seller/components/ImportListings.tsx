@@ -18,12 +18,19 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { ChainId } from "@shop/model/chain";
 import { primaryListingUses, randomSalt, usdCentsToUsdWei } from "../../market/lib/trades";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { LoadFailure, Loading, useShopProvider, useWalletBlock, writeFailureText } from "../../market/components/kit";
+import { LoadFailure, Loading, useRelaysOnly, useShopAccountKind, useShopProvider, useSignsInApp, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
 import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RELIST_FAILED_MESSAGE, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
 import { cancellationMayBeSent, cancellationNotSent, forgetSettled, oldListingDown, settleMoving, useMovingListings, type MovingListing } from "../lib/movingListings";
+import { reportShopFailure } from "../../market/lib/failureReport";
 import styles from "./SellerForms.module.css";
+
+/** An email account is asked nothing: its in-app signer signs each step as it comes. */
+const IN_APP_TEXT: Partial<Record<ImportPhase["step"], string>> = {
+  cancelling: "Taking the old listing down",
+  signing: "Signing the new listing",
+};
 
 const PHASE_TEXT: Record<ImportPhase["step"], string> = {
   cancelling: "Taking the old listing down: confirm in your wallet",
@@ -46,8 +53,13 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const marketplace = useMarketplace("web3");
   const qc = useQueryClient();
   const { account } = useShopWallet();
-  const provider = useShopProvider();
-  const block = useWalletBlock("Moving listings into the Shop");
+  // Gasless on Polygon (a relayed cancellation and approval, a signed listing): an email account's in-app signer moves its
+  // own listings too.
+  const provider = useShopProvider({ managed: true });
+  const block = useWalletBlock("Moving listings into the Shop", { managed: true });
+  const inApp = useSignsInApp();
+  const relayOnly = useRelaysOnly();
+  const phaseText = (step: ImportPhase["step"]) => (inApp ? IN_APP_TEXT[step] : undefined) ?? PHASE_TEXT[step];
   const [selected, setSelected] = useState<Record<string, boolean>>(() => Object.fromEntries(creations.map((c) => [c.oldTradeId, c.suggestedCredits !== null])));
   const [prices, setPrices] = useState<Record<string, string>>(() => Object.fromEntries(creations.map((c) => [c.oldTradeId, c.suggestedCredits ? String(c.suggestedCredits) : ""])));
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
@@ -57,6 +69,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const [running, setRunning] = useState(false);
   // The seller's confirmation of this run (`@shop/model/review`), ended when the screen goes.
   const attempts = useReviewAttempts();
+  const accountKind = useShopAccountKind();
   const [confirmations, setConfirmations] = useState<{ total: number } | null>(null);
 
   const chosen = useMemo(() => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done"), [creations, selected, outcomes]);
@@ -103,13 +116,14 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
           review,
           expiresAtMs,
           cancelOld: !removed[item.oldTradeId],
+          relayOnly,
           // Kept from the moment it may be sent until the item is listed: the run may not be there to say how it ended.
           onCancellation: (step) => {
             if (step === "may-be-sent") cancellationMayBeSent(account, attempt, moving);
             else if (step === "not-sent") cancellationNotSent(account, attempt, moving.id);
             else oldListingDown(account, moving);
           },
-          onPhase: (p) => setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: p.step === "indexing" ? `${PHASE_TEXT.indexing} (attempt ${p.attempt} of ${p.of})` : PHASE_TEXT[p.step] } })),
+          onPhase: (p) => setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "working", phase: p.step === "indexing" ? `${PHASE_TEXT.indexing} (attempt ${p.attempt} of ${p.of})` : phaseText(p.step) } })),
         });
         // For sale again. The old one is down, though the list may hold it a little longer.
         oldListingDown(account, moving, true);
@@ -119,6 +133,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         if (gone) setRemoved((r) => ({ ...r, [item.oldTradeId]: true }));
         const message = gone ? RELIST_FAILED_MESSAGE : writeFailureText(e);
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message } }));
+        void reportShopFailure({ flow: "import_listings", error: e, chainId: item.chainId, account: accountKind });
       }
     }
     setRunning(false);
@@ -202,7 +217,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
             </ul>
             <p className={styles.note}>
               {chosen.length} {chosen.length === 1 ? "item" : "items"} selected · {formatUsd(usdCents(totalCents))}
-              {confirmations ? ` · ${confirmations.total} wallet confirmations` : ""}
+              {confirmations && !inApp ? ` · ${confirmations.total} wallet confirmations` : ""}
             </p>
           </>
         ) : null}

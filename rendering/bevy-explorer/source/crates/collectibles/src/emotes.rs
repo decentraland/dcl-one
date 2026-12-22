@@ -547,6 +547,10 @@ impl CollectibleType for Emote {
     fn data_extension() -> &'static str {
         "emote_data"
     }
+
+    fn resolves_by_pointer(urn: &EmoteUrn) -> bool {
+        urn.scene_emote().is_none()
+    }
 }
 
 pub struct EmoteLoader;

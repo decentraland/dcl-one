@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { Layout, RouteHeadScripts } from "./root";
 import { handle as downloadSuccessHandle } from "./routes/download_success";
+import { handle as profileHandle } from "./routes/profile_.$address.($tab)";
 
 vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
@@ -42,6 +43,19 @@ describe("root document head", () => {
     const html = renderToString(<Stub initialEntries={["/"]} />);
     const head = html.slice(html.indexOf("<head>"), html.indexOf("</head>"));
     expect(head).toContain(`<script>${EMBED_BOOT}</script>`);
+  });
+
+  it.each(["en", "es", "fr", "zh", "ko", "ja"])("sets the profile document language to %s", (locale) => {
+    const Stub = createRoutesStub([{
+      id: "root",
+      path: "/",
+      Component: () => <Layout>{null}</Layout>,
+      children: [{ path: "profile/:address/:tab?", handle: profileHandle }],
+    }]);
+    const html = renderToString(
+      <Stub initialEntries={["/profile/0xabc/places"]} hydrationData={{ loaderData: { root: { locale } } }} />,
+    );
+    expect(new DOMParser().parseFromString(html, "text/html").documentElement.lang).toBe(locale);
   });
 
   it("uses the download confirmation's requested language in the server-rendered document", () => {

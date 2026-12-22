@@ -32,7 +32,7 @@ use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
 pub mod grant;
 pub(crate) mod movement_pacing;
-pub use movement_pacing::REST_SPEED;
+pub use movement_pacing::{REGULAR_SPACING_SECONDS, REST_SPEED};
 pub mod pacing;
 pub mod plugin;
 pub mod reconnect;
@@ -245,8 +245,8 @@ pub enum PulseEvent {
 }
 
 /// Why a Pulse movement state reached this client. Only a regular delta left the server close to
-/// its `server_tick`; every other kind can carry the tick of an older state, so its arrival says
-/// nothing about the network.
+/// its `server_tick`, at most a sweep and the sender's uplink jitter (up to 250 ms) after it; every
+/// other kind can carry the tick of an older state, so its arrival says nothing about the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PulseSampleKind {
     /// A delta in the regular stream.
@@ -315,6 +315,9 @@ pub struct PulseCtx<'a> {
     /// The scene files this connection has registered, for an input to name by index.
     pub(crate) scene_content: &'a mut SceneContentIndices,
     pub now: f64,
+    /// When this frame sampled the player's state, in milliseconds modulo 2^16. Sent to every
+    /// server, because a server that does not read it skips it.
+    pub sample_ms: u32,
 }
 
 /// The handshake's `protocol_features` bit that asks the server for the scene-driven animation of
@@ -1819,8 +1822,8 @@ impl PulseDecoder {
         let flags = state.state_flags;
 
         rfc4::Movement {
-            // Pulse has no client-side send timestamp; the unified server clock (ms→s) is
-            // monotonic per subject, which is what the interpolator needs.
+            // The Pulse server tick (ms→s) is monotonic per subject, which is what the
+            // interpolator needs.
             // The Pulse server tick rides `PulseEvent::Movement::timestamp` as an `f64`; this
             // proto float is too narrow to hold it (see there). Left at 0: nothing reads it on
             // this path, and the LiveKit path sets its own sender-clock value.

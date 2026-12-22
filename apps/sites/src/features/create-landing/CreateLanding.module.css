@@ -330,6 +330,7 @@
 .viewAll {
   display: flex;
   width: fit-content;
+  max-width: calc(100% - 2 * var(--dcl-space-16));
   margin: 40px auto 0;
 }
 

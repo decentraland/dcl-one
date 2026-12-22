@@ -10,9 +10,9 @@
 //! list is sorted, which the places server does not do, so equal sets give
 //! equal bytes and one blob id.
 //!
-//! The leased `explorer-world-manifest` job ([`watch`]) passes every
-//! [`WATCH_INTERVAL`] over one snapshot of the database: nothing notifies
-//! it, so an unpublish or a pointer repair is seen like a deployment. A pass
+//! Native publication ([`watch`]) checks every [`WATCH_INTERVAL`]. A node
+//! actively copying a manifest compares on publication and periodically,
+//! with the same independent `explorer-world-manifest` lease. A pass
 //! first reads an [`InputDigest`]: a digest, taken in the database, of exactly the
 //! rows it would read (the scene pointers and the road list), with the held
 //! row's and the served document's blob ids. After a pass that left nothing
@@ -42,8 +42,9 @@
 //!   and computes nothing.
 //! - A document with under half the held one's occupied parcels is not
 //!   published until it has been computed for [`SHRINK_HOLD`] without a
-//!   break, counted by this process (a restart or a lease change starts the
-//!   count again).
+//!   break. The standalone publisher starts the count again after a
+//!   restart or lease change. The grouped comparer keeps its watcher
+//!   across lease changes but never publishes or applies this hold.
 //! - No occupied parcel is no manifest: nothing is written, and a held one
 //!   is removed after the same hold, so the route answers unavailable.
 //!
@@ -451,6 +452,35 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    /// The mirror and comparer can run on different replicas. Record a
+    /// failed copy reload on the same marker as a failed comparison.
+    pub(in crate::api) async fn compare_latest(
+        &mut self,
+        state: &Shared,
+        ctx: &JobContext,
+    ) -> anyhow::Result<()> {
+        if let Err(error) = state
+            .world_manifest
+            .load(&state.pool, &state.content.storage)
+            .await
+        {
+            self.failed_pass(state, ctx, &error).await;
+            return Err(error);
+        }
+        self.tick(state, ctx, Instant::now()).await?;
+        Ok(())
+    }
+
+    async fn failed_pass(&mut self, state: &Shared, ctx: &JobContext, error: &anyhow::Error) {
+        self.recorded = None;
+        // The hold counts unbroken computation: a failed pass ends it.
+        self.shrink_since = None;
+        self.steady = None;
+        if let Err(e) = record_failure(&state.pool, ctx, &format!("{error:#}")).await {
+            tracing::warn!(error = %e, "recording the world manifest pass failure failed");
+        }
+    }
+
     /// One pass and its record. `now` is the job's clock, a parameter so
     /// tests can move it.
     pub async fn tick(
@@ -465,13 +495,7 @@ impl Watcher {
                 Ok(report)
             }
             Err(error) => {
-                self.recorded = None;
-                // The hold counts unbroken computation: a failed pass ends it.
-                self.shrink_since = None;
-                self.steady = None;
-                if let Err(e) = record_failure(&state.pool, &format!("{error:#}")).await {
-                    tracing::warn!(error = %e, "recording the world manifest pass failure failed");
-                }
+                self.failed_pass(state, ctx, &error).await;
                 Err(error)
             }
         }
@@ -660,14 +684,10 @@ impl Watcher {
                 // The row names these bytes and this process does not serve
                 // them: the store may have lost them, and no other pass
                 // would bring them back.
-                let mut tx = state
-                    .pool
-                    .begin()
-                    .await
-                    .context("restoring the manifest blob")?;
-                crate::storage::gc::store_for_row(&mut tx, storage, &row.cid, body)
-                    .await
-                    .context("restoring the manifest blob")?;
+                let (tx, _) =
+                    crate::storage::gc::begin_for_rows(&state.pool, storage, &[(&row.cid, body)])
+                        .await
+                        .context("restoring the manifest blob")?;
                 tx.commit().await.context("restoring the manifest blob")?;
                 state.world_manifest.load(&state.pool, storage).await?;
             }
@@ -763,14 +783,13 @@ impl Watcher {
         }
         // A transaction of the pool, not the lease's session; the fence
         // check keeps what that session gave.
-        let mut tx = state
-            .pool
-            .begin()
-            .await
-            .context("storing explore.world_manifest")?;
-        crate::storage::gc::store_for_row(&mut tx, storage, &native.blob, body.clone())
-            .await
-            .context("storing the manifest blob")?;
+        let (mut tx, _) = crate::storage::gc::begin_for_rows(
+            &state.pool,
+            storage,
+            &[(&native.blob, body.clone())],
+        )
+        .await
+        .context("storing the manifest blob")?;
         // No validators: a copy pass that takes the row over fetches
         // unconditionally.
         let stored = sqlx::query(
@@ -837,6 +856,7 @@ impl Watcher {
             ctx.progress(format!("{MIRROR}: {json}"));
         }
         let stored = async {
+            let mut tx = state.pool.begin().await?;
             sqlx::query(
                 "INSERT INTO explore_api.mirror_passes AS p
                      (mirror, passes, items, cursor, started_at, completed_at, last_error)
@@ -849,7 +869,7 @@ impl Watcher {
             .bind(MIRROR)
             .bind(report.native.as_ref().map_or(0, |n| i64::from(n.occupied)))
             .bind(&json)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await?;
             if report.state == Outcome::Current
                 && let Some(native) = &report.native
@@ -859,10 +879,10 @@ impl Watcher {
                      WHERE id = 1 AND blob_cid = $1",
                 )
                 .bind(&native.blob)
-                .execute(&state.pool)
+                .execute(&mut *tx)
                 .await?;
             }
-            Ok::<_, sqlx::Error>(())
+            super::mirror::commit(tx, ctx).await
         }
         .await;
         match stored {
@@ -873,7 +893,8 @@ impl Watcher {
 }
 
 /// A failed pass on the marker: started and not complete, with its error.
-async fn record_failure(pool: &PgPool, error: &str) -> sqlx::Result<()> {
+async fn record_failure(pool: &PgPool, ctx: &JobContext, error: &str) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO explore_api.mirror_passes (mirror, started_at, last_error)
          VALUES ($1, timezone('UTC', now()), $2)
@@ -882,9 +903,9 @@ async fn record_failure(pool: &PgPool, error: &str) -> sqlx::Result<()> {
     )
     .bind(MIRROR)
     .bind(error)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    super::mirror::commit(tx, ctx).await
 }
 
 /// The last pass any process recorded, for `GET /mirrors`.

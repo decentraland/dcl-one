@@ -1,9 +1,38 @@
-//! Lease state shared by the runtime driver and Shop network supervisor. LAND
+//! Lease state shared by the network supervisor and its driver. LAND
 //! uses the scan budget independently and does not require this slot model.
 //! The caller supplies lease health, compatible sources and the checkpoint
 //! that proves two jobs can share work.
 
+use std::time::Duration;
 use tokio::time::Instant;
+
+/// A projection may slow its polling only after repeated successful idle
+/// observations of the same chain head. Any other observation resets it.
+#[derive(Default)]
+pub struct IdleCadence {
+    head: Option<u64>,
+    repeats: u8,
+}
+
+impl IdleCadence {
+    pub fn next_delay(&mut self, base: Duration, idle: Option<(u64, Duration)>) -> Duration {
+        let Some((head, cap)) = idle else {
+            *self = Self::default();
+            return base;
+        };
+        if self.head.replace(head) != Some(head) {
+            self.repeats = 0;
+        } else {
+            self.repeats = self.repeats.saturating_add(1);
+        }
+        let factor = match self.repeats {
+            0 | 1 => 1,
+            2 => 2,
+            _ => 4,
+        };
+        base.saturating_mul(factor).min(cap.max(base))
+    }
+}
 
 #[derive(PartialEq)]
 pub enum Phase {
@@ -36,6 +65,7 @@ pub struct Slot<A, C, B> {
     pub checkpoint: Option<C>,
     /// A job that reached its target can join a group before its due time.
     pub invitable: bool,
+    pub cadence: IdleCadence,
     next: Next<B>,
 }
 
@@ -49,6 +79,7 @@ impl<A, C, B> Slot<A, C, B> {
             stood_by: false,
             checkpoint: None,
             invitable: false,
+            cadence: IdleCadence::default(),
             next: Next::Shareable,
         }
     }
@@ -56,6 +87,7 @@ impl<A, C, B> Slot<A, C, B> {
     pub fn forget_checkpoint(&mut self) {
         self.checkpoint = None;
         self.invitable = false;
+        self.cadence = IdleCadence::default();
     }
 
     pub fn lose_lease(&mut self, retry: Instant) -> Option<A> {
@@ -111,12 +143,14 @@ impl<A, C, B> Slot<A, C, B> {
             self.next = Next::Solo;
         }
         self.invitable = false;
+        self.cadence = IdleCadence::default();
         self.due = now;
     }
 
     pub fn fall_back(&mut self, budget: B, now: Instant) {
         self.next = Next::Fallback(budget);
         self.invitable = false;
+        self.cadence = IdleCadence::default();
         self.due = now;
     }
 }
@@ -124,6 +158,30 @@ impl<A, C, B> Slot<A, C, B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_repeated_idle_observations_slow_polling() {
+        let mut cadence = IdleCadence::default();
+        let delay = |head| Some((head, Duration::from_secs(15)));
+        let base = Duration::from_secs(5);
+        for seconds in [5, 5, 10, 15, 15] {
+            assert_eq!(cadence.next_delay(base, delay(42)).as_secs(), seconds);
+        }
+        assert_eq!(cadence.next_delay(base, delay(43)), base);
+        assert_eq!(cadence.next_delay(base, delay(43)), base);
+        assert_eq!(cadence.next_delay(base, None), base);
+        assert_eq!(cadence.next_delay(base, delay(43)), base);
+        assert_eq!(
+            cadence.next_delay(Duration::ZERO, delay(43)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            cadence
+                .next_delay(Duration::from_secs(30), delay(43))
+                .as_secs(),
+            30
+        );
+    }
 
     #[test]
     fn fallback_spends_the_remainder_then_a_full_budget_before_rejoining() {

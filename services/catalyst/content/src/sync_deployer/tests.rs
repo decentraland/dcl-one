@@ -93,7 +93,7 @@ fn lazy_deployer() -> LiveSyncDeployer {
     LiveSyncDeployer {
         pool: sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
         storage: None,
-        batch: Arc::new(Mutex::new(Vec::new())),
+        batch: Arc::new(FlushBatch::new()),
         flush_sem: Arc::new(Semaphore::new(1)),
         in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         idle_notify: Arc::new(tokio::sync::Notify::new()),
@@ -335,7 +335,7 @@ async fn stalled_flush_backlog_retains_order_with_bounded_batches() {
             .unwrap();
     }
     assert_eq!(deployer.backlog.available_permits(), 0);
-    assert_eq!(deployer.batch.lock().await.len(), 96);
+    assert_eq!(deployer.batch.rows.lock().await.len(), 96);
     let queued_us = began.elapsed().as_micros();
     let id = format!("{prefix}-overflow");
     let chain = signed_chain(&id).await;
@@ -560,7 +560,7 @@ async fn a_buffered_entity_carries_the_retry_state_of_the_attempt_that_queued_it
         .await
         .unwrap();
 
-    let buffered = deployer.batch.lock().await;
+    let buffered = deployer.batch.rows.lock().await;
     assert_eq!(buffered[0].retry_count, 0);
     assert_eq!(buffered[0].backoff_ms, 0);
     assert_eq!(buffered[1].retry_count, 4);
@@ -645,7 +645,7 @@ async fn an_entity_whose_auth_chain_does_not_verify_is_rejected_before_it_is_buf
     assert!(matches!(err, SyncError::DeploymentRejected(_)), "{err}");
 
     assert!(
-        deployer.batch.lock().await.is_empty(),
+        deployer.batch.rows.lock().await.is_empty(),
         "nothing rejected is buffered"
     );
 }
@@ -711,7 +711,7 @@ async fn a_contract_wallet_chain_is_trusted_from_the_peer_and_its_ecdsa_links_st
         .expect_err("the entity signature must come from the ephemeral key the contract named");
     assert!(matches!(err, SyncError::DeploymentRejected(_)), "{err}");
 
-    let buffered = deployer.batch.lock().await;
+    let buffered = deployer.batch.rows.lock().await;
     let ids: Vec<&str> = buffered.iter().map(|e| e.entity_id.as_str()).collect();
     assert_eq!(ids, ["bafycontract", "bafydirect"]);
 }
@@ -776,7 +776,7 @@ async fn a_synced_expiration_the_peer_accepted_is_not_a_rejection() {
         .expect("the peer accepted this payload when it deployed the entity");
     assert_eq!(deployer.trusted_expiration_count(), 1);
 
-    let buffered = deployer.batch.lock().await;
+    let buffered = deployer.batch.rows.lock().await;
     let ids: Vec<&str> = buffered.iter().map(|e| e.entity_id.as_str()).collect();
     assert_eq!(ids, ["bafyjsdate", "bafyunknown"]);
 }
@@ -795,9 +795,120 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
     }
 }
 
-/// Two batches: the older entity lands first, then a newer one over a shared pointer
-/// supersedes it (deleter_deployment, active pointer moved, orphaned pointer cleared), and a
-/// re-sighting of the older one is a no-op.
+#[tokio::test(start_paused = true)]
+async fn a_partial_batch_keeps_its_first_deadline_and_cannot_steal_the_next_batch() {
+    use std::time::Duration;
+    let batch = FlushBatch::new();
+    let advance = |ms| tokio::time::advance(Duration::from_millis(ms));
+    let waiter = batch.flush_due(|rows| assert_eq!(rows, [3]));
+    tokio::pin!(waiter);
+    assert!(waiter.as_mut().now_or_never().is_none());
+    advance(10_050).await;
+    batch.push(1, |_| panic!()).await;
+    assert!(waiter.as_mut().now_or_never().is_none());
+    advance(149).await;
+    batch.push(2, |_| panic!()).await;
+    assert!(waiter.as_mut().now_or_never().is_none());
+    let mut rows = batch.rows.lock().await;
+    // Queue the replacement ahead of the timer on Tokio's FIFO mutex.
+    let replacement = batch.push(3, |_| panic!());
+    tokio::pin!(replacement);
+    assert!(replacement.as_mut().now_or_never().is_none());
+    advance(1).await;
+    assert!(waiter.as_mut().now_or_never().is_none());
+    batch.take(&mut rows, "explicit", |rows| assert_eq!(rows, [1, 2]));
+    drop(rows);
+    assert!(replacement.as_mut().now_or_never().is_some());
+    assert!(waiter.as_mut().now_or_never().is_none());
+    advance(199).await;
+    assert!(waiter.as_mut().now_or_never().is_none());
+    advance(1).await;
+    assert!(waiter.as_mut().now_or_never().is_some());
+    assert!(batch.rows.lock().await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_batches_disarm_the_timeout_and_a_late_waiter_still_finds_pending_rows() {
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let _guard = dcl_metrics::set_default_local_recorder(&recorder);
+    let batch = FlushBatch::new();
+    let mut count = 0;
+    for id in 0..BATCH_SIZE {
+        batch.push(id, |rows| count = rows.len()).await;
+    }
+    assert_eq!(count, BATCH_SIZE);
+    assert!(batch.deadline.borrow().is_none());
+    batch.push(42, |_| panic!()).await;
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    batch.flush_due(|rows| assert_eq!(rows, [42])).await;
+    assert!(batch.deadline.borrow().is_none());
+    batch.push(43, |_| panic!()).await;
+    let mut rows = batch.rows.lock().await;
+    batch.take(&mut rows, "explicit", |rows| assert_eq!(rows, [43]));
+    batch.take(&mut rows, "explicit", |_| panic!("empty handoff"));
+    drop(rows);
+    batch.push(44, |_| panic!()).await;
+    assert!(
+        recorder
+            .handle()
+            .render()
+            .contains("content_sync_batches_pending 1")
+    );
+    drop(batch);
+    let rendered = recorder.handle().render();
+    assert!(
+        rendered.contains("content_sync_batches_pending 0"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("content_sync_batch_age_seconds_count 3"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("content_sync_batch_age_seconds_sum 1"),
+        "{rendered}"
+    );
+    for trigger in ["full", "timeout", "explicit"] {
+        let expected = format!("content_sync_batch_handoffs_total{{trigger=\"{trigger}\"}} 1");
+        assert!(rendered.lines().any(|line| line == expected), "{rendered}");
+    }
+}
+
+#[tokio::test]
+async fn a_retry_only_waiter_flushes_an_existing_partial_batch_without_another_arrival() {
+    let Some(pool) = test_pool(2).await else {
+        return;
+    };
+    let jobs = Arc::new(crate::jobs::Jobs::new());
+    let deployer = LiveSyncDeployer::without_store(pool.clone(), 1, SyncValidation::AuthChainOnly);
+    let id = unique();
+    buffer_scene(&deployer, &id, 1000, &id).await;
+    let owner = jobs.spawn("failed-deployments", {
+        let jobs = jobs.clone();
+        let deployer = deployer.clone();
+        move |ctx| async move {
+            deployer.spawn_flush_ticker(&jobs, &ctx);
+            ctx.cancel.cancelled().await;
+            Ok(())
+        }
+    });
+    assert!(
+        crate::shared::test_wait::until(async || {
+            is_entity_deployed(&pool, &id, 1000).await.unwrap()
+        })
+        .await
+    );
+    owner.cancel();
+    deployer.flush().await.unwrap();
+    assert_eq!(deployer.flush_backlog(), 0);
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+    cleanup(&pool, &id).await;
+}
+
 /// The batch ticker is a named job of the shared lifecycle, not a
 /// detached loop (review finding plan-docs-5): it is reported, it is
 /// scoped to the sync job that owns the deployer (it ends when that job
@@ -844,6 +955,9 @@ async fn the_batch_ticker_is_a_job_of_the_shared_lifecycle() {
     );
 }
 
+/// Two batches: the older entity lands first, then a newer one over a shared pointer
+/// supersedes it (deleter_deployment, active pointer moved, orphaned pointer cleared), and a
+/// re-sighting of the older one is a no-op.
 #[tokio::test]
 async fn flushed_batches_write_rows_and_resolve_pointer_succession() {
     let Some(pool) = test_pool(3).await else {
@@ -1341,6 +1455,63 @@ async fn delete_entity_rows(pool: &PgPool, ids: &[&str]) {
     }
 }
 
+/// A stale cached blob fails before asking the collector for the shared lock.
+/// The next flush can use a repaired view and restore an evicted entity.
+#[tokio::test]
+async fn sync_checks_reused_bytes_before_the_store_lock_and_retries_after_repair() {
+    let Some(pool) = test_pool(3).await else {
+        return;
+    };
+    let (writer, tmp) = temp_storage("flush-view").await;
+    let view = tmp.join("peer");
+    let _tmp = crate::sync_test_support::RemoveOnDrop(tmp);
+    let (id, hash, raw) = stored_profile(&writer, &unique()).await;
+    let peer = |key: &str| crate::storage::resolve_file_path(&view, key).unwrap();
+    let content = writer.retrieve(&hash).await.unwrap().unwrap();
+    for key in [&id, &hash] {
+        std::fs::create_dir_all(peer(key).parent().unwrap()).unwrap();
+    }
+    std::fs::write(peer(&id), &raw).unwrap();
+    std::fs::write(peer(&hash), vec![0; content.len()]).unwrap();
+    let layout = writer
+        .layout()
+        .clone()
+        .with_read_views(vec![view.clone()], vec![], vec![])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let entities =
+        [parse_entity_for_deploy(raw.as_bytes(), &id, &signed_chain(&id).await).unwrap()];
+
+    let collector = crate::storage::gc::lock_store_exclusive(&pool)
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        flush_batch(&pool, Some(&storage), &entities),
+    )
+    .await
+    .expect("byte comparison waited on the collector")
+    .unwrap_err();
+    collector.rollback().await.unwrap();
+    assert!(matches!(error, SyncError::Storage(_)));
+    assert!(!is_entity_deployed(&pool, &id, 0).await.unwrap());
+
+    std::fs::write(peer(&hash), content).unwrap();
+    storage.delete_strict(&id).await.unwrap();
+    assert!(
+        flush_batch(&pool, Some(&storage), &entities)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(is_entity_deployed(&pool, &id, 0).await.unwrap());
+    assert_eq!(
+        storage.retrieve(&id).await.unwrap().as_deref(),
+        Some(raw.as_bytes())
+    );
+    delete_entity_rows(&pool, &[&id]).await;
+}
+
 /// A file unlinked between sync's download and its flush: the flush, checking under the shared
 /// store lock, leaves that entity out (no row names the missing file) and records it for the
 /// retry worker; the rest of the batch commits.
@@ -1638,6 +1809,8 @@ async fn a_flush_that_panics_lets_flush_return_and_records_its_entities_for_retr
     };
     let prefix = unique();
     let ids = [format!("{prefix}-a"), format!("{prefix}-b")];
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
     let deployer = LiveSyncDeployer {
         pool: pool.clone(),
         ..lazy_deployer()
@@ -1662,6 +1835,12 @@ async fn a_flush_that_panics_lets_flush_return_and_records_its_entities_for_retr
         .expect("flush returned")
         .unwrap();
 
+    assert!(
+        recorder
+            .handle()
+            .render()
+            .contains("content_sync_flush_duration_seconds_count 1")
+    );
     let descriptions: Vec<String> = sqlx::query_scalar(
         "SELECT error_description FROM content.failed_deployments WHERE entity_id = ANY($1)",
     )

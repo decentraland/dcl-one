@@ -65,9 +65,8 @@
   flex-shrink: 0;
 }
 
-.ImportAssetModal h2 {
-  text-align: center;
-}
+/* The import dialog is in the Creator Hub modal pattern of the design: the shared `Modal--glow`
+   panel (Modal.css). The Slider and the error view lay out what goes in it. */
 
 /* Field Mode Styles */
 .ImportAssetField {
