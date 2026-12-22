@@ -626,7 +626,11 @@ Shop mirrors and the fence:
   is ahead of its fold, a build can take the rows of the next fold,
   committed but not yet published, while `source_folded_block_*` names the
   published block (harmless for statistical neighbours; the blocks are only
-  checked for NULL). Each pass is one keyed read of
+  checked for NULL). The rebuild deduplicates items across the selected
+  networks by wallet and item key, then counts each wallet's distinct
+  items with a window function. This keeps the wallet order for streaming
+  without joining the holdings back to a separate list of eligible wallets.
+  Each pass is one keyed read of
   `shop.item_neighbors_meta` and the two cursor rows, plus a second meta read
   after a rebuild. A pass that fails (a database error, the cursors' read
   included, or the fence refusing the swap after a lease handoff) builds
