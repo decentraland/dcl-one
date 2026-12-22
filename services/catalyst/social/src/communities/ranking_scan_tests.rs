@@ -1874,57 +1874,125 @@ async fn daily_scores_visit_changed_and_aging_communities_then_audit() {
     );
 }
 
+async fn marks(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM social.community_score_updates")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A writer's open transaction delays neither the scorer nor the event
+/// credits, and its mark outlives a pass that could not see its change.
 #[tokio::test]
-async fn scoring_a_snapshot_does_not_consume_a_concurrent_change() {
-    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+async fn an_open_writer_holds_nothing_and_keeps_its_mark() {
+    let _serial = ENDED_SCAN_TESTS.lock().await;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
     let now = seconds(Utc::now().naive_utc());
     let id = community(&pool, now).await;
+    let other = community(&pool, now).await;
+    recalculate_ids(&pool, &[id, other], now, None)
+        .await
+        .unwrap();
+    assert_eq!(marks(&pool).await, 0);
+    for (community, name) in [(id, "held"), (other, "free")] {
+        event(&pool, community, name, &[now - Duration::hours(1)], 1000).await;
+    }
+    drained(&pool).await;
+
     let mut writer = pool.begin().await.unwrap();
     sqlx::query("INSERT INTO social.community_places(place_id,community_id,added_by) VALUES ('a',$1,'member')")
         .bind(id).execute(&mut *writer).await.unwrap();
-    let mut reader = pool.begin().await.unwrap();
-    // The producer has replaced the mark but not committed. Do not wait
-    // for it and never consume its change under our older snapshot.
-    let previous: i64 = sqlx::query_scalar(
-        "SELECT revision FROM social.community_score_updates WHERE community_id=$1",
-    )
-    .bind(id)
-    .fetch_one(&mut *reader)
-    .await
-    .unwrap();
+    let mut scan = EndedScan::default();
+    assert_eq!(scan_ended(&pool, now, &mut scan).await.unwrap(), 2);
+    let mut scorer = pool.begin().await.unwrap();
     sqlx::query("SET LOCAL lock_timeout='250ms'")
-        .execute(&mut *reader)
+        .execute(&mut *scorer)
         .await
         .unwrap();
     sqlx::query(SCORE_BATCH)
-        .bind(vec![id])
+        .bind(vec![id, other])
         .bind(now)
-        .execute(&mut *reader)
+        .execute(&mut *scorer)
         .await
         .unwrap();
-    reader.commit().await.unwrap();
+    scorer.commit().await.unwrap();
+    // The credits' marks are settled and the writer's is not visible yet.
+    assert_eq!(marks(&pool).await, 0);
+    let read = || {
+        sqlx::query_scalar::<_, f32>("SELECT ranking_score FROM social.communities WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+    };
+    let before = read().await.unwrap();
+    assert!(before > 0.0);
     writer.commit().await.unwrap();
-    let revision: i64 = sqlx::query_scalar(
-        "SELECT revision FROM social.community_score_updates WHERE community_id=$1",
-    )
-    .bind(id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_ne!(revision, previous);
+    assert_eq!(marks(&pool).await, 1);
     recalculate_ids(&pool, &[id], now, None).await.unwrap();
-    let scored: bool = sqlx::query_scalar(
-        "SELECT ranking_score>0 AND NOT EXISTS(
-            SELECT 1 FROM social.community_score_updates WHERE community_id=$1)
-         FROM social.communities WHERE id=$1",
-    )
-    .bind(id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(scored);
+    assert!(read().await.unwrap() > before);
+    assert_eq!(marks(&pool).await, 0);
+}
+
+/// One mark for each community a statement touched, both sides of a move,
+/// and every active local community after a truncate. A pass drops the marks
+/// of removed and inactive communities.
+#[tokio::test]
+async fn a_statement_marks_each_community_once() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let a = community(&pool, now).await;
+    let b = community(&pool, now).await;
+    let mut scan = RankingSchedule::default();
+    scan.run(&pool, now, None).await.unwrap();
+    for (statement, expected) in [
+        ("INSERT INTO social.community_posts(community_id,author_address,content)
+          SELECT id,'a','body' FROM social.communities, generate_series(1,50)", 2),
+        ("INSERT INTO social.community_places(place_id,community_id,added_by)
+          SELECT 'p',id,'a' FROM social.communities", 2),
+        ("INSERT INTO social.community_thumbnails(community_id,thumbnail_hash)
+          SELECT id,'hash' FROM social.communities", 2),
+        ("UPDATE social.community_posts SET content='edited'", 0),
+        ("UPDATE social.community_thumbnails SET thumbnail_hash='other'", 0),
+        ("UPDATE social.community_posts SET community_id=(SELECT max(id::text)::uuid FROM social.communities)
+          WHERE id=(SELECT id FROM social.community_posts
+                    WHERE community_id=(SELECT min(id::text)::uuid FROM social.communities) LIMIT 1)", 2),
+        ("DELETE FROM social.community_places", 2),
+        ("TRUNCATE social.community_posts CASCADE", 2),
+        ("UPDATE social.communities SET updated_at=updated_at + interval '1 second'", 0),
+        ("UPDATE social.communities SET description='new'", 2),
+    ] {
+        sqlx::raw_sql(statement).execute(&pool).await.unwrap();
+        assert_eq!(marks(&pool).await, expected, "{statement}");
+        sqlx::raw_sql("DELETE FROM social.community_score_updates")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // Its cascading thumbnail marks the removed community; the other goes
+    // inactive with a mark pending.
+    sqlx::query("DELETE FROM social.communities WHERE id=$1")
+        .bind(a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE social.communities SET description='last' WHERE id=$1")
+        .bind(b)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE social.communities SET active=false WHERE id=$1")
+        .bind(b)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(marks(&pool).await, 2);
+    scan.run(&pool, now + Duration::days(1), None)
+        .await
+        .unwrap();
+    assert_eq!(marks(&pool).await, 0);
 }
 
 #[tokio::test]
@@ -1959,13 +2027,7 @@ async fn membership_changes_need_no_trigger_and_a_quiet_page_does_not_end_the_sc
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.community_score_updates")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        0
-    );
+    assert_eq!(marks(&pool).await, 0);
     assert_eq!(
         scan.run(&pool, now + Duration::days(1), None)
             .await

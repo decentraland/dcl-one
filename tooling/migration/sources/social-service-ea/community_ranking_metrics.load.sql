@@ -6,7 +6,8 @@
 -- ranking_tracking_since moves to the snapshot, so the node's ended-event scan
 -- never counts an imported event upstream already counted; photos and streams
 -- keep the node's own count: what it holds above upstream's last loaded value.
--- ranking_score is upstream's, written with the counters, until the node's next pass.
+-- ranking_score is upstream's, written with the counters, until the node's next pass:
+-- each community written is marked for it, since the counters may already match.
 CREATE TEMP TABLE ranking_changed ON COMMIT DROP AS
 SELECT s.community_id, s.events_count, s.photos_count, s.streams_count,
        s.events_total_attendees, s.streams_total_participants, s.ranking_score,
@@ -38,6 +39,8 @@ WITH written AS (
     FROM ranking_changed r
     WHERE c.id = r.community_id
     RETURNING c.id
+), marked AS (
+    INSERT INTO social.community_score_updates (community_id) SELECT id FROM written
 )
 INSERT INTO dcl_migration.social_community_ranking_loaded AS l
     (community_id, events_count, photos_count, streams_count, events_total_attendees,

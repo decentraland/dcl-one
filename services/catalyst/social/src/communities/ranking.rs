@@ -1,7 +1,7 @@
 //! Ranking contracts from social-service-ea b6b2cef, logic/community/ranking.ts,
 //! communities-db.ts. Local lifecycle events use durable receipts. Mirrored
 //! rankings are never recalculated here.
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use crate::jobs::{Fence, FenceError};
 use anyhow::Context as _;
@@ -173,6 +173,9 @@ pub(crate) async fn record_stream(
 // limited one per community. These are private scoring inputs, never public
 // counts. Keep the limits in sync with ranking_score.sql.
 // Preserve updated_at for the importer's metadata conflict resolution.
+// One snapshot reads the inputs and deletes the marks: a mark it cannot see
+// stays for the next pass. Never delete by id, which is not commit order.
+// Returns the communities with a recent member.
 const SCORE_BATCH: &str = concat!(
     "WITH metrics AS (SELECT c.id, c.ranking_events_count::bigint AS events_count,
     c.ranking_photos_count::bigint AS photos_count,c.ranking_streams_count::bigint AS streams_count,
@@ -196,63 +199,32 @@ const SCORE_BATCH: &str = concat!(
     ", saved AS (
         UPDATE social.communities c SET ranking_score=v.score
         FROM scored v WHERE c.id=v.id AND c.origin='local' AND c.active
-        AND c.ranking_score IS DISTINCT FROM v.score RETURNING c.id
-    ), observed AS MATERIALIZED (
-        SELECT community_id,revision FROM social.community_score_updates
-        WHERE community_id=ANY($1)
-    ), aging AS (
-        INSERT INTO social.community_score_updates(community_id)
-        SELECT id FROM metrics m WHERE new_members_count>0
-        AND NOT EXISTS (SELECT 1 FROM observed WHERE community_id=m.id)
-        AND (SELECT count(*) FROM saved) >= 0
-        ORDER BY id ON CONFLICT DO NOTHING
-    ), finished AS MATERIALIZED (
-        SELECT q.community_id, q.revision FROM social.community_score_updates q
-        JOIN observed o USING(community_id,revision)
-        WHERE NOT EXISTS (SELECT 1 FROM metrics m WHERE m.id=o.community_id AND m.new_members_count>0)
-          AND (SELECT count(*) FROM saved) >= 0
-        ORDER BY q.community_id FOR UPDATE OF q SKIP LOCKED
+        AND c.ranking_score IS DISTINCT FROM v.score
+    ), settled AS (
+        DELETE FROM social.community_score_updates WHERE community_id=ANY($1)
     )
-    DELETE FROM social.community_score_updates q USING finished f
-    WHERE q.community_id=f.community_id AND q.revision=f.revision"
+    SELECT id FROM metrics WHERE new_members_count>0"
 );
 
-// All operations above use the same statement snapshot. A matching mark
-// remains until the last member clears the inclusive seven-day window.
-// Both queue changes depend on saved so a score writer takes community
-// locks first. Skip a held mark and check the snapshot revision again so
-// the DELETE cannot acknowledge a newer input. Retire marks for inactive
-// or deleted communities without writing a score. Recheck the
-// existence of a recent member only for older communities with no other
-// reason to score. Membership writes never touch the queue.
-// The previous positive count keeps a mark through the final transition
-// to zero, even if all the qualifying membership rows were deleted.
-const CANDIDATES: &str = "WITH page AS MATERIALIZED (
-    (SELECT community_id AS id FROM social.community_score_updates
-     WHERE community_id >= COALESCE($1::uuid,'00000000-0000-0000-0000-000000000000')
-       AND community_id IS DISTINCT FROM $1 ORDER BY community_id LIMIT 100)
-    UNION
-    (SELECT id FROM social.communities WHERE origin='local' AND active
-     AND id >= COALESCE($1::uuid,'00000000-0000-0000-0000-000000000000')
-       AND id IS DISTINCT FROM $1 ORDER BY id LIMIT 100)
-    ORDER BY id LIMIT 100
-)
-SELECT p.id, CASE WHEN $2::date IS NULL OR dirty.community_id IS NOT NULL
-    OR c.created_at::date > $2::date - 30 THEN true
-    ELSE EXISTS(SELECT 1 FROM social.community_members m
-        WHERE m.community_id=p.id AND m.joined_at >= $3::timestamp - interval '7 days')
-    END AS due
-FROM page p
-LEFT JOIN social.community_score_updates dirty ON dirty.community_id=p.id
-LEFT JOIN social.communities c ON c.id=p.id
-ORDER BY p.id";
+// The communities a pass scores, besides those the schedule remembers: every
+// active local one on a full pass ($1 null), else those the age boost could
+// still move after the last pass and those with a member in the window. Marked
+// ones always, so the marks of removed and inactive communities go too.
+const CANDIDATES: &str = "SELECT id FROM social.communities
+    WHERE origin='local' AND active AND ($1::date IS NULL OR created_at::date > $1::date - 30)
+    UNION SELECT community_id FROM social.community_score_updates
+    UNION SELECT community_id FROM social.community_members
+    WHERE $1::date IS NOT NULL AND joined_at >= $2::timestamp - interval '7 days'";
 
 #[derive(Default)]
 struct RankingSchedule {
     generation: Option<i64>,
     last_daily: Option<NaiveDateTime>,
-    next_audit: Option<NaiveDateTime>,
-    failed: std::collections::BTreeSet<Uuid>,
+    next_full: Option<NaiveDateTime>,
+    failed: BTreeSet<Uuid>,
+    /// Communities whose last score counted a recent member. Nothing marks
+    /// one whose member leaves or ages out, so the next pass scores them.
+    counted: BTreeSet<Uuid>,
 }
 
 fn lost_score_lease(error: &anyhow::Error) -> bool {
@@ -286,7 +258,7 @@ impl RankingSchedule {
             // A batch failure rolls back every member. Isolate them on retry
             // so one expensive community cannot indefinitely hold its peers.
             for id in self.failed.clone() {
-                match recalculate_ids(pool, &[id], now, fence).await {
+                match self.score(pool, &[id], now, fence).await {
                     Ok(()) => {
                         self.failed.remove(&id);
                         total += 1;
@@ -298,71 +270,78 @@ impl RankingSchedule {
                 }
             }
         } else {
-            // Use the last completed daily cutoff, not today's date. A
-            // missed day must still include the transition out of the boost.
-            let incremental = self.last_daily.filter(|last| {
-                self.failed.is_empty()
-                    && now >= *last
-                    && self.next_audit.is_some_and(|due| now < due)
-            });
-            let mut after = None::<Uuid>;
-            let mut failed = std::collections::BTreeSet::new();
-            loop {
-                let page: Vec<(Uuid, bool)> = sqlx::query_as(CANDIDATES)
-                    .bind(after)
-                    .bind(incremental.map(|last| last.date()))
-                    .bind(now)
-                    .fetch_all(pool)
-                    .await?;
-                let Some(&(last, _)) = page.last() else { break };
-                after = Some(last);
-                let ids: Vec<_> = page
-                    .into_iter()
-                    .filter_map(|(id, due)| due.then_some(id))
-                    .collect();
-                if ids.is_empty() {
-                    continue;
-                }
-                match recalculate_ids(pool, &ids, now, fence).await {
-                    Ok(()) => total += ids.len() as u64,
+            // The last completed pass, not yesterday: a missed day still
+            // sees each community out of the age boost.
+            let since = self
+                .last_daily
+                .filter(|last| now >= *last && self.next_full.is_some_and(|due| now < due));
+            let found: Vec<Uuid> = sqlx::query_scalar(CANDIDATES)
+                .bind(since.map(|last| last.date()))
+                .bind(now)
+                .fetch_all(pool)
+                .await?;
+            let mut ids = BTreeSet::from_iter(found);
+            ids.extend(&self.counted);
+            ids.extend(&self.failed);
+            let ids = Vec::from_iter(ids);
+            let mut failed = BTreeSet::new();
+            for page in ids.chunks(100) {
+                match self.score(pool, page, now, fence).await {
+                    Ok(()) => total += page.len() as u64,
                     Err(error) if lost_score_lease(&error) => return Err(error),
                     Err(error) => {
-                        tracing::warn!(%error, %last, "community ranking batch deferred");
-                        failed.extend(ids);
+                        tracing::warn!(%error, first = %page[0], "community ranking batch deferred");
+                        failed.extend(page);
                         first_error.get_or_insert(error);
                     }
                 }
             }
             self.failed = failed;
             self.last_daily = Some(now);
-            if incremental.is_none() {
-                self.next_audit = Some(now + chrono::Duration::days(7));
+            if since.is_none() {
+                self.next_full = Some(now + chrono::Duration::days(7));
             }
         }
         first_error.map_or(Ok(total), Err)
     }
+
+    async fn score(
+        &mut self,
+        pool: &PgPool,
+        ids: &[Uuid],
+        now: NaiveDateTime,
+        fence: Option<&Fence>,
+    ) -> anyhow::Result<()> {
+        let counted = recalculate_ids(pool, ids, now, fence).await?;
+        for id in ids {
+            self.counted.remove(id);
+        }
+        self.counted.extend(counted);
+        Ok(())
+    }
 }
 
+/// Scores `ids` and returns those whose score counted a recent member.
 pub(crate) async fn recalculate_ids(
     pool: &PgPool,
     ids: &[Uuid],
     now: NaiveDateTime,
     fence: Option<&Fence>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<Uuid>> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL statement_timeout='2s'")
         .execute(&mut *tx)
         .await?;
-    sqlx::query(SCORE_BATCH)
+    let counted = sqlx::query_scalar(SCORE_BATCH)
         .bind(ids)
         .bind(now)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?;
     // Lease loss can precede the keeper's cancellation. Check on the same
     // transaction so a stale calculation cannot overwrite its successor.
     crate::jobs::check_fence(fence, &mut tx).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(counted)
 }
 
 /// The events producer counts event-attendee rows (events 6a5f33a1,

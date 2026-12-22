@@ -18,7 +18,7 @@ columns hold UTC; referral timestamps are epoch milliseconds.
 | user_mutes | user_mutes | social.user_mutes | muted_at |
 | user_mutes_reconcile | user_mutes (pairs) | deletes from social.user_mutes | whole set |
 | communities | communities | social.communities (+ deletes social.community_mirror rows) | updated_at |
-| community_ranking_metrics | community_ranking_metrics + communities.ranking_score | social.communities ranking columns | key (full re-scan) |
+| community_ranking_metrics | community_ranking_metrics + communities.ranking_score | social.communities ranking columns, social.community_score_updates | key (full re-scan) |
 | community_bans | community_bans | social.community_bans (+ deletes banned member rows) | key (full re-scan) |
 | community_members | community_members (+ owner from communities) | social.community_members (+ deletes removed members) | whole set |
 | community_requests | community_requests | social.community_requests | updated_at |
@@ -125,7 +125,9 @@ facts it reads live: places, posts, members of the last 7 days, description, age
 `has_thumbnail`. The counters cannot be rebuilt from the node's data (no stream history; an
 event rebuild would reach before upstream started counting), so `community_ranking_metrics`
 copies upstream's `community_ranking_metrics` (zeros when a community has no row) and its
-`ranking_score`, which stands until the node's next pass. `has_thumbnail` is not copied: the
+`ranking_score`, which stands until the node's next pass. The step marks each community it
+writes in `social.community_score_updates`, so that pass scores it even when the node's
+counters already matched. `has_thumbnail` is not copied: the
 node reads it from `social.community_thumbnails`, which `blobs social-service-ea` fills.
 
 What the step last loaded is recorded in `dcl_migration.social_community_ranking_loaded`. A

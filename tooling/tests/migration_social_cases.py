@@ -433,8 +433,19 @@ class SocialMigrationCases:
             events_total_attendees = 55 WHERE community_id = '{self.SOCIAL_COMMUNITY}';""")
         self.social_ea_run('community_ranking_metrics')
         self.assertEqual(self.ranking_of(tgt, self.SOCIAL_COMMUNITY), ['6', '9', '4', '55', '18', '0.6'])
+        marked = 'SELECT DISTINCT community_id FROM social.community_score_updates;'
+        self.sql(tgt, 'DELETE FROM social.community_score_updates;')
         self.social_ea_run('community_ranking_metrics')
         self.assertEqual(self.ranking_of(tgt, self.SOCIAL_COMMUNITY), ['6', '9', '4', '55', '18', '0.6'])
+        self.assertEqual(self.sql(tgt, marked).strip(), '')
+        # the node already counted what upstream now reports: only the score is written, and the
+        # node still scores the community on its next pass
+        self.sql(tgt, f"""UPDATE social.communities SET ranking_events_count = 7
+            WHERE id = '{self.SOCIAL_COMMUNITY}'; DELETE FROM social.community_score_updates;""")
+        self.sql(src, f"""UPDATE community_ranking_metrics SET events_count = 7
+            WHERE community_id = '{self.SOCIAL_COMMUNITY}';""")
+        self.social_ea_run('community_ranking_metrics')
+        self.assertEqual(self.sql(tgt, marked).strip(), self.SOCIAL_COMMUNITY)
 
     def test_when_community_places_are_missing_from_the_catalogue_it_should_report_them(self):
         src, tgt = self.social_ea_dbs()

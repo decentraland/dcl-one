@@ -140,7 +140,7 @@ columns = [
 
 [[step]]
 name = "community_ranking_metrics"
-targets = ["social.communities"]
+targets = ["social.communities", "social.community_score_updates"]
 extract = "community_ranking_metrics.extract.sql"
 load = "community_ranking_metrics.load.sql"
 key = ["community_id"]

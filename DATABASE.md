@@ -5619,27 +5619,32 @@ database. The event lease is named `community-ranking-events`. Its
 cursor resets when its replica takes the lease again. Durable receipts
 prevent duplicate credits. The score operation (`community-ranking`) runs
 on each lease acquisition and checks for retries hourly. It retries failed
-pages one community at a time. A new acquisition starts a full scan
-because the previous replica's retry list is local to that process.
-A full scan also runs after an unresolved failure, a clock reversal and
-at least once a week. Each score transaction checks its lease generation
-before committing. A stale generation rolls back the page and stops the pass.
+pages one community at a time. A new acquisition starts a full scan because
+what the previous replica remembered between passes is local to that process.
+A full scan also runs after a clock reversal and at least once a week. Each
+score transaction checks its lease generation before committing. A stale
+generation rolls back the page and stops the pass.
 
-The daily scan merges pages of active local IDs with the primary keys of
-`social.community_score_updates`. It scores marked communities and those
-still subject to the age boost at the previous completed scan. It checks
-for a recent member in the remaining communities. A positive count retains
-a mark until a pass sees the final transition to zero. This covers expiry,
-backdating and early departure without adding a membership trigger. Empty
-pages of eligible scores still advance the cursor.
+The daily pass reads its communities once: those marked in
+`social.community_score_updates`, those still under the age boost at the
+previous pass, those with a member in the seven-day window (one scan of
+`social.community_members`), and from memory those whose last score counted a
+recent member and those whose page failed. The remembered ones cover a member
+who leaves or ages out, so membership writes need no trigger.
 
-Community edits and lifetime counters, post and place membership changes,
-and thumbnail presence changes queue revisions in the writer's transaction.
-A row moved between communities affects both. The queue can outlive a
-deleted community so the scorer can discard a stale mark. A committed score
-only retires an observed, unlocked revision. Racing edits keep their mark
-and a failed or fenced transaction consumes nothing. The separate occurrence
-collector keeps its own journal and receipts.
+`social.community_score_updates` is append-only (`community_id`, `id`; no
+parent key). Triggers append in the writer's transaction: one mark per
+community and statement for posts, places and thumbnails added or removed,
+both communities of a row moved between them, one per community whose score
+inputs changed, and every active local community on a truncate. A writer
+waits for no other writer's mark and not for the scorer. The statement that
+scores a page deletes the marks its snapshot sees, so a mark committed later
+stays for the next pass, and a failed or fenced page deletes none. Never
+delete marks by `id` order, which is not commit order. The marks of removed
+or inactive communities are dropped by the next pass. A day's marks are the
+day's writing statements. They accumulate while the lease holder is a binary
+that predates the table, and its first full pass afterwards clears them. The
+separate occurrence collector keeps its own journal and receipts.
 
 Community ranking reads current membership, posts, places and thumbnail facts in
 pages of 100 communities. For each community the scoring query stops at its
