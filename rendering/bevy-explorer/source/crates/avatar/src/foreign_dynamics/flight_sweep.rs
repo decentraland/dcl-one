@@ -8,7 +8,7 @@
 //! has the rest of its leg to wait in.
 
 use bevy::{ecs::entity::EntityHashMap, math::DVec3, platform::collections::HashSet, prelude::*};
-use common::dynamics::MAX_GROUND_INCLINE;
+use common::{dynamics::MAX_GROUND_INCLINE, token_bucket::TokenBucket};
 use scene_runner::update_world::mesh_collider::{slide_avatar, ColliderId, SceneColliderData};
 
 use super::{ParcelScenes, RemoteTimeline};
@@ -21,14 +21,26 @@ const LEG_SECS: f64 = 0.15;
 /// The next leg is swept from this long before the end of the one drawn, seconds, so a crowd has
 /// a few frames to take turns in.
 const LEG_LEAD_SECS: f64 = 0.5 * LEG_SECS;
-/// The sweeps the flights make in a second at most, over every avatar, and the most in one frame,
-/// however long: some twenty flights at once are swept in time from 30 frames a second up.
+/// The sweeps the flights make in a second at most, over every avatar, and the most at once: some
+/// twenty flights together are swept in time from 30 frames a second up.
 const SWEEPS_PER_SEC: f64 = 300.0;
-const SWEEPS_PER_FRAME: usize = 10;
+const SWEEPS_AT_ONCE: f64 = 10.0;
+/// How often the capsule of a flight is moved out of the colliders it starts in: once for each
+/// surface a corner has.
+const PUSH_OUTS: usize = 3;
 /// How far the capsule is tried along the flight's pull, m, to see whether what it met holds it.
 const HOLD_PROBE: f32 = 0.01;
 /// Closer than this to its arc, m, a flight is on it.
 const ON_THE_ARC: f32 = 0.001;
+
+/// The sweeps left to the flights of every avatar.
+pub(super) struct SweepBudget(TokenBucket);
+
+impl Default for SweepBudget {
+    fn default() -> Self {
+        Self(TokenBucket::new(SWEEPS_PER_SEC, SWEEPS_AT_ONCE))
+    }
+}
 
 /// One avatar's flight as it was swept.
 #[derive(Default)]
@@ -39,7 +51,8 @@ pub(super) struct FlightSweep {
     whole: Vec3,
     /// How long it had flown when it was last drawn, seconds.
     seen: f64,
-    /// The colliders the capsule starts in, by scene, while it has not left them.
+    /// The colliders the capsule starts so deep in that nothing tells the way out, by scene,
+    /// while it has not left them.
     started_in: EntityHashMap<HashSet<ColliderId>>,
     leg: Leg,
 }
@@ -88,9 +101,10 @@ impl Leg {
 }
 
 /// Moves each flight through the colliders: where it is drawn, whether it is held there and
-/// whether the avatar stands there. The flights that have flown furthest since their last leg
-/// began go first; one whose turn does not come by the end of its leg waits there. Only before
-/// its first leg is swept, for a few frames in a crowd, is a flight drawn with nothing in its way.
+/// whether the avatar stands there. The flights not swept yet go first, and then the ones whose
+/// last leg began the longest ago; one whose turn does not come by the end of its leg waits there.
+/// Only before its first leg is swept, for a few frames in a crowd, is a flight drawn with nothing
+/// in its way.
 ///
 /// A flight ends before it goes on over a scene whose colliders are not here
 /// ([`ParcelScenes::solid_at`]).
@@ -98,6 +112,7 @@ pub(super) fn sweep_remote_flights(
     mut timelines: Query<(Entity, &mut RemoteTimeline)>,
     mut scenes: Query<(Entity, &mut SceneColliderData)>,
     parcels: ParcelScenes,
+    mut budget: Local<SweepBudget>,
     real: Res<Time<Real>>,
 ) {
     let mut waiting = Vec::new();
@@ -126,15 +141,20 @@ pub(super) fn sweep_remote_flights(
             timeline.landed = sweep.leg.end_of_flight == Some(Stop::Ground);
         }
         if sweep.leg.ends(ahead) {
-            waiting.push((run_on.so_far.distance(sweep.leg.start), avatar));
+            let swept = sweep.leg.until > 0.0;
+            let since = if swept {
+                ahead - sweep.leg.since
+            } else {
+                f64::INFINITY
+            };
+            waiting.push((since, avatar));
         }
     }
     waiting.sort_by(|a, b| b.0.total_cmp(&a.0));
 
-    let sweeps = (SWEEPS_PER_SEC * real.delta_secs_f64()).ceil() as usize;
-    let mut sweeps = sweeps.clamp(1, SWEEPS_PER_FRAME);
+    let now = real.elapsed_secs_f64();
     for (_, avatar) in waiting {
-        if sweeps == 0 {
+        if !budget.0.has_token(now) {
             break;
         }
         let Ok((_, timeline)) = timelines.get_mut(avatar) else {
@@ -155,28 +175,31 @@ pub(super) fn sweep_remote_flights(
         let sweep = &mut timeline.flight;
         let origin = run_on.from.as_dvec3();
         let first = sweep.leg.until == 0.0;
-        if first {
+        // The first leg starts where the flight does, whenever its turn came. A position off the
+        // wire can be a little inside the floor or a wall: the capsule goes from beside it.
+        let (since, start, off) = if first {
+            let out = out_of_colliders(&mut scenes, origin);
+            let from = origin + out.as_dvec3();
             sweep.started_in = scenes
                 .iter_mut()
-                .filter(|(_, colliders)| colliders.reaches_avatar(origin))
-                .map(|(scene, mut colliders)| (scene, colliders.avatar_overlaps(origin)))
+                .filter(|(_, colliders)| colliders.reaches_avatar(from))
+                .map(|(scene, mut colliders)| (scene, colliders.avatar_overlaps(from)))
                 .filter(|(_, overlapped)| !overlapped.is_empty())
                 .collect();
-        }
-        // The first leg starts where the flight does, whenever its turn came.
-        let (since, start) = if first {
-            (0.0, Vec3::ZERO)
+            (0.0, out, out)
         } else {
-            (run_on.ahead, run_on.so_far + timeline.blocked)
+            let start = run_on.so_far + timeline.blocked;
+            (run_on.ahead, start, sweep.leg.off)
         };
-        let off = sweep.leg.off;
+        // Where the leg is drawn from: the avatar does not jump out of what it starts in.
+        let drawn_from = if first { Vec3::ZERO } else { start };
         let by = arc_until + off - start;
         if !parcels.solid_at(run_on.from + start + by) {
             sweep.leg = Leg {
                 since: run_on.ahead,
                 until,
-                start,
-                end: if first { start } else { sweep.leg.end },
+                start: drawn_from,
+                end: if first { drawn_from } else { sweep.leg.end },
                 off,
                 clear: false,
                 end_of_flight: Some(Stop::Obstacle),
@@ -190,20 +213,45 @@ pub(super) fn sweep_remote_flights(
             (acceleration, pull),
             &mut sweep.started_in,
         );
-        sweeps = sweeps.saturating_sub(swept.sweeps);
+        for _ in 0..swept.sweeps {
+            budget.0.try_spend(now);
+        }
         let end = start + swept.moved;
         let arc_since = if first { Vec3::ZERO } else { run_on.so_far };
         sweep.leg = Leg {
             since,
             until,
-            start,
+            start: drawn_from,
             end,
             off: if swept.met { end - arc_until } else { off },
-            clear: !swept.met && (arc_since + off).distance(start) < ON_THE_ARC,
+            clear: !swept.met && (arc_since + off).distance(drawn_from) < ON_THE_ARC,
             end_of_flight: swept.stop,
         };
         timeline.blocked = sweep.leg.at(run_on.ahead, run_on.so_far) - run_on.so_far;
     }
+}
+
+/// How far the capsule at `from` is to move to be beside the colliders it is in. One across its
+/// centre line does not say which way is out and is left.
+fn out_of_colliders(scenes: &mut Query<(Entity, &mut SceneColliderData)>, from: DVec3) -> Vec3 {
+    let mut at = from;
+    for _ in 0..PUSH_OUTS {
+        let mut out = DVec3::ZERO;
+        for (_, mut colliders) in scenes.iter_mut() {
+            if !colliders.reaches_avatar(at) {
+                continue;
+            }
+            let (least, greatest) = colliders.avatar_constraints(at);
+            for push in [least, greatest] {
+                out += DVec3::select(push.is_finite_mask(), push, DVec3::ZERO);
+            }
+        }
+        if out == DVec3::ZERO {
+            break;
+        }
+        at += out;
+    }
+    (at - from).as_vec3()
 }
 
 /// How far a capsule got along a leg.
@@ -223,9 +271,8 @@ struct Swept {
 /// flight's own acceleration stands for it. An even flight ends at the first collider it meets,
 /// which is the ground when it holds against the pull.
 ///
-/// `started_in` are the colliders the flight started in. They are not in its way until it has
-/// left them, but can hold it: a position off the wire can be inside the floor the avatar was
-/// about to land on.
+/// `started_in` are the colliders the flight started deep in ([`out_of_colliders`]). They are not
+/// in its way until it has left them, but can hold it.
 fn fly(
     scenes: &mut Query<(Entity, &mut SceneColliderData)>,
     from: DVec3,

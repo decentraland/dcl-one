@@ -64,6 +64,7 @@ use comms::{
 use dcl_component::{transform_and_parent::DclTransformAndParent, SceneEntityId};
 use scene_runner::{
     initialize_scene::{LiveScenes, ScenePointers},
+    load_timing::scene_has_loaded,
     renderer_context::RendererSceneContext,
     update_world::mesh_collider::{slide_avatar, ColliderId, SceneColliderData},
     vec3_to_parcel,
@@ -186,7 +187,7 @@ impl ParcelScenes<'_, '_> {
             let context = self.live.scenes.get(hash);
             context
                 .and_then(|scene| self.contexts.get(*scene).ok())
-                .is_some_and(RendererSceneContext::started)
+                .is_some_and(scene_has_loaded)
         })
     }
 }
@@ -2166,6 +2167,55 @@ mod tests {
         let drawn = drawn_through(&mut app, avatar, states, 4.5, 4.6);
         let beside = 1.5 - common::dynamics::PLAYER_COLLIDER_RADIUS;
         assert!(drawn[0].distance(Vec3::X * beside) < 0.01, "{}", drawn[0]);
+    }
+
+    /// A last state a little inside a raised floor does not send the flight through it, whether
+    /// it falls or sinks evenly.
+    #[test]
+    fn a_flight_that_starts_in_a_raised_floor_stands_on_it() {
+        let raised = (Vec3::new(0.0, 2.0, 0.0), Vec3::new(40.0, 1.0, 40.0));
+        for (launch, pull) in [(Vec3::NEG_Y * 2.0, PULL), (Vec3::NEG_Y, Vec3::ZERO)] {
+            let (mut app, avatar) = app_among(&[raised]);
+            let mut states = jumper(&app, avatar, (WALKER_FROM, launch, pull), 3);
+            let last = states[3].1.translation.to_bevy_translation();
+            for (_, ev) in &mut states {
+                let at = ev.translation.to_bevy_translation() - last + Vec3::Y * 2.99;
+                ev.translation = DclTranslation::from_bevy_translation(at);
+            }
+            let drawn = drawn_through(&mut app, avatar, states, 3.0, 3.1);
+            assert!((drawn[0].y - 3.0).abs() < 0.01, "{}", drawn[0]);
+        }
+    }
+
+    /// A last state a little inside a wall does not send the flight through the floor of the same
+    /// mesh.
+    #[test]
+    fn a_flight_that_starts_in_a_wall_lands_on_the_floor_of_its_mesh() {
+        // a floor at 3 m, and from x 2 on a step up to 13 m within 0.2 m
+        let mut colliders = SceneColliderData::default();
+        let row = |k: usize| if k <= 110 { 3.0 } else { 13.0 };
+        let heights: Vec<f32> = (0..2).flat_map(|_| (0..201).map(row)).collect();
+        colliders.set_ground_heightfield(
+            &ColliderId::new(SceneEntityId::ROOT, None, 0),
+            2,
+            201,
+            &heights,
+            Vec2::splat(40.0),
+            Vec3::ZERO,
+        );
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        add_collider_sweeps(&mut app);
+        spawn_started_scene(&mut app, colliders);
+        let mut states = jumper(&app, avatar, (WALKER_FROM, Vec3::NEG_Y, PULL), 3);
+        let last = states[3].1.translation.to_bevy_translation();
+        // the wall is at x 2.036 beside the lower end of the capsule, 0.3 m wide
+        for (_, ev) in &mut states {
+            let at = ev.translation.to_bevy_translation() - last + Vec3::new(1.746, 4.5, 0.0);
+            ev.translation = DclTranslation::from_bevy_translation(at);
+        }
+        let drawn = drawn_through(&mut app, avatar, states, 3.0, 3.1);
+        assert!((drawn[0].y - 3.0).abs() < 0.05, "{}", drawn[0]);
+        assert!((1.6..1.75).contains(&drawn[0].x), "{}", drawn[0]);
     }
 
     /// An even flight down, as a glide is, stands on the floor it comes to once a jump showed

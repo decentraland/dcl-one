@@ -538,7 +538,7 @@ fn tangent(points: &[Point], k: usize, i: usize, span: f64, axis: usize) -> f64 
 /// pair is no carry yet: a push or a correction of a standing player sends the same. A sender
 /// whose velocity is how the body moves ([`Point::full_velocity`]) sends the ground's in it, and
 /// is never read as carried.
-pub(super) fn carried(points: &[Point], k: usize) -> bool {
+fn carried(points: &[Point], k: usize) -> bool {
     if k < 2 || points[k].full_velocity {
         return false;
     }

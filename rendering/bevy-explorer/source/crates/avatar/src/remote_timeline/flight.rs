@@ -12,7 +12,7 @@ use comms::pulse::{EDGE_VELOCITY_CHANGE, REGULAR_SPACING_SECONDS};
 
 use super::{
     buffer::{Point, REST_SPEED},
-    curve::{carried, last_unbroken, sent_secs, velocity_cell, CARRY_PAIR_MIN_SECS},
+    curve::{last_unbroken, sent_secs, velocity_cell, CARRY_PAIR_MIN_SECS},
     legacy_animation::Announced,
 };
 
@@ -149,11 +149,16 @@ impl Phase {
     }
 }
 
-/// The means of the accelerations one announced move showed, by [`Phase`].
+/// The means of the accelerations one announced move showed.
 #[derive(Clone, Copy, Debug, Default)]
 struct Shown {
     slowing: Mean,
     gaining: Mean,
+    /// Over [`Phase::Gaining`] and the even pairs that went the same way: a glide's fall is even
+    /// but for its start.
+    falling: Mean,
+    /// Over every pair, even ones too, from zero: the longer, the more pairs showed the same.
+    whole: Vec3,
 }
 
 /// The accelerations one avatar showed in the air, for what its newest states do not show: a
@@ -163,15 +168,13 @@ struct Shown {
 /// the player by other rules; and each under the move the sender announced (a jump, an air jump, a
 /// glide or none), as a glide's says nothing of a jump's. What slowed the avatar and what sped it
 /// up are kept apart, as a scene may rise and fall at two rates. What the player steered differs
-/// from jump to jump and averages out of the means, and what the scene always does stays.
+/// from jump to jump, so of what is remembered only the part along the pull is flown on with.
 #[derive(Debug, Default)]
 pub(crate) struct Accelerations {
     /// The scene that moved the avatar; `None` where it is not known, and then none are kept.
     scene: Option<String>,
     /// By [`Announced`].
     moves: [Shown; 4],
-    /// Over every move.
-    pull: Mean,
     /// Server time of the newest point taken in.
     newest: Option<f64>,
 }
@@ -190,43 +193,53 @@ impl Accelerations {
         if entered {
             self.scene = scene.map(str::to_owned);
             self.moves = Default::default();
-            self.pull = Mean::default();
         }
         let new = self.newest.replace(last.s) != Some(last.s);
         if last.grounded {
             return None;
         }
         let sustained = sustained(points);
-        // A pair that ends under another scene than it began under shows neither's, and an even
-        // flight now says nothing of a later one.
-        let kept = sustained.filter(|a| *a != Vec3::ZERO && new && !entered && scene.is_some());
+        // A pair that ends under another scene than it began under shows neither's.
+        let kept = sustained.filter(|_| new && !entered && scene.is_some());
         if let Some(acceleration) = kept {
-            self.pull.take_in(acceleration);
+            let whole = &mut self.moves[slot(last.announced)].whole;
+            *whole += (acceleration - *whole) * LEAST_WEIGHT;
         }
-        let pull = self.pull.shown();
+        let pull = self.pull();
         let phase = match points {
             [.., a, b] => sustained.and_then(|shown| Phase::of(a, b, shown, pull)),
             _ => None,
         };
         let seen = &mut self.moves[slot(last.announced)];
         if let Some(acceleration) = kept {
+            let even = acceleration == Vec3::ZERO;
             match phase {
-                Some(Phase::Slowing) => seen.slowing.take_in(acceleration),
-                Some(Phase::Gaining) => seen.gaining.take_in(acceleration),
-                Some(Phase::Turning) | None => {}
+                Some(Phase::Slowing) if !even => seen.slowing.take_in(acceleration),
+                Some(Phase::Gaining) => {
+                    seen.falling.take_in(acceleration);
+                    if !even {
+                        seen.gaining.take_in(acceleration);
+                    }
+                }
+                _ => {}
             }
         }
         let velocity = last.velocity.filter(|v| v.length() >= REST_SPEED)?;
-        if carried(points, points.len() - 1) {
-            return None;
-        }
-        let (slowing, gaining) = (seen.slowing.shown(), seen.gaining.shown());
+        // Across the pull the player steered, and against it a brake ends any moment.
+        let remembered = |mean: Mean| {
+            let way = pull?.normalize();
+            Some(way * mean.shown()?.dot(way).max(0.0))
+        };
         match sustained {
             // the pair mixes in the rise, and the fall has begun
-            Some(mixed) if phase == Some(Phase::Turning) => gaining.or(Some(mixed)),
+            Some(mixed) if phase == Some(Phase::Turning) => {
+                remembered(seen.gaining).or(Some(mixed))
+            }
             Some(newest) => Some(newest),
-            None if pull.is_some_and(|pull| velocity.dot(pull) < 0.0) => slowing.or(gaining),
-            None => gaining.or(slowing),
+            None if pull.is_some_and(|pull| velocity.dot(pull) < 0.0) => {
+                remembered(seen.slowing).or(remembered(seen.gaining))
+            }
+            None => remembered(seen.falling).or(remembered(seen.slowing)),
         }
     }
 
@@ -235,9 +248,14 @@ impl Accelerations {
         self.moves[slot(announced)].gaining.shown()
     }
 
-    /// Which way the scene pulls the avatar in the air, as its states showed on average.
+    /// Which way the scene pulls the avatar in the air, as its states showed on average: under
+    /// the move that showed it the most. A glide, which goes evenly but for what the player
+    /// steers, so does not turn what the jumps showed.
     pub(crate) fn pull(&self) -> Option<Vec3> {
-        self.pull.shown()
+        let shown = self.moves.iter().map(|seen| seen.whole);
+        shown
+            .filter(|whole| *whole != Vec3::ZERO)
+            .max_by(|a, b| a.length().total_cmp(&b.length()))
     }
 }
 
@@ -367,6 +385,26 @@ mod tests {
             .collect()
     }
 
+    /// States every 100 ms from server time `from` in the air under the move `announced`, at
+    /// `velocities`.
+    fn steps(from: f64, velocities: &[Vec3], announced: Announced) -> Vec<(f64, Pose)> {
+        let mut at = Vec3::ZERO;
+        let mut before = velocities[0];
+        (velocities.iter().enumerate())
+            .map(|(k, velocity)| {
+                if k > 0 {
+                    at += 0.05 * (before + *velocity);
+                }
+                before = *velocity;
+                let pose = Pose {
+                    announced,
+                    ..jumping(at, *velocity)
+                };
+                (from + 0.1 * k as f64, pose)
+            })
+            .collect()
+    }
+
     /// `states` taken in in order in `scene`, and the acceleration to fly on with past the last.
     fn take_in(
         seen: &mut Accelerations,
@@ -458,18 +496,54 @@ mod tests {
                 Vec3::new(8.0, -1.75, 0.0) + Vec3::X * 0.1 * steered,
                 Vec3::new(8.0, -2.75, 0.0) + Vec3::X * 0.2 * steered,
             ];
-            let mut at = Vec3::ZERO;
-            let states = (0..velocities.len()).map(|k| {
-                if k > 0 {
-                    at += 0.05 * (velocities[k - 1] + velocities[k]);
-                }
-                (0.1 * k as f64, jumping(at, velocities[k]))
-            });
             let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
+            let states = steps(0.0, &velocities, Announced::Jump);
             take_in(&mut seen, &mut buffer, states, SCENE);
             assert_near(seen.moves[1].slowing.shown(), rise);
             assert_near(seen.turned(Announced::Jump), fall);
         }
+    }
+
+    /// A glide sinks evenly but for what the player steers. Cut where a key is let go, or in the
+    /// first state of a later one, it goes on sinking evenly, and is not flown down or on by what
+    /// was steered before.
+    #[test]
+    fn a_steered_glide_is_not_remembered_as_a_pull() {
+        let glide = |across: &[f32]| -> Vec<Vec3> {
+            across.iter().map(|x| Vec3::new(*x, -1.0, 0.0)).collect()
+        };
+        let (mut seen, mut buffer) = (Accelerations::default(), SampleBuffer::new());
+        let jump = flown(0.0, Vec3::Y * 8.0, PULL, 8);
+        take_in(&mut seen, &mut buffer, jump, SCENE);
+        let ground = |s| [(s, moving(Vec3::ZERO, Vec3::ZERO, true))];
+        take_in(&mut seen, &mut buffer, ground(1.0), SCENE);
+
+        let steered = glide(&[0.0, 0.0, 0.0, 1.76, 3.52, 5.28, 6.0, 6.0, 4.0]);
+        let steered = steps(1.1, &steered, Announced::Glide);
+        let released = take_in(&mut seen, &mut buffer, steered, SCENE);
+        let flown_on = |seen: &Accelerations, buffer: &SampleBuffer, acceleration| {
+            let flight = Flight {
+                acceleration,
+                turned: seen.turned(Announced::Glide),
+                pull: seen.pull(),
+                held: false,
+            };
+            let last = buffer.points().last().unwrap();
+            flight.run(last, 1.5).expect("it flies on").0
+        };
+        let flown = flown_on(&seen, &buffer, released);
+        assert!(
+            (flown - Vec3::new(6.0, -1.5, 0.0)).length() < 0.1,
+            "{flown}"
+        );
+        take_in(&mut seen, &mut buffer, ground(2.5), SCENE);
+        let first = steps(2.6, &glide(&[6.0]), Announced::Glide);
+        let later = take_in(&mut seen, &mut buffer, first, SCENE);
+        let flown = flown_on(&seen, &buffer, later);
+        assert!(
+            (flown - Vec3::new(9.0, -1.5, 0.0)).length() < 0.1,
+            "{flown}"
+        );
     }
 
     /// The acceleration is the newest pair's as a vector, whichever way it points, and with none
