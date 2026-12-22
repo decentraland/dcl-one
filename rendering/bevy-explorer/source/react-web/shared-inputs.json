@@ -9669,6 +9669,14 @@
       "path": "library/ui/apps/sites/help",
       "entries": [
         {
+          "name": "DiscordInvitePage.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "DiscordInvitePage.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "HelpAccordion.module.css",
           "kind": "regular"
         },
@@ -21789,6 +21797,14 @@
       "sha256": "3faf8dd97ba1a5a5a7238c39ba817655c914588c2f62b8ce7e647faea9798e9b"
     },
     {
+      "path": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "sha256": "07a2942c57d62eef615e819c45108f9289a43533657a109c4381b0b3292aad89"
+    },
+    {
+      "path": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "sha256": "fc1224ac15a4ab34ca405506381c14c8f512f450a5a032dfa102d25a56322725"
+    },
+    {
       "path": "library/ui/apps/sites/help/HelpAccordion.module.css",
       "sha256": "1b9fe95933e4e83b47397f4322849e3547cd9d6f398893965b1ab312e66b40c2"
     },
@@ -21878,7 +21894,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "910ea58504dec3453d9ddb8fe32cd8b11fa81265c47299cafe5c320942836ac2"
+      "sha256": "277ce14e28bd8c447b0de6f20ddec2a61088506efc7c9e6d6e26319cd2f2fc24"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -81600,6 +81616,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/sites/help/HelpAccordion.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -83547,6 +83608,21 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
       "kind": "test:runtime"
     },
     {
@@ -102142,6 +102218,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/help/DiscordInvitePage.tsx",
       "kind": "type"
     },
     {

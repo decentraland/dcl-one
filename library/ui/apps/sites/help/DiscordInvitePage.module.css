@@ -2,9 +2,9 @@
   display: grid;
   justify-items: center;
   align-content: center;
-  gap: 24px;
+  gap: var(--dcl-space-24);
   min-height: 65vh;
-  padding: 64px 8px;
+  padding: var(--dcl-space-64) var(--dcl-space-8);
   text-align: center;
 }
 
@@ -15,6 +15,6 @@
 
 .page p {
   max-width: 42ch;
-  font-size: 1.125rem;
+  font-size: var(--dcl-font-size-body-lg);
   line-height: 1.5;
 }
