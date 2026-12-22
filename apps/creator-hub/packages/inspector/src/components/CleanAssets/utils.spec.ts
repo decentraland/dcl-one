@@ -185,7 +185,7 @@ describe('scanForUnusedAssets', () => {
       stamps: [{ id: 'crater', name: 'Crater', src: stamp }],
     });
 
-    function scan(src: string, readable = true) {
+    function scan(src: string, readable = true, content = settings) {
       const gltf = withValues([{ src }]);
       const sdk = sdkWith(new Map([[gltf.component, gltf.values]]), {
         GltfContainer: gltf.component,
@@ -195,7 +195,7 @@ describe('scanForUnusedAssets', () => {
         getFilesList: async ({ paths }: { paths: string[] }) => ({
           files: paths.map(path => ({
             path,
-            content: path === settingsPath && readable ? settings : new Uint8Array(0),
+            content: path === settingsPath && readable ? content : new Uint8Array(0),
             success: path === settingsPath && readable,
           })),
         }),
@@ -218,9 +218,63 @@ describe('scanForUnusedAssets', () => {
       expect(unused(assets).filter(path => path.startsWith('assets/terrain/'))).toEqual([]);
     });
 
+    it('should keep every terrain file when the settings are not valid JSON', async () => {
+      const broken = new TextEncoder().encode('<<<<<<< HEAD\n{');
+      const { assets } = await scan(chunk, true, broken);
+      expect(unused(assets).filter(path => path.startsWith('assets/terrain/'))).toEqual([]);
+    });
+
+    it('should keep the files the settings name when one layer is damaged', async () => {
+      const damaged = JSON.parse(new TextDecoder().decode(settings));
+      damaged.layers.push({ id: 'no texture' });
+      const { assets } = await scan(chunk, true, new TextEncoder().encode(JSON.stringify(damaged)));
+      expect(unused(assets).sort()).toEqual([...leftovers].sort());
+    });
+
     it('should list the terrain files when no entity shows the terrain', async () => {
       const { assets } = await scan('assets/scene/house.glb');
       expect(unused(assets)).toEqual(expect.arrayContaining([chunk, ...needed]));
+    });
+  });
+
+  describe('when paths have capital letters and the disk tells case apart', () => {
+    const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+    const model = 'assets/Tree_01/Tree_01.gltf';
+    const texture = 'assets/Tree_01/Bark.png';
+    const composite = 'assets/Custom/Lamp/composite.json';
+    const disk = new Map([
+      [
+        model,
+        encode({
+          asset: { version: '2.0' },
+          images: [{ uri: 'Bark.png' }],
+          textures: [{ source: 0 }],
+          materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
+        }),
+      ],
+      [composite, encode({ components: [{ data: { '0': { json: { src: model } } } }] })],
+      [texture, new Uint8Array(0)],
+    ]);
+
+    it('should keep the texture of a used model and the composite that names it', async () => {
+      const gltf = withValues([{ src: model }]);
+      const sdk = sdkWith(new Map([[gltf.component, gltf.values]]), {
+        GltfContainer: gltf.component,
+      });
+      const dataLayer = {
+        getFilesSizes: async () => ({ files: [] }),
+        getFilesList: async ({ paths }: { paths: string[] }) => ({
+          files: paths.map(path => ({
+            path,
+            content: disk.get(path) ?? new Uint8Array(0),
+            success: disk.has(path),
+          })),
+        }),
+      } as unknown as IDataLayer;
+      const files = [...disk.keys()].map(path => ({ path, size: 1 }));
+
+      const { assets } = await scanForUnusedAssets(sdk, files, dataLayer);
+      expect(unused(assets)).toEqual([]);
     });
   });
 });

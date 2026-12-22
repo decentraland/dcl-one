@@ -299,19 +299,11 @@ export const isBakedPath = (path: string) =>
 const PARCEL_SOURCE_PATTERN = /^assets\/terrain\/src\/-?\d+_-?\d+(\.scatter)?\.bin$/;
 
 /**
- * Whether the terrain tool reads a file to edit the terrain. The scene shows only the baked
- * models, so no component names these files: the settings, the parcels' sources, and the layer
- * textures, stamp images and scatter models the settings list.
+ * Whether a file is the terrain's settings or a parcel's source. The tool edits the terrain
+ * from them, but the scene shows only the baked models, so no component names these files.
  */
-export function isEditingFile(path: string, settings: TerrainSettings): boolean {
-  return (
-    path === SETTINGS_PATH ||
-    PARCEL_SOURCE_PATTERN.test(path) ||
-    settings.layers.some(layer => layer.texture === path) ||
-    settings.stamps.some(stamp => stamp.src === path) ||
-    settings.scatter.some(model => model.src === path)
-  );
-}
+export const isEditingFile = (path: string) =>
+  path === SETTINGS_PATH || PARCEL_SOURCE_PATTERN.test(path);
 
 /**
  * A height rounded to the 1 cm step a parcel file keeps, exactly as decoding gives it back.
