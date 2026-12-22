@@ -21,7 +21,7 @@ import {
 import {
   afterImports,
   type Edit,
-  ensureNamedImport,
+  ensureReactEcsImport,
   raw,
   removeAttribute,
   setAttributeExpr,
@@ -56,7 +56,7 @@ import {
 import { pbBackgroundPatchToErgoFields, pbToErgonomicText } from './ecs-shape';
 import { boundTransformKeys, uiTransformPatchFields } from './transform-patch';
 import { relativeImport } from './imports';
-import { findComponentFn, isLayerableProp } from './parse-adapter';
+import { findComponentFn, findComponentName, isLayerableProp } from './parse-adapter';
 import { coalesceRequiredAttr } from './required-attrs';
 import type { CodeUINode } from './types';
 import {
@@ -442,7 +442,7 @@ export async function addPlatformVariantUnlocked(entityId: number): Promise<void
       seedJsx: widgetJsx('UiEntity'),
       braced: entityId !== (state.parsed?.root.entity as unknown as number),
     }),
-    ...ensureNamedImport(state.program as any, 'UiEntity', '@dcl/sdk/react-ecs'),
+    ...ensureReactEcsImport(state.program as any, 'UiEntity'),
   ]);
 }
 
@@ -456,10 +456,7 @@ export async function addPlatformBranchUnlocked(
   if (!ast) return;
   const edits = addPlatformBranchEdits(ast, platform, widgetJsx('UiEntity'));
   if (!edits.length) return;
-  await applySourceEdits([
-    ...edits,
-    ...ensureNamedImport(state.program as any, 'UiEntity', '@dcl/sdk/react-ecs'),
-  ]);
+  await applySourceEdits([...edits, ...ensureReactEcsImport(state.program as any, 'UiEntity')]);
 }
 
 export async function removePlatformVariantUnlocked(
@@ -537,6 +534,11 @@ export async function ensureUiActionScaffold(): Promise<void> {
 }
 
 export async function addBindActionUnlocked(name: string): Promise<void> {
+  // The scaffold declares `UiAction` and the `props` parameter the action and its call use.
+  if (!activeComponentName()) {
+    console.warn('[code-mode] no component in this file to add an event to');
+    return;
+  }
   await ensureStateScaffold();
   await ensureUiActionScaffold();
   if (!state.program) return;
@@ -575,8 +577,19 @@ export async function retypeStateVariableUnlocked(name: string, type: string): P
   if (edits.length) await applySourceEdits(edits);
 }
 
-export function activeComponentName(): string | undefined {
+/** The root the open file is, if it is one. */
+export function activeRootName(): string | undefined {
   return state.roots.find(r => r.filename === state.filename)?.name;
+}
+
+/** The component the canvas shows: the open root, or in a UI file outside the roots the one the parser picked. */
+export function activeComponentName(): string | undefined {
+  return (
+    activeRootName() ??
+    (state.program
+      ? findComponentName(state.program as Parameters<typeof findComponentName>[0])
+      : undefined)
+  );
 }
 
 export async function addBindPropUnlocked(name: string, type: string): Promise<void> {

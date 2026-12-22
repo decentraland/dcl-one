@@ -418,6 +418,21 @@ export function afterImports(program: { body?: AstNode[] }): number {
   return at;
 }
 
+export const SDK_REACT_ECS = '@dcl/sdk/react-ecs';
+const REACT_ECS_SPECIFIERS = new Set([SDK_REACT_ECS, '@dcl/react-ecs']);
+
+/** `ensureNamedImport` for a react-ecs name, under the react-ecs specifier the file already imports: a second import of the same name from the other one would declare it twice. */
+export function ensureReactEcsImport(program: { body?: AstNode[] }, name: string): Edit[] {
+  const imports = ((program.body ?? []) as AstNode[]).filter(
+    s => s.type === 'ImportDeclaration' && REACT_ECS_SPECIFIERS.has(s.source?.value),
+  );
+  const names = (d: AstNode) =>
+    ((d.specifiers ?? []) as AstNode[]).filter(s => s.type === 'ImportSpecifier');
+  if (imports.some(d => names(d).some(s => s.local?.name === name))) return [];
+  const used = imports.find(d => names(d).length > 0) ?? imports[0];
+  return ensureNamedImport(program, name, used?.source?.value ?? SDK_REACT_ECS);
+}
+
 export function ensureNamedImport(
   program: { body?: AstNode[] },
   name: string,

@@ -471,6 +471,30 @@ export function findComponentFn(program: AnyNode, componentName?: string): AnyNo
   return fallback;
 }
 
+/** The name of the component `findComponentFn` picks when given none: the first top-level function that returns JSX. */
+export function findComponentName(program: AnyNode): string | undefined {
+  for (const stmt of (program.body ?? []) as AnyNode[]) {
+    const decl =
+      stmt.type === 'ExportNamedDeclaration' && stmt.declaration
+        ? (stmt.declaration as AnyNode)
+        : stmt;
+    if (decl.type === 'FunctionDeclaration' && fnBodyJsx(decl.body)) {
+      if (typeof decl.id?.name === 'string') return decl.id.name;
+      continue;
+    }
+    if (decl.type !== 'VariableDeclaration') continue;
+    for (const d of (decl.declarations ?? []) as AnyNode[]) {
+      const init = d.init ? unparen(d.init as AnyNode) : undefined;
+      if (!init || (init.type !== 'ArrowFunctionExpression' && init.type !== 'FunctionExpression'))
+        continue;
+      if (fnBodyJsx(init.body as AnyNode | undefined) && d.id?.type === 'Identifier') {
+        return d.id.name as string;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function findComponentIdSpan(
   program: AnyNode,
   componentName: string,

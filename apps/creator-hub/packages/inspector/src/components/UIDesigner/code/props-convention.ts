@@ -33,6 +33,16 @@ function findComponentFn(program: AstNode, componentName: string): AstNode | und
   for (const stmt of (program.body ?? []) as AstNode[]) {
     const decl = declOf(stmt);
     if (decl?.type === 'FunctionDeclaration' && decl.id?.name === componentName) return decl;
+    // A hand-written UI file often declares its component as `const Name = () => …`.
+    if (decl?.type !== 'VariableDeclaration') continue;
+    for (const d of (decl.declarations ?? []) as AstNode[]) {
+      const init = d.init as AstNode | undefined;
+      if (
+        d.id?.name === componentName &&
+        (init?.type === 'ArrowFunctionExpression' || init?.type === 'FunctionExpression')
+      )
+        return init;
+    }
   }
   return undefined;
 }
