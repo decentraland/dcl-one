@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { action, loader } from "./discord";
+import { action, clientAction, loader, shouldRevalidate } from "./discord";
 
 const base = "https://node.example";
 const load = () => loader({ request: new Request(base + "/discord") } as never);
@@ -13,6 +13,7 @@ describe("/discord", () => {
   const fetch = vi.fn();
 
   beforeEach(() => {
+    vi.stubEnv("CATALYST_DATABASE_URL", "");
     vi.stubEnv("PUBLIC_CATALYST_URL", base);
     vi.stubEnv("HCAPTCHA_SITEKEY", "public");
     vi.stubEnv("HCAPTCHA_SECRET", "private");
@@ -54,6 +55,39 @@ describe("/discord", () => {
     expect((await post("a".repeat(17000))).init?.status).toBe(400);
     expect((await post("proof", "https://other.example")).init?.status).toBe(403);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("redirects aliases before showing the challenge", () => {
+    const result = loader({ request: new Request("https://www.node.example/discord") } as never);
+    expect((result as Response).headers.get("location")).toBe(base + "/discord");
+  });
+
+  it("accepts the public TLS origin behind the gateway on the data route", async () => {
+    vi.stubEnv("PUBLIC_CATALYST_URL", "");
+    fetch.mockResolvedValueOnce(Response.json({ success: false }));
+    const result = await action({ request: new Request("http://node.example/discord.data", {
+      method: "POST", headers: { origin: base, "x-forwarded-proto": "https", "x-forwarded-for": "192.0.2.2" },
+      body: new URLSearchParams({ "captcha-response": "proof" }),
+    }) } as never);
+    expect(result.init?.status).toBe(422);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves the inline retry after network failure", async () => {
+    const serverAction = vi.fn().mockRejectedValue(new TypeError("offline"));
+    expect(await clientAction({ serverAction, request: new Request(base) } as never)).toEqual({ invite: null });
+    expect(shouldRevalidate({ formMethod: "POST", defaultShouldRevalidate: true } as never)).toBe(false);
+  });
+
+  it("shares one verification budget across document and data submissions", async () => {
+    const submit = (path: string) => action({ request: new Request(base + path, {
+      method: "POST", headers: { origin: base, "x-forwarded-for": "192.0.2.4" },
+      body: new URLSearchParams({ "captcha-response": "proof" }),
+    }) } as never);
+    fetch.mockImplementation(async () => Response.json({ success: false }));
+    for (let i = 0; i < 5; i++) expect((await submit("/discord")).init?.status).toBe(422);
+    expect((await submit("/discord.data")).init?.status).toBe(429);
+    expect(fetch).toHaveBeenCalledTimes(5);
   });
 
   it("never calls Discord for a failed captcha", async () => {
