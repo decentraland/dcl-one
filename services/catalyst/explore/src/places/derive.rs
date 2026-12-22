@@ -734,9 +734,7 @@ async fn refresh_queued_worlds(
     // SKIP LOCKED applies only to the queue claim. Limit each lock wait in
     // this transaction, including table, projection and later row locks.
     // A timeout rolls back the marks so the next attempt can retry them.
-    let mut tx = pool
-        .begin_with("BEGIN; SET LOCAL lock_timeout = '1s'")
-        .await?;
+    let mut tx = changes::begin(pool).await?;
     let worlds: Vec<String> = sqlx::query_scalar(
         "DELETE FROM explore.world_place_updates WHERE world_name IN (
              SELECT world_name FROM explore.world_place_updates
