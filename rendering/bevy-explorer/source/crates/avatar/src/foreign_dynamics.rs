@@ -955,7 +955,7 @@ struct PendingSceneAnim {
     /// portable experience and not the scene on its parcel, and names that scene. `None` while it
     /// plays none.
     moved_by: Option<String>,
-    /// The clip put away when the avatar landed past its newest state ([`Self::to_play`]): what its
+    /// The clip put away when the avatar landed past its newest state ([`Self::clip_change`]): what its
     /// sender last said it plays, of the air it is no longer in.
     put_away: Option<SceneDrivenAnimationRequest>,
     /// The avatar stood there last frame.
@@ -1020,7 +1020,7 @@ impl PendingSceneAnim {
     /// While it stands there the clip is put away, and the avatar's own clip choice shows it on the
     /// ground, as it shows a sender that plays none. It comes back with the next state, unless
     /// that brings another: its sender says a clip once. Its sounds and its seek were played.
-    fn to_play(
+    fn clip_change(
         &mut self,
         due: Option<Option<SceneDrivenAnimationRequest>>,
         playing: Option<&SceneDrivenAnimationRequest>,
@@ -1405,7 +1405,7 @@ fn write_remote_poses(
                 due.anim
             });
             let playing = scene_anim.and_then(|anim| anim.active.as_ref());
-            if let Some(active) = pending.to_play(due, playing, timeline.stands()) {
+            if let Some(active) = pending.clip_change(due, playing, timeline.stands()) {
                 commands
                     .entity(foreign_ent)
                     .try_insert(SceneDrivenAnim { active });
