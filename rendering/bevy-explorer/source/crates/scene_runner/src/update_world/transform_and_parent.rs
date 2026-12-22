@@ -369,7 +369,7 @@ pub(crate) fn follow_foreign_players(
     }
     let players = players
         .iter()
-        .map(|(entity, player)| ((player.context, player.scene_id), entity))
+        .filter_map(|(entity, player)| Some(((player.context, player.scene_id?), entity)))
         .collect::<HashMap<_, _>>();
 
     for (proxy, scene_entity) in to_resolve {

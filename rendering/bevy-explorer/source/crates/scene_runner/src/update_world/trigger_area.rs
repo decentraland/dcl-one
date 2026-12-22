@@ -303,6 +303,9 @@ pub(super) fn update_triggers(
         };
 
         let mask = trigger_def.collision_mask;
+        // players are found by the player layers alone: a player no scene sees holds a collider
+        // only the local pointer finds
+        let avatar_mask = mask & PLAYER_LAYERS;
         // a scene's context outlives it, so no set is a scene not routed yet: its players wait
         let mut avatar_colliders = (mask & PLAYER_LAYERS != 0)
             .then(|| crdt_contexts.try_for_scene_hash(&scene.hash))
@@ -312,9 +315,9 @@ pub(super) fn update_triggers(
             scene: container.root,
             collision_mask: mask,
             scene_layers: colliders.layers_version(mask),
-            avatar_layers: avatar_colliders
-                .as_ref()
-                .map_or(0, |avatars| avatars.collider_data.layers_version(mask)),
+            avatar_layers: avatar_colliders.as_ref().map_or(0, |avatars| {
+                avatars.collider_data.layers_version(avatar_mask)
+            }),
             pointer_ray: pointer_ray.0.filter(|_| mask & POINTER_LAYER != 0),
         };
         let previous = maybe_active.as_deref().unwrap_or(&no_triggers);
@@ -363,7 +366,7 @@ pub(super) fn update_triggers(
                 let new_avatars = (!avatars_known).then(|| {
                     colliders
                         .get_collider(&collider.0)
-                        .map(|c| avatars.collider_data.intersect_collider(c, mask))
+                        .map(|c| avatars.collider_data.intersect_collider(c, avatar_mask))
                         .unwrap_or_default()
                 });
                 report.events(
