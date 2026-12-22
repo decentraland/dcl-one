@@ -1,3 +1,6 @@
+import type { AvatarTurnBounds } from '@explorer-core/engine/generated'
+import { PREVIEW_MIN_ZOOM, type PreviewZoomRequest, type ScreenRect } from '@explorer-core/engine/protocol'
+
 // The avatar preview's orthographic view, as plain arithmetic: the Shop's framings, and how far a zoomed view may
 // move inside its framing.
 
@@ -87,4 +90,30 @@ export function recentred(y: number, bodyY: number, fromFov: number, toFov: numb
 export function panned(y: number, dy: number, fov: number, bounds: { min: number; max: number }): number {
   if (!Number.isFinite(dy) || fov >= BACKPACK_FOV.pan) return y
   return Math.min(bounds.max, Math.max(bounds.min, y + dy * PAN_PER_PX))
+}
+
+/** Size the entire turn about the current floor pivot. The camera texture can extend
+ *  behind the card, so its centre and the middle of the visible panel can differ. */
+export function turnZoom(
+  bounds: AvatarTurnBounds,
+  camera: Framing,
+  pitchDegrees: number,
+  viewport: ScreenRect,
+  focus: { scale: number; centre: number },
+  { panel, inset }: NonNullable<PreviewZoomRequest['fit']>
+): number | null {
+  const { radius, top, bottom } = bounds
+  if (!(radius > 0 && top > bottom && Number.isFinite(radius + top + bottom))) return null
+  const ppm = viewport.height / (focus.scale * camera.range)
+  const x = viewport.x + viewport.width / 2
+  const floor = viewport.y + viewport.height * focus.centre + camera.centerY * Math.cos(pitchDegrees * Math.PI / 180) * ppm
+  const left = Math.max(panel.x, viewport.x)
+  const right = Math.min(panel.x + panel.width, viewport.x + viewport.width)
+  const above = floor - Math.max(panel.y, viewport.y) - inset
+  const below = Math.min(panel.y + panel.height, viewport.y + viewport.height) - floor
+  const across = Math.min(x - left, right - x) - inset
+  if (!(ppm > 0 && above > 0 && below > 0 && across > 0)) return null
+  const scale = Math.min(1, across / (radius * ppm), top > 0 ? above / (top * ppm) : 1, bottom < 0 ? below / (-bottom * ppm) : 1)
+  // Bound the effect of an outlier vertex while allowing four times the ordinary wheel range.
+  return Number.isFinite(scale) && scale > 0 ? Math.max(PREVIEW_MIN_ZOOM / 4, scale) : null
 }

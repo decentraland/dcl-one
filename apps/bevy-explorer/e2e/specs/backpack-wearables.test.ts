@@ -17,6 +17,8 @@
 // still clicked and must read selected. Port, TestWearablesPagination: an account with one page of
 // wearables has no pager; the scenario is then skipped with that reason, which the report counts
 // apart from a pass.
+// The Fit scenario checks the HUD action on repeated clicks and reopening. The bridge
+// camera tests check the resulting framing and its lifetime.
 import assert from 'node:assert/strict'
 import { spec, until } from '../driver/index.ts'
 import {
@@ -63,6 +65,18 @@ scenario(
   },
   { timeoutMs: 300_000 }
 )
+
+scenario('fit avatar in view stays an action after repeated clicks and reopening', async ({ explorer }) => {
+  await openBackpack(explorer, 'wearables')
+  const fit = { role: 'button', name: 'Fit avatar in view' } as const
+  await explorer.hud.click(fit)
+  await explorer.hud.click(fit)
+  assert.equal((await explorer.hud.get(fit)).checked, undefined)
+  await closePage(explorer, 'backpack')
+  await openBackpack(explorer, 'wearables')
+  assert.equal((await explorer.hud.get(fit)).actionable, true)
+  await closePage(explorer, 'backpack')
+})
 
 scenario(
   'searching wearables for Punk lists results that match',

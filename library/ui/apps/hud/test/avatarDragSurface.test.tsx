@@ -3,14 +3,14 @@
 // the page's own within its bounds toward the pointer's height, given back on unmount (the Shop).
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { useLayoutEffect } from 'react'
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { AvatarDragSurface } from '../features/engine/AvatarDragSurface'
 import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@explorer-core/engine/protocol'
 
 function surface() {
   const onRotate = vi.fn()
   const onZoom = vi.fn()
-  const view = render(<AvatarDragSurface onRotate={onRotate} onZoom={onZoom} />)
+  const view = render(<AvatarDragSurface onRotate={onRotate} onZoom={onZoom} fitClassName="fitView" />)
   const el = view.container.firstElementChild as HTMLElement
   return { el, onRotate, onZoom, view }
 }
@@ -76,6 +76,105 @@ describe('AvatarDragSurface', () => {
     fireEvent.pointerMove(el, { pointerId: 3, clientX: 150 })
     await frame()
     expect(onRotate).not.toHaveBeenCalled()
+  })
+
+  it('releases focus on a pointer click and keeps it on keyboard activation', () => {
+    const { view, onZoom } = surface()
+    const fit = view.getByRole('button', { name: 'Fit avatar in view' })
+    fit.focus()
+    fireEvent.click(fit, { detail: 1 })
+    expect(fit).not.toHaveFocus()
+    fit.focus()
+    fireEvent.click(fit, { detail: 0 })
+    expect(fit).toHaveFocus()
+    expect(onZoom).toHaveBeenCalledTimes(2)
+  })
+
+  it('fits above the controls in screen pixels and continues wheeling from the measured scale', async () => {
+    const { el, onZoom, view } = surface()
+    const fit = view.getByRole('button', { name: 'Fit avatar in view' })
+    Object.defineProperty(el, 'offsetHeight', { value: 800 })
+    el.getBoundingClientRect = () => new DOMRect(10, 60, 250, 400)
+    fit.getBoundingClientRect = () => new DOMRect(230, 420, 20, 20)
+    fireEvent.click(fit)
+    const request = onZoom.mock.calls[0][2]
+    expect(request.panel).toEqual({ x: 10, y: 60, width: 250, height: 360 })
+    expect(request.inset).toBe(16)
+    act(() => request.applied(0.67))
+    fireEvent.wheel(el, { deltaY: -10 })
+    await frame()
+    const zoom = onZoom.mock.calls[1][0]
+    expect(zoom).toBeGreaterThan(0.67)
+    expect(zoom).toBeLessThan(0.7)
+  })
+
+  it.each(['wearables', 'emotes'])('returns to the category on inward scroll after Fit at normal size (%s)', async (tab) => {
+    const framePreview = vi.fn()
+    const onZoom = vi.fn()
+    const onScroll = vi.fn()
+    const view = render(<AvatarDragSurface onRotate={vi.fn()} onZoom={onZoom} onScroll={tab === 'wearables' ? onScroll : null} framePreview={framePreview} fitClassName="fitView" />)
+    const el = view.getByTestId('avatar-drag-surface')
+    Object.defineProperty(el, 'offsetHeight', { value: 400 })
+    el.getBoundingClientRect = () => new DOMRect(0, 0, 240, 400)
+    fireEvent.click(view.getByRole('button', { name: 'Fit avatar in view' }))
+    act(() => onZoom.mock.calls[0][2].applied(1))
+    framePreview.mockClear()
+    fireEvent.wheel(el, { deltaY: -100 })
+    await waitFor(() => expect(framePreview).toHaveBeenLastCalledWith(false))
+    expect(onScroll).not.toHaveBeenCalled()
+    fireEvent.wheel(el, { deltaY: -100 })
+    await frame()
+    expect(onScroll).toHaveBeenCalledTimes(tab === 'wearables' ? 1 : 0)
+    expect(onZoom).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the displayed zoom while Fit waits and after a cancellation', async () => {
+    const { el, onZoom, view } = surface()
+    const fit = view.getByRole('button', { name: 'Fit avatar in view' })
+    Object.defineProperty(el, 'offsetHeight', { value: 400 })
+    el.getBoundingClientRect = () => new DOMRect(0, 0, 240, 400)
+    fit.getBoundingClientRect = () => new DOMRect(200, 360, 40, 40)
+    fireEvent.click(fit)
+    await waitFor(() => expect(fit).toHaveAttribute('aria-busy', 'true'))
+    fireEvent.click(fit)
+    expect(onZoom).toHaveBeenCalledTimes(1)
+    act(() => onZoom.mock.calls[0][2].applied(1, true))
+    expect(fit).not.toHaveAttribute('aria-busy')
+    fireEvent.click(fit)
+    fireEvent.wheel(el, { deltaY: -100 })
+    await frame()
+    expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(1)
+    onZoom.mock.calls[1][2].applied(0.45)
+    fireEvent.wheel(el, { deltaY: -100 })
+    await frame()
+    expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(1)
+  })
+
+  it('fits the avatar on every click and cancels a queued wheel zoom', async () => {
+    const { el, onZoom, view } = surface()
+    const fit = view.getByRole('button', { name: 'Fit avatar in view' })
+    fireEvent.wheel(el, { deltaY: -200 })
+    fireEvent.click(fit)
+    await frame()
+    expect(onZoom).toHaveBeenCalledTimes(1)
+    expect(onZoom).toHaveBeenLastCalledWith(PREVIEW_MIN_ZOOM, 0.5)
+    fireEvent.click(fit)
+    expect(onZoom).toHaveBeenCalledTimes(2)
+    expect(onZoom).toHaveBeenLastCalledWith(PREVIEW_MIN_ZOOM, 0.5)
+  })
+
+  it('drops pending wheel input and resets the zoom when the worn look changes', async () => {
+    const onZoom = vi.fn()
+    const props = { onZoom, onRotate: vi.fn(), fitClassName: 'fitView' }
+    const view = render(<AvatarDragSurface {...props} lookKey="hat" />)
+    const el = view.getByTestId('avatar-drag-surface')
+    fireEvent.click(view.getByRole('button', { name: 'Fit avatar in view' }))
+    fireEvent.wheel(el, { deltaY: -150 })
+    view.rerender(<AvatarDragSurface {...props} lookKey="wings" />)
+    await frame()
+    expect(onZoom.mock.calls).toEqual([[PREVIEW_MIN_ZOOM, 0.5], [1, 0.5, 'outfit']])
+    fireEvent.wheel(el, { deltaY: -100 })
+    await waitFor(() => expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(1))
   })
 
   it('zooms in with the wheel up to its bound, out past the framing to its own, and gives the zoom back on unmount', async () => {

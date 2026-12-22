@@ -18,6 +18,16 @@ use dcl_component::proto_components::{
 use serde::{Deserialize, Serialize};
 use strum_macros::EnumIter;
 
+/// Orthographic extents of the visible avatar through a full turn, in world metres
+/// relative to its pivot. Top and bottom include the viewing pitch.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct AvatarTurnBounds {
+    pub radius: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
 /// The nametag a system scene puts on one of its avatars (`SystemApi::SetAvatarShapeNametag`): the
 /// Explorer's own tag, which the engine draws over the avatar's head. A system scene's avatars get
 /// none from their `AvatarShape` name, only this way.

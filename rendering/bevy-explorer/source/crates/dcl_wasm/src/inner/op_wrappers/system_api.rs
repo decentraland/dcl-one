@@ -299,6 +299,15 @@ pub fn op_set_chat_bubble_text(state: &WorkerContext, message_id: String, messag
 }
 
 #[wasm_bindgen]
+pub async fn op_get_avatar_turn_bounds(
+    state: &WorkerContext,
+    entity: u32,
+    pitch: f32,
+) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_get_avatar_turn_bounds(state.rc(), entity, pitch).await)
+}
+
+#[wasm_bindgen]
 pub fn op_set_avatar_shape_nametag(
     state: &WorkerContext,
     entity: u32,

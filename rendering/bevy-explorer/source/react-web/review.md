@@ -97,6 +97,14 @@ each domain. Config: `playwright.visual.config.ts` (headless, 1600×900, `maxDif
 `panel-notifications` · `panel-emote-wheel` · `panel-communities` · `panel-map` ·
 `minimap-settings` · `backpack-wearables` · `backpack-emotes` · `passport-edit` · `name-edit`.
 
+The hosted Backpack tests check camera requests and whether the preview opens once the avatar
+is ready (`previewFocus.test.tsx` and `backpackPreviewHole.test.tsx`). Check the edge fade
+visually with large wings in the full page and the lobby modal.
+
+The Shop loading panel has no visual baseline yet. The play host's
+`test/inWorldShopWiring.test.tsx` checks the loading announcement, navigation and Close
+button in the menu and lobby. `test/inWorldShop.test.tsx` checks when the preview opens.
+
 Not yet baselined: the Events page (`library/ui/apps/hud/features/events`: the calendar, a day's
 grid, the event detail). Mock mode serves it a week of events around now
 (`library/explorer-core/engine/mockEvents.ts`; `?mock=1&mockEvents=error` fails every read), so a
@@ -301,6 +309,16 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       the avatar on its podium, with nothing of the lobby stage or the world in between and nothing
       of the preview outside the modal; closing hands the live stage back. Jump In loads the world
       (the hold is released) and a failed trip returns to the lobby.
+- [ ] **Backpack and Shop previews**. Check the full pages and the lobby modals with large wings.
+      The sides fade before the controls. Hover over the lower-right button to see “Fit avatar in view”.
+      Check that a sweater stays at normal size, a dog skin fits more closely than large wings,
+      and a second press keeps the same view. Rotate through a full turn and check that the
+      zoom stays fixed. Equip another wearable and check that normal framing returns when the
+      new look appears, even when the wings extend past the edges. In Backpack, changing categories
+      or scrolling inward after fitting restores category framing. Closing the page resets the zoom.
+      Fit uses the pose at the time of the click. An emote can extend outside that view.
+      The Shop backdrop covers the preview until the engine signals readiness or the three-second fallback expires. Switching menu
+      tabs must never reveal the world.
 - [ ] **Passport avatar** (`bridge-scene/src/domains/passportPreview.tsx`,
       `library/ui/apps/hud/features/profile/PassportAvatar.tsx`): a passport, yours or another
       player's, shows a spinner in its left column, then the live avatar fading in and waving once,

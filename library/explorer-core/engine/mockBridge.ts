@@ -1642,8 +1642,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'previewFocus') return
-    // No engine in mock mode — the Shop's stage, emote try-on, turning and zoom have no avatar to show on.
-    if (msg.kind === 'previewStage' || msg.kind === 'previewEmote' || msg.kind === 'previewRotate' || msg.kind === 'previewZoom' || msg.kind === 'previewScroll' || msg.kind === 'previewPan') return
+    if (msg.kind === 'previewZoom') {
+      if (msg.fit) reply({ kind: 'previewFitted', requestId: msg.fit.requestId, zoom: msg.zoom })
+      return
+    }
+    // No engine in mock mode — the Shop's stage, emote try-on, and turning have no avatar to show on.
+    if (msg.kind === 'previewStage' || msg.kind === 'previewEmote' || msg.kind === 'previewRotate' || msg.kind === 'previewScroll' || msg.kind === 'previewPan') return
     if (msg.kind === 'previewAvatar') {
       // No engine in mock mode — avatar preview has nothing to render.
       return

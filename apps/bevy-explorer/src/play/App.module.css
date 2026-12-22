@@ -1,0 +1,8 @@
+.loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--lava-4);
+  pointer-events: auto;
+}

@@ -28,10 +28,9 @@ import type { EngineViewportRegion, PreviewFocus, PreviewNametag, PreviewStageFr
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { splitName } from '@explorer-core/lib/identity'
 import { subscribeHudScale } from '@explorer-core/lib/hudScale'
-import { AvatarDragSurface } from '@hud/features/engine/AvatarDragSurface'
+import { AvatarDragSurface, type ZoomPreview } from '@hud/features/engine/AvatarDragSurface'
 import { EngineViewport } from '@hud/features/engine/EngineViewport'
-import { MainMenuShell } from '@hud/features/menu/MainMenuShell'
-import { BackpackModal } from '@hud/features/backpack/BackpackModal'
+import { ShopShell } from '@hud/features/shop/ShopShell'
 import type { ProfileState, ShopState, TravelOutcome } from '@hud/features/session/useEngineSession'
 import allIcon from '@hud/assets/category-icons/all.png'
 import upperBodyIcon from '@hud/assets/category-icons/upper_body.png'
@@ -105,6 +104,7 @@ export interface InWorldShopProps {
   equipped: Wearable[]
   /** The Backpack's preview: a wearable set on the preview avatar, never saved; null restores the look. */
   preview: (urns: string[] | null) => void
+  fitAtNormalSize?: boolean
   /** Frames the preview avatar, whose framing the Backpack shares. */
   focus: (focus: PreviewFocus) => void
   /** Where the page draws its stage image, for the engine to draw the same behind the avatar, and how the page
@@ -118,13 +118,12 @@ export interface InWorldShopProps {
   rotate: (degrees: number) => void
   /** Zooms the preview avatar's camera to this many times its framing, keeping the height `anchor` of its view
    *  in place (the wheel over it). */
-  zoom: (zoom: number, anchor: number) => void
+  zoom: ZoomPreview
   /** No engine draws the avatar (the UI-only mock): the stage shows whole, without the avatar's window. */
   noEngine?: boolean
   /** Over the lobby: a modal with its own close and no menu bar, as the Backpack opens there. */
   modal?: boolean
-  /** The engine has drawn the avatar in the preview. In the modal the backdrop stays whole until then, as the
-   *  layers under the modal open their holes only once it has. */
+  /** Keep the backdrop whole until the engine has drawn the avatar in the preview. */
   previewReady?: boolean
   /** Emotes tried on on the avatar (TRY ON, playing on select, STOP EMOTE): on wherever an engine draws the
    *  avatar. The engine plays the emote once, then the avatar idles; STOP EMOTE stays until pressed, as the
@@ -219,7 +218,7 @@ async function openWebShop(
 /** How long an item asked for waits for the look to try it on before its panel opens without the try-on. */
 const ASKED_LOOK_WAIT_MS = 3000
 
-export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false, jumpIn, forceRender = NO_FORCE_RENDER }: InWorldShopProps): React.JSX.Element | null {
+export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, fitAtNormalSize, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false, jumpIn, forceRender = NO_FORCE_RENDER }: InWorldShopProps): React.JSX.Element | null {
   // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
   const queryClient = useQueryClient()
@@ -1233,28 +1232,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         onOpenOnWeb={resaleShown.priceWei != null ? () => openNameResale(resaleShown) : undefined}
       />
     ) : null
-  const shell = (body: React.ReactNode): React.JSX.Element =>
-    modal ? (
-      <BackpackModal label="Shop" size="wide" onClose={shop.toggle}>
-        {body}
-      </BackpackModal>
-    ) : (
-      <MainMenuShell
-        active="shop"
-        profileName={p?.name}
-        profilePicture={p?.picture}
-        profileAddress={p?.address}
-        profileClaimed={p?.hasClaimedName}
-        onNavigate={onNavigate}
-        onClose={shop.toggle}
-        transparentBody
-      >
-        {body}
-      </MainMenuShell>
-    )
-  return shell(
+  return (
+    <ShopShell profile={profile} onNavigate={onNavigate} onClose={shop.toggle} modal={modal}>
       <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page} data-theme={holidays ? 'holidays' : undefined}>
-        <div ref={backdrop} className={`${styles.backdrop} ${avatarShown ? '' : styles.landBackdrop} ${noEngine || !avatarShown || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+        <div ref={backdrop} className={`${styles.backdrop} ${avatarShown ? '' : styles.landBackdrop} ${noEngine || !avatarShown || !previewReady ? '' : styles.cutout}`.trim()} aria-hidden="true" />
         {holidays && (
           <div className={styles.snow}>
             <Snowfall depth="back" area="parent" />
@@ -1435,6 +1416,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 <AvatarDragSurface
                   onRotate={rotate}
                   onZoom={zoom}
+                  fitClassName={styles.fitView}
+                  fitAtNormalSize={fitAtNormalSize}
+                  lookKey={JSON.stringify([tryingOn, equipped.map((item) => item.urn).sort(), [...forceRender].sort()])}
                 />
               )}
             </div>
@@ -1720,6 +1704,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           </div>
         )}
       </div>
+    </ShopShell>
   )
 }
 

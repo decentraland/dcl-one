@@ -308,6 +308,12 @@ pub enum SystemApi {
         entity: u32,
         nametag: Option<AvatarShapeNametag>,
     },
+    /// Only the requesting system scene's own avatar may be measured.
+    GetAvatarTurnBounds {
+        entity: u32,
+        pitch_degrees: f32,
+        reply: RpcResultSender<Option<AvatarTurnBounds>>,
+    },
     // Voice chat (private calls and community streams)
     /// Emits the voice chat state now and whenever it changes, until dropped.
     GetVoiceChatStateStream(RpcStreamSender<VoiceChatState>),

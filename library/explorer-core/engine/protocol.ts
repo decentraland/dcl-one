@@ -2647,6 +2647,8 @@ export type PreviewFocus = 'body' | 'head' | 'top' | 'bottom' | 'shoes'
 export interface PreviewFocusRequest {
   kind: 'previewFocus'
   focus: PreviewFocus
+  /** Restore the selected category when the equipped look becomes visible. */
+  outfitChanged?: boolean
 }
 
 /** The Shop's stage around the preview avatar: where the page draws its stage image on screen, in CSS
@@ -2701,14 +2703,19 @@ export interface PreviewRotateRequest {
   stage?: 'lobby'
 }
 
-/** Zoom the preview avatar's camera: `zoom` × the framing in use (1 is the framing as it is, PREVIEW_MIN_ZOOM to
- *  PREVIEW_MAX_ZOOM). Zoomed in, what is at `anchor` stays where it is: a height in the camera's view, 0 its top and
- *  1 its bottom (the pointer's, as the page's wheel over the avatar asks), and the view stays inside the framing.
- *  Zoomed out, the view widens about the avatar's feet, which stay on the stage's floor where the framing puts them. */
+/**
+ * A zoom of 1 uses the current framing. Zooming in preserves the height at
+ * `anchor` (0 at the top, 1 at the bottom). Zooming out keeps the feet on the floor.
+ */
 export interface PreviewZoomRequest {
   kind: 'previewZoom'
   zoom: number
   anchor: number
+  /** An equip holds the old view until the replacement is visible. */
+  outfitChanged?: boolean
+  /** Fit the rendered avatar inside this panel, above the controls. The inset clears
+   *  the edge fade in CSS pixels. Use zoom as a fallback on an older renderer. */
+  fit?: { requestId: number; panel: ScreenRect; inset: number }
 }
 
 /** The wheel over the Backpack's preview avatar: `delta` is how far it turned, PREVIEW_SCROLL_PER_NOTCH a
@@ -2796,7 +2803,7 @@ export interface PassportPreviewStateMessage {
 /** The furthest the preview avatar's camera zooms in: the head framing is 2.5× the whole body. */
 export const PREVIEW_MAX_ZOOM = 2.5
 
-/** The furthest it zooms out: a view 2.5× the whole body's, for an emote whose props reach well past the avatar. */
+/** Lower limit for ordinary wheel zoom. Fit can go wider for an oversized outfit. */
 export const PREVIEW_MIN_ZOOM = 0.4
 
 /** What one notch of the wheel counts for in previewScroll's `delta`. */
@@ -3228,6 +3235,7 @@ export type SceneToPage =
   | LobbyStagePresetsMessage
   | SigninStageReadyMessage
   | AvatarPreviewReadyMessage
+  | { kind: 'previewFitted'; requestId: number; zoom: number; cancelled?: boolean }
   | PassportPreviewStateMessage
   | MinimapReadyMessage
   | GalleryMessage
