@@ -310,6 +310,22 @@ the grace period, the connector can remain unowned and upgrades return 503.
    with session-affine connections. Even the default primary now takes the lease.
    If job leases are disabled, set `CONNECTOR_ENABLED=false`. Start a second candidate. Verify both APIs are ready,
    exactly one connector is ready and the other refuses upgrades with 503.
+
+   To [prefer a replacement during a planned handoff](../../docs/adr/2026-12-11-connector-role-lease.md#planned-rollout),
+   set `CONNECTOR_ROLLOUT_COHORT` on every candidate. When all candidates
+   share one Kubernetes Deployment, use the Downward API field
+   `metadata.labels['pod-template-hash']`. Across Deployments, assign the
+   same value to all candidates retiring together and a different value to
+   their replacements, or leave it unset.
+
+   Set `JOB_LEASE_KEEPALIVE_MS=3000` and `JOB_LEASE_POLL_MS=3000` together
+   so a standby can poll within the five-second preference window. The
+   default 15 s poll can miss it. Allow five seconds after socket and
+   subscriber teardown in `SERVE_DRAIN_DELAY_MS`, for example `20000` when
+   teardown takes under 15 seconds. Early exit releases the marker. If only
+   the retiring cohort is available, peers that see the marker retry every
+   250–500 ms until it expires.
+
 4. Probe each process directly. Before admitting a replacement, wait for
    `/health/rollout` to return 200. It uses the one-second health snapshot,
    requires all HTTP checks plus PostgreSQL and configured NATS connectivity,

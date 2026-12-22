@@ -5,6 +5,7 @@ import { CopyFeedback } from '../../../components/CopyFeedback/CopyFeedback'
 import { KebabMenu, type MenuTriggerProps } from '../../../components/ContextMenu/KebabMenu'
 import { GeneralMenu, MenusShare } from '../../../foundations/icons'
 import { GeneralShareOutline } from '../../../foundations/icon-additions'
+import { useProfileCopy } from './profile-copy'
 
 export type MoreAction = {
   label: string
@@ -29,9 +30,10 @@ export function ProfileMoreActions({
   label?: string
   triggerRef?: RefObject<HTMLButtonElement | null>
 }) {
+  const copy = useProfileCopy()
   return (
     <KebabMenu
-      label={label ?? 'More actions'}
+      label={label ?? copy.moreActions}
       items={(close) =>
         actions.map((action) => ({
           label: action.label,
@@ -65,19 +67,20 @@ export function ProfileShareMenu({
   onShare?: () => void
   triggerRef?: RefObject<HTMLButtonElement | null>
 }) {
+  const text = useProfileCopy()
   return (
     <CopyFeedback
       as="div"
       value={href}
-      successAnnouncement="Profile link copied"
-      errorAnnouncement="Couldn't copy the link"
+      successAnnouncement={text.profileLinkCopied}
+      errorAnnouncement={text.linkCopyFailed}
     >
       {(copy) => (
         <ProfileMoreActions
           triggerRef={triggerRef}
           actions={[
             {
-              label: 'Share profile',
+              label: text.shareProfile,
               icon: <GeneralShareOutline size={18} aria-hidden="true" />,
               onSelect: () => {
                 onShare?.()

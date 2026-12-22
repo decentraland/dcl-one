@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Alert, Button, CheckboxLabel, InputWebCreatorTools, SegmentedSwitchText, dclLogoUrl } from "@dcl/one-ui";
 import { subscribeSiteNewsletter } from "@web-core/newsletter";
+import { completeReferralSignup } from "@/data/lib/catalyst/social/referrals";
 import { getIdentity } from "@/data/lib/auth/session";
 import { isIdentityExpired } from "@/data/lib/auth/expiry";
 import type { AuthIdentity } from "@/data/lib/auth/types";
@@ -40,7 +41,9 @@ export default function QuickSetup({ target }: { target: string }) {
   // A timed-out write may already have landed. Keep the submitted opt-in
   // until a read confirms the profile, and consume it only once.
   const pendingEmail = useRef<string | null>(null);
-  const finish = useCallback(async () => {
+  const finish = useCallback(async (identity: AuthIdentity, signal?: AbortSignal) => {
+    await completeReferralSignup(identity, signal);
+    if (signal?.aborted) return;
     const address = pendingEmail.current;
     pendingEmail.current = null;
     if (address) {
@@ -77,7 +80,7 @@ export default function QuickSetup({ target }: { target: string }) {
       const previous = await readProfile(identity.signer, signal);
       if (signal.aborted) return;
       if (hasName(previous)) {
-        await finish();
+        await finish(identity, signal);
         return;
       }
       const existing = currentAppearance(previous);
@@ -106,7 +109,7 @@ export default function QuickSetup({ target }: { target: string }) {
       setBusy(false);
       return;
     }
-    await finish();
+    await finish(setup.identity);
   }
 
   const valid = profileName.test(name);

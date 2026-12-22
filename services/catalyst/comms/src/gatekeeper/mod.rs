@@ -1136,12 +1136,13 @@ impl CommsState {
         jobs: &Jobs,
         sockets: Arc<dyn admission::cluster::sockets::IslandSockets>,
         role: &'static str,
+        rollout_cohort: Option<String>,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
     ) -> tokio_util::sync::CancellationToken {
         let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> = Arc::new(
             admission::cluster::gateway::StateGateway::leased(self.clone()),
         );
-        self.start_island_feed_leased_through(jobs, sockets, gateway, role, term)
+        self.start_island_feed_leased_through(jobs, sockets, gateway, role, rollout_cohort, term)
     }
 
     pub(crate) fn start_island_feed_leased_through(
@@ -1150,6 +1151,7 @@ impl CommsState {
         sockets: Arc<dyn admission::cluster::sockets::IslandSockets>,
         gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway>,
         role: &'static str,
+        rollout_cohort: Option<String>,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
     ) -> tokio_util::sync::CancellationToken {
         let runtime = admission::cluster::ClusterRuntime::with_gateway(
@@ -1160,7 +1162,7 @@ impl CommsState {
         );
         runtime.subscriber.attach_sockets(sockets);
         self.connector_term.get_or_init(Default::default);
-        let cancel = runtime.start_leased(jobs, role, term);
+        let cancel = runtime.start_leased(jobs, role, rollout_cohort, term);
         *self.island_feed.lock() = Arc::downgrade(&runtime.subscriber);
         cancel
     }

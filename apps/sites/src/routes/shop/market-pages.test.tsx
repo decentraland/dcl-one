@@ -3,6 +3,7 @@ import "@/features/shop/test-setup";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { decodeFunctionData, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
@@ -18,7 +19,7 @@ import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MA
 import type { Bid } from "@shop/market/lib/api";
 import { fakeChain, fakeWallet, legacyBidStub, PENDING, STALL, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop, testIdentity } from "./market-test-harness";
-import { createBidTrade } from "@/features/shop/market/lib/trades";
+import { createBidTrade, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { resetShopQueries } from "@shop/discovery/queryCache";
 import { reviewAttempt } from "@shop/model/review";
 import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
@@ -37,6 +38,11 @@ const originalFetch = globalThis.fetch;
 let relayed: Hex[] = [];
 
 // An offer goes out under a Web Lock, which jsdom has none of.
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => void Object.defineProperty(navigator, "locks", { value: createFakeLocks(), configurable: true }));
 afterEach(() => void Reflect.deleteProperty(navigator, "locks"));
 
@@ -497,6 +503,12 @@ describe("Transfer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     return screen.findByTestId("shop-transfer-confirm");
   };
+  /** Confirms it, once what is at the address was read. */
+  const confirm = async (review: HTMLElement) => {
+    const transfer = within(review).getByRole("button", { name: "Transfer" });
+    await waitFor(() => expect(transfer).toBeEnabled());
+    fireEvent.click(transfer);
+  };
 
   it("the owner transfers a Polygon wearable gasless, over its page, once they confirm the address", async () => {
     const wallet = fakeWallet();
@@ -517,13 +529,13 @@ describe("Transfer", () => {
     expect(await screen.findByPlaceholderText("0x...")).toHaveValue(BOOK.reseller);
     expect(relayed).toHaveLength(0);
 
-    fireEvent.click(within(await address(BOOK.reseller)).getByRole("button", { name: "Transfer" }));
+    await confirm(await address(BOOK.reseller));
     const done = await screen.findByTestId("shop-transfer-done");
     expect(done).toHaveTextContent("Neon Jacket is on its way to");
     expect(done).toHaveTextContent("It can take a few minutes to show up in their items.");
     const inner = decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]! }).args![1] as Hex;
     const call = decodeFunctionData({ abi: ERC721_ABI, data: inner });
-    expect(call.functionName).toBe("transferFrom");
+    expect(call.functionName).toBe("safeTransferFrom");
     expect(String(call.args![1]).toLowerCase()).toBe(BOOK.reseller.toLowerCase());
     fireEvent.click(within(done).getByRole("button", { name: "Go to my items" }));
     await waitFor(() => expect(m.router.state.location.pathname).toBe("/shop/my-items"));
@@ -578,7 +590,7 @@ describe("Transfer", () => {
     expect(await within(review).findByTestId("shop-transfer-address-name")).toHaveTextContent(/^Ada$/);
     // The address itself is still there to check.
     expect(within(review).getByTestId("shop-transfer-address").textContent).toBe(BOOK.reseller);
-    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+    await confirm(review);
     const done = await screen.findByTestId("shop-transfer-done");
     expect(done).toHaveTextContent("Neon Jacket is on its way to Ada.");
     expect(within(done).getByTitle(BOOK.reseller)).toHaveTextContent("Ada");
@@ -590,10 +602,10 @@ describe("Transfer", () => {
     mountShop({ path, who: "web2", wallet, host: { provider: () => wallet }, routes: [nfts([owned(wallet.address)])] });
     const review = await address(BOOK.reseller);
     expect(within(review).getByTestId("shop-transfer-warning")).toHaveTextContent("There is no network fee.");
-    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+    await confirm(review);
     expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
     const inner = decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]! }).args![1] as Hex;
-    expect(decodeFunctionData({ abi: ERC721_ABI, data: inner }).functionName).toBe("transferFrom");
+    expect(decodeFunctionData({ abi: ERC721_ABI, data: inner }).functionName).toBe("safeTransferFrom");
   });
 
   it("a web2 owner whose transfer the relay refuses is told so, never that they cancelled it, whatever it says", async () => {
@@ -605,7 +617,7 @@ describe("Transfer", () => {
     globalThis.fetch = (async (url: string, init?: RequestInit) =>
       init?.method === "POST" && String(url).includes("/transactions") ? new Response(JSON.stringify({ ok: false, message: "User rejected the request.", error: "relay_disabled", not_sent: true }), { status: 503 }) : before(url, init)) as typeof fetch;
     onTestFinished(() => void (globalThis.fetch = before));
-    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+    await confirm(review);
     expect(await within(screen.getByTestId("shop-transfer")).findByRole("alert")).toHaveTextContent("A transfer with no network fee isn't available right now. Nothing was sent.");
     expect(wallet.sent).toHaveLength(0);
   });
@@ -621,7 +633,7 @@ describe("Transfer", () => {
       return before(url, init);
     }) as typeof fetch;
     onTestFinished(() => void (globalThis.fetch = before));
-    fireEvent.click(within(review).getByRole("button", { name: "Transfer" }));
+    await confirm(review);
     expect(await screen.findByTestId("shop-transfer-unknown")).toHaveTextContent("Check whether it's still in My items before you try again.");
     expect(screen.getByRole("dialog", { name: /^Check your items/ })).toBeInTheDocument();
   });

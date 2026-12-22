@@ -369,12 +369,15 @@ pub async fn sync_listing(
             matches!(chain, index::RentalsChain::Mainnet)
                 || nft.is_some_and(|asset| asset.land_cursor_updated_at.is_some())
         });
-    if let Some(chain) = chain
-        && index::fold_listing(pool, chain, &venue, id, now)
-            .await?
-            .is_none()
-    {
-        return Ok(SyncOutcome::RentalsUnavailable);
+    if let Some(chain) = chain {
+        let Some(written) = index::fold_listing(pool, chain, &venue, id, now).await? else {
+            return Ok(SyncOutcome::RentalsUnavailable);
+        };
+        // The fold commits before the independent LAND checks below, which
+        // can return early. Only mainnet listings feed the map.
+        if written > 0 && chain == index::RentalsChain::Mainnet {
+            crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
+        }
     }
     let mut tx = pool.begin().await?;
     if let Some(expected) = nft.and_then(|n| n.land_cursor_updated_at) {
@@ -1293,6 +1296,11 @@ mod tests {
             return;
         };
         let pool = &db.pool;
+        let mut listener = sqlx::postgres::PgListener::connect_with(pool)
+            .await
+            .unwrap();
+        listener.listen("catalyst_jobs").await.unwrap();
+        let topic = crate::shared::notifications::wake::MAP_INPUTS;
         let id = listing(pool, LAND_REGISTRY_MAINNET, "33", 33).await;
         publish_rentals_index(pool).await;
         let bump = index::decode_log(
@@ -1338,6 +1346,21 @@ mod tests {
             SyncOutcome::RentalsUnavailable
         );
         assert_eq!(state_of(pool, id).await, open());
+        crate::jobs::assert_no_hint(pool, &mut listener, topic).await;
+        sqlx::query("UPDATE shop.chain_cursor SET folded_block=last_block WHERE indexer='rentals'")
+            .execute(pool)
+            .await
+            .unwrap();
+        sync_listing(pool, id, None, Utc::now()).await.unwrap();
+        assert_eq!(state_of(pool, id).await, cancelled(index::CANCEL_NONCE));
+        let hint = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .expect("committed fold wakes the grid")
+            .unwrap();
+        assert_eq!(hint.payload(), topic);
+        sync_listing(pool, id, None, Utc::now()).await.unwrap();
+        crate::jobs::assert_no_hint(pool, &mut listener, topic).await;
+        drop(listener);
         db.drop().await;
     }
 

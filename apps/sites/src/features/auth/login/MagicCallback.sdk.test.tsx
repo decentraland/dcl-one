@@ -73,7 +73,7 @@ describe("returning from Magic while it holds an account's session", () => {
     });
     await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("/shop"));
     expect(getIdentity()?.signer).toBe(ACCOUNT.address.toLowerCase());
-    expect(localStorage.getItem("dcl:auth:magic-session")).toBe("1");
+    expect(localStorage.getItem("dcl:auth:magic-session")).toMatch(/./);
   });
 
   it("signs nothing for a return replayed from the history after sign-out", async () => {

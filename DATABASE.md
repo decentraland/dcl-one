@@ -393,7 +393,9 @@ Invariants:
   transaction back at once and keeps the leases. An operation that outlasts the
   keepalive on the client, or an error that ends the backend, loses every
   lease. The session's own statements (acquire, release, the keeper's check)
-  drop it on any error.
+  drop it on any error. An optional handoff probe that hits a lock or
+  statement timeout releases the lock and retries on the next poll. Other
+  refused probes can proceed to the claim while the session is healthy.
 - Control operations bound their transactions at 2 s with `SET LOCAL`, which
   replaces the session's bound inside them, so `JOB_LEASE_KEEPALIVE_MS` is at
   least 3000.
@@ -411,6 +413,29 @@ Invariants:
 - A lease stops a job only at its next cancellation point. A process notices a
   lost session within about two keepalives, and the pass it is running may
   still finish. The fence below keeps that pass's transactions from committing.
+
+During a [planned connector handoff](docs/adr/2026-12-11-connector-role-lease.md#planned-rollout)
+with `CONNECTOR_ROLLOUT_COHORT`, the outgoing holder spends up to 250 ms
+marking its cohort on one ordinary pool connection before unlocking. It skips
+the marker if that would hold the last available connection during HTTP drain.
+It reads the current fence by primary key and takes a transaction advisory
+lock on a single bigint derived from namespace, job, cohort and generation.
+This key space is separate from the two-integer lease locks. The marker
+transaction has a 200 ms statement timeout, rolls back after five seconds
+or ends earlier on process exit, and sets a six-second
+`idle_in_transaction_session_timeout` as a backstop. A configured candidate
+that takes the session lock probes the same key for its own cohort in one
+implicit transaction before claiming a generation. On a matching marker it
+unlocks and checks that generation alone every 250–500 ms on the ordinary
+pool. This adds up to four short transactions per second per deferring peer
+while leaving the session lock free for a successor. Each sets a local
+statement timeout of at most 80 ms, reads the fence by primary key and rolls
+back. The client budget is 100 ms including pool checkout. On expiry,
+generation change or probe error the peer retries normal acquisition and
+checks the marker again after taking the lock. A candidate ignores even a
+persistent marker five seconds after first observing it for that generation.
+A busy lease keeps the ordinary poll interval with no extra query. The marker
+writes no rows.
 
 `ops.job_lease_fence` is the fencing generation of each lease: one row per
 lease name ever taken in a namespace (`namespace`, `name`, the name's lock key
@@ -13993,11 +14018,13 @@ builds it from its own indexes.
 - **Job:** `explorer-map-grid` (`explore/src/api/map/mod.rs`, `watch`),
   leased, started once the land-authz index and Shop's reader are attached,
   whatever `EXPLORER_MIRRORS_ENABLED` says. The shared job listener wakes
-  the lease holder for LAND folds and `explorer-map-inputs`. The latter
-  covers changed LAND listings, rental writes, and Ethereum NFT, trade or
-  rental passes that publish written rows, rewind or rebuild. Polygon and
-  empty publication renewals do not wake the grid. A write published on a
-  later empty pass is covered by the freshness deadline.
+  the lease holder on every `land_fold` publication, even an empty one
+  (normally every 120 seconds). The separate `explorer-map-inputs` topic
+  covers changed LAND listings, rental writes including individual listing
+  refreshes, and Ethereum NFT, trade or rental passes that publish written
+  rows, rewind or rebuild. Polygon and empty marketplace renewals do not
+  emit this hint. The freshness deadline covers a write published on a
+  later empty pass.
   Signals coalesce with a 5 s minimum gap. Steady marks are checked by the
   next one-minute `checked_at` deadline even after a dropped hint or a
   write from an older binary. The 5 s cadence remains during recovery,

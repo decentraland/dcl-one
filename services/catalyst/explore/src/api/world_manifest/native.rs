@@ -459,6 +459,24 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    pub(in crate::api) async fn wait(
+        &self,
+        ctx: &JobContext,
+        signal: Option<&tokio::sync::Notify>,
+        failures: u32,
+        now: Instant,
+    ) -> bool {
+        let (delay, wake) = if failures == 0 {
+            (self.next_check(now), signal)
+        } else {
+            let backoff = WATCH_INTERVAL
+                .saturating_mul(1 << failures.min(8))
+                .min(RETRY_MAX);
+            (backoff, None)
+        };
+        crate::jobs::wait_for_wake(&ctx.cancel, delay, wake, WATCH_INTERVAL).await
+    }
+
     // A hold or a failed record must be revisited at the original cadence.
     pub(in crate::api) fn next_check(&self, now: Instant) -> Duration {
         match (&self.steady, &self.recorded) {
@@ -945,22 +963,15 @@ pub async fn watch(
     let mut watcher = Watcher::default();
     let mut failures = 0u32;
     loop {
-        let wait = match watcher.tick(state, ctx, Instant::now()).await {
-            Ok(_) => {
-                failures = 0;
-                watcher.next_check(Instant::now())
-            }
+        match watcher.tick(state, ctx, Instant::now()).await {
+            Ok(_) => failures = 0,
             Err(e) => {
                 failures = failures.saturating_add(1);
                 tracing::warn!(error = %format!("{e:#}"), "world manifest pass failed");
                 ctx.error(format!("{MIRROR}: {e:#}"));
-                WATCH_INTERVAL
-                    .saturating_mul(1 << failures.min(8))
-                    .min(RETRY_MAX)
             }
-        };
-        let wake = if failures == 0 { signal } else { None };
-        if !crate::jobs::wait_for_wake(&ctx.cancel, wait, wake, WATCH_INTERVAL).await {
+        }
+        if !watcher.wait(ctx, signal, failures, Instant::now()).await {
             return Ok(());
         }
     }
