@@ -25,7 +25,8 @@ export function runtimeShopConfig(chain: string | undefined, manager: string | u
 
 function deployment() {
   if (typeof window !== "undefined") {
-    const config = window.__DCL_PUBLIC__;
+    // Standalone hosts such as Creator Hub do not declare the Sites document globals.
+    const config = (window as { __DCL_PUBLIC__?: { shopChainId?: string; shopCreditsManager?: string } }).__DCL_PUBLIC__;
     return runtimeShopConfig(config?.shopChainId, config?.shopCreditsManager);
   }
   // Server rendering runs before the document has published the root loader's settings.
