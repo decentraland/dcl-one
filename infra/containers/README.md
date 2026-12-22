@@ -5,7 +5,7 @@ are external. Explorer images: pipeline.
 
 | Output (local tag) | Command | State |
 | --- | --- | --- |
-| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
+| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `linker`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
@@ -89,6 +89,7 @@ are external. Explorer images: pipeline.
   reader password and nothing else secret. Open 5000 to the gateway alone (it trusts the gateway's single
   `X-Real-IP`, `SCENE_INSIGHTS_TRUSTED_PROXY_CIDRS`) and probe 5001.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
+- Run [`catalyst linker`](../../services/catalyst/docs/linker.md) separately. Mount the read-only operator key only in that container. It needs no database.
 - Profile pictures are drawn by `catalyst profile-images`, a process beside `serve`
   ([decision](../../docs/adr/2026-12-01-profile-image-worker.md)). The APIs image does not carry its
   renderer, the Explorer's `avatar_render`; the profile-images image does (`.#image-profile-images`,

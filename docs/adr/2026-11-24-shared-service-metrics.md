@@ -27,6 +27,7 @@ A scrape reports observations made by one running process. For example, a Builde
 | `catalyst pulse` | `PULSE_METRICS_BIND` | `127.0.0.1:5005/metrics` |
 | `catalyst-message-router` | `MESSAGE_ROUTER_METRICS_BIND` | `127.0.0.1:5007/metrics` |
 | `catalyst index` | `INDEX_METRICS_BIND` | `127.0.0.1:5008/metrics` |
+| `catalyst linker` | `LINKER_METRICS_BIND` | Disabled unless set, loopback only on `/metrics` |
 | `catalyst profile-images` | `PROFILE_IMAGES_METRICS_BIND` | `127.0.0.1:5009/metrics` |
 | `catalyst-scene-insights` | `SCENE_INSIGHTS_HEALTH_BIND` | `0.0.0.0:5001/metrics` |
 
@@ -36,7 +37,7 @@ assumes a collector in the same network namespace. Restrict its probe listener t
 and health checks. It serves `/health/live`, `/health/ready` and `/metrics`. The signed creator
 routes stay on the API listener.
 
-Serve and index enforce a loopback bind. Pulse, the message router and profile-images default to loopback and also accept other bind addresses. For those roles, restrict access to the configured socket at deployment. The message router also serves its health checks on that listener (`/health/live`, `/health/ready`), and profile-images its readiness on `/health`. Every listener made by `Registry::listen` answers `/health` with `OK`; one made by `Registry::listen_with` answers the `/health` the process gives it.
+Serve, index and linker enforce a loopback bind. Pulse, the message router and profile-images default to loopback and also accept other bind addresses. For those roles, restrict access to the configured socket at deployment. The message router also serves its health checks on that listener (`/health/live`, `/health/ready`), and profile-images its readiness on `/health`. Every listener made by `Registry::listen` answers `/health` with `OK`; one made by `Registry::listen_with` answers the `/health` the process gives it.
 
 For a collector sharing the network namespace of one instance of each role, the following Prometheus configuration uses the default path `/metrics`. In a fleet, discover each replica and preserve its identity in the target labels. Local development stacks can assign different ports.
 

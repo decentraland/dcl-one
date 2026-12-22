@@ -47,10 +47,13 @@ Both time bounds are optional and inclusive. Dates without a time mean
 midnight UTC. Use RFC 3339 for an exact instant. Plots are canonical
 coordinates between -200 and 200. Grants for one wallet combine. Entries
 marked `onlyDev` are ignored unless `--include-dev-grants` is explicitly set
-on a test deployment. A valid empty array withdraws all grants.
+on a test deployment. A valid array replaces all grants. An empty array
+withdraws all grants. Malformed rows and invalid dates skip the row. Invalid
+addresses or plots are dropped individually. Check warnings by array index.
+If no usable rows remain, the new snapshot authorizes nobody.
 
 The service refreshes on startup and 60 seconds after each attempt. A failed
-read or invalid document leaves the previous snapshot in effect for at most
+read, invalid JSON or non-array document leaves the previous snapshot in effect for at most
 five minutes from its successful load. The document limit is 4 MiB. The
 service refuses new signatures and fails readiness without a fresh snapshot.
 For immediate revocation stop ingress and drain the signing process.
@@ -66,7 +69,10 @@ For immediate revocation stop ingress and drain the signing process.
 3. Confirm the client can query `GET /content/available-content` and send
    `POST /content/entities`. The creator signs the exact scene CID using
    an ECDSA chain, optionally with an unexpired ephemeral delegation. The
-   service checks the scene type and the metadata parcel set. Inspect the
+   client must send all text fields including `entityId`, authentication
+   and any partial flag before the first file. The service checks the
+   signature and an active grant before files, then rechecks the signature
+   and parcel grants before signing. It checks the scene type and the metadata parcel set. Inspect the
    target for the same entity ID and the operator's signature.
 4. For CIDv1 batches include the form field `partial=true`. The optional
    query flag must agree. Expect 202 and missing hashes until complete.
@@ -77,13 +83,29 @@ For immediate revocation stop ingress and drain the signing process.
 5. Repeat with an ungranted parcel and confirm refusal before upload.
    Check the deployment log by CID and status. Avoid logging request bodies.
 
-Each process admits four uploads and sixteen availability requests at once.
-Allow for up to 1 GiB of buffered file data plus allocator, decoding,
-HTTP and runtime overhead. Each batch holds up to 256 MiB of files,
+## Capacity and shutdown
+
+Each process reserves up to 1 GiB for incoming file and field bytes across
+all batches through forwarding. Allow extra memory for allocator capacity,
+decoding, HTTP and runtime overhead. Each batch holds up to 256 MiB of files,
 3,000 files, 100 MiB per file, 10 MiB for the scene, and 100 text fields
-of up to 100 KiB each. The full multipart limit is 272 MiB. The body and
-upload each have a 180-second deadline. Size ingress timeouts accordingly.
-The signing service needs no database.
+of up to 100 KiB each. The full multipart limit is 272 MiB. The signing
+service needs no database.
+
+Receipt allows 300 seconds with a 30-second idle limit. After receipt,
+up to four batches can proceed to verification and forwarding. Sixteen
+availability reads can run independently. Both queues wait up to two
+seconds. Exhausting the byte budget or timing out in either queue returns
+503 with `Retry-After: 2`. A staged read allows 20 seconds. Forwarding
+allows 600 seconds and sends `X-Upload-Origin: dcl_linker` and
+`X-Extend-CF-Timeout: 600`. A peer timeout returns 504. Check the entity
+on the target before retrying as the peer may have committed it.
+
+On SIGTERM or SIGINT readiness fails and new uploads receive 503. After
+ten seconds the listener closes and existing requests drain. Allow for
+receipt, queueing, staged reads and forwarding in the ingress timeout.
+Use `terminationGracePeriodSeconds: 1020` to cover these deadlines, the
+drain delay and processing overhead.
 
 Set `LINKER_METRICS_BIND` to a separate loopback socket for Prometheus
 scrapes on `/metrics`. The counters are `linker_ping_counter` by path,

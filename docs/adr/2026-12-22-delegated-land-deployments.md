@@ -22,6 +22,14 @@ chain with its own signature over that same ID and submits the original
 files to a fixed Catalyst. The target sees the operator as deployer and
 still checks the upload under its normal rules.
 
+Check the creator and require an active grant before reading files. Combine
+active grants for that creator and recheck every parcel before signing.
+Skip invalid rows so a typo cannot block unrelated creators. A valid list
+replaces the entire snapshot, even when no usable grants remain.
+
+Limit bytes during receipt and reserve forwarding capacity only after
+receipt. This keeps slow senders from occupying all four forwarding slots.
+
 ## Consequences
 
 The target owns staging and commit. Any replica with the same wallet, grants

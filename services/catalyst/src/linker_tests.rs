@@ -24,20 +24,27 @@ fn grants_use_live_windows_and_union_only_the_same_wallet() {
     let list = Grants::parse(doc.as_bytes(), false).unwrap();
     let plots = ["0,0".into(), "1,0".into()];
     let now = date("2026-01-02T00:00:00Z").unwrap();
-    assert!(list.allows(&owner, &plots, now));
-    assert!(!list.allows(&owner, &plots, date("2026-01-01").unwrap()));
-    assert!(!list.allows(&owner, &plots, date("2026-02-01T00:00:01Z").unwrap()));
+    assert!(list.authorize(&owner, &plots, now).is_ok());
+    assert!(
+        list.authorize(&owner, &plots, date("2026-01-01").unwrap())
+            .is_err()
+    );
+    assert!(
+        list.authorize(&owner, &plots, date("2026-02-01T00:00:01Z").unwrap())
+            .is_err()
+    );
     for invalid in ["2,0", "0,1", "00,0", "0,-0", "201,0"] {
-        assert!(!list.allows(&owner, &[invalid.into()], now));
+        assert!(list.authorize(&owner, &[invalid.into()], now).is_err());
     }
-    assert!(!list.allows(&owner, &[], now));
+    assert!(list.authorize(&owner, &[], now).is_err());
     assert!(
         Grants::parse(doc.as_bytes(), true)
             .unwrap()
-            .allows(&owner, &["2,0".into()], now)
+            .authorize(&owner, &["2,0".into()], now)
+            .is_ok()
     );
     assert!(Grants::parse(b"[]", false).unwrap().leases.is_empty());
-    assert!(Grants::parse(b"[{}]", false).is_err());
+    assert!(Grants::parse(b"[{}]", false).unwrap().leases.is_empty());
 }
 
 #[test]
@@ -103,6 +110,7 @@ struct Fixture {
     grants: watch::Sender<Option<Arc<Grants>>>,
     received: mpsc::Receiver<Batch>,
     client: Client,
+    server: Shared,
 }
 
 impl Fixture {
@@ -113,8 +121,15 @@ impl Fixture {
                 .route(
                     "/content/entities",
                     post(
-                        move |OriginalUri(uri): OriginalUri, form: Multipart| async move {
-                            let data = Batch::read(form).await.unwrap();
+                        move |OriginalUri(uri): OriginalUri,
+                              headers: axum::http::HeaderMap,
+                              form: Multipart| async move {
+                            assert_eq!(headers["x-upload-origin"], "dcl_linker");
+                            assert_eq!(headers["x-extend-cf-timeout"], "600");
+                            let data = Batch::read(form, &Semaphore::new(MAX_BATCH), |_| Ok(()))
+                                .await
+                                .unwrap()
+                                .0;
                             assert_eq!(
                                 uri.query() == Some("partial=true"),
                                 data.fields.contains_key("partial")
@@ -155,22 +170,25 @@ impl Fixture {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
-        let url = listen(router(Arc::new(Server {
+        let server = Arc::new(Server {
             client: client.clone(),
             peer,
             public: "https://linker.example.org".into(),
             wallet,
             grants: rx,
-            uploads: Semaphore::new(1),
+            draining: AtomicBool::new(false),
+            budget: Semaphore::new(MAX_BATCH),
+            forwards: Semaphore::new(4),
             reads: Semaphore::new(1),
-        })))
-        .await;
+        });
+        let url = listen(router(server.clone())).await;
         Self {
             url,
             user,
             delegate,
             grants: updates,
             received,
+            server,
             client,
         }
     }
@@ -209,12 +227,16 @@ async fn full_upload_replaces_the_chain_and_preserves_files() {
     let (id, bytes) = scene();
     let asset = hash_bytes_v1(b"asset");
     let form = f
-        .form(&id, Some(bytes.clone()), false)
+        .form(&id, None, false)
         .text(
             "authChain",
             dcl_auth::create_simple_auth_chain(&f.user, &id)
                 .unwrap()
                 .to_string(),
+        )
+        .part(
+            id.clone(),
+            Part::stream(bytes.clone()).file_name(id.clone()),
         )
         .part(
             asset.clone(),
@@ -255,7 +277,7 @@ async fn partial_batches_recheck_staged_bytes_and_revocations() {
 async fn refused_requests_never_reach_upload() {
     let (id, bytes) = scene();
     let mut f = Fixture::new(Bytes::new(), Status::OK).await;
-    let conflicting = f.form(&id, Some(bytes.clone()), false).text(
+    let conflicting = f.form(&id, None, false).text(
         "authChain",
         dcl_auth::create_simple_auth_chain(&Wallet::random().unwrap(), &id)
             .unwrap()
@@ -381,8 +403,170 @@ async fn rejects_unrelated_files_and_oversized_text_before_deploying() {
     );
     assert_eq!(f.post(form, "").await.status(), Status::BAD_REQUEST);
     let form = f
-        .form(&id, Some(bytes), false)
+        .form(&id, None, false)
         .text("extra", "a".repeat(100 * 1024 + 1));
     assert_eq!(f.post(form, "").await.status(), Status::PAYLOAD_TOO_LARGE);
     assert!(f.received.try_recv().is_err());
+}
+
+#[test]
+fn bad_grants_are_isolated_without_widening_expired_access() {
+    let wallet = Wallet::random().unwrap().address().to_lowercase();
+    let snapshot = json!([
+        null,
+        {"addresses":[wallet],"plots":["1,0"],"endDate":"unknown"},
+        {"addresses":["invalid",wallet],"plots":["0,0","bad"]}
+    ]);
+    let list = Grants::parse(snapshot.to_string().as_bytes(), false).unwrap();
+    assert!(list.authorize(&wallet, &["0,0".into()], Utc::now()).is_ok());
+    let denied = list
+        .authorize(&wallet, &["1,0".into()], Utc::now())
+        .unwrap_err();
+    assert!(denied.1.0["message"].as_str().unwrap().contains("1,0"));
+    assert!(Grants::parse(b"{}", false).is_err());
+}
+
+#[tokio::test]
+async fn failed_refresh_preserves_snapshot_and_empty_array_revokes_it() {
+    let f = Fixture::new(Bytes::new(), Status::OK).await;
+    let previous = f.server.current().unwrap();
+    let source = listen(
+        Router::new()
+            .route("/bad", get(|| async { "{}" }))
+            .route("/empty", get(|| async { "[]" })),
+    )
+    .await;
+    for path in ["/missing", "/bad", "/empty"] {
+        refresh_once(
+            &f.client,
+            &format!("{source}{path}").parse().unwrap(),
+            false,
+            &f.grants,
+        )
+        .await;
+        if path == "/empty" {
+            assert!(f.server.current().unwrap().leases.is_empty());
+        } else {
+            assert!(Arc::ptr_eq(&previous, &f.server.current().unwrap()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn capacity_refusals_are_retryable_and_release_buffer_charges() {
+    let f = Fixture::new(Bytes::new(), Status::OK).await;
+    let (id, bytes) = scene();
+    let budget = f
+        .server
+        .budget
+        .try_acquire_many(u32::try_from(MAX_BATCH - 100).unwrap())
+        .unwrap();
+    let res = f.post(f.form(&id, Some(bytes.clone()), false), "").await;
+    assert_eq!(res.status(), Status::SERVICE_UNAVAILABLE);
+    assert_eq!(res.headers()[header::RETRY_AFTER], "2");
+    assert_eq!(f.server.budget.available_permits(), 100);
+    drop(budget);
+    let permits = f.server.forwards.try_acquire_many(4).unwrap();
+    let reads = f.server.reads.try_acquire().unwrap();
+    let (write, read) = tokio::join!(
+        f.post(f.form(&id, Some(bytes.clone()), false), ""),
+        f.client
+            .get(format!("{}/content/available-content", f.url))
+            .send()
+    );
+    for res in [write, read.unwrap()] {
+        assert_eq!(res.status(), Status::SERVICE_UNAVAILABLE);
+        assert_eq!(res.headers()[header::RETRY_AFTER], "2");
+    }
+    assert_eq!(f.server.budget.available_permits(), MAX_BATCH);
+    drop((permits, reads));
+    assert_eq!(
+        f.post(f.form(&id, Some(bytes), false), "").await.status(),
+        Status::OK
+    );
+}
+
+#[tokio::test]
+async fn unlisted_creator_is_refused_before_the_entity_and_before_forward_slots() {
+    let f = Fixture::new(Bytes::new(), Status::OK).await;
+    let _slots = f.server.forwards.try_acquire_many(4).unwrap();
+    let (id, _) = scene();
+    let form = signed_form(
+        &Wallet::random().unwrap(),
+        &id,
+        false,
+        BTreeMap::from([(id.clone(), Bytes::from_static(b"invalid"))]),
+    )
+    .unwrap();
+    let response = f.post(form, "").await;
+    assert_eq!(response.status(), Status::FORBIDDEN);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["message"],
+        "No active grant for this wallet"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_and_slow_receives_have_separate_deadlines() {
+    let start = tokio::time::Instant::now();
+    let err = idle(std::future::pending::<()>()).await.unwrap_err();
+    assert_eq!(err.0, Status::REQUEST_TIMEOUT);
+    assert_eq!(start.elapsed(), Duration::from_secs(30));
+    let start = tokio::time::Instant::now();
+    let err = receive(std::future::pending::<ResultOf<()>>())
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, Status::REQUEST_TIMEOUT);
+    assert_eq!(start.elapsed(), Duration::from_secs(300));
+}
+
+#[tokio::test]
+async fn slow_peer_has_ten_minutes_and_returns_gateway_timeout() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let url = listen(Router::new().route(
+        "/",
+        post(move || async move {
+            tx.send(()).await.unwrap();
+            std::future::pending::<Status>().await
+        }),
+    ))
+    .await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let request =
+        tokio::spawn(async move { forward(&client, &url, Form::new().text("key", "value")).await });
+    timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(301)).await;
+    tokio::task::yield_now().await;
+    assert!(!request.is_finished());
+    tokio::time::advance(Duration::from_secs(300)).await;
+    assert_eq!(
+        request.await.unwrap().unwrap_err().0,
+        Status::GATEWAY_TIMEOUT
+    );
+}
+
+#[tokio::test]
+async fn draining_withdraws_readiness_and_rejects_new_uploads() {
+    let f = Fixture::new(Bytes::new(), Status::OK).await;
+    f.server.draining.store(true, Ordering::Release);
+    let (id, bytes) = scene();
+    assert_eq!(
+        f.post(f.form(&id, Some(bytes), false), "").await.status(),
+        Status::SERVICE_UNAVAILABLE
+    );
+    for (path, status) in [("ready", Status::SERVICE_UNAVAILABLE), ("live", Status::OK)] {
+        assert_eq!(
+            f.client
+                .get(format!("{}/health/{path}", f.url))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            status
+        );
+    }
 }

@@ -4,7 +4,10 @@ use std::{
     collections::{BTreeMap, HashSet},
     net::SocketAddr,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -27,7 +30,13 @@ use reqwest::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
+use tokio::time::timeout;
+const RECEIVE: Duration = Duration::from_secs(300);
+const IDLE: Duration = Duration::from_secs(30);
+const FORWARD: Duration = Duration::from_secs(600);
+const WAIT: Duration = Duration::from_secs(2);
+const DRAIN: Duration = Duration::from_secs(10);
 
 const MIB: usize = 1024 * 1024;
 const MAX_ENTITY: usize = 10 * MIB;
@@ -110,26 +119,47 @@ struct Grants {
 impl Grants {
     fn parse(bytes: &[u8], dev: bool) -> anyhow::Result<Self> {
         let mut leases = Vec::new();
-        for grant in serde_json::from_slice::<Vec<Grant>>(bytes)? {
+        let entries: Vec<&serde_json::value::RawValue> = serde_json::from_slice(bytes)?;
+        for (index, raw) in entries.iter().enumerate() {
+            let Ok(grant) = serde_json::from_str::<Grant>(raw.get()) else {
+                tracing::warn!(index, "skipping malformed grant");
+                continue;
+            };
             if grant.only_dev && !dev {
                 continue;
             }
+            let (Ok(start), Ok(end)) = (
+                grant.start_date.as_deref().map(date).transpose(),
+                grant.end_date.as_deref().map(date).transpose(),
+            ) else {
+                tracing::warn!(index, "skipping grant with invalid date");
+                continue;
+            };
             let addresses = grant
                 .addresses
                 .iter()
-                .map(|a| normalize_eth_address(a))
-                .collect::<Option<HashSet<_>>>()
-                .context("invalid grant address")?;
-            ensure!(
-                grant.plots.iter().all(|p| parcel(p)),
-                "invalid grant parcel"
-            );
-            leases.push(Lease {
-                addresses,
-                plots: grant.plots.into_iter().collect(),
-                start: grant.start_date.as_deref().map(date).transpose()?,
-                end: grant.end_date.as_deref().map(date).transpose()?,
-            });
+                .filter_map(|a| normalize_eth_address(a))
+                .collect::<HashSet<_>>();
+            let plots = grant
+                .plots
+                .iter()
+                .filter(|p| parcel(p))
+                .cloned()
+                .collect::<HashSet<_>>();
+            if plots.len() != grant.plots.len() || addresses.len() != grant.addresses.len() {
+                tracing::warn!(
+                    index,
+                    "ignored repeated or invalid grant addresses or plots"
+                );
+            }
+            if !addresses.is_empty() && !plots.is_empty() {
+                leases.push(Lease {
+                    addresses,
+                    plots,
+                    start,
+                    end,
+                });
+            }
         }
         Ok(Self {
             loaded: Instant::now(),
@@ -146,12 +176,30 @@ impl Grants {
     }
 
     // Re-evaluate windows at signing time, even between successful refreshes.
-    fn allows(&self, owner: &str, plots: &[String], now: DateTime<Utc>) -> bool {
+    fn authorize(&self, owner: &str, plots: &[String], now: DateTime<Utc>) -> ResultOf<()> {
         let allowed: HashSet<_> = self
             .active(owner, now)
             .flat_map(|g| g.plots.iter())
             .collect();
-        !plots.is_empty() && plots.iter().all(|p| parcel(p) && allowed.contains(p))
+        if allowed.is_empty() || plots.is_empty() {
+            return Err(no_grant());
+        }
+        let missing: Vec<_> = plots
+            .iter()
+            .filter(|p| !parcel(p) || !allowed.contains(p))
+            .take(10)
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Err(error(
+                Status::FORBIDDEN,
+                &format!(
+                    "Missing parcel access (up to 10 shown): {}",
+                    missing.join("; ")
+                ),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -161,16 +209,30 @@ struct Server {
     peer: String,
     wallet: Wallet,
     grants: watch::Receiver<Option<Arc<Grants>>>,
-    uploads: Semaphore,
+    draining: AtomicBool,
+    budget: Semaphore,
+    forwards: Semaphore,
     reads: Semaphore,
 }
 
 type Shared = Arc<Server>;
-type Failure = (Status, Json<Value>);
+#[derive(Debug)]
+struct Failure(Status, Json<Value>);
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let mut response = (self.0, self.1).into_response();
+        if self.0 == Status::SERVICE_UNAVAILABLE {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from_static("2"));
+        }
+        response
+    }
+}
 type ResultOf<T> = Result<T, Failure>;
 
 fn error(status: Status, message: &str) -> Failure {
-    (
+    Failure(
         status,
         Json(json!({"error":status.canonical_reason().unwrap_or("Error"),"message":message})),
     )
@@ -182,14 +244,38 @@ fn bad(message: &str) -> Failure {
 fn forbidden() -> Failure {
     error(
         Status::FORBIDDEN,
-        "Invalid signature or unauthorized deployment",
+        "Invalid creator signature or signed entity ID",
     )
 }
-fn upstream(_: reqwest::Error) -> Failure {
-    error(Status::BAD_GATEWAY, "Catalyst request failed")
+fn no_grant() -> Failure {
+    error(Status::FORBIDDEN, "No active grant for this wallet")
 }
-
+fn busy() -> Failure {
+    error(Status::SERVICE_UNAVAILABLE, "Linker capacity reached")
+}
+async fn slot(limit: &Semaphore) -> ResultOf<SemaphorePermit<'_>> {
+    timeout(WAIT, limit.acquire())
+        .await
+        .map_err(|_| busy())?
+        .map_err(|_| busy())
+}
+fn upstream(err: reqwest::Error) -> Failure {
+    let status = if err.is_timeout() {
+        Status::GATEWAY_TIMEOUT
+    } else {
+        Status::BAD_GATEWAY
+    };
+    tracing::warn!(reason=%err.without_url(),"linker peer request failed");
+    error(status, "Catalyst request failed")
+}
 impl Server {
+    fn admit(&self) -> ResultOf<()> {
+        if self.draining.load(Ordering::Acquire) {
+            return Err(error(Status::SERVICE_UNAVAILABLE, "Linker draining"));
+        }
+        self.current().map(|_| ())
+    }
+
     fn current(&self) -> ResultOf<Arc<Grants>> {
         self.grants
             .borrow()
@@ -200,15 +286,13 @@ impl Server {
     }
 }
 
-async fn bounded(mut res: reqwest::Response, limit: usize) -> ResultOf<Vec<u8>> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(upstream)? {
-        if bytes.len() + chunk.len() > limit {
-            return Err(error(Status::BAD_GATEWAY, "Oversized upstream response"));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
+async fn bounded(res: reqwest::Response, limit: usize) -> ResultOf<Vec<u8>> {
+    crate::http::read_body_capped(res, limit)
+        .await
+        .map_err(|e| match e.downcast::<reqwest::Error>() {
+            Ok(err) => upstream(err),
+            Err(_) => error(Status::BAD_GATEWAY, "Oversized upstream response"),
+        })
 }
 
 async fn refresh(client: &Client, url: &Url, dev: bool) -> anyhow::Result<Grants> {
@@ -216,15 +300,29 @@ async fn refresh(client: &Client, url: &Url, dev: bool) -> anyhow::Result<Grants
         .get(url.clone())
         .timeout(Duration::from_secs(15))
         .send()
-        .await?;
+        .await
+        .map_err(reqwest::Error::without_url)?;
     ensure!(
         res.status() == Status::OK,
-        "authorization source did not return 200"
+        "authorization source returned {}",
+        res.status()
     );
-    let data = bounded(res, 4 * MIB)
-        .await
-        .map_err(|_| anyhow::anyhow!("cannot read authorization list"))?;
-    Grants::parse(&data, dev)
+    let data = crate::http::read_body_capped(res, 4 * MIB).await?;
+    Grants::parse(&data, dev).context("invalid authorization document")
+}
+
+async fn refresh_once(
+    client: &Client,
+    url: &Url,
+    dev: bool,
+    tx: &watch::Sender<Option<Arc<Grants>>>,
+) {
+    match refresh(client, url, dev).await {
+        Ok(list) => {
+            tx.send_replace(Some(Arc::new(list)));
+        }
+        Err(reason) => tracing::warn!(%reason,"linker grant refresh failed"),
+    }
 }
 
 fn registry() -> anyhow::Result<dcl_metrics::Registry> {
@@ -265,7 +363,6 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(180))
         .build()?;
     let (tx, grants) = watch::channel(None);
     let state = Arc::new(Server {
@@ -274,7 +371,9 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
         peer: options.catalyst_url.origin().ascii_serialization(),
         wallet,
         grants,
-        uploads: Semaphore::new(4),
+        draining: AtomicBool::new(false),
+        budget: Semaphore::new(1024 * MIB),
+        forwards: Semaphore::new(4),
         reads: Semaphore::new(16),
     });
     let listener = tokio::net::TcpListener::bind(options.bind).await?;
@@ -287,25 +386,22 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
     }
     let updater = tokio::spawn(async move {
         loop {
-            match refresh(
+            refresh_once(
                 &client,
                 &options.authorizations_url,
                 options.include_dev_grants,
+                &tx,
             )
-            .await
-            {
-                Ok(list) => {
-                    if tx.send(Some(Arc::new(list))).is_err() {
-                        return;
-                    }
-                }
-                Err(_) => tracing::warn!("linker grant refresh failed"),
-            }
+            .await;
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
     });
-    let result = axum::serve(listener, router(state))
-        .with_graceful_shutdown(crate::serve::shutdown_signal())
+    let result = axum::serve(listener, router(state.clone()))
+        .with_graceful_shutdown(async move {
+            crate::serve::shutdown_signal().await;
+            state.draining.store(true, Ordering::Release);
+            tokio::time::sleep(DRAIN).await;
+        })
         .await;
     updater.abort();
     Ok(result?)
@@ -328,13 +424,13 @@ fn router(state: Shared) -> Router {
 async fn health(State(s): State<Shared>, OriginalUri(uri): OriginalUri) -> ResultOf<String> {
     dcl_metrics::counter!("linker_ping_counter", "pathname" => uri.path().to_owned()).increment(1);
     if matches!(uri.path(), "/health/ready" | "/health/startup") {
-        s.current()?;
+        s.admit()?;
     }
     Ok(uri.path().to_owned())
 }
 
 async fn about(State(s): State<Shared>) -> Json<Value> {
-    let ready = s.current().is_ok();
+    let ready = s.admit().is_ok();
     Json(json!({
         "acceptingUsers": ready,
         "healthy": ready,
@@ -394,10 +490,7 @@ async fn relay(res: reqwest::Response, upload: bool) -> ResultOf<Response> {
 }
 
 async fn available(State(s): State<Shared>, OriginalUri(uri): OriginalUri) -> ResultOf<Response> {
-    let _slot = s
-        .reads
-        .try_acquire()
-        .map_err(|_| error(Status::SERVICE_UNAVAILABLE, "Busy"))?;
+    let _slot = slot(&s.reads).await?;
     let mut url = Url::parse(&format!("{}/content/available-content", s.peer))
         .map_err(|_| bad("Invalid URL"))?;
     url.set_query(uri.query());
@@ -420,10 +513,17 @@ struct Batch {
 }
 
 impl Batch {
-    async fn read(mut form: Multipart) -> ResultOf<Self> {
+    async fn read<'a, T>(
+        mut form: Multipart,
+        budget: &'a Semaphore,
+        check: impl FnOnce(&mut Self) -> ResultOf<T>,
+    ) -> ResultOf<(Self, T, SemaphorePermit<'a>)> {
+        let mut reserved = budget.try_acquire_many(0).map_err(|_| busy())?;
+        let mut check = Some(check);
+        let mut verified = None;
         let mut batch = Self::default();
         let mut total = 0;
-        while let Some(mut field) = form.next_field().await.map_err(form_error)? {
+        while let Some(mut field) = idle(form.next_field()).await?.map_err(form_error)? {
             let name = field
                 .name()
                 .ok_or_else(|| bad("Missing field name"))?
@@ -438,15 +538,24 @@ impl Batch {
             if file && !is_canonical_cid(&name) {
                 return Err(bad("Invalid file hash"));
             }
+            if file {
+                if let Some(before_files) = check.take() {
+                    verified = Some(before_files(&mut batch)?);
+                }
+            } else if verified.is_some() {
+                return Err(bad("All fields must precede files"));
+            }
             let limit = if file { 100 * MIB } else { 100 * 1024 };
             let mut data = Vec::new();
-            while let Some(chunk) = field.chunk().await.map_err(form_error)? {
+            while let Some(chunk) = idle(field.chunk()).await?.map_err(form_error)? {
                 if file {
                     total += chunk.len();
                 }
                 if data.len() + chunk.len() > limit || total > MAX_BATCH {
                     return Err(error(Status::PAYLOAD_TOO_LARGE, "Upload limit exceeded"));
                 }
+                let size = u32::try_from(chunk.len()).map_err(|_| busy())?;
+                reserved.merge(budget.try_acquire_many(size).map_err(|_| busy())?);
                 data.extend_from_slice(&chunk);
             }
             if file {
@@ -461,7 +570,11 @@ impl Batch {
                 return Err(error(Status::PAYLOAD_TOO_LARGE, "Too many parts"));
             }
         }
-        Ok(batch)
+        let proof = match check {
+            Some(check) => check(&mut batch)?,
+            None => verified.ok_or_else(forbidden)?,
+        };
+        Ok((batch, proof, reserved))
     }
 
     // The CLI sends both encodings. Never let them select different principals.
@@ -492,6 +605,18 @@ impl Batch {
     }
 }
 
+async fn receive<T>(read: impl Future<Output = ResultOf<T>>) -> ResultOf<T> {
+    timeout(RECEIVE, read)
+        .await
+        .map_err(|_| error(Status::REQUEST_TIMEOUT, "Upload timed out"))?
+}
+
+async fn idle<T>(read: impl Future<Output = T>) -> ResultOf<T> {
+    timeout(IDLE, read)
+        .await
+        .map_err(|_| error(Status::REQUEST_TIMEOUT, "Idle upload"))
+}
+
 fn form_error(err: axum::extract::multipart::MultipartError) -> Failure {
     error(err.status(), "Invalid multipart body")
 }
@@ -509,7 +634,12 @@ fn creator(chain: &AuthChain, id: &str) -> ResultOf<String> {
     {
         return Err(forbidden());
     }
-    dcl_auth::verify_auth_chain(chain, id, None).map_err(|_| forbidden())?;
+    dcl_auth::verify_auth_chain(chain, id, None).map_err(|e| match e {
+        dcl_auth::AuthError::EphemeralExpired { .. } => {
+            error(Status::FORBIDDEN, "Creator delegation expired")
+        }
+        _ => forbidden(),
+    })?;
     normalize_eth_address(&first.payload).ok_or_else(forbidden)
 }
 
@@ -517,10 +647,19 @@ fn creator(chain: &AuthChain, id: &str) -> ResultOf<String> {
 struct Scene {
     #[serde(rename = "type")]
     kind: String,
-    metadata: Value,
+    metadata: Metadata,
     pointers: Vec<String>,
     #[serde(default)]
     content: Vec<Resource>,
+}
+#[derive(Deserialize)]
+struct Metadata {
+    scene: Footprint,
+}
+#[derive(Deserialize)]
+struct Footprint {
+    base: String,
+    parcels: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Resource {
@@ -541,7 +680,7 @@ fn checked_scene(id: &str, bytes: &[u8]) -> ResultOf<Scene> {
         return Err(bad("Expected a LAND scene with parcels"));
     }
     if !crate::content::validator::validate_scene_parcels_match_pointers(
-        Some(&scene.metadata),
+        Some(&json!({"scene":{"base":scene.metadata.scene.base,"parcels":scene.metadata.scene.parcels}})),
         &scene.pointers,
     )
     .is_ok()
@@ -592,11 +731,14 @@ async fn upload(
     form: Multipart,
 ) -> ResultOf<Response> {
     let result = deploy(&s, flags, form).await;
+    if let Err(Failure(status, detail)) = &result {
+        tracing::warn!(%status,reason=%detail.0["message"],"linker refused upload");
+    }
     let label = match &result {
         Ok(response) if response.status() == Status::ACCEPTED => "staged",
         Ok(response) if response.status().is_success() => "success",
-        Err((Status::FORBIDDEN, _)) => "forbidden",
-        Err((Status::BAD_REQUEST | Status::PAYLOAD_TOO_LARGE, _)) => "invalid_request",
+        Err(Failure(Status::FORBIDDEN, _)) => "forbidden",
+        Err(Failure(Status::BAD_REQUEST | Status::PAYLOAD_TOO_LARGE, _)) => "invalid_request",
         _ => "error",
     };
     dcl_metrics::counter!("linker_entity_upload_counter", "status" => label).increment(1);
@@ -610,15 +752,13 @@ fn record_throttle(status: Status, partial: bool) {
     }
 }
 
-async fn deploy(s: &Server, flags: Flags, form: Multipart) -> ResultOf<Response> {
-    let _slot = s
-        .uploads
-        .try_acquire()
-        .map_err(|_| error(Status::TOO_MANY_REQUESTS, "Upload capacity reached"))?;
-    s.current()?;
-    let mut batch = tokio::time::timeout(Duration::from_secs(180), Batch::read(form))
-        .await
-        .map_err(|_| error(Status::REQUEST_TIMEOUT, "Upload timed out"))??;
+struct Proof {
+    id: String,
+    partial: bool,
+    chain: AuthChain,
+    owner: String,
+}
+fn before_files(s: &Server, batch: &mut Batch, flags: Flags) -> ResultOf<Proof> {
     let id = batch
         .fields
         .remove("entityId")
@@ -635,12 +775,37 @@ async fn deploy(s: &Server, flags: Flags, form: Multipart) -> ResultOf<Response>
     }
     let chain = batch.auth()?;
     let owner = creator(&chain, &id)?;
+    if s.current()?.active(&owner, Utc::now()).next().is_none() {
+        tracing::warn!(%id,%owner,"no active linker grant");
+        return Err(no_grant());
+    }
+    Ok(Proof {
+        id,
+        partial,
+        chain,
+        owner,
+    })
+}
+
+async fn deploy(s: &Server, flags: Flags, form: Multipart) -> ResultOf<Response> {
+    s.admit()?;
+    let (
+        batch,
+        Proof {
+            id,
+            partial,
+            chain,
+            owner,
+        },
+        _reserved,
+    ) = receive(Batch::read(form, &s.budget, |batch| {
+        before_files(s, batch, flags)
+    }))
+    .await?;
+    let _forward = slot(&s.forwards).await?;
     let bytes = match batch.files.get(&id) {
         Some(data) => data.clone(),
         None if partial => {
-            if s.current()?.active(&owner, Utc::now()).next().is_none() {
-                return Err(forbidden());
-            }
             let res = s
                 .client
                 .get(format!("{}/content/contents/{id}", s.peer))
@@ -668,11 +833,10 @@ async fn deploy(s: &Server, flags: Flags, form: Multipart) -> ResultOf<Response>
         }
         None => return Err(bad("Missing entity file")),
     };
-    let scene = checked_scene(&id, &bytes)?;
-    // Reading a staged file can outlive an ephemeral delegation.
-    if !batch.files.contains_key(&id) {
-        creator(&chain, &id)?;
-    }
+    let cid = id.clone();
+    let scene = tokio::task::spawn_blocking(move || checked_scene(&cid, &bytes))
+        .await
+        .map_err(|_| error(Status::INTERNAL_SERVER_ERROR, "Scene verification failed"))??;
     let declared: HashSet<_> = scene.content.iter().map(|c| c.hash.as_str()).collect();
     if batch
         .files
@@ -681,21 +845,34 @@ async fn deploy(s: &Server, flags: Flags, form: Multipart) -> ResultOf<Response>
     {
         return Err(bad("File not referenced by the scene"));
     }
-    if !s.current()?.allows(&owner, &scene.pointers, Utc::now()) {
-        return Err(forbidden());
-    }
+    // A slow body or staged read can outlive the delegation or its grants.
+    creator(&chain, &id)?;
+    s.current()?
+        .authorize(&owner, &scene.pointers, Utc::now())
+        .inspect_err(|_| tracing::warn!(%id,%owner,"refused linker parcels"))?;
     let signed = signed_form(&s.wallet, &id, partial, batch.files)?;
     let query = if partial { "?partial=true" } else { "" };
-    let res = s
-        .client
-        .post(format!("{}/content/entities{query}", s.peer))
+    let res = forward(
+        &s.client,
+        &format!("{}/content/entities{query}", s.peer),
+        signed,
+    )
+    .await?;
+    record_throttle(res.status(), partial);
+    tracing::info!(%id, %owner, partial, status = res.status().as_u16(), "delegated scene upload");
+    relay(res, true).await
+}
+
+async fn forward(client: &Client, url: &str, signed: Form) -> ResultOf<reqwest::Response> {
+    client
+        .post(url)
+        .timeout(FORWARD)
+        .header("x-upload-origin", "dcl_linker")
+        .header("X-Extend-CF-Timeout", "600")
         .multipart(signed)
         .send()
         .await
-        .map_err(upstream)?;
-    record_throttle(res.status(), partial);
-    tracing::info!(%id, partial, status = res.status().as_u16(), "delegated scene upload");
-    relay(res, true).await
+        .map_err(upstream)
 }
 
 #[cfg(test)]
