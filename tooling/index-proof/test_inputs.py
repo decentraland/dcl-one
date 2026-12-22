@@ -19,6 +19,7 @@ class Review(unittest.TestCase):
         for name, guard in [
             (staged.RUNTIME / "walker.rs", "check_end_evidence(&window.logs, &times.value, &header)?;"),
             (staged.SERVICE / "jobs/src/lib.rs", "let _ = self.unlock(change.slot, name).await;"),
+            (staged.SERVICE / "jobs/src/lib.rs", 'self.lose_all("the lease connection failed while releasing");'),
         ]:
             for hidden in ["// " + guard, "/* /* nested */ " + guard + " */"]:
                 def mutated(path):
