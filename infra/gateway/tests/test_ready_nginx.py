@@ -472,6 +472,26 @@ class ReadyNginxTest(GatewayFixture):
         self.assertNotEqual(self.gateway.wait(timeout=45), 0)
         self.assertIn("did not activate", self.log.read_text().splitlines()[-1])
 
+    def test_a_configuration_that_cannot_be_written_is_tried_until_it_can(self):
+        self.expect_pool("/ping", b"A", b"B")
+        # Stands in for a full disk.
+        blocker = self.folder / "nginx.next"
+        blocker.mkdir()
+        self.b.ready = False
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            self.assertEqual(self.request("/ping")[0], 200)
+            time.sleep(0.2)
+        self.assertEqual(self.log.read_text().count("can't write the new configuration"), 1)
+        blocker.rmdir()
+        self.expect_pool("/ping", b"A")
+        blocker.mkdir()
+        self.gateway.send_signal(signal.SIGQUIT)
+        time.sleep(2)
+        self.assertEqual(self.request("/ping"), (200, b"A"))
+        blocker.rmdir()
+        self.assertEqual(self.gateway.wait(timeout=15), 0)
+
     def test_idle_handoff_reloads_directly_to_the_new_connector(self):
         self.expect_pool("/ws", b"A")
         # Let the startup reload cooldown elapse so an empty pool would

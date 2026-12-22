@@ -454,6 +454,7 @@ def supervise(cfg, command, conf, render):
         workers = None
         draining = False
         unconfirmed = False
+        unwritten = False
         public_workers = None
         while not stopped.is_set() and nginx.poll() is None:
             started = time.monotonic()
@@ -479,7 +480,7 @@ def supervise(cfg, command, conf, render):
                 # A release is complete only once nginx routes to the sampled pools.
                 applied = members == current and not unconfirmed
                 report.publish(commit if applied else None, len(current["apis"]))
-            changed = unconfirmed or members != current and (
+            changed = unwritten or unconfirmed or members != current and (
                 last_reload is None or time.monotonic() - last_reload >= reload_interval(current, members))
             if (begin_drain or changed) and not stopped.is_set():
                 if begin_drain:
@@ -487,8 +488,19 @@ def supervise(cfg, command, conf, render):
                     draining = True
                 revision += 1
                 candidate = conf.with_suffix(".next")
-                candidate.write_text(render(members, revision, draining))
-                candidate.replace(conf)
+                config = render(members, revision, draining)
+                try:
+                    candidate.write_text(config)
+                    candidate.replace(conf)
+                except OSError as error:
+                    # A full disk, for example. Exiting would not free it, and nginx still serves.
+                    if not unwritten:
+                        print(f"warning: can't write the new configuration: {error}; retrying",
+                              file=sys.stderr, flush=True)
+                    unwritten = True
+                    stopped.wait(INTERVAL)
+                    continue
+                unwritten = False
                 if stopped.is_set():
                     break
                 nginx.send_signal(signal.SIGHUP)
