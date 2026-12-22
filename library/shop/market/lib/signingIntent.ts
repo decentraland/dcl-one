@@ -20,7 +20,7 @@
 import { decodeFunctionData, encodeFunctionData, parseAbi, type Hex } from "viem";
 
 import { isPolygon, type ChainId } from "../../model/chain";
-import { collectionV2, deployedOffChainMarketplaces, ERC721_ABI, manaToken, type ContractData } from "./contracts";
+import { collectionV2, deployedOffChainMarketplaces, ERC721_ABI, manaToken } from "./contracts";
 import {
   ADDRESS,
   ASSET_TYPE,
@@ -33,6 +33,7 @@ import {
   isRecord,
   lower,
   mismatch,
+  readMetaTransaction,
   sameFields,
   uint,
   WORD,
@@ -155,7 +156,6 @@ const LEGACY_SELECTORS: ReadonlySet<string> = new Set(["0x6f652e1a", "0xa1ba444d
 // `setApprovalForAll(address operator, bool approved)`. Any call with it is a grant but one: exactly a padded address and a
 // false word, with nothing past them, which revokes and grants nothing.
 const GRANT_SELECTOR = "0xa22cb465";
-const UINT256_LIMIT = 2n ** 256n;
 const EXACT_REVOCATION = /^0xa22cb4650{24}[0-9a-f]{40}0{64}$/;
 
 /**
@@ -300,42 +300,14 @@ function checkTransfer(intent: TransferIntent, typedData: Record<string, unknown
   if (lower(from) !== intent.account.toLowerCase() || lower(to) !== intent.to.toLowerCase() || tokenId !== intent.tokenId) mismatch("call");
 }
 
-/**
- * The call a meta-transaction on `contract` signs for `account`, once the rest of it is exactly as the Shop builds it: the
- * contract's own domain (its name, version, address and chain), the `MetaTransaction` type alone with its call under
- * `field`, and a message of nothing but the nonce, the account and that call.
- */
-function metaTransactionCall(typedData: Record<string, unknown>, contract: ContractData, field: "functionSignature" | "functionData", account: string): string {
-  const { domain, types, message } = typedData;
-  if (!hasExactly(domain, DOMAIN_FIELDS)) mismatch("domain");
-  if (domain.name !== contract.name || domain.version !== contract.version || lower(domain.verifyingContract) !== contract.address || lower(domain.salt) !== chainSalt(contract.chainId)) {
-    mismatch("domain");
-  }
-  // Declared as the Shop's senders declare it, so the signer hashes exactly this domain.
-  if (!isRecord(types) || !sameFields(types.EIP712Domain, DOMAIN_TYPES)) mismatch("types");
-  const names = Object.keys(types).filter((name) => name !== "EIP712Domain");
-  const expected = [
-    { name: "nonce", type: "uint256" },
-    { name: "from", type: "address" },
-    { name: field, type: "bytes" },
-  ];
-  if (names.length !== 1 || names[0] !== "MetaTransaction" || !sameFields(types.MetaTransaction, expected)) mismatch("types");
-  if (!hasExactly(message, ["nonce", "from", field])) mismatch("message");
-  const nonce = uint(message.nonce);
-  if (nonce === null || nonce >= UINT256_LIMIT) mismatch("message");
-  if (lower(message.from) !== account.toLowerCase()) mismatch("from");
-  const call = message[field];
-  if (typeof call !== "string" || !HEX.test(call)) mismatch("call");
-  return call.toLowerCase();
-}
-
 function checkGrant(intent: OperatorGrantIntent, typedData: Record<string, unknown>): void {
   // Granted only to one of the chain's own off-chain marketplaces, on Polygon, where the account's collections live: an
   // offer signed on an older one is accepted there, so that one is granted. (An in-app wallet grants only the current one:
   // its signer's rule.)
   const operator = intent.operator.toLowerCase();
   if (!isPolygon(intent.chainId) || !ADDRESS.test(intent.registry) || !deployedOffChainMarketplaces(intent.chainId).some((m) => m.address === operator)) mismatch("intent");
-  const call = metaTransactionCall(typedData, collectionV2(intent.chainId, intent.registry), "functionSignature", intent.account);
+  // Declared as the Shop's senders declare it, so the signer hashes exactly this domain.
+  const { call } = readMetaTransaction(typedData, [collectionV2(intent.chainId, intent.registry)], () => "functionSignature", intent.chainId, intent.account, "declared");
   // The call the confirmation names, encoded here: any other bytes (another operator, a revocation, trailing data) differ.
   const expected = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [intent.operator as Hex, true] });
   if (call !== expected.toLowerCase()) mismatch("call");
