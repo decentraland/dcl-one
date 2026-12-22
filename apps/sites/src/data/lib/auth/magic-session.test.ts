@@ -96,6 +96,30 @@ describe("what Magic says of an account's login", () => {
     await expect(magicAccountState(magic(loggedIn, accounts), ACCOUNT)).resolves.toBe("unknown");
   });
 
+  describe("when only a login answer of exactly true proves it", () => {
+    it.each<[string, unknown]>([
+      ["a string", "yes"],
+      ["a number", 1],
+      ["an object", {}],
+    ])("should be unknown under a login answer that is %s, asking Magic for no accounts", async (_, loggedIn) => {
+      const login = magic(loggedIn, [ACCOUNT]);
+      await expect(magicAccountState(login, ACCOUNT, { literal: true })).resolves.toBe("unknown");
+      expect(login.rpcProvider.request).not.toHaveBeenCalled();
+    });
+
+    it("should be current when the login answer is true and the account is the one logged in", async () => {
+      await expect(magicAccountState(magic(true, [ACCOUNT]), ACCOUNT, { literal: true })).resolves.toBe("current");
+    });
+
+    it.each<[string, unknown, unknown]>([
+      ["Magic is logged out", false, [ACCOUNT]],
+      ["Magic holds no account", true, []],
+      ["Magic holds another address", true, [OTHER]],
+    ])("should still be ended when %s", async (_, loggedIn, accounts) => {
+      await expect(magicAccountState(magic(loggedIn, accounts), ACCOUNT, { literal: true })).resolves.toBe("ended");
+    });
+  });
+
   it("should throw what a failed read threw, whatever its code", async () => {
     const refused = new WalletError("refused", 4100);
     await expect(magicAccountState(magic(true, () => Promise.reject(refused)), ACCOUNT)).rejects.toBe(refused);
