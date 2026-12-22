@@ -811,6 +811,23 @@ export const cardEntries: GalleryEntry[] = [
     components: ['CommunityCard'],
     examples: [
       {
+        id: 'profile',
+        title: 'Profile communities with a 16:9 cover',
+        render: () => (
+          <div className={layout.cards}>
+            <CommunityCard
+              wideCover
+              name="Builders Guild"
+              href="#community"
+              image={covers.plaza}
+              ownerName="By A community founder with a very long display name"
+              privacy="public"
+            />
+            <CommunityCard wideCover loading />
+          </div>
+        )
+      },
+      {
         id: 'privacy',
         title: 'Public and private',
         render: () => (
