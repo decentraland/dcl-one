@@ -95,7 +95,7 @@ export interface LoginDriver {
    *  or launched run failing to start), or null. Optional — the mock has no engine. */
   bootFailure?(): string | null
   /** Whether the launched engine drew its first frame. Optional — a driver without it, or that
-   *  answers undefined once ready, is watched only until it is ready. */
+   *  answers undefined, is watched for a panic after its launch but not for a first frame. */
   engineFirstFrame?(): boolean | undefined
   /** Clear the stashed panic once consumed, so a later read can't surface a stale one. Optional — mock. */
   clearEnginePanic?(): void

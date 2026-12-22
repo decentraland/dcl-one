@@ -15,7 +15,9 @@ export { engine_home_scene, engine_terms_accepted, engine_crash_event, engine_se
 export function prepareRender(onFailed) {
   return new Promise((resolve) => {
     window.__gpuCacheReady = resolve;
-    workerReady(engine_prepare_render(document.getElementById("mygame-canvas"), glueUrl)).catch(onFailed);
+    const worker = engine_prepare_render(document.getElementById("mygame-canvas"), glueUrl);
+    // an older glue the browser cached returns no worker: nothing to listen to, and no failure
+    if (worker) workerReady(worker).catch(onFailed);
   });
 }
 

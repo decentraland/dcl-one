@@ -29,9 +29,6 @@ class BootPanicDriver extends FakeDriver {
   engineReady(): boolean {
     return true
   }
-  engineFirstFrame(): boolean {
-    return false
-  }
   launch(): void {
     if (this.throwOnLaunch) throw new Error('unreachable')
   }

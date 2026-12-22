@@ -3590,7 +3590,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [])
 
   // Watch engine boot: the engine autostarts on mount, so poll until it can take commands, then
-  // (for a driver that tells its first frame) until the launched engine draws it and is past the
+  // until the launched engine draws its first frame (where the driver tells it) and is past the
   // moment its set-up can still panic. A start-up that fails or stalls shows the start-up error
   // (startupWatch), never a bar left up; a stall's goes again if the engine moves after all.
   // Drivers without an engine (mock/tests) report ready immediately.
@@ -3617,15 +3617,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         setLoadProgress(d.loadProgress?.() ?? 0)
         setLoadStep(d.loadStep?.() ?? null)
       }
-      const firstFrame = d.engineFirstFrame?.()
       const state: StartupState = {
         failure: d.bootFailure?.() ?? null,
         panic: d.enginePanic?.()?.message ?? null,
         reports: d.loadReports?.() ?? 0,
+        progress: d.loadProgress?.() ?? 0,
         step: d.loadStep?.() ?? null,
         ready,
         launched: launchedRef.current,
-        firstFrame: firstFrame === true,
+        firstFrame: d.engineFirstFrame?.(),
         inWorld: bootPollStop.current,
         visible: document.visibilityState !== 'hidden'
       }
@@ -3635,8 +3635,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         return false
       }
       setStartupStall(trouble?.stall ?? null)
-      // a driver that cannot tell its first frame is watched up to its readiness, as before
-      return firstFrame === undefined ? !ready : !watch.settled(state)
+      return !watch.settled(state)
     }
     if (!poll()) return
     const id = setInterval(() => {

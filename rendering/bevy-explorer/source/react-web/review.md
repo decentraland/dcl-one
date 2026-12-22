@@ -1363,6 +1363,8 @@ the start-up itself (`library/explorer-core/engine/startupWatch.ts`, on its boot
   `ENGINE_FIRST_FRAME_MS`. A stall is not final: its error goes when the boot moves, gets ready or
   draws, and an error it covered is back. A ready engine waiting for the player never times out;
   hidden time and long gaps between checks (a sleeping laptop) do not count.
+- **Older cached `boot.js`**: it counts no reports and tells no first frame. The progress it shows
+  then stands for movement, and only a panic is looked for after the launch.
 - **Over another error**: it replaces one the player could dismiss (`World not found`, a runtime
   crash), and none of those replaces it (`preferFatalError`).
 - Tests: `library/explorer-core/test/startupWatch.test.ts`, `library/explorer-core/test/preferFatalError.test.ts`,

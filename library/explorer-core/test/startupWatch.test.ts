@@ -8,6 +8,7 @@ const booting = (over: Partial<StartupState> = {}): StartupState => ({
   failure: null,
   panic: null,
   reports: 10,
+  progress: 0,
   step: 'download',
   ready: false,
   launched: false,
@@ -61,6 +62,27 @@ describe('the engine start-up watch', () => {
     const from = clock.now
     const steps = (t: number) => booting({ step: t - from < ENGINE_BOOT_STALL_MS * 0.9 ? 'compile' : 'init' })
     expect(run(watch, clock, ENGINE_BOOT_STALL_MS * 1.5, steps)).toBeNull()
+  })
+
+  it('takes the progress for movement where an older boot.js counts no reports', () => {
+    const watch = createStartupWatch()
+    const clock = { now: 0 }
+    const slow = (t: number) => booting({ reports: 0, progress: Math.floor(t / 60_000) })
+    expect(run(watch, clock, ENGINE_BOOT_STALL_MS * 5, slow)).toBeNull()
+  })
+
+  it('looks for a panic after the launch, and for no first frame, where the page cannot tell one', () => {
+    const watch = createStartupWatch()
+    const clock = { now: 0 }
+    const waiting = booting({ ready: true, step: null, firstFrame: undefined })
+    run(watch, clock, 1000, () => waiting)
+    expect(watch.settled(waiting)).toBe(false)
+    const launched = { ...waiting, launched: true }
+    run(watch, clock, ENGINE_PANIC_WINDOW_MS - 1000, () => launched)
+    expect(watch.settled(launched)).toBe(false)
+    expect(watch.check({ ...launched, panic: 'panicked' }, clock.now)).toEqual({ failure: 'panicked' })
+    expect(run(watch, clock, ENGINE_FIRST_FRAME_MS * 2, () => launched)).toBeNull()
+    expect(watch.settled(launched)).toBe(true)
   })
 
   it('does not count time while the page is hidden, nor a gap such as a sleeping laptop', () => {

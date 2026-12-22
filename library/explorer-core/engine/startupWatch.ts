@@ -35,15 +35,17 @@ export interface StartupState {
   failure: string | null
   /** The engine's last panic text, or null. */
   panic: string | null
-  /** How many times the boot's loader has reported, and its current step. Not the progress it shows:
-   *  that is rounded, and does not move while a wasm of unknown size downloads. */
+  /** How many times the boot's loader has reported, the progress it shows and its current step. The
+   *  progress is rounded, and stands still while a wasm of unknown size downloads; an older boot.js
+   *  counts no reports, and then only the progress and the step tell that it moves. */
   reports: number
+  progress: number
   step: string | null
   /** Ready to be launched: the wasm compiled and the GPU cache warm. */
   ready: boolean
   launched: boolean
-  /** The engine drew its first frame (its first heartbeat). */
-  firstFrame: boolean
+  /** The engine drew its first frame (its first heartbeat); undefined when the page cannot tell. */
+  firstFrame: boolean | undefined
   /** The player is in the world. */
   inWorld: boolean
   /** The page is shown: time while it is hidden is not counted. */
@@ -58,8 +60,9 @@ export type StartupTrouble = { failure: string } | { stall: string }
 export interface StartupWatch {
   /** What is wrong with the start-up at `now` (ms), or null while it is fine. */
   check(state: StartupState, now: number): StartupTrouble | null
-  /** True once the start-up is over, as of the last check: the engine drew its first frame, and
-   *  reached the world or is past the time a panic still counts as its start-up's. */
+  /** True once the start-up is over, as of the last check: the engine drew its first frame (or the
+   *  page cannot tell), and reached the world or is past the time a panic still counts as its
+   *  start-up's. */
   settled(state: StartupState): boolean
 }
 
@@ -70,14 +73,14 @@ export function createStartupWatch(): StartupWatch {
   let mark: string | null = null
 
   const settled = (state: StartupState): boolean =>
-    state.firstFrame && (state.inWorld || (state.launched && waited >= ENGINE_PANIC_WINDOW_MS))
+    state.firstFrame !== false && (state.inWorld || (state.launched && waited >= ENGINE_PANIC_WINDOW_MS))
 
   return {
     settled,
     check(state, now) {
       const gap = lastCheck == null ? 0 : Math.min(Math.max(now - lastCheck, 0), MAX_COUNTED_GAP_MS)
       lastCheck = now
-      const current = state.launched ? 'launched' : state.ready ? 'ready' : `boot:${state.step ?? ''}:${state.reports}`
+      const current = state.launched ? 'launched' : state.ready ? 'ready' : `boot:${state.step ?? ''}:${state.reports}:${state.progress}`
       if (current !== mark) {
         mark = current
         waited = 0
@@ -90,7 +93,7 @@ export function createStartupWatch(): StartupWatch {
       if (state.failure != null) return { failure: state.failure }
 
       if (state.launched) {
-        if (waited >= ENGINE_FIRST_FRAME_MS)
+        if (state.firstFrame === false && waited >= ENGINE_FIRST_FRAME_MS)
           return { stall: `The engine did not start drawing within ${ENGINE_FIRST_FRAME_MS / 1000} seconds of its launch.` }
       } else if (!state.ready && waited >= ENGINE_BOOT_STALL_MS) {
         return { stall: `The engine stopped loading: no progress for ${ENGINE_BOOT_STALL_MS / 1000} seconds${state.step != null ? ` (at its ${state.step} step)` : ''}.` }
