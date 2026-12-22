@@ -2142,12 +2142,12 @@ mod tests {
             };
             let (mut app, avatar) = app_among(&boxes);
             let mut pointers = ScenePointers::default();
-            for parcel in scene_runner::ring_parcels(IVec2::ZERO, 2) {
-                pointers.insert(
-                    parcel,
-                    scene_runner::initialize_scene::PointerResult::Nothing,
-                );
-            }
+            // a realm with one scene, away from the jump: its other parcels are empty
+            let scene = scene_runner::initialize_scene::PointerResult::Exists {
+                hash: "a scene".to_owned(),
+                urn: None,
+            };
+            pointers.insert(IVec2::splat(9), scene);
             app.insert_resource(pointers);
             app.world_mut().spawn(GlobalGroundCollider {
                 extent: reach.map(|reach| (Vec2::splat(reach - 64.0), Vec2::splat(reach))),
