@@ -112,9 +112,9 @@ impl Sources {
     /// posture sets Decentraland's): its mirror does not run and its
     /// on-demand reader reads nothing.
     pub fn from_config(config: &Config) -> Self {
-        // A malformed nonblank override such as "/" must fail validation.
+        // A malformed nonblank source such as "/" must fail validation.
         // Treating it as blank would silently drop external moderation.
-        let registry_override = |raw: &str| {
+        let registry_source = |raw: &str| {
             let raw = raw.trim();
             value_or(raw, raw.to_owned())
         };
@@ -125,17 +125,17 @@ impl Sources {
                 &config.explore.explorer_feature_flags_source_url,
                 String::new(),
             ),
-            registry: value_or(&config.explore.explorer_registry_source_url, String::new()),
+            registry: registry_source(&config.explore.explorer_registry_source_url),
             registry_metadata: config
                 .explore
                 .explorer_registry_metadata_source_url
                 .as_deref()
-                .map(registry_override),
+                .map(registry_source),
             registry_denylist: config
                 .explore
                 .explorer_registry_denylist_source_url
                 .as_deref()
-                .map(registry_override),
+                .map(registry_source),
             ab_cdn: value_or(
                 config.ab_cdn.abgen_upstream_ab_cdn.as_deref().unwrap_or(""),
                 String::new(),
@@ -556,13 +556,22 @@ impl Settings {
                 "EXPLORER_REGISTRY_SOURCE_URL"
                     | "EXPLORER_REGISTRY_METADATA_SOURCE_URL"
                     | "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL"
-            ) && matches!(
-                registry::Backend::parse(source).with_context(|| named(name, source))?,
-                registry::Backend::Native(_)
             ) {
-                // The local abgen runtime: loopback by construction, never an
-                // SSRF target; a public Registry takes the checks below.
-                continue;
+                // The gateway appends each route, so this would ask for
+                // `/denylist/denylist` and fail every poll.
+                anyhow::ensure!(
+                    !source.trim_end_matches('/').ends_with("/denylist"),
+                    "{} must be the Registry root, without /denylist",
+                    named(name, source)
+                );
+                if matches!(
+                    registry::Backend::parse(source).with_context(|| named(name, source))?,
+                    registry::Backend::Native(_)
+                ) {
+                    // The local abgen runtime: loopback by construction, never an
+                    // SSRF target; a public Registry takes the checks below.
+                    continue;
+                }
             }
             let parsed = self
                 .guarded_url(source)
