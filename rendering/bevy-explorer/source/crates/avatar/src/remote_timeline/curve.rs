@@ -829,6 +829,9 @@ pub(crate) struct PoseSampler {
     /// The turn off the heading toward the drawn course, radians in `[−π, π)`
     /// ([`Self::turn_to_course`]).
     course_turn: f64,
+    /// The fastest the sender crossed the ground since the offset across it last closed, m/s: what
+    /// [`Self::turn_to_course`] measures that offset against.
+    course_speed: f32,
     /// Playhead and buffer revision of the last frame drawn.
     last: Option<(f64, u64)>,
     /// The points the last frame was drawn from.
@@ -855,6 +858,7 @@ impl PoseSampler {
             height: Settling::default(),
             heading: Settling::default(),
             course_turn: 0.0,
+            course_speed: 0.0,
             last: None,
             path: Vec::new(),
             blocked_at: None,
@@ -1085,6 +1089,8 @@ impl PoseSampler {
     /// past a stop, which it then closes backwards: no reason to turn round. With less, as in all
     /// play on a clean link, a sender that strafes, backs up or faces its camera is drawn at the
     /// heading it sent, so a reach set shorter than [`EXTRAPOLATE_REACH_SECS`] counts as that.
+    /// The speed is held while the offset is open: the buffer drops the running points before the
+    /// overshoot of a stop is closed.
     ///
     /// Returns [`RenderedPose::faces_course`].
     fn turn_to_course(
@@ -1094,10 +1100,15 @@ impl PoseSampler {
         heading: f32,
         dt: f64,
     ) -> bool {
+        let offset = self.across.offset.length();
+        self.course_speed = if offset < OFFSET_NEGLIGIBLE {
+            speeds.across
+        } else {
+            self.course_speed.max(speeds.across)
+        };
         let large = self.shaping.reach.max(EXTRAPOLATE_REACH_SECS)
-            * f64::from(speeds.across).max(self.shaping.closing_floor);
-        let catching_up = self.across.offset.length() > large
-            && f64::from(moved.length()) > COURSE_SPEED_MIN * dt;
+            * f64::from(self.course_speed).max(self.shaping.closing_floor);
+        let catching_up = offset > large && f64::from(moved.length()) > COURSE_SPEED_MIN * dt;
         let target = if catching_up {
             f64::from((-moved.x).atan2(-moved.z) - heading)
         } else {
@@ -1126,6 +1137,7 @@ impl PoseSampler {
         self.height = Settling::default();
         self.heading = Settling::default();
         self.course_turn = 0.0;
+        self.course_speed = 0.0;
     }
 
     /// Moves the offsets `dt` seconds along their springs, for a path its sender moved over at

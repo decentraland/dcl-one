@@ -378,11 +378,12 @@ struct PulseClock {
     floor: ClockFloor,
 }
 
-/// The gait blend a remote avatar's sender sends, read at the playhead
-/// ([`Locomotion::movement_blend`]). `None` where the state carries none: the animation then
-/// reads the gait from the drawn speed.
+/// What the animation reads of how a remote avatar is drawn to pick and pace its gait's clip.
 #[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
 pub struct RemoteGait {
+    /// The gait blend its sender sends, read at the playhead ([`Locomotion::movement_blend`]).
+    /// `None` where the state carries none: the animation then reads the gait from the drawn
+    /// speed.
     pub(crate) blend: Option<f32>,
     /// A large correction closes with the avatar facing the way it is drawn moving
     /// ([`RenderedPose::faces_course`]).
@@ -3102,6 +3103,46 @@ mod tests {
             };
             assert_eq!(sent.move_kind(), gait, "{blend:?}");
         }
+    }
+
+    /// A sender runs east at 10 m/s and stops as a 2 s outage starts; its standing states then
+    /// come all at once. Its avatar ran on past the stop and slides back to it, facing east
+    /// throughout, though the running states leave the buffer before it is there.
+    #[test]
+    fn a_stop_in_an_outage_does_not_turn_the_avatar_round() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let s0 = SERVER_AHEAD + 0.5;
+        let east = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+        let states = (0..60)
+            .map(|k| {
+                let s = s0 + 0.1 * k as f64;
+                let speed = if k <= 20 { 10.0 } else { 0.0 };
+                let mut ev = event(avatar, s, k.min(20) as f32, speed);
+                ev.rotation = DclQuat::from_bevy_quat(east);
+                let received = if (21..=40).contains(&k) {
+                    s0 + 4.0 - SERVER_AHEAD + 0.020
+                } else {
+                    s - SERVER_AHEAD + 0.020 + jitter(k)
+                };
+                pulse(&app, ev, PulseSampleKind::Delta, 0, received)
+            })
+            .collect();
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        let mut furthest = 0.0f32;
+        while t_play(&app, avatar) < s0 + 5.0 {
+            frame(&mut app, &mut feed);
+            furthest = furthest.max(rendered_x(&app, avatar));
+            let forward = app.world().get::<Transform>(avatar).unwrap().forward();
+            assert!(
+                forward.x > 0.999,
+                "facing {forward:?} at {:.3} s",
+                t_play(&app, avatar) - s0
+            );
+        }
+        let stopped = rendered_x(&app, avatar);
+        assert!((stopped - 20.0).abs() < 0.05, "{stopped}");
+        assert!(furthest > stopped + 1.1, "ran on to {furthest}");
     }
 
     /// A sender jogs east at 8 m/s and is next heard of 30 m on, walking back west: its avatar
