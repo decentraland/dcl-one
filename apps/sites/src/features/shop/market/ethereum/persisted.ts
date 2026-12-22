@@ -52,6 +52,6 @@ export function keptTransfer(
   const given = sent.find(({ record }) => record.step === "approve" && record.outcome === "success");
   if (!given || sent.some(({ record }) => record.step === "buy" && record.outcome === "success" && record.sentAt >= given.record.sentAt)) return null;
   // A transfer sent since the record, which the account dismissed: it let that go, halfway or not.
-  if (sent.some(({ record }) => record.dismissed && record.sentAt >= given.record.sentAt)) return null;
+  if (sent.some(({ record }) => record !== given.record && record.dismissed && record.sentAt >= given.record.sentAt)) return null;
   return { to: given.to, others: [], halfway: true };
 }

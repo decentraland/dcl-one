@@ -280,15 +280,25 @@ function failedBecause(state: Extract<ShopEthereumSendState, { kind: 'failed' }>
 const isRecordGiven = ({ step, state }: ShopEthereumSentStep) => step === 'record' && state === 'confirmed'
 
 /**
+ * A NAME's transfer left halfway: its record went in this try, or before it, when a try takes the NAME's own step alone. Then
+ * what was read of it is known, or was asked (`stillHeld` and `stillGiven` are null for anything else).
+ */
+const leftHalfway = (steps: readonly ShopEthereumSentStep[], stillHeld: boolean | null, stillGiven: boolean | null) =>
+  steps.some(isRecordGiven) || stillHeld !== null || stillGiven !== null
+
+/**
  * What a NAME's transfer that stopped halfway leaves: its ENS record went first, and the NAME didn't. Whose the NAME is now,
  * and who controls it, are said only as they were read: either can have changed since, from another device or account.
  */
-function recordLeft(stillHeld: boolean | null, stillGiven: boolean | null, retry = true): string {
+function recordLeft(stillHeld: boolean | null, stillGiven: boolean | null, handedOver: boolean, retry = true): string {
   if (stillHeld === false) return "The NAME isn't in your account anymore."
-  if (stillGiven === false)
+  // Only a try that sent the record step handed it over: a one-step try's record may have been theirs before the review.
+  if (stillGiven === false && handedOver)
     return stillHeld
       ? 'The NAME is still yours, but control of it changed after it was handed over. Trying again hands over control first.'
       : "Control of the NAME changed after it was handed over. We couldn't check who has the NAME now."
+  if (stillGiven === false)
+    return stillHeld ? 'The NAME is still yours, but control of it changed. Trying again hands over control first.' : "Control of the NAME changed. We couldn't check who has the NAME now."
   if (stillGiven === null) return stillHeld ? "The NAME is still yours. We couldn't check who controls it now." : "We couldn't check who has the NAME or who controls it now."
   if (stillHeld === null) return 'The other account already decides where the NAME points.'
   // Not where a new try can't go yet (`too-many-tries`): what it takes is said before this.
@@ -307,8 +317,8 @@ function failedLead(
   if (state.reason === 'rejected' && state.cause === 'record-moved') return `${whyFailed(state, charged, purpose)} ${stillHeld ? 'The NAME is still yours. ' : ''}Trying again hands over control first.`
   // One refused because it moved has said so already.
   const said = state.reason === 'rejected' && state.cause === 'moved'
-  if (!said && state.steps.some(isRecordGiven))
-    return `${whyFailed(state, charged, purpose)} ${recordLeft(stillHeld, stillGiven, !(state.reason === 'rejected' && state.cause === 'too-many-tries'))}`
+  if (!said && leftHalfway(state.steps, stillHeld, stillGiven))
+    return `${whyFailed(state, charged, purpose)} ${recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven), !(state.reason === 'rejected' && state.cause === 'too-many-tries'))}`
   const left = purpose !== 'purchase' && state.steps.some((step) => step.cleared)
   return left ? `${whyFailed(state, charged, purpose)} ${OFFERS_LEFT}` : whyFailed(state, charged, purpose)
 }
@@ -450,7 +460,9 @@ function Body({
             Cancel
           </Button>
           {approved ? <p className={dialog.footnote}>If you cancel, the approval stays: a new try skips it.</p> : null}
-          {state.steps.some(isRecordGiven) ? <p className={dialog.footnote}>{recordLeft(stillHeld, stillGiven)}</p> : null}
+          {leftHalfway(state.steps, stillHeld, stillGiven) ? (
+            <p className={dialog.footnote}>{recordLeft(stillHeld, stillGiven, state.steps.some(isRecordGiven))}</p>
+          ) : null}
         </div>
       </>
     )

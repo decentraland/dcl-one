@@ -689,12 +689,15 @@ export class EthereumPurchaseStore {
 
   /**
    * A NAME whose record the account gave and whose own step didn't go through: whether the account still has it, and whether
-   * the recipient still controls its record, each null when it can't be read. Both null for anything else.
+   * the recipient still controls its record, each null when it can't be read. Both null for anything else. The record went in
+   * this try, or before it: a NAME's try with no record step of its own was confirmed with its record the recipient's already.
    */
   private async halfway(): Promise<Pick<PurchaseView, "stillHeld" | "stillGiven">> {
     const { purchase, deps } = this;
     const went = (step: SendStep) => this.steps.some((s) => s.step === step && s.state === "confirmed");
-    if (purchase.kind !== "transfer" || !went("approve") || went("buy")) return { stillHeld: null, stillGiven: null };
+    const venue = venueOf(purchase, deps.account, deps.chainId);
+    const oneStep = venue !== null && handsRecord(venue) && this.steps.length > 0 && !this.steps.some((s) => s.step === "approve");
+    if (purchase.kind !== "transfer" || !(went("approve") || oneStep) || went("buy")) return { stillHeld: null, stillGiven: null };
     const owner = await this.ownerNow();
     const block = await this.head().catch(() => null);
     const stillGiven = block === null ? null : await recordIsWith(purchase.contractAddress, BigInt(purchase.tokenId), purchase.to, deps.chainId, block, deps.sleep);

@@ -10,7 +10,7 @@ import { CHAIN } from "@shop/model/chain";
 import { RpcError } from "../lib/rpc";
 import { keptPurchase, keptTransfer } from "./persisted";
 import { EthereumPurchaseStore, SETTLED_RECENT_MS, UNCONFIRMED_AFTER_MS } from "./purchase";
-import { LOST_AFTER_MS } from "./resolve";
+import { LOST_AFTER_MS, resolveRecords } from "./resolve";
 import { createEthereumSender } from "./sender";
 import { fakeChain, installChain, memoryRecords, pageTurn, queueLock, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
 import { intentPurchaseKey, purchaseKey, venueOf, venueState, type EthereumPurchase } from "./venue";
@@ -365,6 +365,8 @@ describe("a transfer on Ethereum", () => {
       await s.refresh();
       expect(await s.confirm()).toBe(false);
       expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed", fee: 130_000n }] });
+      // Only a NAME's is left halfway.
+      expect(s.snapshot()).toMatchObject({ stillHeld: null, stillGiven: null });
     });
 
     it("should follow it after a reload, and never send it again beside it", async () => {
@@ -974,9 +976,43 @@ describe("a transfer on Ethereum", () => {
       controller = SOMEBODY;
       expect(await s.confirm()).toBe(false);
       expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "record-moved" });
+      expect(s.snapshot()).toMatchObject({ stillHeld: true, stillGiven: false });
       expect(signer.signed).toEqual([]);
       await s.refresh();
       expect(s.snapshot().review?.steps).toEqual(["record", "transfer"]);
+    });
+
+    it("should still say that only the record went when a one-step try is turned down, and after a reload", async () => {
+      await leaveHalfway();
+      const s = store(name());
+      await s.refresh();
+      expect(s.snapshot().review?.steps).toEqual(["transfer"]);
+      status = 0;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] }, stillHeld: true, stillGiven: true });
+      status = 1;
+      const again = store(name());
+      again.start();
+      await until(() => again.snapshot().send !== null);
+      expect(again.snapshot()).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "transfer", state: "failed" }] }, stillHeld: true, stillGiven: true });
+      expect(kept()).toEqual({ to: ANA, others: [], halfway: true });
+    });
+
+    it("should go on with one left halfway when its record step was put away and arrived after all", async () => {
+      fate = "lost";
+      const s = store(name());
+      await s.refresh();
+      await s.confirm();
+      expect(raws.map(isRecord)).toEqual([true]);
+      clock += LOST_AFTER_MS;
+      await s.dismiss();
+      expect(kept()).toBeNull();
+      fate = "mined";
+      mine(raws[0]!);
+      // Read again, as the account's next send reads every record.
+      records.write(account, await resolveRecords(TEST_CHAIN, account, records.read(account), clock));
+      expect(records.show(account)).toEqual([expect.objectContaining({ step: "approve", outcome: "success", dismissed: true })]);
+      expect(kept()).toEqual({ to: ANA, others: [], halfway: true });
     });
 
     it("should hand over no record to a contract that can't receive the NAME", async () => {
