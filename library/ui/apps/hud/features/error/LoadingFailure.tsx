@@ -9,10 +9,11 @@ import { returnToLobby } from '../gate/returnToLobby'
 import type { ConnectivityState } from '../session/useConnectivity'
 import { openErrorPopup } from './ErrorPopup'
 
-/** `advances` counts each step the loading moves forward: the limit is 2 minutes without one. */
-export function LoadingFailure({ loading, waitingForPassword = false, advances, state }: {
+/** Each step in `advances` restarts the two-minute timeout. A World password
+ *  prompt stops the timer until the player answers or the engine withdraws it. */
+export function LoadingFailure({ loading, waitingForPassword, advances, state }: {
   loading: boolean
-  waitingForPassword?: boolean
+  waitingForPassword: boolean
   advances: number
   state: ConnectivityState | null
 }) {
