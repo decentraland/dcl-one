@@ -1206,6 +1206,43 @@ mod tests {
         app
     }
 
+    /// Hear others is nearby voice only: a call's microphone tracks are still subscribed.
+    #[test]
+    fn hear_others_off_leaves_a_calls_tracks_subscribed() {
+        use bevy::ecs::relationship::Relationship;
+
+        #[derive(Resource, Default)]
+        struct Subscribed(Vec<Entity>);
+
+        let (mut app, room) = in_call();
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
+        app.init_resource::<Subscribed>()
+            .add_observer(
+                |trigger: Trigger<SubscribeToTrack>, mut subscribed: ResMut<Subscribed>| {
+                    subscribed.0.push(trigger.target());
+                },
+            )
+            .add_systems(Update, subscribe_voice_room_tracks);
+        let participant = app
+            .world_mut()
+            .spawn(<HostedBy as Relationship>::from(room))
+            .id();
+        let track = app
+            .world_mut()
+            .spawn((
+                <PublishedBy as Relationship>::from(participant),
+                Microphone,
+                Audio,
+            ))
+            .id();
+        app.update();
+
+        assert_eq!(app.world().resource::<Subscribed>().0, [track]);
+        assert!(app.world().get::<VoiceRoomTrack>(track).is_some());
+    }
+
     #[test]
     fn a_hang_up_in_the_joining_drive_leaves_no_voice_room() {
         let mut app = joined_in_one_drive(None);
