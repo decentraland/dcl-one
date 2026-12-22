@@ -2816,7 +2816,7 @@ mod tests {
         );
         // One fence per pass plus one per unlocked content batch. Each catch-up
         // and each hold checks a delta except the single private-tree hold.
-        let batches = orphans.div_ceil(CHUNK) as i64;
+        let batches = i64::try_from(orphans.div_ceil(CHUNK)).unwrap();
         assert_eq!(executions(&pool, "pg_snapshot_xmin").await, 2 + batches);
         let deltas = executions(&pool, "pg_current_xact_id()").await - 1;
         assert!(deltas > batches);
