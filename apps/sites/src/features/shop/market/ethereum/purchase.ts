@@ -29,6 +29,7 @@ import { balanceAt, callAt, estimateGasAt, headAtLeast, onceBlockIsThere, pendin
 import { SendLockUnavailableError, TurnTakenError, type SendLock, type Turn } from "./lock";
 import { dismissRecords, minedFloor, notePrice, onChain, recordsOf, settleRecords, unresolved, type RecordStore, type SendRecord } from "./records";
 import { droppedRecord, LOST_AFTER_MS, minedRecord, nonceFor, resolveRecords, standingOf } from "./resolve";
+import { holdWallet } from "./capability";
 import { SendRefusedError } from "./sender";
 import { ethereumMana, isUsdPegged, pairedCause, purchaseKey, screenStep, spenderLabel, venueOf, venueState, type EthereumPurchase } from "./venue";
 
@@ -301,8 +302,11 @@ export class EthereumPurchaseStore {
     this.plan = null;
     this.steps = stepsOf(plan).map((step) => ({ step, state: "waiting" as const }));
     const intent = this.intentFor(plan, plan.approve);
-    if (intent) await this.inTurn(() => this.send(confirmIntent(intent), plan));
-    else this.fail("rejected", null);
+    if (intent) {
+      // Confirmed on the press, held to the wallet the account has now: not once the account's turn comes.
+      const confirmed = this.confirmed(intent);
+      await this.inTurn(() => this.send(confirmed, plan));
+    } else this.fail("rejected", null);
     return this.view.done !== null;
   };
 
@@ -334,10 +338,18 @@ export class EthereumPurchaseStore {
     const intent = this.intentFor(next, approve);
     if (intent) {
       this.pendingFee = null;
-      await this.inTurn(() => this.send(confirmIntent(intent), next));
+      const confirmed = this.confirmed(intent);
+      await this.inTurn(() => this.send(confirmed, next));
     } else this.fail("rejected", null);
     return this.view.done !== null;
   };
+
+  /** `intent` confirmed and held to the account's wallet here now (`holdWallet`): only that wallet, on that sign-in, sends it. */
+  private confirmed(intent: EthereumPurchaseIntent): ConfirmedIntent<EthereumPurchaseIntent> {
+    const confirmed = confirmIntent(intent);
+    holdWallet(confirmed);
+    return confirmed;
+  }
 
   private intentFor(plan: Plan, approve: Plan["approve"]): EthereumPurchaseIntent | null {
     const intent: EthereumPurchaseIntent = {

@@ -6,9 +6,13 @@ import { StrictMode } from "react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { REMOTE_FLAG, primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { ShopApiError } from "@shop/api/client";
 import { primeShopQuery, resetShopQueries } from "@shop/discovery/queryCache";
 import { landNetwork } from "@shop/land/contracts";
+import { forgetSignIn, recordSignIn } from "@/data/lib/auth/signin-kind";
+import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
+import { walletHeld } from "../ethereum/capability";
 import type { EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
 import type { BidSubject } from "./OfferDialog";
@@ -80,6 +84,42 @@ const send = async () => {
   await waitFor(() => expect(sendButton()).toBeEnabled());
   await act(async () => fireEvent.click(sendButton()));
 };
+
+describe("the wallet an offer is held to", () => {
+  beforeEach(() => {
+    primeRemoteFlags({ [`dapps-${REMOTE_FLAG.ethereumByEmail}`]: true });
+    recordSignIn(ACCOUNT, "managed");
+    setThirdwebSession({ token: "token-for-the-test-1234", address: ACCOUNT });
+    onTestFinished(() => {
+      setThirdwebSession(null);
+      forgetSignIn();
+      primeRemoteFlags(null);
+    });
+    show({ review: null, done: DONE });
+  });
+
+  it("should be the one the account had when it pressed to send it", async () => {
+    await mount();
+    await type();
+    await send();
+    await waitFor(() => expect(s.intents).toHaveLength(1));
+    expect(walletHeld(s.intents[0] as object, ACCOUNT)).toBe(true);
+  });
+
+  it("should stay that one when the account signs in again before the offer is signed", async () => {
+    await mount();
+    await type();
+    // What the offer reads once it was pressed and before it is signed takes a while: meanwhile the account signs in again.
+    did.refresh.mockImplementation(async () => {
+      setThirdwebSession({ token: "token-for-the-test-5678", address: ACCOUNT });
+      return true;
+    });
+    await send();
+    await waitFor(() => expect(s.intents).toHaveLength(1));
+    expect(did.refresh).toHaveBeenCalled();
+    expect(walletHeld(s.intents[0] as object, ACCOUNT)).toBe(false);
+  });
+});
 
 describe("EthereumOffer", () => {
   it("should last 7 days unless another date is picked, and say what ending it sooner costs", async () => {

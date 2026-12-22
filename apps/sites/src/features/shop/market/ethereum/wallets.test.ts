@@ -205,8 +205,8 @@ describe("a wallet that fails", () => {
     await expect(step.signTransaction(tx, GO)).rejects.toBe(timeout);
   });
 
-  it("should report the attempt's own refusal when the attempt ended while the wallet signed, and the wallet then failed", async () => {
-    const review = new ReviewEndedError();
+  // The sender and the offer signer read the attempt again once a wallet failed (`sender.test.ts`, `offerSigner.test.ts`).
+  it("should hand back the wallet's failure as it is when the attempt ended while the wallet signed", async () => {
     let live = true;
     const failing = {
       address: ACCOUNT,
@@ -217,24 +217,11 @@ describe("a wallet that fails", () => {
       },
     };
     const step = await createWalletSigner({ wallet: () => THIRDWEB, thirdweb: async () => failing, magic: vi.fn() })(ACCOUNT, TEST_CHAIN);
+    // Asked again, the guard would refuse: the wallet layer leaves that to its caller.
     const guard = () => {
-      if (!live) throw review;
+      if (!live) throw new ReviewEndedError();
     };
-    await expect(step.signTransaction(tx, guard)).rejects.toBe(review);
-  });
-
-  it("should report the attempt's own refusal when an offer's attempt ended while its wallet signed, and the wallet then failed", async () => {
-    const review = new ReviewEndedError();
-    let live = true;
-    const thirdweb = async () => {
-      live = false;
-      throw down;
-    };
-    const sign = createOfferSign({ wallet: () => THIRDWEB, buildChainId: () => TEST_CHAIN, thirdweb, magic: vi.fn() });
-    const guard = () => {
-      if (!live) throw review;
-    };
-    await expect(sign(typed, ACCOUNT, guard)).rejects.toBe(review);
+    await expect(step.signTransaction(tx, guard)).rejects.toBe(down);
   });
 
   it("should keep the attempt's own refusal what it is when Magic passes it on for an offer", async () => {

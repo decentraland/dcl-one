@@ -50,8 +50,8 @@ describe.skipIf(!FORK)("an email account's offers on the deployed marketplace, o
     account,
     async () => Promise.reject(new Error("never the everyday signer")),
     async () => Promise.reject(new Error("never the everyday check")),
-    createEthereumSender({ buildChainId: () => 1, now, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 200))), lock, records, signer: async () => ({ address: account, signTransaction: (tx) => buyer.signTransaction({ type: "eip1559", ...tx }) }), capable: () => true }),
-    createOfferSigner({ buildChainId: () => 1, capable: () => true, sign: async (typed) => buyer.signTypedData(typed as never) }),
+    createEthereumSender({ buildChainId: () => 1, now, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 200))), lock, records, signer: async () => ({ address: account, signTransaction: (tx) => buyer.signTransaction({ type: "eip1559", ...tx }) }), held: () => true }),
+    createOfferSigner({ buildChainId: () => 1, held: () => true, sign: async (typed) => buyer.signTypedData(typed as never) }),
   );
   const store = (purchase: EthereumPurchase) =>
     new EthereumPurchaseStore(purchase, { chainId: 1, account, provider: () => wallet, records, lock, turn: pageTurn(), signedIn: () => true, now, sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 200))) });

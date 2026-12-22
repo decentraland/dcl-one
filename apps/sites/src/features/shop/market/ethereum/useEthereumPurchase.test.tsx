@@ -19,7 +19,7 @@ import type { SendRecord } from "./records";
 import { purchaseKey, type EthereumPurchase } from "./venue";
 
 const capability = vi.hoisted(() => ({ on: false }));
-vi.mock("./capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+vi.mock("./capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {} }));
 const forgetWalletsExcept = vi.hoisted(() => vi.fn());
 vi.mock("./wallets", async (original) => ({ ...(await original<typeof import("./wallets")>()), forgetWalletsExcept }));
 const wallet = vi.hoisted(() => ({ account: `0x${"a1".repeat(20)}`, host: { provider: () => null as object | null } }));
@@ -61,7 +61,7 @@ describe("useEthereumPurchase", () => {
       let signedInAs: string | null = signer.address;
       const clock = { now: () => 1_800_000_000_000, sleep: async () => {} };
       const provider = { request: async () => Promise.reject(new Error("plain request")) };
-      const send = createEthereumSender({ ...clock, buildChainId: () => TEST_CHAIN, lock, records, signer: async () => signer, capable: () => true });
+      const send = createEthereumSender({ ...clock, buildChainId: () => TEST_CHAIN, lock, records, signer: async () => signer, held: () => true });
       registerBoundSender(provider, (tx, intent, step, live) => send(signer.address, tx, intent, step, live), () => TEST_CHAIN);
       capability.on = true;
       wallet.account = signer.address;

@@ -23,6 +23,7 @@ import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { useManaRate } from "../../credits/hooks";
 import { useEthereumFunding } from "../../mana/useEthereumFunding";
+import { ethereumWalletNow, holdWallet } from "../ethereum/capability";
 import { oneAtATime, TurnTakenError } from "../ethereum/lock";
 import { useEthereumPurchase, type EthereumPurchaseEnv, type EthereumPurchaseView } from "../ethereum/useEthereumPurchase";
 import type { EthereumPurchase } from "../ethereum/venue";
@@ -163,6 +164,8 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
   const send = (approve: (() => Promise<boolean>) | null) => {
     if (!account || !provider || amount === null || busy) return;
     const review = attempts.begin();
+    // The wallet the account confirms with, read on the press: the offer is held to it, whatever is read before it is signed.
+    const wallet = ethereumWalletNow(account);
     const priceWei = amount;
     let fingerprint: `0x${string}` | undefined;
     setStage({ kind: "busy", text: "Checking your offer…" });
@@ -188,6 +191,7 @@ export function EthereumOffer({ subject, isOwner, onClose, now = Date.now, env, 
           priceWei,
           expiresAtMs,
         });
+        holdWallet(confirmed, wallet);
         return createBidTrade({ provider: intentProvider(provider, confirmed, () => review.live()), review, asset: target, priceWei, expiresAtMs, fingerprint });
       },
       post: (trade) => postTrade(trade, { review }),
