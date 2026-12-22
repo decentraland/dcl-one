@@ -1,14 +1,10 @@
 """Translate the supported staged sales predicate and check guard placement."""
 import re
-from guards import SERVICE, uncommented
+from guards import SERVICE, rust
 
 MARKET = SERVICE / 'shop/src/market'
 FOLD = MARKET / 'sale_fold'
 RUNTIME = SERVICE / 'chain-index/src/runtime'
-
-
-def rust(path):
-    return uncommented(path.read_text())
 
 
 def sequence(source, *parts):
