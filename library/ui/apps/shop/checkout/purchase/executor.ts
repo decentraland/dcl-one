@@ -36,7 +36,7 @@ import { AuthorizationKind, getAuthorizationStatus, needsApprovalStep, ensureAut
 import { AllowanceShortError, AllowanceUnreadError, directAllowance, directGrantHold, DirectSaleHeldError, raiseDirectFloorLocked, SaleAllowanceUnreadError } from "../lib/directGrant";
 import { manaAllowance } from "@shop/checkout/lib/allowance";
 import { ASSET_TYPE } from "@shop/checkout/lib/trade";
-import { friendlyError, isRejection, relayLimitText } from "@shop/checkout/lib/errors";
+import { friendlyError, isRejection, relayLimitText, relayWaitText } from "@shop/checkout/lib/errors";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { canPayGasItself } from "@shop/checkout/lib/wallet-kind";
 import { chainContracts, requireContracts } from "../chain/contracts";
@@ -170,7 +170,7 @@ export type TopUpNeeded = { requiredCents: number; balanceCents: number };
 
 export type GroupResult =
   | { status: "confirmed"; txHash: string | null }
-  | { status: "pending"; txHash: string | null }
+  | { status: "pending"; txHash: string | null; wait?: string }
   | {
       status: "failed";
       failure: GroupFailure;
@@ -561,7 +561,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
         settled = true;
       } catch (e) {
         // A split never falls back to the wallet: it goes through the relay or not at all.
-        const canFallBack = !split && isGaslessUnavailable(e) && e.reason !== "relayer-unreachable" && canPayGasItself(ctx.walletKind) && txHash === null;
+        const canFallBack = !split && isGaslessUnavailable(e) && e.reason !== "relayer-unreachable" && e.refusal?.error !== "rate_limited" && canPayGasItself(ctx.walletKind) && txHash === null;
         if (!canFallBack) throw e;
         fellBack = true;
         // The relay read the account and found it a contract: that answer stands, it is never read again.
@@ -627,7 +627,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     if (isSettlementPending(e) || isPendingTxError(e) || isMetaTxPending(e)) return { status: "pending", txHash };
     if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable" && handedOff) {
       guard.unobservable(creditId);
-      return { status: "pending", txHash: null };
+      return { status: "pending", txHash: null, wait: relayWaitText(e) };
     }
     if (txHash) return { status: "pending", txHash };
     // A kept group the wallet was handed, answered without a hash and without a refusal that proves nothing was sent: the
@@ -831,7 +831,7 @@ async function payManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
       return { status: "failed", failure, released: [] };
     }
     if (isMetaTxPending(e) || isPendingTxError(e) || txHash) return { status: "pending", txHash };
-    if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable" && handedOff) return { status: "pending", txHash: null };
+    if (isGaslessUnavailable(e) && e.reason === "relayer-unreachable" && handedOff) return { status: "pending", txHash: null, wait: relayWaitText(e) };
     const known = e instanceof CallNotKeptError ? { kind: "refused" as const, message: e.message } : failureFor(e);
     const failure = handedOff ? { ...known, kind: "rejected" as const } : known;
     dispatchSafe(store, keyId, { type: "failed", failure });
@@ -875,8 +875,9 @@ async function followUnanswered(deps: CheckoutDeps, progress: GroupProgress, evi
     if (!now || !groupInFlight(now) || now.payment?.data !== p.payment.data) return { status: "skipped", reason: CHANGED_ELSEWHERE };
     if (!now.txHash) {
       const sent = await sendAgain(deps, keyId, p, now.payment);
-      if (typeof sent !== "string") return sent ? failed(sent) : unknown;
-      dispatchSafe(store, keyId, { type: "hash", txHash: sent });
+      if ("failure" in sent) return failed(sent.failure);
+      if (!("txHash" in sent)) return { ...unknown, ...sent };
+      dispatchSafe(store, keyId, { type: "hash", txHash: sent.txHash });
       dispatchSafe(store, keyId, { type: "observed" });
     }
   } finally {
@@ -905,20 +906,22 @@ async function endingOfEither({ ctx, store, manaEvidence }: CheckoutDeps, progre
   return { status: "failed", failure, released: [] };
 }
 
-/** Sends the kept payment again: its transaction, a refusal that ends it, or null while its outcome stays unknown. */
-async function sendAgain(deps: CheckoutDeps, keyId: string, p: UnansweredPayment, kept: SignedPayment): Promise<Hex | GroupFailure | null> {
+/** Sends the kept payment again: its transaction, a refusal that ends it, or neither while its outcome stays unknown. */
+async function sendAgain(deps: CheckoutDeps, keyId: string, p: UnansweredPayment, kept: SignedPayment): Promise<{ txHash: Hex } | { failure: GroupFailure } | { wait?: string }> {
   const { ctx, store } = deps;
   try {
     keepPayment(store, keyId, { ...kept, unansweredAt: Date.now() });
     const relayed = relaySignedMetaTransaction({ from: ctx.buyer, to: kept.to, data: kept.data as Hex, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, review: ctx.review });
-    return await deadline(relayed, RESEND_MS, "The relay");
+    return { txHash: await deadline(relayed, RESEND_MS, "The relay") };
   } catch (e) {
-    if (!isGaslessUnavailable(e) || e.reason !== "relayer-rejected") return null;
+    const wait = relayWaitText(e);
+    if (!isGaslessUnavailable(e) || e.reason !== "relayer-rejected") return { wait };
     // Refused: this request got its answer, so the last one without one is the one before.
     dispatchSafe(store, keyId, { type: "signed", payment: kept });
-    if (!coversEverySend(kept, Date.now())) return null;
+    // A rate limit, the page's own wait included, says nothing of what was sent before.
+    if (wait !== undefined || !coversEverySend(kept, Date.now())) return { wait };
     const nonce = await readMetaTxNonce(ctx.reader, { ...p.venue, chainId: p.chainId }, ctx.buyer).catch(() => null);
-    return nonce?.toString() === kept.nonce ? { ...failureFor(e), kind: "rejected" } : null;
+    return nonce?.toString() === kept.nonce ? { failure: { ...failureFor(e), kind: "rejected" } } : {};
   }
 }
 

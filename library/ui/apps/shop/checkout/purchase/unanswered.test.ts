@@ -32,7 +32,7 @@ const MINUTE = 60_000;
  * The relay as the node runs it: the first post of some bytes is sent, and the same bytes answer that transaction for 15
  * minutes. Past those, while their nonce is unused, they are sent again in another one; a day later it has forgotten them.
  * `fate` decides the next posts: `lostRequest` never reaches it, `lostAnswer` reaches it and is sent unanswered,
- * `refuse` is refused with nothing sent.
+ * `refuse` is refused with nothing sent, `throttle` only says to wait.
  */
 function nodeRelay(chain: FakeChain, evidence: FakeEvidence) {
   const known = new Map<string, { hash: Hex; at: number }>();
@@ -44,7 +44,9 @@ function nodeRelay(chain: FakeChain, evidence: FakeEvidence) {
   };
   const posts: Sent[] = [];
   const relay = {
-    fate: "answer" as "answer" | "lostRequest" | "lostAnswer" | "refuse",
+    fate: "answer" as "answer" | "lostRequest" | "lostAnswer" | "refuse" | "throttle",
+    /** The `Retry-After` of a `throttle`, in seconds. */
+    retryAfter: null as string | null,
     /** Whether what it sends is mined at once. */
     mines: true,
     posts,
@@ -55,6 +57,7 @@ function nodeRelay(chain: FakeChain, evidence: FakeEvidence) {
       const [to, data] = params;
       posts.push({ to, data });
       if (relay.fate === "lostRequest") throw new TypeError("Failed to fetch");
+      if (relay.fate === "throttle") return Response.json({ ok: false, not_sent: true, code: "rate_limited" }, { status: 429, headers: relay.retryAfter ? { "Retry-After": relay.retryAfter } : {} });
       const seen = known.get(data);
       const age = seen ? Date.now() - seen.at : Infinity;
       if (seen && (age < 15 * MINUTE || (age < 24 * HOUR && nonces() > 0n))) return Response.json({ ok: true, txHash: seen.hash, deduplicated: true });
@@ -334,6 +337,30 @@ describe("a MANA payment whose answer was lost", () => {
       b.relay.fate = "answer";
       expect(await b.pay()).toMatchObject({ status: "confirmed" });
       expect(b.nonce()).toBe(1n);
+    });
+
+    it("stays pending when it only said to wait: that says nothing of the first request", async () => {
+      const b = await browser({ mint: true });
+      const relayerUrl = "https://throttled.test/transactions-api/v1";
+      b.relay.mines = false;
+      b.relay.fate = "lostAnswer";
+      await b.pay();
+      later(2 * MINUTE);
+      b.relay.fate = "throttle";
+      b.relay.retryAfter = "60";
+      const tab = b.tab({ relayerUrl });
+      const waiting = { status: "pending", txHash: null, wait: expect.stringContaining("Too many fee-free requests") };
+      expect(await tab.checkAgain()).toEqual(waiting);
+      expect(tab.group()).toMatchObject({ status: "submitted", payment: { data: b.relay.posts[0]!.data, unansweredAt: START } });
+      const posts = b.relay.posts.length;
+      expect(await tab.checkAgain()).toEqual(waiting);
+      expect(b.relay.posts).toHaveLength(posts);
+      expect(tab.group().status).toBe("submitted");
+      later(2 * MINUTE);
+      b.relay.fate = "answer";
+      b.relay.mine(1);
+      expect(await tab.checkAgain()).toMatchObject({ status: "confirmed", txHash: hashOf(1) });
+      expect(b.signatures()).toBe(1);
     });
 
     it("stays pending while the first request may still be on its way", async () => {

@@ -174,7 +174,7 @@ async fn active_scenes_response(state: &SharedState, headers: &HeaderMap) -> App
     }
     let memo = state
         .deployments_cache
-        .get_or_fetch(state.cache_epoch.key("active-scenes"), || async {
+        .get_or_fetch_shared(state.cache_epoch.key("active-scenes"), || async {
             let mut scenes = tokio::time::timeout(
                 state.settings.deployments_query_timeout,
                 queries::active_scenes(&state.pool),

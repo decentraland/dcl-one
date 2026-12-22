@@ -29,8 +29,10 @@ function venue(group: Row): string {
 function statusText(group: Row, progress: GroupProgress | undefined, result: GroupResult | undefined, walletNeeded: boolean, othersInFlight: boolean, running: boolean, canSendAgain: boolean): { text: string; tone: "idle" | "busy" | "done" | "failed" | "wait" } {
   if (walletNeeded && (!progress || progress.status === "idle")) return { text: "Needs a web3 wallet with MANA", tone: "wait" };
   if (!progress) return { text: "Ready to confirm", tone: "idle" };
+  const wait = (progress.status === "submitted" || progress.status === "pending") && result?.status === "pending" ? result.wait : undefined;
   const lost = running ? null : unanswered(progress, canSendAgain);
-  if (lost) return { text: UNANSWERED_TEXT[lost], tone: "wait" };
+  if (lost) return { text: wait ? `${UNANSWERED_TEXT[lost]} ${wait}` : UNANSWERED_TEXT[lost], tone: "wait" };
+  if (wait) return { text: `Payment unconfirmed. Check your wallet before retrying. ${wait}`, tone: "wait" };
   switch (progress.status) {
     case "idle":
       // Held while another group of the checkout is in flight (executor runGroups), read from the live progress.

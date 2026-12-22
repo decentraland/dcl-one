@@ -567,7 +567,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         ) : null}
 
         {phase === "pending" ? (
-          <PendingBody text={pendingText} testId="buy-modal-pending">
+          <PendingBody text={pendingText} wait={result?.status === "pending" ? result.wait : undefined} testId="buy-modal-pending">
             {splitSent && combined.notice ? (
               <p role="status" data-testid="buy-modal-check-notice">
                 {combined.notice}

@@ -25,8 +25,15 @@ use crate::comms::world_identity::WorldName;
 /// Resolved wearable entities per selected URN set; only successful lookups are kept.
 pub const PREVIEW_MEMO_TTL: Duration = Duration::from_secs(120);
 
-pub fn memo() -> TtlMap<String, Arc<Vec<Value>>> {
+pub fn memo() -> TtlMap<Vec<String>, Arc<Vec<Value>>> {
     TtlMap::bounded(PREVIEW_MEMO_TTL, 1024)
+}
+
+// Keep stored URN boundaries even when a value contains a newline.
+fn memo_key(selected: &[String]) -> Vec<String> {
+    let mut key = selected.to_vec();
+    key.sort();
+    key
 }
 
 /// `PREVIEW_WEARABLE_URNS`: comma, space, tab or newline separated.
@@ -62,18 +69,16 @@ pub async fn get_preview_wearables(
     if selected.is_empty() {
         return Json(json!({ "ok": true, "data": [] }));
     }
-    let mut sorted = selected.clone();
-    sorted.sort();
-    let key = sorted.join("\n");
+    let key = memo_key(&selected);
     // A failure here is not the visitor's problem: the realm is still
     // enterable, and an empty list means "nothing previewed".
     let entities = state
         .preview_memo
-        .get_or_fetch(key, || async {
+        .get_or_fetch_shared(key, || async {
             let pointers: Vec<String> = selected.iter().map(|u| u.to_lowercase()).collect();
             let mut docs = active_entity_docs_by_pointers(&state.pool, &pointers).await?;
             retain_non_denylisted(&mut docs, state.storage.denylist());
-            Ok::<_, sqlx::Error>(Arc::new(
+            Ok::<_, Arc<sqlx::Error>>(Arc::new(
                 docs.iter().filter_map(|d| d.to_value()).collect::<Vec<_>>(),
             ))
         })
@@ -179,6 +184,18 @@ mod tests {
                 }
             }
         })
+    }
+
+    #[test]
+    fn preview_memo_ignores_order_but_preserves_urn_boundaries() {
+        let memo = super::memo();
+        let key = super::memo_key(&["urn:b".into(), "urn:a".into()]);
+        memo.insert(key, std::sync::Arc::new(vec![smart_wearable()]));
+
+        let reordered = super::memo_key(&["urn:a".into(), "urn:b".into()]);
+        let single = super::memo_key(&["urn:a\nurn:b".into()]);
+        assert!(memo.get_fresh(&reordered).is_some());
+        assert!(memo.get_fresh(&single).is_none());
     }
 
     #[test]

@@ -2875,6 +2875,25 @@ async fn the_map_marks_move_at_the_instant_the_clock_or_floor_changes_the_rows()
     let expiry = fx.now + 5 * MINUTE;
     let effective = fx.now + 3 * MINUTE;
     let floor = |ms: i64| Some(clock(ms));
+    {
+        let mut tx = fx.snapshot().await;
+        for (at, since, quiet) in [
+            (fx.now, None, true),
+            (effective - MINUTE, None, false),
+            (effective, None, true),
+            (expiry - MINUTE, None, false),
+            (expiry, None, true),
+            (fx.now, floor(mirrored - MINUTE), false),
+            (fx.now, floor(mirrored), false),
+            (fx.now, floor(mirrored + 1), true),
+        ] {
+            assert_eq!(
+                land_map::for_tests::quiet_minute(&mut tx, utc(at), since).await,
+                quiet,
+                "at {at}, floor {since:?}"
+            );
+        }
+    }
     for (what, points) in [
         (
             "expiry",
@@ -3196,6 +3215,47 @@ async fn land_idle_probe_rechecks_journal_and_fold_even_without_a_new_order() {
     }
     fx.sql("UPDATE shop.trade_listing_state SET predicate_version=predicate_version+1 WHERE network='ethereum'").await;
     assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.drop().await;
+}
+
+#[tokio::test]
+async fn map_hints_follow_mainnet_land_trades_and_committed_listing_changes() {
+    use crate::shared::notifications::wake::MAP_INPUTS;
+    let Some(fx) = Fixture::new("landlistinghints", 4).await else {
+        return;
+    };
+    let mut listener = sqlx::postgres::PgListener::connect_with(&fx.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let next = async |listener: &mut sqlx::postgres::PgListener| {
+        let hint = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .expect("expected a map wake")
+            .unwrap();
+        assert_eq!(hint.payload(), MAP_INPUTS);
+    };
+    land_listing::hint_map_trade(&fx.pool, 137, [LAND].into_iter());
+    land_listing::hint_map_trade(&fx.pool, 1, [ELSEWHERE].into_iter());
+    crate::jobs::assert_no_hint(&fx.pool, &mut listener, MAP_INPUTS).await;
+    for registry in [LAND, ESTATE] {
+        land_listing::hint_map_trade(&fx.pool, 1, [ELSEWHERE, registry].into_iter());
+        next(&mut listener).await;
+    }
+    fx.settle().await;
+    fx.sql("UPDATE land_authz.index_cursor SET folded_block=NULL")
+        .await;
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Cleared
+    );
+    next(&mut listener).await;
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    crate::jobs::assert_no_hint(&fx.pool, &mut listener, MAP_INPUTS).await;
+    drop(listener);
     fx.drop().await;
 }
 

@@ -1192,6 +1192,17 @@ describe("a credits group the relay refuses for its limits", () => {
     expect(released(h)).toEqual({ salts: [`0x${"a1".repeat(32)}`] });
   });
 
+  it.each([true, false])("never charges the wallet on a throttle (not_sent %s)", async (refuseEvidence) => {
+    const h = await harness({ relay: "refuse", refuseStatus: 429, refuseEvidence, refuseBody: { code: "rate_limited" } });
+    const result = await runGroup(h.deps, h.group, h.resolved);
+    expect(h.wallet.sent).toHaveLength(0);
+    if (refuseEvidence) expect(result).toMatchObject({ status: "failed", failure: { message: expect.stringContaining("Too many fee-free requests") } });
+    else {
+      expect(result).toMatchObject({ status: "pending", wait: expect.stringContaining("Too many fee-free requests") });
+      expect(released(h)).toBeUndefined();
+    }
+  });
+
   it("keeps the credit for a forwarded 429 not marked as not sent, whatever its code says", async () => {
     const h = await harness({ session: web2(), relay: "refuse", refuseStatus: 429, refuseEvidence: false, refuseBody: { code: "quota_reached", message: "Quota: 30" } });
     const result = await runGroup(h.deps, h.group, h.resolved);
