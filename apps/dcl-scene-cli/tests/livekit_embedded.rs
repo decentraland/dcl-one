@@ -368,14 +368,14 @@ async fn init_then_a_flagless_start_carries_voice() {
     assert_dies_with_preview(&mut guard, &client, &sfu, &log).await;
 }
 
-/// A scene with a server keeps its clients where the server is: the
-/// authoritative host joins the built-in ws-room and has no LiveKit
-/// transport, so `/about` must not send clients to a LiveKit room the host
-/// never reaches. `--no-host` leaves the server out, which is exactly the
-/// bare start above.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_scene_with_a_server_keeps_comms_on_the_ws_room() {
-    let tmp = fresh_tmp("authoritative");
+/// What a build emits, as far as an engine cares: a script, not a module,
+/// that answers the renderer on every tick.
+const SCENE_BUNDLE: &str = "const engineApi = require('~system/EngineApi')\n\
+    module.exports.onStart = async function () { await engineApi.crdtSendToRenderer({ data: new Uint8Array() }) }\n\
+    module.exports.onUpdate = async function () { await engineApi.crdtSendToRenderer({ data: new Uint8Array() }) }\n";
+
+/// A scene with `authoritativeMultiplayer` whose server is `bundle`, in `tmp`.
+fn server_scene(tmp: &Path, bundle: &str) -> PathBuf {
     let root = tmp.join("scene");
     write(
         &root.join("scene.json"),
@@ -388,10 +388,22 @@ async fn a_scene_with_a_server_keeps_comms_on_the_ws_room() {
         })
         .to_string(),
     );
-    write(&root.join("bin/index.js"), "export function main() {}\n");
+    write(&root.join("bin/index.js"), bundle);
+    root
+}
 
+/// A scene whose server is the headless engine keeps voice: the engine is in
+/// the LiveKit scene room, so `/about` sends clients there, the Bevy links
+/// name this preview as their gatekeeper, the engine alone is given the
+/// `authoritative-server` room, and nothing of it outlives the preview.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scene_with_an_engine_server_keeps_comms_on_livekit() {
+    let _ports = SERVER_PORTS.lock().await;
+    let tmp = fresh_tmp("authoritative-engine");
+    let root = server_scene(&tmp, SCENE_BUNDLE);
     let log = tmp.join("start.log");
     let child = start_command(&log)
+        .env_remove("DCL_SCENE_CLI_SERVER_BIN")
         .args([
             "--dir",
             &root.display().to_string(),
@@ -406,6 +418,194 @@ async fn a_scene_with_a_server_keeps_comms_on_the_ws_room() {
         .unwrap();
     let mut guard = ChildGuard(child);
 
+    // No engine for this target, one that does not start here, or no
+    // livekit-server on this machine: `start` refuses, and says which.
+    let refused = |text: &str| {
+        text.contains("this preview cannot run it").then(|| {
+            let _: Option<()> = common::testgate::unavailable(
+                "the headless engine and a livekit-server (embedded or named)",
+                text,
+            );
+        })
+    };
+    let port = common::wait::until(Duration::from_secs(90), async || {
+        let seen = log_text(&log);
+        if let Some(port) = common::preview::banner_port(&seen) {
+            return Some(Some(port));
+        }
+        if let Some(status) = guard.0.try_wait().unwrap() {
+            refused(&seen)
+                .unwrap_or_else(|| panic!("start exited ({status}) with no port:\n{seen}"));
+            return Some(None);
+        }
+        None
+    })
+    .await
+    .unwrap_or_else(|| panic!("start never printed its Local URL:\n{}", log_text(&log)));
+    let Some(port) = port else { return };
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+    let about = wait_for_about(&base, &client, &log).await;
+    let fixed = about["comms"]["fixedAdapter"]
+        .as_str()
+        .expect("fixedAdapter")
+        .to_string();
+    assert_eq!(fixed, format!("signed-login:{base}/signed-login"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let text = loop {
+        let text = log_text(&log);
+        if text.contains("multiplayer: server running (headless engine)") {
+            break text;
+        }
+        if refused(&text).is_some() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the engine must attach and run the scene:\n{text}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert!(
+        !text.contains("voice off") && !text.contains("the server stopped"),
+        "a scene served by the engine keeps voice, and its engine stays up:\n{text}"
+    );
+    // The engine was handed its room when it was started: no address of the
+    // preview gives out the server's identity, and its pages show no token.
+    let asked = client
+        .post(format!("{base}/get-server-scene-adapter"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(asked.status().as_u16(), 404);
+    let landing = client
+        .get(&base)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        !landing.contains("access_token"),
+        "the preview's page shows a room token"
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        let engine = children_named(guard.0.id(), "headless");
+        assert_eq!(engine.len(), 1, "one engine runs beside the preview");
+        // any local account can read a command line
+        let command_line = std::fs::read(format!("/proc/{}/cmdline", engine[0])).unwrap();
+        let command_line = String::from_utf8_lossy(&command_line);
+        assert!(
+            !command_line.contains("access_token") && !command_line.contains("server-room"),
+            "the engine's command line carries a credential: {command_line}"
+        );
+        let mut left = children_named(engine[0], "dcl_deno_ipc");
+        left.extend(&engine);
+        // SIGKILL: the preview drops nothing and signals nothing
+        drop(guard);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while left
+            .iter()
+            .any(|pid| Path::new(&format!("/proc/{pid}")).exists())
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the engine or its sidecar outlived a preview that was killed outright: {left:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+/// The processes named `comm` whose parent is `parent`.
+#[cfg(target_os = "linux")]
+fn children_named(parent: u32, comm: &str) -> Vec<u32> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // `pid (comm) state ppid ...`, and comm may hold spaces
+        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+            continue;
+        };
+        let ppid = stat[close + 1..].split_whitespace().nth(1);
+        if &stat[open + 1..close] == comm && ppid == Some(parent.to_string().as_str()) {
+            found.push(pid);
+        }
+    }
+    found
+}
+
+/// Nothing stands in for the engine, and a scene that declares a server is
+/// not previewed without it. In a preview that has no LiveKit server `start`
+/// refuses before it serves anything, saying why and how to go on; `--no-host`
+/// previews the scene without its server, on purpose.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scene_whose_engine_has_no_room_to_join_is_refused() {
+    let tmp = fresh_tmp("authoritative");
+    let root = server_scene(&tmp, "export function main() {}\n");
+    let args = |extra: &[&str]| {
+        let mut args = vec![
+            "--dir".to_string(),
+            root.display().to_string(),
+            "--port".to_string(),
+            "0".to_string(),
+            "--no-livekit".to_string(),
+            "--skip-build".to_string(),
+            "--no-watch".to_string(),
+            "--no-asset-bundles".to_string(),
+            "--no-mcp".to_string(),
+        ];
+        args.extend(extra.iter().map(|arg| arg.to_string()));
+        args
+    };
+
+    let log = tmp.join("start.log");
+    let mut guard = ChildGuard(
+        start_command(&log)
+            .env_remove("DCL_SCENE_CLI_SERVER_BIN")
+            .args(args(&[]))
+            .spawn()
+            .unwrap(),
+    );
+    let status = common::wait::until(Duration::from_secs(90), async || {
+        guard.0.try_wait().unwrap()
+    })
+    .await
+    .unwrap_or_else(|| panic!("start must refuse, not serve:\n{}", log_text(&log)));
+    let text = log_text(&log);
+    assert!(!status.success(), "a refusal is an error:\n{text}");
+    assert!(
+        text.contains("this preview cannot run it")
+            && text.contains("--no-livekit")
+            && text.contains("--livekit-url")
+            && text.contains("--no-host"),
+        "the refusal says why and how to go on:\n{text}"
+    );
+    assert!(
+        common::preview::banner_port(&text).is_none() && !text.contains("under node"),
+        "nothing was served, and no node server stands in for the engine:\n{text}"
+    );
+
+    let log = tmp.join("start-no-host.log");
+    let mut guard = ChildGuard(
+        start_command(&log)
+            .env_remove("DCL_SCENE_CLI_SERVER_BIN")
+            .args(args(&["--no-host"]))
+            .spawn()
+            .unwrap(),
+    );
     let port = common::preview::wait_for_port(&log, &mut guard.0, Duration::from_secs(90)).await;
     let base = format!("http://127.0.0.1:{port}");
     let client = reqwest::Client::new();
@@ -413,17 +613,11 @@ async fn a_scene_with_a_server_keeps_comms_on_the_ws_room() {
     let fixed = about["comms"]["fixedAdapter"]
         .as_str()
         .expect("fixedAdapter");
+    assert!(fixed.starts_with("ws-room:"), "got {fixed}");
+    #[cfg(target_os = "linux")]
     assert!(
-        fixed.starts_with("ws-room:"),
-        "clients of a scene with a server must join the room its server is in, got {fixed}"
-    );
-    let text = log_text(&log);
-    assert!(
-        text.contains("voice off for this preview: the authoritative host"),
-        "start must say why a flagged scene runs without voice:\n{text}"
-    );
-    assert!(
-        !text.contains("Voice: comms on "),
-        "no livekit-server should come up beside an authoritative host:\n{text}"
+        children_named(guard.0.id(), "node").is_empty()
+            && children_named(guard.0.id(), "headless").is_empty(),
+        "no server process runs beside the preview"
     );
 }

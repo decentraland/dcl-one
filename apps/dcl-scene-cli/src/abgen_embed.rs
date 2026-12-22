@@ -1,7 +1,8 @@
 //! The abgen asset-bundle server, carried inside this binary: build.rs embeds
 //! the release pinned in abgen-release.lock (or ABGEN_EMBED_BIN), deflated, and
-//! it is inflated into a temp directory keyed by [`TAG`], a content hash, so a
-//! build extracts once per machine and a new abgen never races an old one.
+//! it is inflated into a directory of [`crate::embed_dir`] keyed by [`TAG`], a
+//! content hash, so a build extracts once per user and a new abgen never races
+//! an old one.
 
 use std::path::{Path, PathBuf};
 
@@ -19,15 +20,15 @@ pub fn ensure_extracted() -> Option<PathBuf> {
     if FILES.is_empty() {
         return None;
     }
-    let root = std::env::temp_dir().join("dcl-abgen").join("bin").join(TAG);
     let _guard = EXTRACT.lock().unwrap_or_else(|e| e.into_inner());
-    match extract_into(&root) {
-        Ok(()) => Some(root.join(BIN_NAME)),
+    let unpacked = crate::embed_dir::root().and_then(|dir| {
+        let root = dir.join("dcl-abgen").join("bin").join(TAG);
+        extract_into(&root).map(|()| root.join(BIN_NAME))
+    });
+    match unpacked {
+        Ok(bin) => Some(bin),
         Err(e) => {
-            crate::ux::note_stderr(format!(
-                "embedded abgen could not be unpacked into {}: {e}",
-                root.display()
-            ));
+            crate::ux::note_stderr(format!("embedded abgen could not be unpacked: {e}"));
             None
         }
     }
