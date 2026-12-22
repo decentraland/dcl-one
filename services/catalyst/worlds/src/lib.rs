@@ -357,9 +357,10 @@ impl WorldsState {
         self
     }
 
-    /// Watch changes to the local index on each replica.
+    /// Watch changes to the local index and the banned names on each replica.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         index::watch_index(self, jobs);
+        self.names.watch(jobs, &self.pool);
     }
 }
 
