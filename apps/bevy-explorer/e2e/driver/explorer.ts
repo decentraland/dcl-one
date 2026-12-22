@@ -1056,7 +1056,8 @@ export class Explorer {
 
   /** Walk to a world position through the movement controller; resolves on arrival (0.5 m).
    *  A scene's `InputModifier` that disables movement fails the walk, unless
-   *  `ignoreInputModifiers`: this walk then goes as though none were set. */
+   *  `ignoreInputModifiers`: this walk then goes as though none were set. The engine takes that
+   *  option in preview only and fails the walk elsewhere. */
   async walkTo(x: number, y: number, z: number, timeoutS = 20, options: { ignoreInputModifiers?: boolean } = {}): Promise<void> {
     await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}${options.ignoreInputModifiers ? ' --ignore-input-modifiers' : ''}`)
   }

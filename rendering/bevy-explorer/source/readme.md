@@ -428,8 +428,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   which does not mean the scene there is ready (`/teleport --wait` waits for that).
   `/walk_player_to <x> <y> <z> [timeout] [--ignore-input-modifiers]` walks there through the
   movement scene, which applies a scene's `InputModifier`: one that disables movement fails the
-  walk, unless `--ignore-input-modifiers`, which sends the scenes no active input modifier while
-  that walk runs. A scene's own `walkPlayerTo` cannot ask for it.
+  walk, unless `--ignore-input-modifiers` (preview only, refused elsewhere), which sends the
+  scenes no active input modifier while that walk runs. A scene's own `walkPlayerTo` cannot ask
+  for it.
   `/camera_mode first_person|third_person|drone` sets the zoom level, refused while photo mode or
   a scene holds the camera.
 - How remote avatars play: `/remote_playback show` replies the settings every remote avatar plays
