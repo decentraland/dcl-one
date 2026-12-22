@@ -2462,6 +2462,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
+- **A freed scene slot goes to the remote player that has waited longest.** A crdt context has
+  224 scene entity ids for remote players (32 to 255). A player arriving while all are taken is
+  drawn, heard and picked like any other, and scenes get no slot-keyed data for it: no player
+  entity, identity, avatar data, transform, emote, collider or pointer event. When a slot frees,
+  the player without one that arrived first takes it in that frame, under the id's next
+  generation. unity-explorer hands it to the first such player in its ECS query order, which no
+  player can predict; arrival order is deterministic and testable, and nearest-first would move
+  slots every time someone walks. What scenes reach by address still names such a player: the
+  legacy player lists (`getConnectedPlayers`, `getPlayersInScene` and the player connected,
+  disconnected, entered and left events), which unity-explorer also answers from who is
+  connected rather than from scene slots; `onPlayerClicked`, which unity-explorer does not
+  support; and `AvatarAttach` by address. At most 1,000 players per context wait for a slot
+  (`MAX_PLAYERS_WITHOUT_SCENE_SLOT`): a room server can report any number of addresses, and
+  per-frame avatar work walks every player. A player past that is not created until one of them
+  leaves and it is heard from again.
 - **An untrusted start-up realm stops on the launch gate, not on a dialog of its own.** The rule
   follows unity-explorer's: loopback on any scheme; over https the named `decentraland.org` hosts,
   any host under `decentraland.zone` and a custom base domain; the catalyst server list. Kept
@@ -2539,6 +2554,29 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
 ## Deliberate choices that look like mistakes
 
+- **Mesh detail and zoom.** Renderer groups and landscape trees share the screen-height calculation
+  and keep the finer level at equality. Both default to the player camera's reference field of
+  view so zoom leaves switch distances alone. A group can follow live zoom by setting
+  `reference_fov` to `None`. A single selection serves all passes because the renderer carries
+  one fade value. A texture camera affects it only if the owner selects that camera explicitly.
+  Bevy's `VisibilityRange` culls each entity on the CPU using its transformed bounding box
+  centre or its translation. The GPU computes the dither level from each mesh's world-space
+  origin. Hundreds of placements would therefore fade at different distances while their
+  single merged replacement fades as a whole. One weight per group lets every placement
+  fade in step with the merged mesh. A timed fade finishes even if the camera stops inside
+  the distance band.
+  The group bias starts at the landscape bias of 1. The session control changes groups only.
+  Changing the landscape bias would also require rebuilding spawn bounds and visibility ranges.
+- **Dither during mesh changes.** Colour, depth and shadows compare both draws against the same
+  64 × 64 blue-noise tile. It spreads surviving pixels out and has 16 copies of each rank, so
+  a half fade keeps exactly 2,048 fine pixels per tile. The camera fade's coordinate hash offers
+  no such count. Binding 104 holds 4 KiB of ranks and 16 KiB for 4,096 simultaneous fades.
+  Each group keeps a stable slot so a weight change needs one buffer update across all draws
+  and leaves mesh extraction alone. Extra fades carry their threshold directly in the mesh tag,
+  including a distinct code for equality. WebGL2 lacks storage buffers and uses the camera
+  hash with an inline threshold. Neither path needs another sampled texture.
+  The [GPU test capture](lod-crossfade.gif) shows the change from the original vase and
+  lantern meshes to their lower-detail versions.
 - **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
   flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
@@ -2845,6 +2883,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   controls are in the minimap's footer, as unity-explorer's.
   The end-to-end suite reads these buttons by name
   (`apps/bevy-explorer/e2e/specs/navbar.test.ts`).
+- **The rail is not gated by feature flags or wallet allow-lists.** unity-explorer hides
+  Friends, Nearby Voice, Camera, Discover's Events and Places rows and System's Report Bug row
+  behind remote feature flags, and Discover's Communities row behind a flag whose payload can
+  also carry a wallet allow-list (an empty list admits every signed-in wallet). This HUD reads
+  no flag or allow-list for the rail and shows those entries without such conditions.
+  Not needed: a flag would only add a way to hide a working control, and nothing here calls for
+  one. An entry is still hidden when it does nothing in this build
+  (see "A control without a function is hidden, not shown disabled"), and a feature's backend
+  keeps its own eligibility rules whatever the rail shows.
 - **A guest signs out as unity-explorer's does.** Sign Out ends a guest's session and keeps the
   guest, and so does an account signing in. The next start does not sign the guest in on its own,
   and Play as guest brings the same guest back: on the web its kept sign-in, or its kept wallet

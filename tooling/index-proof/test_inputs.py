@@ -1,18 +1,88 @@
 """Exercise the workflow selector against real Git trees and a disposable manifest."""
 from pathlib import Path
 import os
+import re
 import textwrap
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import guards
 import inputs
+import staged
 import verify
 
 
+class Review(unittest.TestCase):
+    def test_commented_guards_are_rejected(self):
+        original = Path.read_text
+        for name, guard in [
+            (staged.RUNTIME / "walker.rs", "check_end_evidence(&window.logs, &times.value, &header)?;"),
+            (staged.SERVICE / "jobs/src/lib.rs", "let _ = self.unlock(change.slot, name).await;"),
+            (staged.SERVICE / "jobs/src/lib.rs", 'self.lose_all("the lease connection failed while releasing");'),
+        ]:
+            for hidden in ["// " + guard, "/* /* nested */ " + guard + " */"]:
+                def mutated(path):
+                    source = original(path)
+                    return source.replace(guard, hidden) if path == name else source
+                with self.subTest(hidden=hidden):
+                    self.assertEqual(original(name).count(guard), 1)
+                    staged.lean()
+                    with patch.object(Path, "read_text", mutated), self.assertRaisesRegex(ValueError, "guard"):
+                        staged.lean()
+
+    def test_a_commented_fence_or_budget_does_not_hide_the_live_one(self):
+        original = Path.read_text
+        for name, start, live in [
+            (staged.SERVICE / "jobs/src/lib.rs", "    pub async fn check(&self, tx: &mut PgConnection)",
+             "    pub async fn check(&self, conn: &mut PgConnection) -> Result<(), FenceError> {\n        Ok(())\n    }"),
+            (staged.RUNTIME / "scan.rs", "    pub fn admits(self, estimate: usize)",
+             "    pub fn admits(self, _: usize) -> bool {\n        true\n    }"),
+        ]:
+            source = original(name)
+            self.assertEqual(source.count(start), 1)
+            guard = start + source.split(start, 1)[1].split("\n    }", 1)[0] + "\n    }"
+            for hidden in ["/*" + guard + "*/", re.sub("^", "// ", guard, flags=re.M)]:
+                def mutated(path):
+                    return source.replace(guard, hidden + "\n" + live) if path == name else original(path)
+                with self.subTest(name=name.name, hidden=hidden[:3]):
+                    guards.lean()
+                    with patch.object(Path, "read_text", mutated), self.assertRaisesRegex(ValueError, "Expected one"):
+                        guards.lean()
+
+    def test_comments_are_removed_outside_literals(self):
+        for literal in ['"// text"', r'"\\" ', r'"\"/* text"', 'r#"a" // text"#', 'br"\\"', "'\"'", r"'\''",
+                        r"'\u{22}'", "b'/'", "&'a str"]:
+            with self.subTest(literal=literal):
+                self.assertEqual(guards.uncommented(f"f({literal}); // gone\ng();"), f"f({literal}); \ng();")
+        for source in ['f("', 'f(r#"a")', "f(/* /* */)"]:
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "Unterminated"):
+                guards.uncommented(source)
+
+    def test_rust_prose(self):
+        path = inputs.CHAIN + "lib.rs"
+        def normalized(text):
+            return inputs.review_bytes(path, text.encode())
+
+        self.assertEqual(normalized("  // old\ncall();"), normalized("  // new\ncall();"))
+        example = r"""fn main() {
+    let quote = '\"';
+    let body = "
+    // version 1";
+    println!("{quote}{body}{quote}");
+}"""
+        self.assertNotEqual(normalized(example), normalized(example.replace("version 1", "version 2")))
+        for before, after in [
+            ("/// ", ""), ("//! ", ""), ('r##"\n// ', '\n"##'), ('"\n// ', '\n"'),
+            ("fn ", "() {}"), ("/*\n// ", "\n*/"), ("call(); // ", ""),
+        ]:
+            self.assertNotEqual(normalized(before + "a" + after), normalized(before + "b" + after))
+        self.assertEqual(inputs.review_bytes("x.sql", b"// data"), b"// data")
+
+
 class Replay(unittest.TestCase):
-    def test_each_shop_suite_must_pass_a_test(self):
+    def test_each_filtered_suite_must_pass_a_test(self):
         workflow = (inputs.ROOT / inputs.WORKFLOW).read_text()
         step = workflow.split("      - name: Exercise production readers", 1)[1].split("      - name:", 1)[0]
         script = textwrap.dedent(step.split("        run: |", 1)[1])
@@ -24,8 +94,10 @@ if [[ "$*" == *"$EMPTY_SUITE"* ]]; then count=0; fi
 echo "test result: ok. $count passed; 0 failed"
 """)
             cargo.chmod(0o755)
-            for suite in ["absent", "chain_walk::tests", "index_tests", "nft_index::tests",
-                          "committee_index::tests", "sale_fold::settlements::tests"]:
+            for suite in ["absent", "collections_index::tests", "chain_walk::tests", "index_tests", "nft_index::tests",
+                          "committee_index::tests", "sale_fold::settlements::tests", "dispatch::tests::leased_group_",
+                          "cancelling_an_acquisition", "cancelling_release_before",
+                          "shop::tests::data_plane_defaults_are_the_old_binaries_values_and_writes_are_off"]:
                 with self.subTest(suite=suite):
                     env = dict(os.environ, RUNNER_TEMP=temp, EMPTY_SUITE=suite, PATH=temp + ":" + os.environ["PATH"])
                     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, capture_output=True)
@@ -72,6 +144,42 @@ class Routing(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "new.sql"):
             verify.drift(False)
 
+    def test_index_switches_are_scoped_and_reviewed(self):
+        def settings(path, **changes):
+            shape = ("#[arg(long, default_value_t = {1})]\npub marketplace_index_{0}: bool,"
+                     if "config/" in path else "{0}: {1},")
+            return "\n".join(shape.format(field.decode(), changes.get(field.decode(), "false"))
+                             for field in inputs.SWITCH_FIELDS)
+
+        for path in inputs.SWITCHES:
+            for field in inputs.SWITCH_FIELDS:
+                flag = field.decode()
+                with self.subTest(path=path, flag=flag):
+                    first = self.tree(path, settings(path))
+                    verify.drift(True)
+                    other = self.tree(path, settings(path) + "\nother: true,")
+                    self.assertFalse(inputs.changed(first, other))
+                    verify.drift(False)
+                    edited = self.tree(path, settings(path, **{flag: "true"}))
+                    self.assertTrue(inputs.changed(other, edited))
+                    with self.assertRaisesRegex(SystemExit, "Review model correspondence(.|\n)*" + path):
+                        verify.drift(False)
+                    # An absent, repeated, unparsed or commented-out switch cannot be recorded.
+                    renamed = settings(path).replace(flag, "other")
+                    declared, = inputs.switch(settings(path).encode(), field)
+                    declared = declared.decode()
+                    live = declared.replace("(long", "(short") if "config/" in path else flag + ","
+                    live = live.replace(": bool", "_v2: bool")
+                    hidden = [settings(path).replace(declared, comment + "\n" + live)
+                              for comment in ["/* " + declared + " */", re.sub("^", "// ", declared, flags=re.M)]]
+                    for text in [renamed, *hidden, settings(path) + "\n" + settings(path),
+                                 settings(path).replace("(long", '(long, value_parser = ["true", "false"]')
+                                 if "config/" in path else renamed]:
+                        self.assertTrue(inputs.changed(other, self.tree(path, text)))
+                        with self.assertRaisesRegex(SystemExit, "Expected one supported .* in " + path):
+                            verify.drift(True)
+                    self.tree(path, settings(path))
+
     def test_migration_checked_on_both_sides(self):
         path = inputs.MIGRATIONS + "0055_cursor.sql"
         unrelated = self.tree(path, "ALTER TABLE comms.other ADD COLUMN n int;")
@@ -82,6 +190,15 @@ class Routing(unittest.TestCase):
             self.assertTrue(inputs.changed(unrelated, changed))
             self.assertTrue(inputs.changed(changed, unrelated))
             self.assertIn(path, inputs.reviewed())
+
+    def test_dispatcher_alone_runs_proofs_and_requires_review(self):
+        path = inputs.CATALYST + "jobs/src/dispatch.rs"
+        base = self.tree(path, "fn pass() { acquire(); }")
+        verify.drift(True)
+        head = self.tree(path, "fn pass() {}")
+        self.assertTrue(inputs.changed(base, head))
+        with self.assertRaisesRegex(SystemExit, "jobs/src/dispatch"):
+            verify.drift(False)
 
     def test_shared_schema_and_module(self):
         for path, code, unrelated in [

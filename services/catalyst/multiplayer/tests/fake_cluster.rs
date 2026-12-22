@@ -713,6 +713,33 @@ async fn a_join_starts_one_pod_with_the_contract_metadata() {
 }
 
 #[tokio::test]
+async fn only_the_replica_that_created_the_pod_spends_a_start() {
+    let mut h = harness().await;
+    let window = Duration::from_secs(60);
+    h.controller.guards = guards(1, window, Duration::ZERO);
+    h.second.guards = guards(1, window, Duration::ZERO);
+    // Both replicas missed the join and found the same occupied room.
+    let target = Target::of("main", SCENE_A, &h.controller.genesis).unwrap();
+    let results = tokio::join!(
+        h.controller.ensure(&target, true),
+        h.second.ensure(&target, true)
+    );
+    let (winner, other) = match results {
+        (Start::Created, Start::Exists) => (&h.controller, &h.second),
+        (Start::Exists, Start::Created) => (&h.second, &h.controller),
+        _ => panic!("expected one create and one conflict, got {results:?}"),
+    };
+    assert_eq!(h.world.lock().pods.len(), 1);
+    let uid = h.pod(SCENE_A).unwrap()["metadata"]["uid"].clone();
+    // Only the replica that lost the create race can recover the next room.
+    winner.reconcile().await.unwrap();
+    assert!(h.pod(SCENE_B).is_none());
+    other.reconcile().await.unwrap();
+    assert!(h.pod(SCENE_B).is_some());
+    assert_eq!(h.pod(SCENE_A).unwrap()["metadata"]["uid"], uid);
+}
+
+#[tokio::test]
 async fn a_pod_mints_only_for_its_own_scene() {
     let h = harness().await;
     h.controller.handle_event(&join(SCENE_A)).await;

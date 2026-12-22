@@ -2171,6 +2171,12 @@ fn placed(shape: SharedShape, translation: Vec3, rotation: Quat) -> ColliderBuil
     ))
 }
 
+/// The layer of an avatar collider for a player no scene sees. It is outside the SDK's layers
+/// (up to `ClCustom8`, bit 15) and apart from `GROUND_COLLISION_MASK`, so no scene mask, trigger
+/// area or ground query names it, and only the local pointer, which casts against every layer,
+/// finds it.
+pub const POINTER_ONLY_AVATAR_LAYER: u32 = 1 << 30;
+
 /// How far below the feet the ground queries look (m).
 const GROUND_CAST_DISTANCE: f64 = 10.0;
 /// Steep colliders that [`SceneColliderData::get_standing_ground`] skips before it uses only the
