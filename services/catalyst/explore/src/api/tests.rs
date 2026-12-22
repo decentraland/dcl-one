@@ -2343,12 +2343,13 @@ async fn registry_reads_wait_briefly_for_a_backend_slot() {
     use tokio::sync::Semaphore;
     let permits = Semaphore::new(1);
     let held = permits.acquire().await.unwrap();
+    let limits = [&permits];
     assert!(
-        registry::slot(&permits, Duration::from_millis(20))
+        registry::slots(&limits, Duration::from_millis(20))
             .await
             .is_none()
     );
-    let waiting = registry::slot(&permits, Duration::from_secs(2));
+    let waiting = registry::slots(&limits, Duration::from_secs(2));
     let release = async {
         tokio::time::sleep(Duration::from_millis(50)).await;
         drop(held);
