@@ -350,9 +350,11 @@ every bound CID tree.
 The collector validates active, retired and pending World scene content lists
 once per run. It holds the distinct hashes in memory and checks each chunk of
 aged content files against them. A dry run reports candidates based on this
-scan. A deletion pass also checks for new references under the exclusive
-store lock, including transactions already open when the scan began. A
-reference dropped during the walk can keep a file until the next run.
+scan. Before locking for a batch of candidates, the collector checks scene
+rows written since the scan began. Each exclusive hold then checks rows
+written since that batch check began, including transactions already open
+at that point. A reference dropped during the walk can keep a file until
+the next run.
 
 The staging sweep removes only an abandoned staging file it can attribute: a
 `.tmp` whose name carries a writer's 32-hex token beside that writer's `.own`

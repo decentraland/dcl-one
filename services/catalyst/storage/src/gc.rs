@@ -1602,16 +1602,19 @@ async fn unlink_collected(
     min_age: Duration,
     report: &mut GcReport,
 ) -> Result<(), GcError> {
+    let scenes = catalog(pins.storage.namespace())?.scenes;
     for batch in orphans.chunks(CHUNK) {
-        // A newer fence would miss a reference committed between the scan and this batch.
-        let unlocked = references_among(
-            &mut *pool.acquire().await?,
-            pins,
-            batch,
-            true,
-            SceneRows::Scanned(scan),
-        )
-        .await?;
+        let (unlocked, fence) = if scenes {
+            // Catch up from the walk before locking. Take the batch fence first so
+            // its holds cover any writer the catch-up read cannot yet see.
+            let fence = scene_fence(pool).await?;
+            let mut tx = pool.begin().await?;
+            let found = referenced_since(&mut tx, pins, batch, scan.fence).await?;
+            tx.commit().await?;
+            (found, fence)
+        } else {
+            (referenced_among(pool, pins, batch).await?, scan.fence)
+        };
         let survivors: Vec<String> = batch
             .iter()
             .filter(|id| !unlocked.contains(*id))
@@ -1623,8 +1626,7 @@ async fn unlink_collected(
         let (mut rest, mut size) = (&survivors[..], UNLINK_BATCH);
         while !rest.is_empty() {
             let held = &rest[..rest.len().min(size)];
-            let done =
-                unlink_held(pool, pins, held, scan.fence, min_age, UNLINK_HOLD, report).await?;
+            let done = unlink_held(pool, pins, held, fence, min_age, UNLINK_HOLD, report).await?;
             rest = &rest[done..];
             size = (done * 2).min(UNLINK_BATCH);
         }
@@ -2812,15 +2814,14 @@ mod tests {
             pass.removed_bytes,
             (orphans * size_of::<usize>() + b"active".len()) as u64
         );
-        assert_eq!(executions(&pool, "pg_snapshot_xmin").await, 2);
-        // Each lock hold rechecks the delta except the one for the item-files copy.
-        // Neither the walk nor its unlocked candidate batches should add another scan.
-        let content_holds = executions(&pool, "pg_current_xact_id()").await - 1;
-        assert!(content_holds > 1);
-        assert_eq!(
-            executions(&pool, "jsonb_array_elements").await,
-            2 + content_holds
-        );
+        // One fence per pass plus one per unlocked content batch. Each catch-up
+        // and each hold checks a delta except the single private-tree hold.
+        let batches = orphans.div_ceil(CHUNK) as i64;
+        assert_eq!(executions(&pool, "pg_snapshot_xmin").await, 2 + batches);
+        let deltas = executions(&pool, "pg_current_xact_id()").await - 1;
+        assert!(deltas > batches);
+        assert_eq!(executions(&pool, "age(xmin)").await, deltas);
+        assert_eq!(executions(&pool, "jsonb_array_elements").await, 2 + deltas);
         for id in [&active, &retired, &pending, &poster] {
             assert!(storage.exist(id).await.unwrap());
         }

@@ -202,13 +202,8 @@ fn spawn_collect(rig: &Rig) -> JoinHandle<GcReport> {
     tokio::spawn(async move { collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap() })
 }
 
-/// The writer's transaction predates the scan but commits only after the unlocked precheck.
-/// No plain column names the file. Only the locked scene delta can protect it.
-#[tokio::test]
-async fn a_pending_scene_committing_across_the_walk_keeps_its_file() {
-    let Some(rig) = rig(2, &[]).await else {
-        return;
-    };
+/// Reference the first file only in the pending scene's JSON, without refreshing its age.
+async fn publish_pending(rig: &Rig) -> Transaction<'static, Postgres> {
     let mut writer = gate(&rig.pool).await.unwrap();
     let live = &rig.keys[0];
     assert!(rig.storage.exist(live).await.unwrap());
@@ -221,6 +216,44 @@ async fn a_pending_scene_committing_across_the_walk_keeps_its_file() {
     .execute(&mut *writer)
     .await
     .unwrap();
+    writer
+}
+
+/// This writer both starts and commits in the gap between the walk and a batch.
+/// A fresh batch fence without the unlocked catch-up would lose the file.
+#[tokio::test]
+async fn a_pending_scene_committed_between_scan_and_batch_keeps_its_file() {
+    let Some(rig) = rig(2, &[]).await else {
+        return;
+    };
+    let scan = super::scan_scenes(&rig.pool, &rig.keys).await.unwrap();
+    assert!(scan.referenced.is_empty());
+    publish_pending(&rig).await.commit().await.unwrap();
+    let mut report = GcReport::default();
+    super::unlink_collected(
+        &rig.pool,
+        super::Pins::new(&rig.storage, &[]),
+        &rig.keys,
+        &scan,
+        Duration::ZERO,
+        &mut report,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.removed, report.failed), (1, 0));
+    assert!(rig.storage.exist(&rig.keys[0]).await.unwrap());
+    assert!(!rig.storage.exist(&rig.keys[1]).await.unwrap());
+    std::fs::remove_dir_all(rig.dir).unwrap();
+}
+
+/// The writer's transaction predates the scan but commits only after the unlocked precheck.
+/// No plain column names the file. Only the locked scene delta can protect it.
+#[tokio::test]
+async fn a_pending_scene_committing_across_the_walk_keeps_its_file() {
+    let Some(rig) = rig(2, &[]).await else {
+        return;
+    };
+    let writer = publish_pending(&rig).await;
     let pass = spawn_collect(&rig);
     assert!(until_trying(&rig.pool, &pass).await);
     writer.commit().await.unwrap();
@@ -229,7 +262,7 @@ async fn a_pending_scene_committing_across_the_walk_keeps_its_file() {
         (report.candidates, report.removed, report.failed),
         (2, 1, 0)
     );
-    assert!(rig.storage.exist(live).await.unwrap());
+    assert!(rig.storage.exist(&rig.keys[0]).await.unwrap());
     assert!(!rig.storage.exist(&rig.keys[1]).await.unwrap());
     std::fs::remove_dir_all(rig.dir).unwrap();
 }
