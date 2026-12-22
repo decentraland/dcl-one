@@ -1082,6 +1082,10 @@ CREATE TABLE social.scene_admins (
         CHECK ((active AND removed_at IS NULL) OR (NOT active AND removed_at IS NOT NULL))
 );
 
+-- A wallet's own active grants, newest first (GET /scene-admin/places).
+CREATE INDEX scene_admins_admin_idx ON social.scene_admins (admin_address, added_at DESC)
+    WHERE active;
+
 CREATE TABLE social.scene_bans (
     place_id text NOT NULL,
     banned_address text NOT NULL,

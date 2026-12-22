@@ -6,12 +6,13 @@ import { MetricsWindow } from '/shared/types/place-analytics';
 
 import { config } from '/@/config';
 import { AuthServerProvider } from '/@/lib/auth';
-import { type Land, Lands, ownedCoords } from '/@/lib/land';
+import { type Land, Lands, ownedCoords, parseCoords } from '/@/lib/land';
 import { fetchMetrics, type LocationMetrics } from '/@/lib/metricsApi';
 import {
   type CataloguePlace,
   type EmptyHolding,
   type Place,
+  adminPlaces,
   emptyHoldings,
   landPlaces,
   liveCounts,
@@ -20,6 +21,7 @@ import {
   worldPlaces,
 } from '/@/lib/places';
 import { toWeeklyVisitors, weeklyTrend } from '/@/lib/placeAnalytics.adapter';
+import { type AdminGrant, hasGatekeeper, ownAdminGrants } from '/@/lib/sceneTools';
 import { WorldRoleType, Worlds } from '/@/lib/worlds';
 import type { AppState } from '/@/modules/store';
 import { accountChanged, isSignedInAccount } from '/@/modules/store/account';
@@ -67,6 +69,11 @@ export type PlacesState = {
    * `places` lacks their scenes and the page offers to read again.
    */
   streamOnlyListed: boolean;
+  /**
+   * Whether the last read listed the scenes the wallet is only an admin of. When it could not,
+   * `places` lacks them and the page offers to read again. A network with no gatekeeper has none.
+   */
+  adminsListed: boolean;
   window: MetricsWindow;
   filter: PlaceFilter;
   sortBy: PlaceSort;
@@ -87,6 +94,7 @@ export const initialState: Async<PlacesState> = {
   emptyHoldings: [],
   holdings: idle(),
   streamOnlyListed: true,
+  adminsListed: true,
   window: MetricsWindow.LAST_30_DAYS,
   filter: 'all',
   sortBy: 'visitors',
@@ -114,6 +122,34 @@ async function streamOnlyWorlds(worldsApi: Worlds, names: string[]) {
 }
 
 /**
+ * The scenes the wallet is only an admin of, from the gatekeeper's list of its grants, or null when
+ * a read failed. Each world grant's world is listed, and the active scenes at the Genesis grants'
+ * base parcels are read, to name the scene and show it as the other places are shown.
+ */
+async function adminOnlyPlaces(
+  grants: AdminGrant[],
+  places: Place[],
+  worldsApi: Worlds,
+  landsApi: Lands,
+): Promise<Place[] | null> {
+  const worldNames = [...new Set(grants.flatMap(grant => (grant.world ? [grant.world] : [])))];
+  const coords = grants.flatMap(grant => {
+    const base = grant.world ? null : parseCoords(grant.place_id);
+    return base ? [[base.x, base.y] as [number, number]] : [];
+  });
+  const [worlds, landScenes] = await Promise.all([
+    Promise.all(worldNames.map(name => fetchWorldSceneList(worldsApi, name))),
+    coords.length ? landsApi.fetchLandPublishedScenes(coords).catch(() => null) : [],
+  ]);
+  if (landScenes === null || worlds.some(scenes => scenes === null)) return null;
+  const worldScenes = Object.fromEntries(worldNames.map((name, i) => [name, worlds[i] ?? []]));
+  return adminPlaces(grants, worldScenes, landScenes, places, {
+    world: hash => worldsApi.getContentSrcUrl(hash),
+    land: hash => landsApi.getContentSrcUrl(hash),
+  });
+}
+
+/**
  * The wallet's world scenes and Genesis City scenes, one place each, with the scenes of the
  * Worlds it may only stream to. Those come from the NAME permissions read, which the empty
  * Worlds reuse; when it fails the list goes without them and says so.
@@ -125,10 +161,11 @@ async function collectPlaces(
 ) {
   const worldsApi = new Worlds();
   const landsApi = new Lands();
-  const [worlds, landScenes, contributable] = await Promise.all([
+  const [worlds, landScenes, contributable, grants] = await Promise.all([
     fetchDeployedWorlds(worldsApi, address),
     ownedCoords(lands).length ? landsApi.fetchLandPublishedScenes(ownedCoords(lands)) : [],
     readNames().catch(() => null),
+    hasGatekeeper() ? ownAdminGrants().catch(() => null) : Promise.resolve([]),
   ]);
   const streamOnly = contributable
     ? await streamOnlyWorlds(worldsApi, contributable.streamOnly)
@@ -150,7 +187,13 @@ async function collectPlaces(
       landsApi.getContentSrcUrl(hash),
     ),
   ];
-  return { places, contributable, streamOnlyListed: streamOnly !== null };
+  const admins = grants ? await adminOnlyPlaces(grants, places, worldsApi, landsApi) : null;
+  return {
+    places: [...places, ...(admins ?? [])],
+    contributable,
+    streamOnlyListed: streamOnly !== null,
+    adminsListed: admins !== null,
+  };
 }
 
 type PlacesRead = Awaited<ReturnType<typeof collectPlaces>> & { lands: Land[] };
@@ -197,10 +240,11 @@ export const fetchPlaces = createAsyncThunk(
       };
       read.then(done, done);
     }
-    const { places, lands, contributable, streamOnlyListed } = await reading.read;
+    const { places, lands, contributable, streamOnlyListed, adminsListed } = await reading.read;
     // Only the latest request of the signed-in account attaches anything.
     if (getState().places.requestId !== requestId) return places;
     dispatch(slice.actions.streamOnlyRead(streamOnlyListed));
+    dispatch(slice.actions.adminsRead(adminsListed));
     void dispatch(fetchPlaceMetrics(places));
     void dispatch(fetchCatalogue(places));
     void dispatch(
@@ -298,6 +342,9 @@ const slice = createSlice({
   name: 'places',
   initialState,
   reducers: {
+    adminsRead: (state, action: PayloadAction<boolean>) => {
+      state.adminsListed = action.payload;
+    },
     streamOnlyRead: (state, action: PayloadAction<boolean>) => {
       state.streamOnlyListed = action.payload;
     },

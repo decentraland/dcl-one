@@ -6,7 +6,7 @@ import { useDispatch, useSelector } from '#store';
 import { useAuth } from '/@/hooks/useAuth';
 import { useFeatureFlags } from '/@/hooks/useFeatureFlags';
 import { cx } from '/@/lib/cx';
-import { holdingPath, placePath, type Place } from '/@/lib/places';
+import { canUseServer, holdingPath, placePath, type Place } from '/@/lib/places';
 import { hasInsights } from '/@/lib/sceneInsights';
 import { hasGatekeeper, type SceneTarget } from '/@/lib/sceneTools';
 import { FeatureFlag } from '/@/modules/store/featureFlags';
@@ -72,8 +72,7 @@ export function placeMenu(place: Place, options: MenuOptions): MenuGroup[] {
       { label: t('place.menu.live'), items: [{ value: 'live', label: t('place.menu.streaming') }] },
     );
   }
-  // A streamer has no deployment grant, which the server's storage and logs ask for.
-  if (place.multiplayer && place.role !== 'streamer') {
+  if (place.multiplayer && canUseServer(place)) {
     groups.push({
       label: t('place.menu.multiplayer'),
       items: [

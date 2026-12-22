@@ -79,6 +79,29 @@ pub struct SceneAdminRow {
     pub active: bool,
 }
 
+/// The grants `GET /scene-admin/places` answers at most.
+pub const MAX_OWN_ADMIN_GRANTS: i64 = 1000;
+
+/// One of the signer's own active admin grants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnAdminGrant {
+    /// The grant's key: a Genesis scene's base parcel `x,y`, or a world
+    /// scene's place identity.
+    pub place_id: String,
+    pub added_by: String,
+    /// When the grant was made, in epoch milliseconds.
+    pub created_at: i64,
+    /// The world of an active world-scene identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world: Option<String>,
+    /// That world scene's active deployment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+    /// That world scene's parcels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parcels: Option<Vec<String>>,
+}
+
 const SCENE_ADMIN_NS: Uuid = Uuid::from_bytes([
     0x5c, 0xe9, 0xe1, 0xd0, 0x7a, 0x4d, 0x4c, 0x5a, 0x9a, 0x2f, 0x1b, 0x6e, 0x3d, 0x2c, 0x8f, 0x01,
 ]);
@@ -145,6 +168,58 @@ impl Moderation {
                     active,
                 },
             )
+            .collect())
+    }
+
+    /// The signer's own active grants, newest first, at most
+    /// [`MAX_OWN_ADMIN_GRANTS`] (`GET /scene-admin/places`). A grant keyed by an
+    /// active world-scene identity carries that scene's world, entity and
+    /// parcels from `explore.world_scene_place`; a Genesis grant is keyed by
+    /// its base parcel, and any other key (a retired identity) carries none.
+    pub async fn own_admin_grants(&self, admin: &Address) -> Result<Vec<OwnAdminGrant>, ApiError> {
+        let rows: Vec<(String, String, NaiveDateTime)> = sqlx::query_as(
+            "SELECT place_id, added_by, added_at FROM social.scene_admins \
+             WHERE active AND admin_address = $1 \
+             ORDER BY added_at DESC, place_id LIMIT $2",
+        )
+        .bind(admin.as_str())
+        .bind(MAX_OWN_ADMIN_GRANTS)
+        .fetch_all(&self.pool)
+        .await?;
+        let identities: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|(place_id, _, _)| Uuid::parse_str(place_id).ok())
+            .collect();
+        let scenes: Vec<(Uuid, String, String, Vec<String>)> = if identities.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                "SELECT identity, world_name, entity_id, parcels FROM explore.world_scene_place \
+                 WHERE active AND identity = ANY($1)",
+            )
+            .bind(&identities)
+            .fetch_all(&self.pool)
+            .await?
+        };
+        let scenes: std::collections::HashMap<String, (String, String, Vec<String>)> = scenes
+            .into_iter()
+            .map(|(identity, world, entity, parcels)| {
+                (identity.to_string(), (world, entity, parcels))
+            })
+            .collect();
+        Ok(rows
+            .into_iter()
+            .map(|(place_id, added_by, added_at)| {
+                let scene = scenes.get(&place_id).cloned();
+                OwnAdminGrant {
+                    added_by,
+                    created_at: added_at.and_utc().timestamp_millis(),
+                    world: scene.as_ref().map(|(world, _, _)| world.clone()),
+                    entity_id: scene.as_ref().map(|(_, entity, _)| entity.clone()),
+                    parcels: scene.map(|(_, _, parcels)| parcels),
+                    place_id,
+                }
+            })
             .collect())
     }
 

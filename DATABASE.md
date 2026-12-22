@@ -14790,7 +14790,14 @@ place's rows (tens at most) for `GET /scene-admin`, for a room metadata
 refresh and for each streaming notice (a Genesis place's base parcel, the
 place of a world key's scene or, for a world removal, of each active scene,
 with the grants a place removal ended at its `removed_at` on any scene of
-the world). Writes are rare:
+the world). `GET /scene-admin/places` reads one wallet's own active grants,
+newest first and at most 1,000 (`place_id`, `added_by`, `added_at`), on the
+partial index `scene_admins_admin_idx` (`admin_address`, `added_at DESC`
+where `active`), and then the active `explore.world_scene_place` rows
+(`identity`, `world_name`, `entity_id`, `parcels`) whose identity is one of
+those keys, by primary key, so a creator tool can name a world scene's place.
+Only a creator tool signed in as that wallet asks: a guest session is
+refused, and no request names another wallet. Writes are rare:
 one row for `POST` or `DELETE /scene-admin`, and the place removal cleanup.
 
 Invariants:

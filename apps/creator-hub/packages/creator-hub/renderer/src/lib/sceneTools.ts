@@ -194,6 +194,31 @@ export type StoredScreen = {
 
 type Refresh = () => Promise<SceneTarget | null>;
 
+/**
+ * One of the signed-in wallet's own admin grants: the place it names (a Genesis scene's base
+ * parcel `x,y`, or a world scene's place identity) and, for an active world scene, that scene.
+ */
+export type AdminGrant = {
+  place_id: string;
+  added_by: string;
+  /** Epoch milliseconds. */
+  created_at: number;
+  world?: string;
+  entity_id?: string;
+  parcels?: string[];
+};
+
+/** The places the signed-in wallet is an explicit admin of, signed as the creator tool alone. */
+export async function ownAdminGrants(): Promise<AdminGrant[]> {
+  const body = await send<{ places?: AdminGrant[] } | null>(
+    GATEKEEPER_URL(),
+    '/scene-admin/places',
+    'GET',
+    { signer: CREATOR_TOOL_SIGNER },
+  );
+  return body?.places ?? [];
+}
+
 export const sceneAdmins = {
   list: (t: SceneTarget, r?: Refresh) =>
     gatekeeper<SceneAdmin[]>(t, 'GET', '/scene-admin', undefined, r),

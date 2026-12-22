@@ -2064,7 +2064,8 @@
       "open_world": "Open World page",
       "open_land": "Open LAND page",
       "holdings_loading": "Looking for Worlds and LAND with nothing published…",
-      "holdings_failed": "Some Worlds and LAND could not be listed."
+      "holdings_failed": "Some Worlds and LAND could not be listed.",
+      "admins_failed": "The places you are an admin of could not be listed."
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, one {# parcel} other {# parcels}}"
@@ -2076,7 +2077,8 @@
       "lessor": "Lessor",
       "tenant": "Tenant",
       "streamer": "Streamer",
-      "collaborator": "Collaborator"
+      "collaborator": "Collaborator",
+      "admin": "Admin"
     },
     "trend": {
       "flat": "No change",

@@ -8,6 +8,7 @@ import {
   allPages,
   creatorToolMetadata,
   gatekeeper,
+  ownAdminGrants,
   presenters,
   sceneBans,
   storageMetadata,
@@ -125,6 +126,36 @@ describe('gatekeeper', () => {
       expect(error).toBeInstanceOf(SceneToolError);
       expect(error.refused).toBe(true);
       expect(error.message).toBe('Not an admin');
+    });
+  });
+});
+
+describe('ownAdminGrants', () => {
+  beforeEach(() => {
+    vi.mocked(signedFetch).mockReset();
+  });
+
+  it("should sign as the creator tool alone and answer the wallet's grants", async () => {
+    const grant = { place_id: '20,30', added_by: '0xdef', created_at: 1 };
+    vi.mocked(signedFetch).mockResolvedValue(answer(200, { places: [grant] }));
+
+    await expect(ownAdminGrants()).resolves.toEqual([grant]);
+    const [url, init] = vi.mocked(signedFetch).mock.calls[0];
+    expect(url).toBe('https://comms.example/scene-admin/places');
+    expect(init.method).toBe('GET');
+    expect(init.metadata).toEqual({ signer: 'dcl:creator-tool' });
+  });
+
+  describe('when the gatekeeper refuses the request', () => {
+    it("should fail with the server's reason", async () => {
+      vi.mocked(signedFetch).mockResolvedValue(
+        answer(401, { message: 'A guest identity cannot sign as a creator tool' }),
+      );
+
+      await expect(ownAdminGrants()).rejects.toMatchObject({
+        status: 401,
+        message: 'A guest identity cannot sign as a creator tool',
+      });
     });
   });
 });

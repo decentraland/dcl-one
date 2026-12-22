@@ -7,6 +7,8 @@ import { AuthServerProvider } from '../../../lib/auth';
 import { fetchMetrics, type LocationMetrics } from '../../../lib/metricsApi';
 import type { Place } from '../../../lib/places';
 import { WorldRoleType, type WorldScene } from '../../../lib/worlds';
+import { hasGatekeeper, ownAdminGrants } from '../../../lib/sceneTools';
+import type * as SceneTools from '../../../lib/sceneTools';
 import { createTestStore } from '../../../../tests/utils/testStore';
 import type * as ManagementUtils from '../management/utils';
 import { fetchDeployedWorlds, fetchWorldSceneList } from '../management/utils';
@@ -20,6 +22,11 @@ vi.mock('../../../lib/auth', () => ({ AuthServerProvider: { getAccount: vi.fn() 
 vi.mock('../../../lib/metricsApi', () => ({ fetchMetrics: vi.fn() }));
 vi.mock('/@/config', () => ({
   config: { get: (key: string) => (key === 'PLACES_API_URL' ? 'https://places.example' : '') },
+}));
+vi.mock('/@/lib/sceneTools', async importOriginal => ({
+  ...(await importOriginal<typeof SceneTools>()),
+  hasGatekeeper: vi.fn(() => false),
+  ownAdminGrants: vi.fn(),
 }));
 vi.mock('../management/utils', async importOriginal => ({
   ...(await importOriginal<typeof ManagementUtils>()),
@@ -273,6 +280,104 @@ describe('places slice', () => {
 
       expect(store.getState().places.places).toHaveLength(2);
       expect(store.getState().places.streamOnlyListed).toBe(false);
+    });
+  });
+
+  describe('when the network has no gatekeeper', () => {
+    it('should not ask for admin grants', async () => {
+      await store.dispatch(actions.fetchPlaces({ fresh: true }));
+
+      expect(ownAdminGrants).not.toHaveBeenCalled();
+      expect(store.getState().places.adminsListed).toBe(true);
+    });
+  });
+
+  describe('when the wallet is an admin of scenes', () => {
+    const land = {
+      id: 'bafkreiland',
+      pointers: ['20,30', '21,30'],
+      timestamp: 1_700_000_000_000,
+      content: [],
+      metadata: { display: { title: 'Fair' }, scene: { base: '20,30', parcels: ['20,30'] } },
+    };
+
+    beforeEach(() => {
+      vi.mocked(hasGatekeeper).mockReturnValue(true);
+      vi.mocked(fetchWorldSceneList).mockResolvedValue([scene('bafkreis', '0,0', 'Stage')]);
+      fetchSpy.mockImplementation(async (url: string | URL | Request) =>
+        String(url).includes('/content/entities/active')
+          ? new Response(JSON.stringify([land]))
+          : new Response(JSON.stringify({ data: [] })),
+      );
+    });
+
+    it('should list them with the admin role, once each', async () => {
+      vi.mocked(ownAdminGrants).mockResolvedValue([
+        {
+          place_id: 'id-stage',
+          added_by: '0xb',
+          created_at: 2,
+          world: 'stage.dcl.eth',
+          entity_id: 'bafkreis',
+        },
+        {
+          place_id: 'id-gate',
+          added_by: '0xb',
+          created_at: 1,
+          world: 'plaza.dcl.eth',
+          entity_id: 'bafkreia',
+        },
+        { place_id: '20,30', added_by: '0xb', created_at: 3 },
+        { place_id: '21,30', added_by: '0xb', created_at: 4 },
+      ]);
+      vi.mocked(fetchWorldSceneList).mockImplementation(async (_api, name) =>
+        name === 'plaza.dcl.eth'
+          ? [scene('bafkreia', '0,0', 'Gate')]
+          : [scene('bafkreis', '0,0', 'Stage')],
+      );
+
+      await store.dispatch(actions.fetchPlaces({ fresh: true }));
+
+      const { places, adminsListed } = store.getState().places;
+      expect(adminsListed).toBe(true);
+      expect(places.map(place => [place.key, place.role])).toEqual([
+        ['world:plaza.dcl.eth@0,0', 'owner'],
+        ['world:plaza.dcl.eth@10,0', 'owner'],
+        ['world:stage.dcl.eth@0,0', 'admin'],
+        ['land:20,30', 'admin'],
+      ]);
+      expect(places.find(place => place.key === 'land:20,30')).toMatchObject({
+        name: 'Fair',
+        landId: null,
+        entityId: 'bafkreiland',
+      });
+    });
+
+    it('should keep the rest of the list and say so when the grants cannot be read', async () => {
+      vi.mocked(ownAdminGrants).mockRejectedValue(new Error('gatekeeper down'));
+
+      await store.dispatch(actions.fetchPlaces({ fresh: true }));
+
+      expect(store.getState().places.places).toHaveLength(2);
+      expect(store.getState().places.adminsListed).toBe(false);
+    });
+
+    it("should say so when an admin place's World cannot be read", async () => {
+      vi.mocked(ownAdminGrants).mockResolvedValue([
+        {
+          place_id: 'id-stage',
+          added_by: '0xb',
+          created_at: 2,
+          world: 'stage.dcl.eth',
+          entity_id: 'bafkreis',
+        },
+      ]);
+      vi.mocked(fetchWorldSceneList).mockResolvedValue(null);
+
+      await store.dispatch(actions.fetchPlaces({ fresh: true }));
+
+      expect(store.getState().places.places).toHaveLength(2);
+      expect(store.getState().places.adminsListed).toBe(false);
     });
   });
 

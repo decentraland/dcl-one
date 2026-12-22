@@ -103,6 +103,31 @@ async fn ensure_admin_target_not_privileged(
     Ok(())
 }
 
+/// The route that lists the signer's own admin grants.
+pub const OWN_ADMIN_PLACES_PATH: &str = "/scene-admin/places";
+
+/// `GET /scene-admin/places`: the places the signing wallet is an explicit
+/// admin of, so a creator tool can list them. Signed by the wallet itself as
+/// a creator tool (a guest session is refused, 401; any other signer, 400),
+/// with no scene: it answers the signer's own active grants and never
+/// another wallet's. Upstream has no such route.
+pub async fn list_own_admin_places(
+    State(state): State<SharedState>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let sf = verify_signed_fetch(
+        &headers,
+        "get",
+        &SignedPath::at(&uri, OWN_ADMIN_PLACES_PATH),
+        &[CREATOR_TOOL_SIGNER],
+        state.eip1654(),
+    )
+    .await?;
+    let places = state.moderation.own_admin_grants(&sf.signer).await?;
+    Ok(Json(serde_json::json!({ "places": places })))
+}
+
 /// GET /scene-admin (scene, creator-tool or server signed): the explicit
 /// admins of the signed scene's place plus the addresses the place's other
 /// permission surfaces grant, with ENS names. A `place_id` names the signed

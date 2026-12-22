@@ -63,6 +63,7 @@ A creator tool signs a scene-management request as itself:
 | `GET`, `POST`, `PUT`, `DELETE /scene-stream-access` | Stream key | scene manager of the key's scene |
 | `GET /cast/generate-stream-link` | Stream link | scene manager of the key's scene |
 | `GET /cast/presenters`, `PUT`, `DELETE /cast/presenters/{id}` | Presenters | scene manager |
+| `GET /scene-admin/places` (new) | The places the wallet is an admin of | the signer itself |
 
 A scene manager is what `scene_manager_decision` admits: the owner or an explicit
 admin, or else an extended holder of the place, the addresses `/scene-admin` lists
@@ -71,6 +72,14 @@ operator or its tenant). For the stream key and stream link of a World scene, a
 grantee counts only when its grant covers the whole World or one of the scene's
 parcels, and an explicit admin only when whoever granted it holds World-wide
 authority (`streaming::world_scene_admin`).
+
+`GET /scene-admin/places` is a new route with no upstream counterpart. It takes
+the creator-tool signer only, with no scene metadata, and refuses a guest session
+like the others. It answers the signer's own active grants in `social.scene_admins`
+(the place key, who granted it and when), newest first and at most 1,000, and names
+the world, active entity and parcels of a key that is an active world-scene
+identity. No parameter names another wallet, so it never lists anyone else's
+grants.
 
 `GET /scene-admin` already accepts any signed caller. `GET /scene-screens`, which
 answers any wallet, now also takes the creator-tool signer, so the Creator Hub reads
@@ -91,6 +100,13 @@ These stay as they are:
   signed scene is not the one deployed there (its two stale-scene 400 answers, not
   any 400), it reads the place list again and retries once. Sections that hit it
   together share one read.
+- **Places a wallet only administers.** Places lists them too, with the role
+  Admin, from `GET /scene-admin/places`. A Genesis grant names its base parcel,
+  which Places reads from the places list; a World grant names its scene, whose
+  world Places shows. Their place page shows only what a scene manager may use:
+  Admins, Bans and Live. It leaves out Unpublish, Storage and Server logs, which
+  the content server, storage and scene insights refuse to a scene admin.
+  Without `COMMS_GATEKEEPER_URL` it asks for none.
 - **Storage.** It calls storage signed by the wallet, with the world as realm and
   the base parcel, and needs no server change. Storage shows only for a scene that
   runs a Multiplayer Server.

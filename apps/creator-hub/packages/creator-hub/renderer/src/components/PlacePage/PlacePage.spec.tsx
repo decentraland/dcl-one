@@ -132,6 +132,14 @@ describe('placeMenu', () => {
     });
   });
 
+  describe('when the account is only an admin of the scene', () => {
+    it('should keep Moderation and Live and leave out the Multiplayer Server', () => {
+      const groups = labels(placeMenu({ ...GATE, multiplayer: true, role: 'admin' }, ALL_SERVICES));
+
+      expect(groups.map(([label]) => label)).toEqual(['Performance', 'Moderation', 'Live']);
+    });
+  });
+
   describe('when the network names no gatekeeper or scene insights service', () => {
     it('should leave out Admins, Bans, Live and Server logs', () => {
       const groups = labels(
@@ -260,6 +268,18 @@ describe('PlacePage', () => {
       expect(screen.getByRole('link', { name: 'Open World page' }).getAttribute('href')).toBe(
         '/places/world/plaza.dcl.eth',
       );
+    });
+  });
+
+  describe('when the account is only an admin of a World scene', () => {
+    it('should offer no World page and no way to unpublish it', () => {
+      renderPage('/places/uuid-gate', [{ ...GATE, role: 'admin' }]);
+
+      expect(screen.queryByRole('link', { name: 'Open World page' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Unpublish/ })).toBeNull();
+      expect(
+        within(screen.getByRole('banner')).getByRole('button', { name: 'Jump In' }),
+      ).toBeTruthy();
     });
   });
 

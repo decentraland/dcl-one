@@ -2064,7 +2064,8 @@
       "open_world": "Abrir página del World",
       "open_land": "Abrir página del LAND",
       "holdings_loading": "Buscando Worlds y LAND sin nada publicado…",
-      "holdings_failed": "No se pudieron listar algunos Worlds y LAND."
+      "holdings_failed": "No se pudieron listar algunos Worlds y LAND.",
+      "admins_failed": "No se pudieron listar los lugares de los que eres admin."
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, one {# parcela} other {# parcelas}}"
@@ -2076,7 +2077,8 @@
       "lessor": "Arrendador",
       "tenant": "Inquilino",
       "streamer": "Streamer",
-      "collaborator": "Colaborador"
+      "collaborator": "Colaborador",
+      "admin": "Admin"
     },
     "trend": {
       "flat": "Sin cambios",

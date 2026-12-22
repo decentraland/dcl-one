@@ -29,11 +29,11 @@ Worlds and LAND you can publish to but that have no scene published yet are list
 
 The list shows one row per scene, with the following fields:
 
-- **Your role**: Owner, Collaborator (a World you may publish to), Streamer (a World you may only stream to), LAND manager, Tenant (LAND you rent), or Lessor (LAND you rent out).
+- **Your role**: Owner, Collaborator (a World you may publish to), Streamer (a World you may only stream to), LAND manager, Tenant (LAND you rent), Lessor (LAND you rent out), or Admin (a scene whose owner made you one of its admins).
 - **Visitors, last full week**: Distinct users who visited your scene in the last full week (Monday to Sunday, UTC) of the daily export, and the change from the week before. The note under the list names that week. It is not a rolling 7 days: distinct visitors can't be added up day by day.
 - **Now**: People in the scene right now.
 
-Click a row to open its place page. You can filter the list to Worlds, Genesis City or your pinned scenes, sort it, search by name, and pin the scenes you care about most to the top. A row's **⋮** menu opens the World or LAND page and unpublishes the scene. Unpublish is offered to the owner, a LAND manager and a tenant; not to a World collaborator, a streamer, or a lessor, who can't publish there while the LAND is rented out.
+Click a row to open its place page. You can filter the list to Worlds, Genesis City or your pinned scenes, sort it, search by name, and pin the scenes you care about most to the top. A row's **⋮** menu opens the World or LAND page and unpublishes the scene. Unpublish is offered to the owner, a LAND manager and a tenant; not to a World collaborator, a streamer, a scene admin, or a lessor, who can't publish there while the LAND is rented out.
 
 ## The place page
 

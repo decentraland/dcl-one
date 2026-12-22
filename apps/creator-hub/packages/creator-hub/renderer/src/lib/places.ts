@@ -4,10 +4,10 @@ import type { Land, LandDeployment } from './land';
 import { RoleType, coordsToId, ownedCoords, parseCoords } from './land';
 import type { MetricLocation } from './metricsApi';
 
-/** What the signed-in wallet is to a place, as the place list knows it. */
 /**
  * The account's part in a place. A LAND's lessor has rented it out and a tenant rents it; a
- * streamer may only stream into a World's scenes.
+ * streamer may only stream into a World's scenes; an admin was made one of the scene's admins and
+ * has no part in its World or LAND.
  */
 export type PlaceRole =
   | 'owner'
@@ -15,7 +15,8 @@ export type PlaceRole =
   | 'tenant'
   | 'land_manager'
   | 'collaborator'
-  | 'streamer';
+  | 'streamer'
+  | 'admin';
 
 /** Whether the account may take a place's scene down: who can publish there, but no World collaborator. */
 export const canUnpublish = (place: Pick<Place, 'role'>) =>
@@ -154,12 +155,47 @@ export function worldPlaces(
   });
 }
 
+/**
+ * Whether the account has a deployment grant on the place, which the Multiplayer Server's storage
+ * and logs ask for: a streamer and a scene admin have none.
+ */
+export const canUseServer = (place: Pick<Place, 'role'>) =>
+  place.role !== 'streamer' && place.role !== 'admin';
+
 const LAND_ROLES: Partial<Record<RoleType, PlaceRole>> = {
   [RoleType.OWNER]: 'owner',
   [RoleType.LESSOR]: 'lessor',
   [RoleType.TENANT]: 'tenant',
 };
 const landRole = (role: RoleType): PlaceRole => LAND_ROLES[role] ?? 'land_manager';
+
+function landPlace(
+  deployment: LandDeployment,
+  landId: string | null,
+  role: PlaceRole,
+  contentUrl: (hash: string) => string,
+): Place | null {
+  const metadata = deployment.metadata as SceneMetadata;
+  const base = baseOf(metadata, deployment.pointers);
+  if (!base) return null;
+  return {
+    key: placeKey(base),
+    placeId: null,
+    kind: 'land',
+    name: metadata.display?.title || coordsToId(base.x, base.y),
+    world: null,
+    base,
+    parcels: deployment.pointers,
+    landId,
+    role,
+    entityId: deployment.id,
+    description: metadata.display?.description ?? '',
+    thumbnail: thumbnailOf(metadata, deployment.content, contentUrl),
+    publishedAt: deployment.timestamp ?? null,
+    publishedBy: null,
+    multiplayer: metadata.authoritativeMultiplayer === true,
+  };
+}
 
 /** The Genesis City scenes on the wallet's LAND, one place each. */
 export function landPlaces(
@@ -170,31 +206,66 @@ export function landPlaces(
   const seen = new Set<string>();
   return lands.flatMap(land =>
     (deployments[land.id] ?? []).flatMap((deployment): Place[] => {
-      const metadata = deployment.metadata as SceneMetadata;
-      const base = baseOf(metadata, deployment.pointers);
-      if (!base || seen.has(deployment.id)) return [];
+      if (seen.has(deployment.id)) return [];
       seen.add(deployment.id);
-      return [
-        {
-          key: placeKey(base),
-          placeId: null,
-          kind: 'land',
-          name: metadata.display?.title || coordsToId(base.x, base.y),
-          world: null,
-          base,
-          parcels: deployment.pointers,
-          landId: land.id,
-          role: landRole(land.role),
-          entityId: deployment.id,
-          description: metadata.display?.description ?? '',
-          thumbnail: thumbnailOf(metadata, deployment.content, contentUrl),
-          publishedAt: deployment.timestamp ?? null,
-          publishedBy: null,
-          multiplayer: metadata.authoritativeMultiplayer === true,
-        },
-      ];
+      const place = landPlace(deployment, land.id, landRole(land.role), contentUrl);
+      return place ? [place] : [];
     }),
   );
+}
+
+/** A grant of the gatekeeper's `GET /scene-admin/places`, as far as the place list reads it. */
+export type AdminPlaceGrant = { place_id: string; world?: string; entity_id?: string };
+
+/**
+ * The scenes the wallet is only an admin of, one place each. A world grant names its world and
+ * active scene, matched among `worldScenes` (that world's scenes); a Genesis grant names its base
+ * parcel, matched among `landScenes` (the active scenes at those parcels) by that base, since a
+ * scene published over it with another base is another place. A grant that matches no scene now,
+ * or a place `places` already lists under another role, adds nothing.
+ */
+export function adminPlaces(
+  grants: AdminPlaceGrant[],
+  worldScenes: Record<string, WorldScene[]>,
+  landScenes: LandDeployment[],
+  places: Place[],
+  contentUrl: { world: (hash: string) => string; land: (hash: string) => string },
+): Place[] {
+  const listed = new Set(places.map(place => place.key));
+  const added: Place[] = [];
+  const add = (place: Place | null | undefined) => {
+    if (!place || listed.has(place.key)) return;
+    listed.add(place.key);
+    added.push(place);
+  };
+  for (const grant of grants) {
+    if (grant.world) {
+      const scene = worldScenes[grant.world]?.find(item => item.entityId === grant.entity_id);
+      if (!scene) continue;
+      const [place] = worldPlaces(
+        [
+          {
+            name: grant.world,
+            owner: undefined,
+            role: WorldRoleType.COLLABORATOR,
+            scenes: [scene],
+          },
+        ],
+        contentUrl.world,
+      );
+      add(place && { ...place, role: 'admin' });
+      continue;
+    }
+    const base = parseCoords(grant.place_id);
+    if (!base) continue;
+    const key = placeKey(base);
+    add(
+      landScenes
+        .map(deployment => landPlace(deployment, null, 'admin', contentUrl.land))
+        .find(place => place?.key === key),
+    );
+  }
+  return added;
 }
 
 /** A place catalogue row, as far as the Places pages read it. */
@@ -251,8 +322,8 @@ export type EmptyHolding = {
 
 /** The page of the World or LAND a place is published on, where its settings and roles live. */
 export function holdingPath(place: Place): string | null {
-  // A streamer has no part in the World itself.
-  if (place.role === 'streamer') return null;
+  // A streamer and a scene admin have no part in the World or LAND itself.
+  if (place.role === 'streamer' || place.role === 'admin') return null;
   if (place.world) return `/places/world/${encodeURIComponent(place.world)}`;
   if (place.landId) return `/places/land/${encodeURIComponent(place.landId)}`;
   return null;

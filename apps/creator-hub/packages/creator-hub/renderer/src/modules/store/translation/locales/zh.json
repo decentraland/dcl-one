@@ -2064,7 +2064,8 @@
       "open_world": "打开 World 页面",
       "open_land": "打开 LAND 页面",
       "holdings_loading": "正在查找尚未发布内容的 World 和 LAND…",
-      "holdings_failed": "部分 World 和 LAND 无法列出。"
+      "holdings_failed": "部分 World 和 LAND 无法列出。",
+      "admins_failed": "无法列出你担任管理员的地点。"
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, other {# 个地块}}"
@@ -2076,7 +2077,8 @@
       "lessor": "出租方",
       "tenant": "承租方",
       "streamer": "主播",
-      "collaborator": "协作者"
+      "collaborator": "协作者",
+      "admin": "管理员"
     },
     "trend": {
       "flat": "无变化",

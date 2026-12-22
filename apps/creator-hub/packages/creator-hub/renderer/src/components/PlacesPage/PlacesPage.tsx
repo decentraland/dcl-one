@@ -246,6 +246,22 @@ export function PlacesPage() {
   const holdingCount = useSelector(state => state.places.emptyHoldings.length);
   const holdingsStatus = useSelector(state => state.places.holdings.status);
   const streamOnlyListed = useSelector(state => state.places.streamOnlyListed);
+  const adminsListed = useSelector(state => state.places.adminsListed);
+  const adminsNotice = !adminsListed && (
+    <Alert
+      severity="warning"
+      action={
+        <Button
+          variant="text"
+          onClick={() => dispatch(placesActions.fetchPlaces({ fresh: true }))}
+        >
+          {t('places.actions.retry')}
+        </Button>
+      }
+    >
+      {t('places.list.admins_failed')}
+    </Alert>
+  );
   const hasStorageStats = useSelector(state => state.management.storageStats !== null);
   const sorts = useMemo(
     () => SORTS.filter(sort => analytics || sort.value !== 'visitors'),
@@ -329,16 +345,19 @@ export function PlacesPage() {
               }}
             />
           ) : rows.length === 0 && holdingCount === 0 ? (
-            <EmptyState
-              icon="world"
-              title={t('places.empty.title')}
-              description={t('places.empty.description')}
-              action={{
-                label: t('places.actions.publish'),
-                variant: 'primary',
-                onClick: () => navigate('/scenes'),
-              }}
-            />
+            <>
+              {adminsNotice}
+              <EmptyState
+                icon="world"
+                title={t('places.empty.title')}
+                description={t('places.empty.description')}
+                action={{
+                  label: t('places.actions.publish'),
+                  variant: 'primary',
+                  onClick: () => navigate('/scenes'),
+                }}
+              />
+            </>
           ) : (
             <>
               <Totals
@@ -424,6 +443,7 @@ export function PlacesPage() {
                   {t('places.list.holdings_failed')}
                 </Alert>
               )}
+              {adminsNotice}
               {visible.length === 0 && holdings.length === 0 && (
                 <Text
                   variant="body2"

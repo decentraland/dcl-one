@@ -5,7 +5,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import type { EmptyHolding, Place } from '/@/lib/places';
 import { fetchStorageStats } from '/@/modules/store/management/slice';
-import { fetchCatalogue, fetchEmptyHoldings, fetchPlaces } from '/@/modules/store/places';
+import {
+  actions as placesActions,
+  fetchCatalogue,
+  fetchEmptyHoldings,
+  fetchPlaces,
+} from '/@/modules/store/places';
 import { flatten } from '/@/modules/store/translation/flatten';
 import { en } from '/@/modules/store/translation/locales';
 import { setCurrentLocale } from '/@/modules/store/translation/utils';
@@ -306,7 +311,7 @@ describe('PlacesPage', () => {
   });
 
   describe("when the account's part differs by place", () => {
-    it('should tag a tenant, name a LAND manager and a lessor, and offer Unpublish to neither streamer nor lessor', async () => {
+    it('should tag a tenant, name a LAND manager and a lessor, and offer Unpublish to no streamer, lessor or scene admin', async () => {
       renderPage([
         { ...FARM, key: 'land:1,1', name: 'Rented', landId: '1,1', role: 'tenant' },
         { ...FARM, key: 'land:2,2', name: 'Leased out', landId: '2,2', role: 'lessor' },
@@ -318,6 +323,7 @@ describe('PlacesPage', () => {
           world: 'stage.dcl.eth',
           role: 'streamer',
         },
+        { ...FARM, key: 'land:9,9', name: 'Helper', landId: null, role: 'admin' },
       ]);
 
       const role = (name: string) => within(screen.getByRole('row', { name: new RegExp(name) }));
@@ -325,10 +331,11 @@ describe('PlacesPage', () => {
       expect(role('Leased out').getByText('Lessor')).toBeTruthy();
       expect(role('Farm').getByText('LAND manager')).toBeTruthy();
       expect(role('Stage').getByText('Streamer')).toBeTruthy();
+      expect(role('Helper').getByText('Admin')).toBeTruthy();
       fireEvent.click(role('Rented').getByRole('button', { name: 'Options for Rented' }));
       expect(screen.getByRole('menuitem', { name: 'Unpublish scene' })).toBeTruthy();
       fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-      for (const name of ['Leased out', 'Stage']) {
+      for (const name of ['Leased out', 'Stage', 'Helper']) {
         fireEvent.click(role(name).getByRole('button', { name: `Options for ${name}` }));
         expect(screen.queryByRole('menuitem', { name: 'Unpublish scene' })).toBeNull();
         fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
@@ -350,6 +357,30 @@ describe('PlacesPage', () => {
       const before = store.getState().places.requestId;
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
       expect(store.getState().places.requestId).not.toBe(before);
+    });
+  });
+
+  describe('when the places the wallet is an admin of cannot be listed', () => {
+    it('should keep the places, say so and read again on Try again', () => {
+      const store = renderPage([GATE]);
+      act(() => {
+        store.dispatch(placesActions.adminsRead(false));
+      });
+
+      expect(screen.getByText('The places you are an admin of could not be listed.')).toBeTruthy();
+      expect(rowNames()).toEqual(['Gate']);
+      const before = store.getState().places.requestId;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(store.getState().places.requestId).not.toBe(before);
+    });
+
+    it('should say so beside the empty state when nothing else is listed', () => {
+      const store = renderPage([]);
+      act(() => {
+        store.dispatch(placesActions.adminsRead(false));
+      });
+
+      expect(screen.getByText('The places you are an admin of could not be listed.')).toBeTruthy();
     });
   });
 
