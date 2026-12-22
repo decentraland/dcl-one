@@ -3,16 +3,22 @@
 Pinned at `decentraland/worlds-content-server@10af5255bb04` (migrations
 `0002`..`0031`). Runs after `places`. The steps run in this order.
 
-The `world` step records each imported spawn in `dcl_migration.world_spawn_loaded`.
-For equal settings versions it compares the local and upstream spawns with that
-record. A changed, non-null local spawn survives when upstream still has the
-imported spawn. If both changed, the later `updated_at` wins, with ties going
-to upstream. A republish or block that only changes the local timestamp
-cannot hide an upstream edit. The other fields and access lists still load.
+For each World the `world` step applies, it records the upstream spawn in
+`dcl_migration.world_spawn_loaded`, even when a local edit wins. The next
+replay compares both spawns with that record. A changed, non-null local spawn
+survives when the source spawn is unchanged, including when upstream title or
+access edits advance `settings_version`. If both spawns changed, the later
+`updated_at` wins, with ties going to upstream. A republish or block that only
+changes the local timestamp cannot hide an upstream edit. The other fields
+and access lists still load.
 
 Without a record for the same name and creation time, the first applicable
 import takes the upstream spawn. This includes upgrades from older loaders.
 Mirrored rows always take the import.
+
+The `world_scene` step can later shrink the World. It does not recheck
+the retained spawn against the new scene bounds. Check that the entrance is
+still in bounds after a scene replacement.
 
 | Step | Upstream | Target | Rule |
 | --- | --- | --- | --- |

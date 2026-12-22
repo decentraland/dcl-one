@@ -80,7 +80,7 @@ ON CONFLICT (name) DO UPDATE SET
     access_secret_hash = EXCLUDED.access_secret_hash,
     access_nft = EXCLUDED.access_nft,
     -- Republishing a scene or blocking a World also touches updated_at.
-    -- Only compare timestamps if both spawns diverged from the last import.
+    -- Only compare timestamps if both spawns diverged from the last source value.
     (spawn_coordinates, updated_at) = (
         SELECT CASE WHEN keep_spawn THEN w.spawn_coordinates ELSE EXCLUDED.spawn_coordinates END,
                CASE WHEN keep_spawn THEN greatest(w.updated_at, EXCLUDED.updated_at)
@@ -89,7 +89,6 @@ ON CONFLICT (name) DO UPDATE SET
             SELECT 1 FROM dcl_migration.world_spawn_loaded l
             WHERE l.world_name = w.name AND l.created_at = w.created_at
               AND l.created_at = EXCLUDED.created_at AND w.mirror_source IS NULL
-              AND w.settings_version = EXCLUDED.settings_version
               AND w.spawn_coordinates IS NOT NULL
               AND w.spawn_coordinates IS DISTINCT FROM EXCLUDED.spawn_coordinates
               AND w.spawn_coordinates IS DISTINCT FROM l.spawn_coordinates
@@ -109,12 +108,11 @@ ON CONFLICT (name) DO UPDATE SET
     mirror_source = NULL,
     created_at = EXCLUDED.created_at;
 
--- A retained local edit must never become the baseline for the next replay.
+-- Remember even a losing source value. Otherwise an unrelated upstream
+-- write can make that same spawn look like a fresh edit on the next replay.
 INSERT INTO dcl_migration.world_spawn_loaded AS l (world_name, created_at, spawn_coordinates)
-SELECT w.name, w.created_at, w.spawn_coordinates
+SELECT s.name, s.created_at AT TIME ZONE 'UTC', s.spawn_coordinates
 FROM stage s JOIN wcs_world_apply a ON a.name = s.name
-JOIN worlds.worlds w ON w.name = s.name
-WHERE w.spawn_coordinates IS NOT DISTINCT FROM s.spawn_coordinates
 ON CONFLICT (world_name) DO UPDATE SET
     created_at = EXCLUDED.created_at,
     spawn_coordinates = EXCLUDED.spawn_coordinates

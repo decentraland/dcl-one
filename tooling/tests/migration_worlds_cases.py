@@ -201,7 +201,7 @@ class WorldsMigrationCases:
 
         # Other upstream fields can change after the local edit without changing the source spawn.
         wallet = '0x' + 'a' * 40
-        self.sql(db, f"""UPDATE public.worlds SET title = 'Retitled', updated_at = '2026-01-04',
+        self.sql(db, f"""UPDATE public.worlds SET title = 'Retitled', settings_version = 8, updated_at = '2026-01-04',
             access = '{{"type":"allow-list","wallets":["{wallet}"]}}' WHERE name = 'entrance.dcl.eth';""")
         self.sql(db, load)
         self.assertEqual(self.sql(db, """SELECT spawn_coordinates, title, access_type FROM worlds.worlds
@@ -212,7 +212,7 @@ class WorldsMigrationCases:
         self.sql(db, """UPDATE public.worlds SET spawn_coordinates = '4,0', updated_at = '2026-01-05'
             WHERE name = 'entrance.dcl.eth';""")
         self.sql(db, load)
-        self.assertEqual(self.sql(db, read).strip(), '4,0\t7\t2026-01-05')
+        self.assertEqual(self.sql(db, read).strip(), '4,0\t8\t2026-01-05')
 
     def test_world_replay_imports_an_upstream_spawn_after_an_unrelated_local_write(self):
         db = self.world_fixture('worlds_spawn_publish')
@@ -236,13 +236,23 @@ class WorldsMigrationCases:
             UPDATE worlds.worlds SET spawn_coordinates = '6,0', updated_at = '2026-01-07';""")
         self.sql(db, load)
         self.assertEqual(self.sql(db, read).strip(), '6,0')
+
+        # An unrelated upstream write must not replay the spawn that lost.
+        self.sql(db, "UPDATE public.worlds SET updated_at = '2026-01-08';")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '6,0')
         self.assertEqual(self.sql(db, 'SELECT spawn_coordinates FROM dcl_migration.world_spawn_loaded;')
-                         .strip(), '4,0')
+                         .strip(), '5,0')
+
+        # Returning to the earlier entrance is a new edit against the latest source value.
+        self.sql(db, "UPDATE worlds.worlds SET spawn_coordinates = '4,0', updated_at = '2026-01-09';")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '4,0')
 
         # Recreating the target World should not inherit its predecessor's edit.
         self.sql(db, """DELETE FROM worlds.worlds;
             INSERT INTO worlds.worlds (name, spawn_coordinates, created_at, updated_at)
-            VALUES ('published.dcl.eth', '0,0', '2026-01-08', '2026-01-08');""")
+            VALUES ('published.dcl.eth', '0,0', '2026-01-10', '2026-01-10');""")
         self.sql(db, load)
         self.assertEqual(self.sql(db, read).strip(), '5,0')
 

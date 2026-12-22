@@ -205,7 +205,7 @@ CREATE TABLE IF NOT EXISTS dcl_migration.badge_catalog_loaded (
     id text PRIMARY KEY,
     fingerprint text NOT NULL
 );
--- The spawn the world step last imported for this incarnation of the World.
+-- The last upstream spawn seen by the world step, even when a local edit won.
 CREATE TABLE IF NOT EXISTS dcl_migration.world_spawn_loaded (
     world_name text PRIMARY KEY,
     created_at timestamp NOT NULL,
