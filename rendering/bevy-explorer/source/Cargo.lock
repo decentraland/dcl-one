@@ -3557,6 +3557,7 @@ dependencies = [
  "once_cell",
  "serde",
  "serde_json",
+ "tokio",
  "urn",
 ]
 
@@ -11830,6 +11831,7 @@ dependencies = [
  "ipfs",
  "platform",
  "prost 0.11.9",
+ "scene_material",
  "scene_runner",
  "serde_json",
  "texture_camera",
@@ -11843,12 +11845,17 @@ name = "scene_material"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "bevy_console",
  "boimp",
+ "clap",
  "common",
+ "console 0.1.0",
  "half",
+ "image",
  "naga_oil",
  "nonmax",
  "pipeline_test",
+ "serde_json",
 ]
 
 [[package]]

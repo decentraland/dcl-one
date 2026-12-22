@@ -52,7 +52,7 @@ mod wake;
 pub use hints::assert_no_hint;
 pub use hints::hint;
 pub use instrumentation::FAMILIES;
-pub use wake::notify;
+pub use wake::{notify, wait as wait_for_wake};
 
 use std::collections::HashMap;
 use std::future::Future;

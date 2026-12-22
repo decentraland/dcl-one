@@ -1062,6 +1062,31 @@ fn a_mesh_drawn_with_a_normal_map_gets_tangents() {
     assert!(!has_tangents(&plain));
 }
 
+#[test]
+fn a_mesh_only_the_render_world_keeps_is_left_alone() {
+    let (mut app, _) = material_app();
+    let world = app.world_mut();
+    let image = world.resource_mut::<Assets<Image>>().add(Image::default());
+    for normal_map in [false, true] {
+        // as the render world leaves it once extracted: no vertex data in the main world
+        let mut mesh = Mesh::from(Cuboid::default());
+        mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        let _ = mesh.take_gpu_copy();
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        let material = world
+            .resource_mut::<Assets<SceneMaterial>>()
+            .add(SceneMaterial {
+                base: StandardMaterial {
+                    normal_map_texture: normal_map.then_some(image.clone()),
+                    ..Default::default()
+                },
+                extension: SceneBound::new_unbounded(),
+            });
+        world.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
+    }
+    app.update();
+}
+
 mod definition {
     use dcl_component::proto_components::{
         common::{texture_union::Tex, Color3, Color4, Texture, TextureUnion, Vector2},

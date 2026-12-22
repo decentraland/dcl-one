@@ -5,6 +5,8 @@ import re
 import subprocess
 import sys
 
+from guards import uncommented
+
 ROOT = Path(__file__).resolve().parents[2]
 CATALYST = "services/catalyst/"
 MARKET = CATALYST + "shop/src/market/"
@@ -14,12 +16,16 @@ SHOP_SCHEMA = "schemas/30_shop.sql"
 LAND_SCHEMA = "schemas/33_land_authz.sql"
 PROOF = "tooling/index-proof/"
 WORKFLOW = ".github/workflows/index-verification.yml"
+SWITCHES = {CATALYST + "config/src/shop.rs", CATALYST + "src/settings.rs"}
+SWITCH_FIELDS = (b"adaptive_windows", b"share_timestamps")
 FILES = {
+    *SWITCHES,
     SHOP_SCHEMA, LAND_SCHEMA, WORKFLOW,
     "tooling/migration/rebind-legacy-catalogue-to-testnet.sql",
     "tooling/migration/rebuild-quarantined-legacy-sepolia-trades.sql",
     "schemas/60_ops.sql", "schemas/35_shop_account_listing.sql",
-    CATALYST + "jobs/src/lib.rs", CATALYST + "shared/src/casts.rs",
+    CATALYST + "jobs/src/lib.rs", CATALYST + "jobs/src/dispatch.rs",
+    CATALYST + "shared/src/casts.rs",
     CATALYST + "Cargo.lock", CATALYST + "Cargo.toml",
     CATALYST + "shop/src/evm/addresses.json",
     *(CATALYST + crate + "/Cargo.toml" for crate in ("chain-index", "shop", "land-authz", "jobs", "shared")),
@@ -60,6 +66,38 @@ def paths(*args):
     return {p.decode("utf-8", "surrogateescape") for p in git(*args).split(b"\0") if p}
 
 
+# Only normalize comments before the first Rust token. Beyond that point
+# even a line starting with // may be part of a literal or a block comment.
+def review_bytes(path, data):
+    if not path.startswith(CATALYST) or not path.endswith(".rs"):
+        return data
+    prefix = []
+    offset = 0
+    for line in data.splitlines(keepends=True):
+        stripped = line.lstrip(b" \t")
+        if stripped.startswith(b"//") and not stripped.startswith((b"///", b"//!")):
+            prefix.append(line[:len(line)-len(stripped)] + b"//" + stripped[len(stripped.rstrip(b"\r\n")):])
+        elif stripped.strip(b"\r\n"):
+            break
+        else:
+            prefix.append(line)
+        offset += len(line)
+    return b"".join(prefix) + data[offset:]
+
+
+def switch(data, field):
+    # Include the full clap attribute and each runtime assignment, even
+    # when formatted across lines. A commented-out declaration has no effect.
+    config = rb"#\[arg\([^]]*\)\]\s*pub marketplace_index_" + field + rb"\s*:[^,]+,"
+    wiring = rb"\b" + field + rb"\s*:[^,]+,"
+    return re.findall(config + b"|" + wiring, uncommented(data.decode()).encode())
+
+
+def switches(data):
+    # A tree can lack a switch. Match removals by comparing both trees.
+    return b"\n".join(found for field in SWITCH_FIELDS for found in switch(data, field))
+
+
 def reviewed():
     names = paths("ls-files", "-z", "--cached", "--", *TREES, LAND, *FILES)
     entries = {}
@@ -67,8 +105,13 @@ def reviewed():
         if not selected(p) or p == PROOF + "sources.sha256" or not (ROOT / p).is_file():
             continue
         data = (ROOT / p).read_bytes()
+        if p in SWITCHES:
+            for field in SWITCH_FIELDS:
+                if len(switch(data, field)) != 1:
+                    raise SystemExit(f"Expected one supported {field.decode()} declaration in {p}")
+            data = switches(data)
         if not p.startswith(MIGRATIONS) or INDEX_SQL.search(data):
-            entries[p] = hashlib.sha256(data).hexdigest()
+            entries[p] = hashlib.sha256(review_bytes(p, data)).hexdigest()
     return entries
 
 
@@ -76,7 +119,14 @@ def changed(base, head):
     # Treat renames as deletion plus addition so moving code out is visible.
     names = paths("diff", "--no-renames", "--name-only", "-z", base, head, "--")
     migrations = {p for p in names if p.startswith(MIGRATIONS) and selected(p)}
-    if any(map(selected, names - migrations)):
+    for path in names & SWITCHES:
+        def snapshot(tree):
+            if not paths("ls-tree", "-r", "--name-only", "-z", tree, "--", path):
+                return None
+            return switches(git("show", f"{tree}:{path}"))
+        if snapshot(base) != snapshot(head):
+            return True
+    if any(map(selected, names - migrations - SWITCHES)):
         return True
     if not migrations:
         return False
