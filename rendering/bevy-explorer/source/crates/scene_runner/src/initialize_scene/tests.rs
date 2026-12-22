@@ -851,7 +851,11 @@ fn realm_app(target: RealmInitialLocation) -> (App, Entity) {
         })
         .init_resource::<CurrentRealm>()
         .insert_resource(target)
-        .insert_resource(ipfs::RealmFallback::new(std::time::Duration::ZERO))
+        .insert_resource(ipfs::RealmFallback::new(
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        ))
+        .init_resource::<common::structs::Arrivals>()
         .add_systems(PostUpdate, realm_lifecycle_systems());
     setup_lifecycle(app.world_mut());
     let player = app
@@ -1088,7 +1092,7 @@ fn realm_app_taking_changes() -> (App, Entity) {
         .add_event::<ChangeRealmEvent>()
         .add_event::<PrintConsoleLine>()
         .init_resource::<WorldCommsSecret>()
-        .add_systems(Update, ipfs::change_realm);
+        .add_systems(Update, ipfs::realm_change_systems());
     app.world()
         .resource::<IpfsResource>()
         .set_realm_about(ServerAbout::default());
@@ -1814,30 +1818,55 @@ fn change_to(app: &mut App, player: Entity, realm: &str) {
     });
 }
 
-fn landing_failed(app: &App) -> bool {
-    app.world().resource::<ipfs::RealmFallback>().is_due()
+/// Runs the app until `done` or a while, and returns the console lines it printed.
+fn console_lines_until(app: &mut App, done: impl Fn(&App, &[String]) -> bool) -> Vec<String> {
+    use bevy_console::PrintConsoleLine;
+
+    let mut lines = Vec::new();
+    for _ in 0..5000 {
+        app.update();
+        lines.extend(
+            app.world_mut()
+                .resource_mut::<Events<PrintConsoleLine>>()
+                .drain()
+                .map(|line| line.line),
+        );
+        if done(app, &lines) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    lines
+}
+
+fn told_the_change_failed(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .any(|line| line.starts_with("🔴 Teleport was not fully successful to "))
 }
 
 // A landing in a city whose content server cannot name the landing parcel's scene is ended once
-// its requests fail in a row: the way back is due.
+// its requests fail in a row: the player is told, and taken back to the realm they were in.
 #[test]
-fn a_landing_whose_city_cannot_resolve_its_parcel_is_ended() {
+fn a_landing_whose_city_cannot_resolve_its_parcel_goes_back() {
     let (mut app, player) = realm_app_taking_changes();
     change_to(&mut app, player, &realm_whose_content_fails(city_about));
     assert!(app.world().entity(player).contains::<OutOfWorld>());
 
-    run_until(&mut app, landing_failed);
+    let lines = console_lines_until(&mut app, |_, lines| told_the_change_failed(lines));
+    assert!(told_the_change_failed(&lines), "{lines:?}");
 }
 
 // A world whose scene definitions cannot be read at all fails its request as a city's content
-// server does, and its landing is ended the same way.
+// server does, and its landing goes back the same way.
 #[test]
-fn a_landing_whose_world_scenes_cannot_be_read_is_ended() {
+fn a_landing_whose_world_scenes_cannot_be_read_goes_back() {
     let (mut app, player) = realm_app_taking_changes();
     change_to(&mut app, player, &realm_whose_content_fails(world_about));
     assert!(app.world().entity(player).contains::<OutOfWorld>());
 
-    run_until(&mut app, landing_failed);
+    let lines = console_lines_until(&mut app, |_, lines| told_the_change_failed(lines));
+    assert!(told_the_change_failed(&lines), "{lines:?}");
 }
 
 // A player in the world is not landing: failed requests for the parcels around them end nothing.
@@ -1849,8 +1878,9 @@ fn failed_requests_around_a_player_in_the_world_end_no_landing() {
     app.world_mut().entity_mut(player).remove::<OutOfWorld>();
 
     // the loader gives up on the realm's scenes after ten failed requests
-    run_until(&mut app, |app| {
+    let lines = console_lines_until(&mut app, |app, _| {
         !app.world().resource::<Events<AppError>>().is_empty()
     });
-    assert!(!landing_failed(&app));
+    assert!(!app.world().resource::<Events<AppError>>().is_empty());
+    assert!(!told_the_change_failed(&lines), "{lines:?}");
 }

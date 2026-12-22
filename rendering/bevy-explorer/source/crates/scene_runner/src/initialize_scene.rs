@@ -2024,7 +2024,10 @@ fn load_active_entities(
                     required_parcels,
                     lookup,
                     ipfas.ipfs().active_entities(
-                        ipfs::ActiveEntitiesRequest::Urns(required_paths),
+                        ipfs::ActiveEntitiesRequest::Urns {
+                            paths: required_paths,
+                            realm_scenes_known: !available_hashes.is_empty(),
+                        },
                         current_realm.config.city_loader_content_server.as_deref(),
                     ),
                     None,
@@ -2072,12 +2075,8 @@ fn load_active_entities(
                 }
                 // a landing waits on its own parcel: failures while nothing has resolved it, and
                 // no scene list is on its way to, can end a landing in a new realm
-                let landing_parcel = (focus.translation().xz()
-                    * Vec2::new(1.0 / 16.0, -1.0 / 16.0))
-                .floor()
-                .as_ivec2();
                 if !landing.is_empty()
-                    && pointers.get(landing_parcel).is_none()
+                    && pointers.get(vec3_to_parcel(focus.translation())).is_none()
                     && !matches!(*city_scenes, SceneList::Pending { .. })
                 {
                     realm_fallback.landing_request_failed(*consecutive_fetch_fail_count);

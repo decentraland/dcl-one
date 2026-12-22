@@ -2438,7 +2438,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   opens on the lobby, as unity-explorer's Continue runs its sign-in flow again. The desktop dialog
   has only Exit Application: once a world is entered the engine can't return to the lobby without
   a restart.
-- **A realm change whose landing cannot fetch its scenes goes back to the realm it left.**
+- **A realm change whose landing cannot fetch its scenes goes back to where the player was.**
   unity-explorer leaves the current realm first, retries a failed realm change three times as a
   whole (the about, the landing parcel's scene definition, the landing), and then changes to the
   previous realm and parcel. Its player reads "Welcome to the … world!" when that way back lands,
@@ -2446,19 +2446,23 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   reads the new realm's about before it leaves the current realm, so a realm that answers with an
   error leaves the player where they are. The about, with its retries, waits at most 30 s, and so
   do the scene list and a world's manifest, so a realm that never answers fails the change inside
-  the loading screen's 2 minutes. Once the change lands, the player waits out of world for the
-  landing parcel's scene. If at least 30 s after the landing three requests in a row for the new
-  realm's scenes have failed while that parcel is unresolved, the player is taken back to the realm
-  left, with its content server and password, on the parcel they stood on, and reads "Teleport was
-  not fully successful to … world!": the change they asked for did not happen. The 30 s keep a
-  short outage, whose failed requests are retried at once, from ending a landing, and outlast the
-  HUD's 2 s poll of the realm, so it sees the realm the change set before the way back. A world
-  whose scene definitions none can be read fails the request as a city's content server does;
-  failures for other parcels, or while the player is in the world, end nothing. The way back
-  reports its own outcome as any realm change does and is never itself taken back. A change asked
-  for during a landing goes back where that landing would have. A landing scene whose definition
-  loads but which never starts is not taken back, as in unity-explorer: the loading screen's
-  2-minute limit ends it.
+  the loading screen's 2 minutes. Once a change lands, the player waits out of world for the
+  landing parcel's scene. The way back is the realm the player was last in the world in, with its
+  content server and password, and the parcel they stood on: a change asked for during another's
+  landing, or applied after a later one was asked for, goes back there too. It is taken when three
+  requests in a row for the new realm's scenes have failed while that parcel is unresolved, each
+  at least 10 s after the last one counted (a failure is answered from memory for 10 s, so none is
+  counted twice), at least 30 s after the landing and with no other change under way. The player
+  then reads "Teleport was not fully successful to … world!", and the way back reports its own
+  outcome. The 30 s keep a short outage from ending a landing, and outlast the HUD's 2 s poll of
+  the realm. A city's request fails after its content server's 30 s; a world's, while none of its
+  scenes is known, when its first definition has not been read in 30 s or none can be read, so a
+  content server that hangs sends the player back in about 90 s. Failures for other parcels, or
+  while the player is in the world, end nothing, and an arrival in the world ends the landing. A
+  realm entered from a lobby, or by a way back, has no way back: a landing there that cannot fetch
+  its scenes still ends on the 2-minute Connection Error. A landing scene whose definition loads
+  but which never starts is not taken back, as in unity-explorer: the loading screen's 2-minute
+  limit ends it.
 - **A service that hasn't connected is named, and nothing waits for it.** unity-explorer's
   `EnsureLivekitConnectionStartupOperation` holds the first entry for 30 s waiting for its rooms
   and then fails it with Connection Error. Here the player enters at once, and each service the
