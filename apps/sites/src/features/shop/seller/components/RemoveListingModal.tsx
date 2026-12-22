@@ -43,7 +43,7 @@ import { listingLabel } from "../../market/components/AssetTile";
 import { EnsureQueryClient, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
-import { useEmailTrading } from "../../market/emailTrading";
+import { emailTradingStopped, useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { MetaTransactionError } from "../../market/lib/metaTx";
 import { cancelTrade, onChainTrade, TradeNotFoundError, type CancelMode } from "../../market/lib/trades";
@@ -110,9 +110,10 @@ function cancelFailure(error: unknown, token: TokenRecord, relaysOnly = false): 
 
 /**
  * Why this account can't take the token off sale now; null when it can. `changed`: its listing is not the one on screen.
- * `managed`: an email account's in-app wallet signs, where the web Shop lets it take this token's listing down.
+ * `managed`: an email account's in-app wallet signs, where the web Shop lets it take this token's listing down. `stopped`:
+ * an email account that the web Shop doesn't let take it down now (`emailTradingStopped`).
  */
-function useRemoveBlock(token: TokenRecord, changed: boolean, sendsItself: boolean, recovering: boolean, managed: boolean): Block | null {
+function useRemoveBlock(token: TokenRecord, changed: boolean, sendsItself: boolean, recovering: boolean, managed: boolean, stopped: boolean): Block | null {
   const { account } = useShopWallet();
   const owner = useIsOwner(token);
   const name = <TokenNameText token={token} />;
@@ -121,6 +122,7 @@ function useRemoveBlock(token: TokenRecord, changed: boolean, sendsItself: boole
   if (!token.isOnSale && !recovering) return { text: <>{name} isn&apos;t for sale.</> };
   if (!owner) return { text: <>You don&apos;t own {name}, so you can&apos;t remove its listing.</> };
   if (changed) return { text: <>The listing of {name} isn&apos;t the one you were looking at. Open it again to see how it is now.</> };
+  if (stopped) return { text: <>Removing listings from this account isn&apos;t available right now.</> };
   return signer;
 }
 
@@ -154,10 +156,10 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     (book.isSuccess && !orders.some((row) => recovery ? sameOrder(row, recovery) : sameListing(orderRef(row), initial)));
   const attempts = useReviewAttempts(moved || changed);
   const relayed = listing?.kind === "trade" && isPolygon(token.chainId);
-  const signer = useRemoveBlock(token, changed, !relaysOnly && ((!!listing && !relayed) || phase.kind === "pays"), !!recovery, managed);
+  const signer = useRemoveBlock(token, changed, !relaysOnly && ((!!listing && !relayed) || phase.kind === "pays"), !!recovery, managed, emailTradingStopped(relaysOnly, trading, token));
   // An email account takes down only a signed listing on Polygon, which the relay cancels with no fee.
   const emailBlock: Block | null = relaysOnly && listing && !relayed ? {
-    text: <>{<TokenNameText token={token} />} is on sale with an older kind of listing. Remove it from a web3 wallet.</>,
+    text: <>{<TokenNameText token={token} />} is on sale with an older kind of listing, so it can&apos;t be removed from this account.</>,
   } : null;
   const block = signer ?? emailBlock ?? (book.isError && !fallback ? {
     text: "We couldn't verify your active listings.",
@@ -256,16 +258,16 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
     working: "Remove listing",
     pays: "Remove listing",
     pending: "Still confirming",
-    unknown: managed ? "Check your listing" : "Check your wallet",
+    unknown: relaysOnly ? "Check your listing" : "Check your wallet",
     error: "Oops! Something went wrong",
     done: "Listing removed!",
   };
   // An email account's in-app wallet asks nobody.
-  const working = (phase.kind === "working" && phase.answered) || managed ? "Removing the listing…" : "Confirm the cancellation in your wallet…";
+  const working = (phase.kind === "working" && phase.answered) || relaysOnly ? "Removing the listing…" : "Confirm the cancellation in your wallet…";
   const status: Partial<Record<Phase["kind"], string>> = {
     working,
     pending: `${network} hasn't confirmed the cancellation yet.`,
-    unknown: managed ? "We couldn't tell whether the listing was taken down." : "We couldn't tell whether the cancellation went out.",
+    unknown: relaysOnly ? "We couldn't tell whether the listing was taken down." : "We couldn't tell whether the cancellation went out.",
     done: phase.kind === "done" && phase.remaining?.length ? `Listing removed. ${name} is still for sale.` : `Listing removed for ${name}.`,
   };
   const asset = <TokenAsset token={token} price={token.isOnSale && !multiple && !recovery ? listingLabel(token) : null} />;
@@ -359,7 +361,7 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
           wait={phase.wait}
           testId="shop-remove-unknown"
           text={
-            managed ? (
+            relaysOnly ? (
               // An email account has no wallet activity to check: My items shows whether it is still for sale.
               <>We couldn&apos;t tell whether the listing of {named} was taken down. Check My items before you try again.</>
             ) : (
@@ -367,11 +369,22 @@ export function RemoveListing({ token, keep, onClose, wait, recovery }: { recove
             )
           }
         >
-          <DialogCtas>
-            <DialogButton variant="primary" onClick={onClose}>
-              Close
-            </DialogButton>
-          </DialogCtas>
+          {relaysOnly ? (
+            <DialogCtas stack>
+              <DialogButton variant="secondary" onClick={onClose}>
+                Close
+              </DialogButton>
+              <DialogButton variant="primary" onClick={() => navigate(myItemsRouteFor([token.category]))}>
+                Go to my items
+              </DialogButton>
+            </DialogCtas>
+          ) : (
+            <DialogCtas>
+              <DialogButton variant="primary" onClick={onClose}>
+                Close
+              </DialogButton>
+            </DialogCtas>
+          )}
         </PendingBody>
       ) : null}
 

@@ -26,3 +26,12 @@ export function useEmailTrading(token: { chainId: number; category: string } | n
   const access = emailTradingAccess(marketplace, flag, session, signsHere);
   return access !== "off" && token !== null && !emailTradingToken(token) ? "off" : access;
 }
+
+/**
+ * Whether an email account (`relaysOnly`) holds a resale the web Shop lets such an account trade, while it doesn't let it
+ * now (`trading`, from `useEmailTrading`): what it can't do is said as such, never as a web3 wallet to connect, since
+ * another wallet doesn't hold the item.
+ */
+export function emailTradingStopped(relaysOnly: boolean, trading: MarketplaceAccess, token: { chainId: number; category: string }): boolean {
+  return relaysOnly && trading !== "on" && emailTradingToken(token);
+}

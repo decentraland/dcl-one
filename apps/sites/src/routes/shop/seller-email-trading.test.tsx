@@ -9,7 +9,7 @@ import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
-import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
+import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, LEGACY_MARKETPLACE, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
@@ -157,6 +157,7 @@ describe("when an email account sells its wearable on the web Shop", () => {
     const posted: unknown[] = [];
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     expect(await screen.findByRole("dialog", { name: /^Edit price/ })).toBeInTheDocument();
+    expect(await dialog().findByText("Buyers pay a resale in MANA, and it goes to your account.")).toBeInTheDocument();
     const confirm = await review("3");
     expect(within(confirm).getByTestId("shop-sell-warning")).toHaveTextContent("The current listing is taken down first, and then the new one is listed.");
     press(confirm);
@@ -172,7 +173,8 @@ describe("when an email account sells its wearable on the web Shop", () => {
     relayOk = false;
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     press(await review("3"));
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Nothing was listed.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Taking the current listing down with no network fee isn't available right now. Neon Jacket is still for sale at its current price.");
+    expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
     expect(screen.queryByTestId("shop-sell-pays")).toBeNull();
     expect([wallet.sent.length, posted.length, signatures(wallet)]).toEqual([0, 0, ["MetaTransaction"]]);
   });
@@ -195,7 +197,8 @@ describe("when an email account sells its wearable on the web Shop", () => {
     onRelay = () => act(() => primeRemoteFlags({ [FLAG]: false }));
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish(posted)] });
     press(await review("3"));
-    expect(await dialog().findByRole("alert")).toHaveTextContent("Selling from this account isn't available right now. Nothing was listed.");
+    expect(await dialog().findByRole("alert")).toHaveTextContent("Selling from this account isn't available right now. Neon Jacket is still for sale at its current price.");
+    expect(dialog().getByText("We couldn't change its price.")).toBeInTheDocument();
     expect(relayedCalls()).toEqual(["setApprovalForAll"]);
     expect([signatures(wallet), posted.length]).toEqual([["MetaTransaction"], 0]);
     // The dialog stays on what happened, and starts nothing new.
@@ -212,6 +215,46 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect([relayedCalls(), signatures(wallet), posted.length]).toEqual([["cancelSignature"], ["MetaTransaction"], 0]);
   });
 
+  it("should say once that nothing was listed when the switch goes off during a first sale", async () => {
+    approved = false;
+    const { wallet, host } = emailAccount();
+    onRelay = () => act(() => primeRemoteFlags({ [FLAG]: false }));
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish()] });
+    press(await review("3"));
+    const alert = await dialog().findByRole("alert");
+    expect(alert).toHaveTextContent("Selling from this account isn't available right now.");
+    expect(alert).not.toHaveTextContent("Nothing was listed.");
+    expect(dialog().getByText("We couldn't list it.")).toBeInTheDocument();
+  });
+
+  describe("and it can't tell whether the Marketplace's permission went through", () => {
+    beforeEach(() => {
+      approved = false;
+      onRelay = () => {
+        throw new TypeError("Failed to fetch");
+      };
+    });
+
+    it("should say the price wasn't changed, and that the listing is still on, when it was changing a price", async () => {
+      const { wallet, host } = emailAccount();
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet), publish()] });
+      press(await review("3"));
+      expect(await screen.findByRole("dialog", { name: /^Price not changed yet/ })).toBeInTheDocument();
+      expect(screen.getByTestId("shop-sell-unknown")).toHaveTextContent(
+        "We couldn't tell whether the Marketplace's permission went through, so the price of Neon Jacket wasn't changed. It's still for sale at its current price. Wait a few minutes before you try again.",
+      );
+      expect(relayedCalls()).toEqual(["setApprovalForAll"]);
+    });
+
+    it("should say it wasn't listed yet on a first sale", async () => {
+      const { wallet, host } = emailAccount();
+      mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book(), publish()] });
+      press(await review("3"));
+      expect(await screen.findByRole("dialog", { name: /^Not listed yet/ })).toBeInTheDocument();
+      expect(screen.getByTestId("shop-sell-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went through, so Neon Jacket wasn't listed. Wait a few minutes before you try again.");
+    });
+  });
+
   it("should sign nothing for a new sign-in of the same account after the press", async () => {
     approved = false;
     const { wallet, host } = emailAccount();
@@ -223,12 +266,12 @@ describe("when an email account sells its wearable on the web Shop", () => {
     expect([signatures(wallet), posted.length]).toEqual([["MetaTransaction"], 0]);
   });
 
-  it("should block an older kind of listing, which only a web3 wallet takes down", async () => {
+  it("should block an older kind of listing, which the relay doesn't take down", async () => {
     const { wallet, host } = emailAccount();
     const row = jacket(wallet);
     row.order!.tradeId = null;
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), book(row)] });
-    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Neon Jacket is on sale with an older kind of listing. Remove it from a web3 wallet before you change its price.");
+    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Neon Jacket is on sale with an older kind of listing, so its price can't be changed from this account.");
   });
 
   it("should send it to the overview while the switch is off, and keep an open dialog once it goes off", async () => {
@@ -238,11 +281,14 @@ describe("when an email account sells its wearable on the web Shop", () => {
     await waitFor(() => expect(off.router.state.location.pathname).toBe("/shop/overview"));
     off.unmount();
     primeRemoteFlags({ [FLAG]: true });
-    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet, false)), book()] });
+    // A host that offers to connect a wallet: another wallet doesn't hold the item, so it isn't offered.
+    mountShop({ path: page, who: "web2", wallet, host: { ...host, onConnectWallet: vi.fn() }, routes: [nfts(jacket(wallet, false)), book()] });
     await review("3");
     act(() => primeRemoteFlags({ [FLAG]: false }));
     expect(screen.getByTestId("shop-sell")).toBeInTheDocument();
-    expect(await screen.findByTestId("shop-sell-blocked")).toHaveTextContent("Listing an item needs a web3 wallet.");
+    const blocked = await screen.findByTestId("shop-sell-blocked");
+    expect(blocked).toHaveTextContent("Selling from this account isn't available right now.");
+    expect(within(blocked).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
   });
 
   it("should be a web3 wallet's for anything but a Polygon collection's wearable or emote", async () => {
@@ -289,6 +335,7 @@ describe("when an email account takes its listing down on the web Shop", () => {
     expect(unknown).toHaveTextContent("We couldn't tell whether the listing of Neon Jacket was taken down. Check My items before you try again.");
     expect(unknown).not.toHaveTextContent(/wallet/i);
     expect(screen.getByTestId("shop-remove")).toHaveTextContent("Check your listing");
+    expect(within(unknown).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close", "Go to my items"]);
   });
 
   it("should cancel nothing at another price than its list shows", async () => {
@@ -306,7 +353,17 @@ describe("when an email account takes its listing down on the web Shop", () => {
     mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(jacket(wallet)), book(jacket(wallet)), await oldTrade(wallet)] });
     await screen.findByTestId("shop-remove-confirm");
     act(() => primeRemoteFlags({ [FLAG]: false }));
-    expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("Removing this listing needs a web3 wallet.");
+    expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("Removing listings from this account isn't available right now.");
     expect([relayed.length, wallet.signed.length]).toEqual([0, 0]);
+  });
+
+  it("should block an older kind of listing, which the relay doesn't take down", async () => {
+    const { wallet, host } = emailAccount();
+    const row = jacket(wallet);
+    row.order!.tradeId = null;
+    // Its list names the older Marketplace the order is on.
+    const older: FakeRoute = { method: "GET", path: /^\/v1\/orders$/, reply: () => ({ body: { data: [{ ...row.order, marketplaceAddress: LEGACY_MARKETPLACE[CHAIN.POLYGON]!.address }], total: 1 } }) };
+    mountShop({ path: page, who: "web2", wallet, host, routes: [nfts(row), older] });
+    expect(await screen.findByTestId("shop-remove-blocked")).toHaveTextContent("Neon Jacket is on sale with an older kind of listing, so it can't be removed from this account.");
   });
 });
