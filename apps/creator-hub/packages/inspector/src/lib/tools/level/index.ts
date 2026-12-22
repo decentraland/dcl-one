@@ -11,7 +11,7 @@ export const levelTool: EditorTool<LevelState, LevelAction> = {
   manifest: {
     id: 'dcl.level',
     name: 'Level editor',
-    version: '0.3.0',
+    version: '0.4.0',
     apiVersion: EDITOR_TOOL_API_VERSION,
     permissions: {
       files: [`${LEVEL_DIR}/**`],
@@ -19,6 +19,7 @@ export const levelTool: EditorTool<LevelState, LevelAction> = {
       // The scene's images can become textures.
       readFiles: ['assets/**', 'custom/**'],
       components: [TRANSFORM, GLTF],
+      ground: true,
     },
   },
   label: 'Level editor',

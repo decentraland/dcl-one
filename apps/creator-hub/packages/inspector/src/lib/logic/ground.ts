@@ -12,6 +12,8 @@ export type GroundRay = {
 export type GroundProvider = {
   /** The ground's height at a scene position, or null where it has none. */
   heightAt(x: number, z: number): number | null;
+  /** Whether the ground has a hole at a scene position, open to what is below. */
+  hasHole?(x: number, z: number): boolean;
   /** Where a ray first meets the ground, or null when it misses. */
   raycast(ray: GroundRay): { x: number; y: number; z: number } | null;
 };
@@ -34,6 +36,12 @@ export function groundHeightAt(x: number, z: number): number | null {
     if (height !== null && (best === null || height > best)) best = height;
   }
   return best;
+}
+
+/** Whether a ground has a hole at a scene position, and no other ground covers it. */
+export function groundHasHole(x: number, z: number): boolean {
+  if (groundHeightAt(x, z) !== null) return false;
+  return [...providers].some(provider => provider.hasHole?.(x, z) ?? false);
 }
 
 /** The nearest point where a ray meets any ground, or null. */

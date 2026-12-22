@@ -1,7 +1,7 @@
 import type { Rise } from './shapes';
 import { makeSolid, stairsRamp, stepCount } from './shapes';
 import type { Solid, Vec3 } from './solid';
-import { bounds, isSound, pushPull, raycastSolid, solidProblem, volume } from './solid';
+import { bounds, dot, isSound, pushPull, raycastSolid, solidProblem, volume } from './solid';
 import { faceUvs } from './surface';
 
 const RISES: Rise[] = ['x+', 'x-', 'z+', 'z-'];
@@ -82,7 +82,7 @@ describe('when making a cylinder or an arch', () => {
       { x: 4, y: 1, z: 0.5 },
       { x: 0.5, y: 0.25, z: 0.25 },
     ]) {
-      for (const rise of ['x+', 'x-', 'z+', 'z-'] as const) {
+      for (const rise of RISES) {
         const solid = makeSolid('arch', size, rise, 'm');
         expect(solidProblem(solid)).toBeNull();
         expect(bounds(solid.vertices).max[1]).toBeCloseTo(size.y);
@@ -95,5 +95,34 @@ describe('when making a cylinder or an arch', () => {
     expect(raycastSolid(solid, [-0.5, 1.9, -5], [0, 0, 1])).toBeNull();
     expect(raycastSolid(solid, [0.5, 0.1, -5], [0, 0, 1])).toBeNull();
     expect(raycastSolid(solid, [1.4, 1, -5], [0, 0, 1])).not.toBeNull();
+  });
+});
+
+describe('on ground that falls away', () => {
+  const KINDS = ['box', 'ramp', 'stairs', 'cylinder', 'arch'] as const;
+
+  it('should reach down as a closed shape and look the same over its level', () => {
+    for (const kind of KINDS) {
+      const plain = makeSolid(kind, size, 'x+', 'a');
+      const deep = makeSolid(kind, size, 'x+', 'a', 0.75);
+      const { min, max } = bounds(deep.vertices);
+      expect([min[1], max[1]]).toEqual([-0.75, 2]);
+      expect(volume(deep)).toBeGreaterThan(volume(plain));
+      expect(isSound(deep)).toBe(true);
+      for (const v of plain.vertices.filter(p => p[1] > 0)) {
+        expect(deep.vertices).toContainEqual(v);
+      }
+    }
+  });
+
+  it('should let a player climb the stairs from the ground, not from the bottom', () => {
+    for (const rise of RISES) {
+      const plain = stairsRamp(makeSolid('stairs', size, rise, 'a'), rise)!;
+      const deep = stairsRamp(makeSolid('stairs', size, rise, 'a', 0.75), rise)!;
+      // All but its back edge, which now ends lower.
+      for (const v of plain.vertices.filter(p => p[1] > 0 || dot(p, uphill(rise)) < 0)) {
+        expect(deep.vertices.some(w => Math.hypot(...w.map((n, i) => n - v[i])) < 1e-3)).toBe(true);
+      }
+    }
   });
 });

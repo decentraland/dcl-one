@@ -89,6 +89,11 @@ export interface ToolContext {
    * tool can offer to place, and a way to copy one into the scene.
    */
   readonly catalog: ToolCatalog | null;
+  /**
+   * The ground every tool gives the editor, with the `ground` permission (null without it).
+   * It answers at once, since a tool asks for each move of the pointer.
+   */
+  readonly ground: Required<GroundProvider> | null;
   /** Write files and apply ECS edits as one undo step. */
   commit(commit: ToolCommit): Promise<void>;
   /** The viewport's tool pieces, or null when the active viewport can't host tools. */

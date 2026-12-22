@@ -14,6 +14,7 @@ import {
   validateManifest,
   ToolPermissionError,
 } from './manifest';
+import { addGround } from '../logic/ground';
 import { createToolContext } from './context';
 import type { ToolDataLayer } from './context';
 import {
@@ -286,6 +287,17 @@ describe('createToolContext', () => {
       ],
     });
     expect(v4.get(engine.RootEntity).name).toBe('renamed');
+  });
+
+  it('gives the ground of the scene only to a tool that asks for it', () => {
+    const remove = addGround({ heightAt: () => 3, raycast: () => null, hasHole: () => false });
+    const permissions = { ...manifest.permissions, ground: true };
+    const options = { engine, operations: {} as any, dataLayer: dataLayer as any, surface: null };
+    const asked = createToolContext({ ...options, manifest: { ...manifest, permissions } });
+    expect(asked.ground!.heightAt(1, 1)).toBe(3);
+    expect(createToolContext({ ...options, manifest }).ground).toBeNull();
+    remove();
+    expect(asked.ground!.heightAt(1, 1)).toBeNull();
   });
 
   it('refuses files and components outside the manifest', async () => {

@@ -9,7 +9,7 @@ import {
   SETTINGS_PATH,
   sourcePath,
 } from './codec';
-import { TerrainField } from './field';
+import { CELL_HOLE, TerrainField } from './field';
 import { createTerrainGround } from './ground';
 import { VISIBLE_LIFT } from './mesh';
 
@@ -79,6 +79,23 @@ describe('createTerrainGround', () => {
       expect(
         ground.raycast({ origin: { x: 24, y: 20, z: 8 }, direction: { x: 0, y: -1, z: 0 } }),
       ).toBeNull();
+      ground.dispose();
+    });
+  });
+
+  describe('when a hole is cut in it', () => {
+    it('should have no ground there, and tell the hole from a parcel without ground', async () => {
+      const field = new TerrainField(layout);
+      field.heights.fill(2);
+      field.flags.fill(CELL_HOLE);
+      for (const parcel of layout.parcels) {
+        files.set(sourcePath(parcel), encodeParcel(field, parcel));
+      }
+      const ground = createTerrainGround(ctx);
+      await settle();
+      expect(ground.heightAt(8, 8)).toBeNull();
+      expect(ground.hasHole!(8, 8)).toBe(true);
+      expect(ground.hasHole!(24, 8)).toBe(false);
       ground.dispose();
     });
   });

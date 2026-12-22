@@ -1,6 +1,8 @@
 import { App } from './pageObjects/App';
 import { Hierarchy } from './pageObjects/Hierarchy';
 import { Level } from './pageObjects/Level';
+import { Terrain } from './pageObjects/Terrain';
+import { Transform } from './pageObjects/Transform';
 import { expect, navUrl, test } from './fixtures';
 
 /** A box's triangles: 12 drawn and 12 in its collider. */
@@ -89,5 +91,49 @@ test.describe('Level editor', () => {
     await smooth.click();
     await expect(smooth).toBeChecked();
     await Level.close();
+  });
+});
+
+test.describe('Level editor on a terrain', () => {
+  const positionY = async (name: string) => {
+    await Hierarchy.select(await Hierarchy.getId(name));
+    await Transform.waitUntilVisible();
+    return Number((await Transform.getPositionValue('Y')).replace(',', '.'));
+  };
+
+  test.beforeAll(async () => {
+    await page.goto(`${navUrl}&experimentalTools=dcl.terrain,dcl.level`, { timeout: 90_000 });
+    await App.waitUntilReady();
+    await Terrain.open();
+    await Terrain.create();
+    await Terrain.fill(4);
+  });
+
+  test.afterAll(async () => {
+    await page.goto(navUrl, { timeout: 90_000 });
+    await App.waitUntilReady();
+  });
+
+  test('draw a box on the raised ground, straight from the terrain tool', async () => {
+    await Level.open();
+    await Level.draw('Box', await Level.at(0.5, 0.55), await Level.at(0.58, 0.65), 40);
+    await Level.close();
+
+    await expect.poll(() => positionY('Block')).toBe(2);
+  });
+
+  test('leave the block where it is when the ground changes, and undo across both tools', async () => {
+    await Terrain.open();
+    await Terrain.fill(0);
+    await Terrain.close();
+    await expect.poll(() => positionY('Block')).toBe(2);
+
+    const undo = page.getByRole('button', { name: /^Undo/ }).first();
+    await undo.click();
+    // The ground is back at 2 m: a second block stands on it.
+    await Level.open();
+    await Level.draw('Cylinder', await Level.at(0.44, 0.78), await Level.at(0.48, 0.84), 40);
+    await Level.close();
+    await expect.poll(() => positionY('Cylinder')).toBe(2);
   });
 });

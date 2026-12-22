@@ -42,13 +42,14 @@ type Size = { x: number; y: number; z: number };
 const lengthOf = (size: Size, rise: Rise) => (rise[0] === 'x' ? size.x : size.z);
 const widthOf = (size: Size, rise: Rise) => (rise[0] === 'x' ? size.z : size.x);
 
-export function rampSolid(size: Size, rise: Rise, material: string): Solid {
+export function rampSolid(size: Size, rise: Rise, material: string, below = 0): Solid {
   const half = lengthOf(size, rise) / 2;
   const profile: Array<[number, number]> = [
-    [-half, 0],
-    [half, 0],
+    [-half, -below],
+    [half, -below],
     [half, size.y],
   ];
+  if (below > 0) profile.push([-half, 0]);
   return prism(profile, widthOf(size, rise), rise, material);
 }
 
@@ -132,7 +133,7 @@ export function cylinderSolid(size: Size, material: string): Solid {
 const ARCH_SIDES = 16;
 
 /** A wall with an opening that is round at the top and starts at the ground. */
-export function archSolid(size: Size, rise: Rise, material: string): Solid {
+export function archSolid(size: Size, rise: Rise, material: string, below = 0): Solid {
   const half = lengthOf(size, rise) / 2;
   const inner = half - Math.min(half * 0.3, 0.5);
   const top = size.y - Math.min(size.y * 0.2, 0.5);
@@ -141,13 +142,14 @@ export function archSolid(size: Size, rise: Rise, material: string): Solid {
     const angle = Math.PI * (1 - i / ARCH_SIDES);
     return [Math.cos(angle) * inner, spring + Math.sin(angle) * (top - spring)];
   });
-  const opening: Array<[number, number]> = spring > 0 ? [[-inner, 0], ...curve, [inner, 0]] : curve;
+  const opening: Array<[number, number]> =
+    spring + below > 0 ? [[-inner, -below], ...curve, [inner, -below]] : curve;
   const profile: Array<[number, number]> = [
     ...opening,
-    [half, 0],
+    [half, -below],
     [half, size.y],
     [-half, size.y],
-    [-half, 0],
+    [-half, -below],
   ];
   const solid = prism(profile, widthOf(size, rise), rise, material);
   // The two ends come first, then one face for each line of the profile.
@@ -155,12 +157,28 @@ export function archSolid(size: Size, rise: Rise, material: string): Solid {
   return withFaces(solid, curved(solid, faces, solid.vertices.slice(0, opening.length), 1));
 }
 
-export function makeSolid(kind: ShapeKind, size: Size, rise: Rise, material: string): Solid {
+const plainSolid = (kind: ShapeKind, size: Size, rise: Rise, material: string) => {
   if (kind === 'cylinder') return cylinderSolid(size, material);
-  if (kind === 'arch') return archSolid(size, rise, material);
-  if (kind === 'ramp') return rampSolid(size, rise, material);
   if (kind === 'stairs') return stairsSolid(size, rise, material);
   return boxSolid(size, material);
+};
+
+/**
+ * A shape `size.y` tall over its level, height 0 of its space. `below` carries its sides that
+ * much further down, into ground that falls away under it.
+ */
+export function makeSolid(
+  kind: ShapeKind,
+  size: Size,
+  rise: Rise,
+  material: string,
+  below = 0,
+): Solid {
+  if (kind === 'arch') return archSolid(size, rise, material, below);
+  if (kind === 'ramp') return rampSolid(size, rise, material, below);
+  const solid = plainSolid(kind, size, rise, material);
+  if (below === 0) return solid;
+  return { ...solid, vertices: solid.vertices.map(([x, y, z]) => [x, y === 0 ? -below : y, z]) };
 }
 
 /** How steep a ramp or a flight of stairs is, in degrees. */
@@ -169,7 +187,8 @@ export const steepness = (size: Size, rise: Rise) =>
 
 /**
  * The smooth ramp a player walks up instead of the steps: as steep as the line over the steps'
- * edges, from the foot of the first step, then level to the back. Null once the block has been
+ * edges, from the foot of the first step, then level to the back. The first step can reach
+ * further down than the others are high, into sloping ground. Null once the block has been
  * reshaped so that such a ramp no longer follows it; it then collides as it looks.
  */
 export function stairsRamp(solid: Solid, rise: Rise): Solid | null {
@@ -184,7 +203,9 @@ export function stairsRamp(solid: Solid, rise: Rise): Solid | null {
   const first = Math.max(...solid.vertices.filter(v => at(v) < 1e-3).map(v => v[1] - min[1]));
   const top = Math.min(...solid.vertices.filter(v => max[1] - v[1] < 1e-3).map(at));
   if (first <= 0 || first >= height || top <= 0) return null;
-  const run = (height * top) / (height - first);
+  const second = Math.min(...solid.vertices.map(v => v[1] - min[1]).filter(y => y > first + 1e-3));
+  const foot = Math.max(0, first - (second - first));
+  const run = ((height - foot) * top) / (height - first);
   const depth = back - front;
   const profile: Array<[number, number]> =
     run < depth - 1e-3
@@ -199,6 +220,7 @@ export function stairsRamp(solid: Solid, rise: Rise): Solid | null {
           [depth, 0],
           [depth, height],
         ];
+  if (foot > 1e-3) profile.push([0, foot]);
   const w = 2 - k;
   const ramp = prism(profile, max[w] - min[w], rise, '');
   const share = volume(ramp) / volume(solid);

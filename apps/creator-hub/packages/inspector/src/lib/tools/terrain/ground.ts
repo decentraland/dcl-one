@@ -80,9 +80,9 @@ export function createTerrainGround(ctx: ToolContext): ToolGround {
   const unsubscribe = ctx.scene.onChange([GLTF], refresh);
   refresh();
 
-  const onTerrain = (x: number, z: number) => {
+  /** Whether a baked parcel covers the point, with ground or with a hole in it. */
+  const onParcel = (x: number, z: number) => {
     if (!field || !field.containsPoint(x, z)) return false;
-    if (field.hasFlagAt(x, z, CELL_HOLE)) return false;
     const base = field.layout.base;
     const key = parcelKey({
       x: Math.floor(x / PARCEL_SIZE) + base.x,
@@ -90,12 +90,15 @@ export function createTerrainGround(ctx: ToolContext): ToolGround {
     });
     return parcels.has(key);
   };
+  const inHole = (x: number, z: number) => !!field?.hasFlagAt(x, z, CELL_HOLE);
+  const onTerrain = (x: number, z: number) => onParcel(x, z) && !inHole(x, z);
 
   return {
     heightAt(x, z) {
       if (!field || !onTerrain(x, z)) return null;
       return field.sample(x, z) + VISIBLE_LIFT;
     },
+    hasHole: (x, z) => onParcel(x, z) && inHole(x, z),
     raycast(ray: GroundRay) {
       if (!field) return null;
       const lifted = { ...ray, origin: { ...ray.origin, y: ray.origin.y - VISIBLE_LIFT } };

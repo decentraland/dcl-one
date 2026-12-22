@@ -105,6 +105,10 @@ terrain is its first tool.
    has ground, both work as before, at height 0 and at the item's own height. The arrow and
    plane handles keep the height the creator gives an item. The ground module
    (`lib/logic/ground.ts`) has no dependencies, so the Bevy page bridges can use it.
+   While any tool is on, the ground of every tool counts, since the scene shows a terrain whether
+   or not its tool is on. A tool with the `ground` permission can ask for the ground too
+   (`ToolContext.ground`), without knowing which tool it comes from; it also tells a hole from a
+   place that has no ground.
 
 A tool can be marked experimental. The editor then shows it only when the host lists its id in
 the `experimentalTools` config parameter. Creator Hub passes `dcl.terrain` when the creator
@@ -366,6 +370,14 @@ another, join them, or keep their overlap. The panel shows the first three shape
 face tools; the rest open from More tools, and the combine buttons show once several blocks are
 picked.
 
+- **Standing on the ground.** A shape is drawn where the pointer meets the ground or a level block
+  top, whichever is nearer, and ground hides the blocks behind it from picking. On a slope its
+  top is level, its height counts from the highest ground under it, and its sides go on down past
+  the lowest, so no gap shows. Ramps and stairs begin at the ground of their foot instead, so a
+  player can step on. The level is a grid line, so blocks on uneven ground still line up. A
+  terrain hole opens to the scene's floor, where a cellar can be drawn. A duplicate keeps its
+  height over the ground, on the side where that leaves no gap, or sinks until none shows.
+  Blocks stay where they are when the ground changes: other blocks may line up with them.
 - **Source and output are one file.** A block is an entity with a `GltfContainer` on
   `assets/level/block-<hash>.glb`. The model holds the drawn mesh, a collider and, in its
   `extras`, the source: corners, faces, and for each face its openings, material, texture

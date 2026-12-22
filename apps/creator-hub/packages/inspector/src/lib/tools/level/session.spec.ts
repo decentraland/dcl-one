@@ -4,6 +4,8 @@ import Module from 'manifold-3d';
 import { vi } from 'vitest';
 
 import type { RendererToolSurface, ToolKeyEvent, ToolPointerEvent } from '../../renderer/types';
+import type { GroundProvider } from '../../logic/ground';
+import { addGround } from '../../logic/ground';
 import { createComponents, createEditorComponents } from '../../sdk/components';
 import { addChild } from '../../sdk/operations/add-child';
 import { duplicateEntity } from '../../sdk/operations/duplicate-entity';
@@ -164,6 +166,15 @@ describe('the level editor session', () => {
       z: 4.5,
     });
     expect(volumeOf(src)).toBeCloseTo(4);
+  });
+
+  it('should say why a shape can’t start on the side of a block', async () => {
+    await drawBox();
+    send('down', EYE, [5, 1, 4]);
+    expect(session.getState()).toMatchObject({
+      drawing: null,
+      notice: expect.stringMatching(/not on a side/),
+    });
   });
 
   it('should make nothing from a click, or after Esc', async () => {
@@ -467,5 +478,141 @@ describe('the level editor session', () => {
     expect(state().selected?.smooth).toBe(40);
     await session.perform({ type: 'smooth', degrees: null, whole: false });
     expect(smooth()).toBe(23);
+  });
+
+  describe('and the scene has a terrain', () => {
+    /** Height `rise * x` over the parcel, with a hole in the parcel's far corner. */
+    const terrain = (rise: number, base = 0): GroundProvider => {
+      const on = (x: number, z: number) => x >= 0 && z >= 0 && x <= 16 && z <= 16;
+      const hole = (x: number, z: number) => on(x, z) && x > 10 && z > 10;
+      return {
+        heightAt: (x, z) => (on(x, z) && !hole(x, z) ? base + rise * x : null),
+        hasHole: hole,
+        raycast: ({ origin, direction: d }) => {
+          const t = (base + rise * origin.x - origin.y) / (d.y - rise * d.x);
+          const [x, z] = [origin.x + d.x * t, origin.z + d.z * t];
+          return t > 0 && on(x, z) && !hole(x, z) ? { x, y: base + rise * x, z } : null;
+        },
+      };
+    };
+    let remove: () => void;
+    const use = (ground: GroundProvider) => {
+      remove?.();
+      remove = addGround(ground);
+    };
+    const placeOf = (entity: Entity) =>
+      (engine.getComponent(TRANSFORM) as any).get(entity).position as Record<string, number>;
+    const spanOf = (entity: Entity, src: string) => {
+      const ys = readBlock(files.get(src)!)!.shapes.flatMap(s => s.solid.vertices.map(v => v[1]));
+      return [Math.min(...ys), Math.max(...ys)].map(y => y + placeOf(entity).y);
+    };
+
+    afterEach(() => remove());
+
+    it('should draw a box on a slope, level on top and with no gap below', async () => {
+      use(terrain(0.5));
+      send('down', EYE, [4, 2, 4]);
+      send('move', EYE, [6, 3, 5]);
+      expect(session.getState().readout).toBe('2 × 1 m, 1.25 m into the ground');
+      send('up', EYE, [6, 3, 5]);
+      send('move', EYE, [6, 5, 5]);
+      send('down', EYE, [6, 5, 5]);
+      await session.settled!();
+
+      const [{ entity, src }] = models();
+      expect(placeOf(entity)).toMatchObject({ x: 5, y: 3, z: 4.5 });
+      expect(spanOf(entity, src)).toEqual([1.75, 5]);
+    });
+
+    it('should start stairs at the ground of their foot', async () => {
+      use(terrain(0.25));
+      await session.perform({ type: 'mode', mode: 'stairs' });
+      send('down', EYE, [4, 1, 4]);
+      send('move', EYE, [8, 2, 5]);
+      send('up', EYE, [8, 2, 5]);
+      send('move', EYE, [8, 3, 5]);
+      send('down', EYE, [8, 3, 5]);
+      await session.settled!();
+
+      const [{ entity, src }] = models();
+      expect(placeOf(entity).y).toBe(1);
+      expect(spanOf(entity, src)[1]).toBe(3);
+    });
+
+    it('should not pick a block behind a hill', async () => {
+      const above = [5, 20, 1];
+      await drawBox();
+      await session.perform({ type: 'mode', mode: 'push' });
+      send('down', above, [5, 2, 4.5]);
+      send('up', above, [5, 2, 4.5]);
+      expect(session.getState().selected).not.toBeNull();
+      use(terrain(0, 6));
+      send('down', above, [5, 2, 4.5]);
+      send('up', above, [5, 2, 4.5]);
+      expect(session.getState().selected).toBeNull();
+    });
+
+    it('should draw on the floor of a hole, and not under the ground beside it', async () => {
+      use(terrain(0, 3));
+      const above = [13, 12, 12];
+      send('down', above, [11, 0, 11]);
+      send('move', above, [13, 0, 13]);
+      send('up', above, [13, 0, 13]);
+      send('move', above, [13, 2, 13]);
+      send('down', above, [13, 2, 13]);
+      await session.settled!();
+      const [{ entity, src }] = models();
+      expect(spanOf(entity, src)).toEqual([0, 2]);
+
+      await session.perform({ type: 'mode', mode: 'push' });
+      await session.perform({ type: 'mode', mode: 'box' });
+      const slanted = [11, 6, 15];
+      send('down', slanted, [11, 0, 5.5]);
+      expect(session.getState().notice).toMatch(/under the ground/);
+      expect(session.getState().drawing).toBeNull();
+    });
+
+    it('should keep a duplicate as high over the slope as the block', async () => {
+      use(terrain(0.5));
+      send('down', EYE, [4, 2, 4]);
+      send('move', EYE, [6, 3, 5]);
+      send('up', EYE, [6, 3, 5]);
+      send('down', EYE, [6, 3, 5]);
+      await session.settled!();
+      await session.perform({ type: 'duplicate' });
+      const [first, second] = models().map(m => placeOf(m.entity));
+      expect(second.x - first.x).toBe(2);
+      expect(second.y - first.y).toBe(1);
+    });
+
+    it('should put a duplicate where it shows no gap, sinking it if every side does', async () => {
+      // Level under the block, then falling away on every side.
+      const hill = (x: number, z: number) =>
+        8 - Math.max(0, Math.abs(x - 7) - 1, Math.abs(z - 7) - 1);
+      use({ heightAt: hill, raycast: () => ({ x: 6, y: 8, z: 6 }) });
+      send('down', EYE, [6, 8, 6]);
+      use({ heightAt: hill, raycast: () => ({ x: 8, y: 8, z: 8 }) });
+      send('move', EYE, [8, 8, 8]);
+      send('up', EYE, [8, 8, 8]);
+      send('down', EYE, [8, 8, 8]);
+      await session.settled!();
+      await session.perform({ type: 'duplicate' });
+      const copy = models()[1];
+      expect(spanOf(copy.entity, copy.src)[0]).toBeLessThanOrEqual(6.01);
+    });
+
+    it('should leave blocks where they are when the ground changes', async () => {
+      use(terrain(0, 1));
+      send('down', EYE, [4, 1, 4]);
+      send('move', EYE, [6, 1, 5]);
+      send('up', EYE, [6, 1, 5]);
+      send('down', EYE, [6, 1, 5]);
+      await session.settled!();
+      const before = { ...placeOf(models()[0].entity) };
+      use(terrain(0, 4));
+      await session.dispose();
+      session = await open();
+      expect(placeOf(models()[0].entity)).toMatchObject(before);
+    });
   });
 });

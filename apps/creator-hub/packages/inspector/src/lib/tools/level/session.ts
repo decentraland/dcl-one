@@ -32,6 +32,8 @@ import {
   shade,
   shapesIn,
 } from './edits';
+import type { Area } from './footing';
+import { LEVEL, ceilTo, footingOn, meetGround } from './footing';
 import { closestOnSegment, movedAlong, partAt, samePart } from './handles';
 import type { Budget, SceneLayout } from './limits';
 import { outsideScene, sceneBudget } from './limits';
@@ -69,6 +71,8 @@ export const GLTF = 'core::GltfContainer';
 export const GRID_SIZES = [0.1, 0.25, 0.5, 1, 2];
 /** With snapping off, positions still land on whole centimetres. */
 const FINE = 0.01;
+/** How far under the ground a block can still be picked, where the ground's mesh is a bit off. */
+const COVER = 0.05;
 /** How far away the pointer may start a shape, so a ray near the horizon makes none. */
 const REACH = 200;
 /** A viewport that can't say when it shows a model gets this long, unless it names its own. */
@@ -163,6 +167,7 @@ const NAMES: Record<ShapeKind, string> = {
   arch: 'Arch',
 };
 const isShape = (mode: LevelMode): mode is ShapeKind => mode in NAMES;
+const climbs = (mode: LevelMode) => mode === 'ramp' || mode === 'stairs';
 const partKind = (mode: LevelMode) => (mode === 'edge' || mode === 'corner' ? mode : null);
 /** A corner's handle, as an edge too short to see the direction of. */
 const dotAt = ([x, y, z]: Vec3): [Vec3, Vec3] => [
@@ -218,7 +223,15 @@ export async function startLevelSession(
   const others = new Set<string>();
   /** Picked edges or corners of the selected shape. */
   let parts: Part[] = [];
-  let drawn: { from: Vec3; to: Vec3; height: number; phase: 'footprint' | 'height' } | null = null;
+  let drawn: {
+    from: Vec3;
+    to: Vec3;
+    /** How far the pointer has raised its top. */
+    raised: number;
+    /** The level it stands on, a block's top or the bottom of a hole; null on the ground. */
+    level: number | null;
+    phase: 'footprint' | 'height';
+  } | null = null;
   /** A drag that reshapes the selected shape, from what it was when the drag began. */
   let drag: {
     key: string;
@@ -559,7 +572,9 @@ export async function startLevelSession(
 
   // --- Picking -----------------------------------------------------------------------------
 
+  /** The nearest face a ray meets that the ground doesn't hide. */
   const pick = (ray: Ray) => {
+    const cover = (meetGround(ctx.ground, ray)?.distance ?? Infinity) + COVER / length(ray.dir);
     type Hit = { b: SceneBlock; shape: number; faceId: number; distance: number; point: Vec3 };
     let best: Hit | null = null;
     for (const b of blocks.values()) {
@@ -567,7 +582,8 @@ export async function startLevelSession(
       const [origin, dir] = [toLocal(b.placement, ray.origin), toLocal(b.placement, ray.dir, true)];
       b.block.shapes.forEach(({ solid }, shape) => {
         const hit = raycastSolid(solid, origin, dir);
-        if (hit && (!best || hit.distance < best.distance)) best = { b, shape, ...hit };
+        if (hit && hit.distance <= cover && (!best || hit.distance < best.distance))
+          best = { b, shape, ...hit };
       });
     }
     return best as Hit | null;
@@ -579,22 +595,44 @@ export async function startLevelSession(
 
   // --- Drawing a shape ---------------------------------------------------------------------
 
-  /** Where a ray meets the ground, or the level top of a block in front of it. */
-  const floorAt = (ray: Ray): Vec3 | null => {
+  /**
+   * Where a shape starts: on the ground, or on the `level` top of a block or bottom of a hole
+   * in front of it. A string says why it can't start there.
+   */
+  const floorAt = (ray: Ray): { at: Vec3; level: number | null } | string | null => {
     const hit = pick(ray);
-    const top =
-      hit && normalize(sceneNormal(hit.b, hit.b.block.shapes[hit.shape].solid, hit.faceId));
-    if (hit && top![1] < 0.999) return null;
-    const height = hit ? toScene(hit.b.placement, hit.point)[1] : 0;
-    return onLevel(ray, height);
+    if (hit) {
+      const { solid } = hit.b.block.shapes[hit.shape];
+      if (normalize(sceneNormal(hit.b, solid, hit.faceId))[1] < 0.999) {
+        return 'Start on the ground or on a level top, not on a side.';
+      }
+      const level = toScene(hit.b.placement, hit.point)[1];
+      const at = onLevel(ray, level);
+      return at && { at, level };
+    }
+    const met = onGround(ray);
+    if (met) return { at: met, level: null };
+    const at = onLevel(ray, 0);
+    if (!at) return null;
+    // Through a hole the ray goes on under the ground beside it.
+    if ((ctx.ground?.heightAt(at[0], at[2]) ?? 0) > COVER) {
+      return 'That is under the ground. Start inside the hole.';
+    }
+    return { at, level: ctx.ground?.hasHole(at[0], at[2]) ? 0 : null };
+  };
+
+  const within = (ray: Ray, [x, y, z]: Vec3): Vec3 | null =>
+    Math.hypot(x - ray.origin[0], z - ray.origin[2]) > REACH ? null : [snap(x), y, snap(z)];
+
+  const onGround = (ray: Ray) => {
+    const met = meetGround(ctx.ground, ray);
+    return met && within(ray, met.at);
   };
 
   const onLevel = (ray: Ray, height: number): Vec3 | null => {
     const t = (height - ray.origin[1]) / ray.dir[1];
     if (ray.dir[1] >= -1e-4 || t <= 0) return null;
-    const [dx, dz] = [ray.dir[0] * t, ray.dir[2] * t];
-    if (Math.hypot(dx, dz) > REACH) return null;
-    return [snap(ray.origin[0] + dx), height, snap(ray.origin[2] + dz)];
+    return within(ray, [ray.origin[0] + ray.dir[0] * t, height, ray.origin[2] + ray.dir[2] * t]);
   };
 
   /** The shape being drawn as a block that isn't in the scene yet, or null while it is flat. */
@@ -602,17 +640,34 @@ export async function startLevelSession(
     b: SceneBlock;
     size: { x: number; y: number; z: number };
     rise: Rise;
+    below: number;
   } | null => {
     if (!drawn || !isShape(state.mode)) return null;
-    const { from, to, height } = drawn;
+    const { from, to, raised } = drawn;
     const [dx, dz] = [to[0] - from[0], to[2] - from[2]];
-    const size = { x: Math.abs(dx), y: height, z: Math.abs(dz) };
-    if (size.x < FINE / 2 || size.z < FINE / 2) return null;
+    const [x, z] = [Math.abs(dx), Math.abs(dz)];
+    if (x < FINE / 2 || z < FINE / 2) return null;
     // Ramps and stairs rise the way the longer side was drawn; an arch spans it.
-    const rise: Rise = size.x >= size.z ? (dx > 0 ? 'x+' : 'x-') : dz > 0 ? 'z+' : 'z-';
+    const rise: Rise = x >= z ? (dx > 0 ? 'x+' : 'x-') : dz > 0 ? 'z+' : 'z-';
+    const area: Area = {
+      min: [Math.min(from[0], to[0]), Math.min(from[2], to[2])],
+      max: [Math.max(from[0], to[0]), Math.max(from[2], to[2])],
+    };
+    const footing =
+      drawn.level === null
+        ? footingOn(ctx.ground, area, step(), climbs(state.mode) ? rise : null)
+        : {
+            level: drawn.level,
+            below: 0,
+            from: drawn.level,
+            low: drawn.level,
+            top: drawn.level + Math.max(step(), 0.1),
+          };
+    const { level, below } = footing;
+    const size = { x, y: Math.max(snap(footing.from + raised), footing.top) - level, z };
     const material = plainMaterial(DEFAULT_COLOR);
     const name = materialName(material);
-    const solid = makeSolid(state.mode, size, rise, name);
+    const solid = makeSolid(state.mode, size, rise, name, below);
     const b: SceneBlock = {
       key: 'new',
       entity: null,
@@ -622,9 +677,10 @@ export async function startLevelSession(
         shapes: [state.mode === 'stairs' ? { solid, stairs: rise } : { solid }],
         materials: { [name]: material },
       },
-      placement: [at((from[0] + to[0]) / 2, from[1], (from[2] + to[2]) / 2)],
+      // Its level is its own height 0, so it stands right where it is moved or dropped.
+      placement: [at((from[0] + to[0]) / 2, level, (from[2] + to[2]) / 2)],
     };
-    return { b, size, rise };
+    return { b, size, rise, below };
   };
 
   const outside = (b: SceneBlock, block: Block) =>
@@ -642,14 +698,17 @@ export async function startLevelSession(
       setState({ readout: null, drawing: drawn?.phase ?? null, notice });
       return;
     }
-    const { b, size, rise } = now;
+    const { b, size, rise, below } = now;
     surface?.setPreviewMesh('level:new', blockPreview(b.block, placer(b)));
     const tall = drawn.phase === 'height' ? ` × ${metres(size.y)}` : '';
-    const climbs = state.mode === 'ramp' || state.mode === 'stairs';
-    const slope = climbs ? steepness(size, rise) : 0;
+    const slope = climbs(state.mode) ? steepness(size, rise) : 0;
     const steep = slope > WALKABLE_DEGREES + 0.5;
     setState({
-      readout: `${metres(size.x)} × ${metres(size.z)}${tall} m${slope ? `, ${Math.round(slope)}°` : ''}`,
+      readout: [
+        `${metres(size.x)} × ${metres(size.z)}${tall} m`,
+        ...(slope ? [`${Math.round(slope)}°`] : []),
+        ...(below ? [`${metres(below)} m into the ground`] : []),
+      ].join(', '),
       drawing: drawn.phase,
       notice:
         notice ??
@@ -692,17 +751,19 @@ export async function startLevelSession(
   const onShapePointer = (event: ToolPointerEvent, ray: Ray) => {
     const press = event.phase === 'down' && event.button === 0;
     if (!drawn) {
-      const from = press ? floorAt(ray) : null;
-      if (from) {
+      const floor = press ? floorAt(ray) : null;
+      if (typeof floor === 'string') setState({ notice: floor });
+      else if (floor) {
+        const { at: from, level } = floor;
         deselect();
         drawOutline();
-        drawn = { from, to: from, height: Math.max(step(), 0.1), phase: 'footprint' };
+        drawn = { from, to: from, raised: 0, level, phase: 'footprint' };
         drawShape();
       }
       return;
     }
     if (drawn.phase === 'footprint') {
-      const to = onLevel(ray, drawn.from[1]);
+      const to = (drawn.level === null && onGround(ray)) || onLevel(ray, drawn.from[1]);
       if (to && (to[0] !== drawn.to[0] || to[2] !== drawn.to[2])) tryDrawn({ to });
       if (event.phase !== 'up' || event.button !== 0) return;
       if (!drawnBlock()) {
@@ -715,8 +776,9 @@ export async function startLevelSession(
     if (press) return finishShape();
     const up = closestOnAxis(ray, drawn.to, [0, 1, 0]);
     if (up === null) return;
-    const height = Math.max(step(), snap(drawn.from[1] + up) - drawn.from[1]);
-    if (Math.abs(height - drawn.height) > 1e-6) tryDrawn({ height });
+    // By fine steps: the grid lines its top lands on are those over where it stands.
+    const raised = Math.round(up / FINE) * FINE;
+    if (raised !== drawn.raised) tryDrawn({ raised });
   };
 
   // --- Reshaping by a drag -----------------------------------------------------------------
@@ -892,7 +954,11 @@ export async function startLevelSession(
   /** The edge or corner a ray points at, of the selected shape first, then of what it hits. */
   const pickPart = (ray: Ray, kind: 'edge' | 'corner') => {
     const hit = pick(ray);
-    const blocked = hit ? hit.distance * length(ray.dir) : Infinity;
+    const surface = Math.min(
+      hit?.distance ?? Infinity,
+      meetGround(ctx.ground, ray)?.distance ?? Infinity,
+    );
+    const blocked = surface * length(ray.dir);
     const from = (b: SceneBlock, shape: number) => {
       const { solid } = b.block.shapes[shape];
       const found = partAt(solid, kind, placer(b), ray, blocked);
@@ -1060,14 +1126,33 @@ export async function startLevelSession(
         [0, 0, d],
         [0, 0, -d],
       ];
+      const under = ([dx, , dz]: Vec3) =>
+        footingOn(
+          ctx.ground,
+          { min: [min[0] + dx, min[2] + dz], max: [max[0] + dx, max[2] + dz] },
+          step(),
+          null,
+        );
+      const here = under([0, 0, 0]);
+      const stands = min[1] < here.top;
       const moved = (by: Vec3): SceneBlock => {
         const [own, ...above] = b.placement;
         const local = toLocal(above, by, true).map((n, i) => n + vec(own.position)[i]) as Vec3;
         const position = point(local) as TransformType['position'];
         return { ...b, entity: null, placement: [{ ...own, position }, ...above] };
       };
-      const copies = beside.map(moved);
-      const copy = copies.find(c => !outside(c, c.block)) ?? copies[0];
+      const copies = beside.map(([dx, , dz]) => {
+        if (!stands) return { copy: moved([dx, 0, dz]), sunk: 0 };
+        // On the ground it keeps its height over it, or sinks where that leaves a gap below.
+        const there = under([dx, 0, dz]);
+        const dy = there.level - here.level;
+        const sunk = ceilTo(Math.max(0, min[1] + dy - there.low), LEVEL);
+        return { copy: moved([dx, dy - sunk, dz]), sunk };
+      });
+      const inside = copies.filter(({ copy }) => !outside(copy, copy.block));
+      const { copy } = (inside.length > 0 ? inside : copies).reduce((best, c) =>
+        c.sunk < best.sunk ? c : best,
+      );
       copy.key = `block-${nextKey++}`;
       await create(copy, NAMES.box, value);
       blocks.set(copy.key, copy);
