@@ -1881,6 +1881,75 @@ async fn marks(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
+/// Nothing but the failed list knows a community that left the age boost on
+/// a pass whose page failed.
+#[tokio::test]
+async fn a_failed_page_is_scored_by_the_next_daily_pass() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let id = community(&pool, now).await;
+    sqlx::query("UPDATE social.communities SET created_at=$1::timestamp - interval '29 days', description='hello'")
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let read = || {
+        sqlx::query_scalar::<_, f32>("SELECT ranking_score FROM social.communities WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+    };
+    let mut schedule = RankingSchedule::default();
+    assert_eq!(schedule.run(&pool, now, None).await.unwrap(), 1);
+    let boosted = read().await.unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION social.fail_rank() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'busy'; END; $$;
+         CREATE TRIGGER reject BEFORE UPDATE OF ranking_score ON social.communities
+            FOR EACH ROW EXECUTE FUNCTION social.fail_rank()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let next = now + Duration::days(1);
+    assert!(schedule.run(&pool, next, None).await.is_err());
+    sqlx::query("DROP TRIGGER reject ON social.communities")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(marks(&pool).await, 0);
+    let next = next + Duration::days(1);
+    assert_eq!(schedule.run(&pool, next, None).await.unwrap(), 1);
+    assert!(read().await.unwrap() < boosted);
+}
+
+/// A backlog drains over several passes, and the first still scores.
+#[tokio::test]
+async fn a_page_deletes_a_bounded_number_of_marks() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let id = community(&pool, now).await;
+    sqlx::query("DELETE FROM social.community_score_updates")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO social.community_score_updates(community_id)
+         SELECT $1 FROM generate_series(1,20001)",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for left in [1, 0] {
+        recalculate_ids(&pool, &[id], now, None).await.unwrap();
+        assert_eq!(marks(&pool).await, left);
+    }
+}
+
 /// A writer's open transaction delays neither the scorer nor the event
 /// credits, and its mark outlives a pass that could not see its change.
 #[tokio::test]

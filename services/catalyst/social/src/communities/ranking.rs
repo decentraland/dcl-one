@@ -201,7 +201,8 @@ const SCORE_BATCH: &str = concat!(
         FROM scored v WHERE c.id=v.id AND c.origin='local' AND c.active
         AND c.ranking_score IS DISTINCT FROM v.score
     ), settled AS (
-        DELETE FROM social.community_score_updates WHERE community_id=ANY($1)
+        DELETE FROM social.community_score_updates WHERE ctid=ANY(ARRAY(
+            SELECT ctid FROM social.community_score_updates WHERE community_id=ANY($1) LIMIT 20000))
     )
     SELECT id FROM metrics WHERE new_members_count>0"
 );

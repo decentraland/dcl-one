@@ -5638,12 +5638,13 @@ community and statement for posts, places and thumbnails added or removed,
 both communities of a row moved between them, one per community whose score
 inputs changed, and every active local community on a truncate. A writer
 waits for no other writer's mark and not for the scorer. The statement that
-scores a page deletes the marks its snapshot sees, so a mark committed later
-stays for the next pass, and a failed or fenced page deletes none. Never
+scores a page deletes marks its snapshot sees, at most 20,000, so a backlog
+cannot time the score out. Marks left over or committed later stay for the
+next pass, and a failed or fenced page deletes none. Never
 delete marks by `id` order, which is not commit order. The marks of removed
 or inactive communities are dropped by the next pass. A day's marks are the
 day's writing statements. They accumulate while the lease holder is a binary
-that predates the table, and its first full pass afterwards clears them. The
+that predates the table, and the passes afterwards clear them. The
 separate occurrence collector keeps its own journal and receipts.
 
 Community ranking reads current membership, posts, places and thumbnail facts in
