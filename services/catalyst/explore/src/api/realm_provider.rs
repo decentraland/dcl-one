@@ -124,7 +124,8 @@ pub struct AboutComms {
     pub protocol: String,
     pub users_count: u64,
     pub adapter: String,
-    pub fixed_adapter: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed_adapter: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

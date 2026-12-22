@@ -191,9 +191,10 @@ impl Sources {
 fn realm_comms_adapter(adapter: &str, fixed_adapter: Option<&str>) -> String {
     const OFFLINE: &str = "offline:offline";
     let adapter = value_or(adapter, OFFLINE.into());
-    let fixed = value_or(fixed_adapter.unwrap_or_default(), String::new());
-    let fixed = fixed.as_str();
-    if adapter != OFFLINE || fixed.is_empty() || fixed == OFFLINE {
+    let Some(fixed) = fixed_adapter else {
+        return adapter;
+    };
+    if adapter != OFFLINE || fixed == OFFLINE {
         adapter
     } else if fixed.starts_with("archipelago:") {
         format!("archipelago:{fixed}")
@@ -217,7 +218,7 @@ pub struct Settings {
     pub network_id: u64,
     /// `COMMS_ADAPTER` / `COMMS_FIXED_ADAPTER` for the realm doc's `comms` block.
     pub comms_adapter: String,
-    pub comms_fixed_adapter: String,
+    pub comms_fixed_adapter: Option<String>,
     /// `BFF_URL`, `/bff` by default.
     pub bff_url: String,
     /// The one app whose flags document is mirrored (`explorer`).
@@ -348,6 +349,7 @@ impl Settings {
             .unwrap_or_else(|| format!("http://{}", config.node.bind_addr()));
         let land = crate::land_authz::Settings::for_network(&config.node.eth_network, None)
             .unwrap_or_else(crate::land_authz::Settings::for_tests);
+        let comms_fixed_adapter = Config::non_empty(&config.explore.comms_fixed_adapter);
         Self {
             sources,
             public_url: public_url.clone(),
@@ -362,12 +364,9 @@ impl Settings {
             network_id: network_id(&config.node.eth_network),
             comms_adapter: realm_comms_adapter(
                 &config.explore.comms_adapter,
-                config.explore.comms_fixed_adapter.as_deref(),
+                comms_fixed_adapter.as_deref(),
             ),
-            comms_fixed_adapter: value_or(
-                config.explore.comms_fixed_adapter.as_deref().unwrap_or(""),
-                "offline:offline".into(),
-            ),
+            comms_fixed_adapter,
             bff_url: value_or(&config.explore.bff_url, "/bff".into()),
             feature_flags_app: "explorer".into(),
             events_flags_url: value_or(&config.explore.events_feature_flags_url, String::new()),
@@ -487,7 +486,7 @@ impl Settings {
             realm_name: "main".into(),
             network_id: 1,
             comms_adapter: "offline:offline".into(),
-            comms_fixed_adapter: "offline:offline".into(),
+            comms_fixed_adapter: None,
             bff_url: "/bff".into(),
             feature_flags_app: "explorer".into(),
             events_flags_url: String::new(),
@@ -1203,7 +1202,7 @@ mod realm_comms_adapter_tests {
     fn the_realm_adapter_follows_the_fixed_adapter_when_only_that_is_set() {
         let derived = |adapter, fixed| realm_comms_adapter(adapter, fixed);
         assert_eq!(derived("offline:offline", None), "offline:offline");
-        assert_eq!(derived("", Some("  ")), "offline:offline");
+        assert_eq!(derived("", None), "offline:offline");
         assert_eq!(
             derived("offline:offline", Some("archipelago:wss://node.example/ws")),
             "archipelago:archipelago:wss://node.example/ws"
