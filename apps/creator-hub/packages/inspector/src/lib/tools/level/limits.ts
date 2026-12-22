@@ -43,6 +43,19 @@ const area = (points: P2[]) =>
     }, 0) / 2,
   );
 
+const OUTSIDE = 'That is outside the scene’s parcels.';
+
+/** Whether a spot is on one of the scene's parcels, their borders included. */
+export const onParcels = (layout: SceneLayout, x: number, z: number) =>
+  layout.parcels.some(p => {
+    const [dx, dz] = [x - (p.x - layout.base.x) * PARCEL, z - (p.y - layout.base.y) * PARCEL];
+    return Math.min(dx, dz) >= -NEAR && Math.max(dx, dz) <= PARCEL + NEAR;
+  });
+
+/** Why a shape can't start at a spot, or null when it can. */
+export const outsideParcels = (layout: SceneLayout, [x, , z]: Vec3) =>
+  onParcels(layout, x, z) ? null : OUTSIDE;
+
 /** Why shapes placed in the scene don't fit it, in words for the creator, or null when they do. */
 export function outsideScene(
   layout: SceneLayout,
@@ -71,7 +84,7 @@ export function outsideScene(
             part = clip(part, 0, (x + 1) * PARCEL, false);
             part = clip(part, 1, z * PARCEL, true);
             part = clip(part, 1, (z + 1) * PARCEL, false);
-            if (area(part) > NEAR) return 'That is outside the scene’s parcels.';
+            if (area(part) > NEAR) return OUTSIDE;
           }
         }
       }

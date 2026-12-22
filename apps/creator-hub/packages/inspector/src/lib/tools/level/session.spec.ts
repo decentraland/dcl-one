@@ -16,6 +16,7 @@ import { levelTool } from './index';
 import { readBlock } from './block';
 import { combineShapes } from './combine';
 import type { Combiner } from './combine-client';
+import type { LevelMode } from './modes';
 import { GLTF, TRANSFORM, startLevelSession } from './session';
 import { volume } from './solid';
 
@@ -112,6 +113,7 @@ describe('the level editor session', () => {
       },
       setOverlay: vi.fn(),
       setPreviewMesh: vi.fn(),
+      setCursor: vi.fn(),
       setEntitiesHidden: vi.fn(),
       whenModelShown: vi.fn(
         () => new Promise(resolve => shown.push(() => resolve('shown' as const))),
@@ -478,6 +480,156 @@ describe('the level editor session', () => {
     expect(state().selected?.smooth).toBe(40);
     await session.perform({ type: 'smooth', degrees: null, whole: false });
     expect(smooth()).toBe(23);
+  });
+
+  describe('and the pointer is over the viewport', () => {
+    const cursor = () => surface.setCursor.mock.calls.at(-1)?.[0] ?? null;
+    const hover = () =>
+      surface.setPreviewMesh.mock.calls
+        .filter(([id]: [string]) => id === 'level:hover')
+        .at(-1)?.[1];
+    const mode = (next: LevelMode) => session.perform({ type: 'mode', mode: next });
+    const aimAt = (to: number[], shift = false) => {
+      send('move', EYE, to, shift);
+      return cursor();
+    };
+    const press = (name: string, phase: ToolKeyEvent['phase'] = 'down') =>
+      key!({ key: name, phase, modifiers: { shift: false, ctrl: false, alt: false } });
+    const TOP = [5, 2, 4.5];
+    const FRONT = [5, 1, 4];
+
+    it('should say where a shape can start', async () => {
+      expect(aimAt([4, 0, 4])).toBe('crosshair');
+      expect(aimAt([-3, 0, 4])).toBe('not-allowed');
+      send('down', EYE, [-3, 0, 4]);
+      expect(session.getState()).toMatchObject({
+        drawing: null,
+        notice: expect.stringMatching(/outside the scene/),
+      });
+      expect(aimAt([5, 20, 40])).toBe('not-allowed');
+      await drawBox();
+      expect(aimAt(TOP)).toBe('crosshair');
+      expect(aimAt(FRONT)).toBe('not-allowed');
+    });
+
+    it('should follow a shape through its footprint, its height and a refused size', () => {
+      send('down', EYE, [4, 0, 4]);
+      expect(aimAt([6, 0, 6])).toBe('crosshair');
+      expect(aimAt([20, 0, 6])).toBe('not-allowed');
+      expect(aimAt([6, 0, 6])).toBe('crosshair');
+      send('up', EYE, [6, 0, 6]);
+      expect(aimAt([6, 1, 6])).toBe('ns-resize');
+      press('Escape');
+      expect(cursor()).toBe('crosshair');
+    });
+
+    it('should show a face ready to drag, dragged, refused and let go', async () => {
+      await drawBox();
+      await mode('push');
+      expect(aimAt(FRONT)).toBe('grab');
+      expect(hover()).not.toBeNull();
+      expect(aimAt([1, 0, 1])).toBeNull();
+      expect(hover()).toBeNull();
+      send('down', EYE, FRONT);
+      expect(aimAt([5, 1, 3])).toBe('grabbing');
+      expect(aimAt([5, 1, -6])).toBe('not-allowed');
+      press('Escape');
+      expect(cursor()).not.toBe('grabbing');
+      expect(session.getState().notice).toBeNull();
+    });
+
+    it('should tell edges and corners to drag from a block to pick', async () => {
+      await drawBox();
+      await mode('edge');
+      expect(aimAt([5, 2, 4])).toBe('grab');
+      expect(aimAt([5.1, 2, 4], true)).toBe('copy');
+      expect(aimAt([5, 1, 4])).toBe('pointer');
+      await mode('corner');
+      expect(aimAt([4, 2, 4])).toBe('grab');
+    });
+
+    it('should show which way a cut goes, and where none fits', async () => {
+      await drawBox();
+      await mode('cut');
+      expect(aimAt([5, 1.98, 4])).toBe('col-resize');
+      expect(aimAt([4.02, 1, 4])).toBe('row-resize');
+      expect(aimAt([1, 0, 1])).toBeNull();
+    });
+
+    it('should pick a face to paint without moving it', async () => {
+      await drawBox();
+      await mode('paint');
+      expect(aimAt(FRONT)).toBe('pointer');
+      await drag(FRONT, [5, 1, 2]);
+      expect(importAsset).toHaveBeenCalledTimes(1);
+      expect(session.getState().selected).toMatchObject({ others: 0 });
+    });
+
+    it('should pick blocks to combine click by click, without Shift', async () => {
+      await drawBox();
+      await drawBox(4);
+      await mode('combine');
+      expect(aimAt(FRONT)).toBe('copy');
+      send('down', EYE, FRONT);
+      send('up', EYE, FRONT);
+      expect(session.getState().selected?.others).toBe(1);
+      expect(cursor()).toBe('pointer');
+      send('down', EYE, FRONT);
+      expect(session.getState().selected?.others).toBe(0);
+    });
+
+    it('should change with Shift while the pointer rests', async () => {
+      await drawBox();
+      await drawBox(4);
+      await mode('push');
+      expect(aimAt(FRONT)).toBe('grab');
+      press('Shift');
+      expect(cursor()).toBe('copy');
+      press('Shift', 'up');
+      expect(cursor()).toBe('grab');
+    });
+
+    it('should show that it is saving', async () => {
+      await drawBox();
+      await mode('push');
+      aimAt(FRONT);
+      const saving = session.perform({
+        type: 'texture',
+        texture: { name: 'mine.png', bytes: new Uint8Array([1, 2, 3]) },
+        whole: false,
+      });
+      expect(cursor()).toBe('progress');
+      await saving;
+      await session.settled!();
+      expect(cursor()).toBe('grab');
+    });
+
+    it('should give the viewport its own cursor back', async () => {
+      aimAt([4, 0, 4]);
+      send('leave', EYE, [4, 0, 4]);
+      expect(cursor()).toBeNull();
+      aimAt([4, 0, 4]);
+      await mode('push');
+      expect(cursor()).toBeNull();
+      await mode('box');
+      expect(cursor()).toBe('crosshair');
+      session.dispose();
+      expect(cursor()).toBeNull();
+    });
+
+    it('should pick modes and the grid with the keyboard', async () => {
+      press('3');
+      expect(session.getState().mode).toBe('stairs');
+      await mode('push');
+      press('6');
+      expect(session.getState().mode).toBe('cut');
+      press(']');
+      expect(session.getState()).toMatchObject({ grid: 0.5, snapping: true });
+      press('g');
+      expect(session.getState().snapping).toBe(false);
+      press('[');
+      expect(session.getState()).toMatchObject({ grid: 0.25, snapping: true });
+    });
   });
 
   describe('and the scene has a terrain', () => {

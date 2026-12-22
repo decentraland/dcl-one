@@ -61,10 +61,6 @@ const masked = (mask: BrushMask | undefined) =>
 
 const sameColor = (a: readonly number[], b: readonly number[]) => a.every((v, i) => v === b[i]);
 
-/** The accessible name of a tool's "More settings" row: it says when a closed one hides a change. */
-export const moreSettingsName = (changedOutOfSight: boolean) =>
-  changedOutOfSight ? 'More settings, some changed' : 'More settings';
-
 /**
  * Whether one of the tool's further settings differs from what a new terrain starts with, so
  * the closed "More settings" row can say that something out of sight is shaping the brush.

@@ -1,0 +1,68 @@
+import type { Budget } from '../../../lib/tools/level/limits';
+import type { LevelMode } from '../../../lib/tools/level/modes';
+import type { LevelState } from '../../../lib/tools/level/session';
+
+const DRAW = 'Drag on the ground or on a block';
+const START: Record<LevelMode, string> = {
+  box: `${DRAW} to draw a box.`,
+  ramp: `${DRAW}. It rises the way you drag.`,
+  stairs: `${DRAW}. They rise the way you drag.`,
+  cylinder: `${DRAW} to draw a cylinder.`,
+  arch: `${DRAW}. It spans the longer side.`,
+  push: 'Drag a face in or out. Its sides follow.',
+  extrude: 'Drag a face out to add a new section to the block.',
+  inset: 'Drag on a face to frame a smaller one inside it.',
+  edge: 'Drag an edge up, down or sideways.',
+  corner: 'Click a block to see its corners, then drag one.',
+  cut: 'Point near an edge, then click to cut all the way round.',
+  paint: 'Click a face to paint it.',
+  combine: 'Click the block to keep.',
+};
+
+/** What to do next, in one line. */
+export const nextStep = (state: LevelState): string => {
+  const { mode, drawing, selected, blocks } = state;
+  if (drawing === 'footprint') return 'Drag to size it, then let go.';
+  if (drawing === 'height') return 'Move up for the height, then click. Esc cancels.';
+  if (blocks === 0 && !['box', 'ramp', 'stairs', 'cylinder', 'arch'].includes(mode)) {
+    return 'There are no blocks yet. Draw one first.';
+  }
+  if (selected && mode === 'paint') return 'Pick a colour or a texture, or click another face.';
+  if (selected && mode === 'combine') {
+    return selected.others === 0
+      ? 'Now click the blocks to combine with it.'
+      : `${selected.others + 1} blocks picked. Choose what to do with the blue ones.`;
+  }
+  if (selected && (mode === 'corner' || mode === 'edge')) {
+    return `Drag ${mode === 'corner' ? 'a corner' : 'an edge'}. Shift+click picks several.`;
+  }
+  return START[mode];
+};
+
+/** The one thing worth saying at the pointer right now, if anything. */
+export const cursorText = ({ mode, drawing, readout }: LevelState): string | null => {
+  if (!readout) return null;
+  if (drawing === 'height') return `${readout} · click`;
+  return mode === 'cut' ? `${readout} · click to cut` : readout;
+};
+
+export const COUNTS: Array<{ key: keyof Budget; label: string; what: string }> = [
+  { key: 'triangles', label: 'Triangles', what: 'The flat pieces your blocks are made of' },
+  { key: 'materials', label: 'Materials', what: 'Different colours and textures on your blocks' },
+  { key: 'textures', label: 'Textures', what: 'Different images on your blocks' },
+  { key: 'bodies', label: 'Bodies', what: 'Drawn and solid parts of your blocks' },
+  { key: 'entities', label: 'Entities', what: 'Every item of the scene' },
+  { key: 'files', label: 'Files', what: 'Old ones go when you reopen the scene' },
+];
+
+const levelOf = (share: number) => (share > 1 ? 'over' : share >= 0.8 ? 'near' : 'ok');
+
+/** Each count of the scene budget, and the one nearest its limit. */
+export const budgetOf = ({ usage, budget }: Pick<LevelState, 'usage' | 'budget'>) => {
+  const counts = COUNTS.map(count => {
+    const [used, limit] = [usage[count.key], budget[count.key]];
+    const share = used / Math.max(1, limit);
+    return { ...count, used, limit, share, level: levelOf(share) as 'ok' | 'near' | 'over' };
+  });
+  return { counts, worst: counts.reduce((a, b) => (b.share > a.share ? b : a)) };
+};

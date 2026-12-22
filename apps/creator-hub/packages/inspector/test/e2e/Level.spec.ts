@@ -39,6 +39,7 @@ test.describe('Level editor', () => {
   });
 
   test('put a texture on the selected face', async () => {
+    await Level.tool('Paint');
     await Level.button('Cobblestone texture').click();
 
     await expect(Level.button('Remove texture')).toBeVisible();
@@ -46,6 +47,7 @@ test.describe('Level editor', () => {
   });
 
   test('delete the duplicate and undo it', async () => {
+    await Level.tool('Push / pull');
     await Level.button('Delete').click();
     await expect.poll(() => Level.count('Triangles')).toBe(BOX);
 
@@ -69,9 +71,9 @@ test.describe('Level editor', () => {
     await Level.draw('Box', await Level.at(0.53, 0.72), await Level.at(0.555, 0.58), 20);
     await expect.poll(() => Level.count('Entities')).toBe(entities + 1);
 
-    await Level.tool('Push / pull');
-    await expect(Level.button('Cut out')).toBeHidden();
-    await Level.pick(await Level.at(0.5, 0.55), true);
+    await Level.tool('Combine');
+    await expect(Level.button('Cut out')).toBeDisabled();
+    await Level.pick(await Level.at(0.5, 0.55));
     await Level.button('Cut out').click();
     await expect.poll(() => Level.count('Entities')).toBe(entities);
 
@@ -85,7 +87,8 @@ test.describe('Level editor', () => {
     await expect(Hierarchy.getId('Cylinder')).resolves.toBeGreaterThan(0);
 
     // The top, picked by drawing, starts flat.
-    await page.getByText('Shading', { exact: true }).click();
+    await Level.tool('Paint');
+    await Level.button('More settings').click();
     const smooth = page.getByRole('checkbox', { name: 'Smooth' });
     await expect(smooth).not.toBeChecked();
     await smooth.click();

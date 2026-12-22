@@ -80,6 +80,12 @@ export interface BevyToolSurfaceOptions {
   channel?: Channel;
   /** The engine console (a getter's worth: it follows a rebooted engine), for `/editor_mesh`. */
   console?: (cmd: string, args: string[]) => Promise<string>;
+  /**
+   * What holds the engine's canvas (a getter's worth: it follows a rebooted engine). A tool's
+   * cursor goes there: the canvas inherits it, and the engine still hides the cursor on the
+   * canvas itself while the camera turns.
+   */
+  canvasParent?: () => Pick<HTMLElement, 'style'> | null | undefined;
   /** Ends the browser's pointer lock in the engine page, so the cursor shows again. */
   releasePointerLock?: () => void;
 }
@@ -209,6 +215,11 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   let ray: ToolPointerEvent['ray'] | null = null;
   /** Buttons pressed over the viewport, so a release elsewhere still reaches the tool. */
   const pressed = new Set<number>();
+  let cursor: string | null = null;
+  const showCursor = () => {
+    const parent = options.canvasParent?.();
+    if (parent) parent.style.cursor = suspended ? '' : (cursor ?? '');
+  };
   /** Whether the camera button (right) is held over the viewport. */
   let cameraHeld = false;
 
@@ -550,6 +561,10 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       }
       return result === 'late' ? 'failed' : result;
     },
+    setCursor(next) {
+      cursor = next;
+      showCursor();
+    },
     capturePointer(on) {
       capture = on;
       postPointerMode();
@@ -630,12 +645,14 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     setSuspended(next) {
       if (suspended === next) return;
       suspended = next;
+      showCursor();
       postPointerMode();
       for (const [id, lines] of overlays) {
         post({ kind: 'set-tool-overlay', id, lines: suspended ? [] : lines });
       }
     },
     resend() {
+      showCursor();
       postPointerMode();
       post({ kind: 'set-tool-camera-held', held: cameraHeld });
       if (!suspended) {
@@ -651,6 +668,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     },
     disconnect() {
       capture = false;
+      cursor = null;
+      showCursor();
       listeners.clear();
       if (cameraHeld) post({ kind: 'set-tool-camera-held', held: false });
       keyListeners.clear();

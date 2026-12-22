@@ -13,7 +13,7 @@ import { BrushBlock, CommitRange, Segmented, numberOf, useImagePicker } from './
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
-import { Hint, WithInfo } from './Hint';
+import { Hint, WithInfo } from '../shared/Hint';
 
 /** The hole brush's floor and the walls around holes. */
 const HolesBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (

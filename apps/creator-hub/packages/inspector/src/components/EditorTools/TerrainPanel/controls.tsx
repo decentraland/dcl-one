@@ -12,7 +12,7 @@ import {
 import type { TerrainAction, TerrainState } from '../../../lib/tools/terrain/session';
 
 import styles from './TerrainPanel.module.css';
-import { Hint } from './Hint';
+import { Hint } from '../shared/Hint';
 
 export type Props = ToolPanelProps<TerrainState, TerrainAction>;
 

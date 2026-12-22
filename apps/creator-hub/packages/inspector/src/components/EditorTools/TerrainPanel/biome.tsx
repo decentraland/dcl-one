@@ -7,10 +7,10 @@ import type { TerrainState } from '../../../lib/tools/terrain/session';
 import type { Props } from './controls';
 import { BrushSliders, CardBody } from './cards';
 import type { CardProps } from './cards';
-import { usePreview } from './preview';
+import { usePreview } from '../shared/preview';
 import { BIOME_ART } from './pictures';
 
-import styles from './Overlay.module.css';
+import styles from '../shared/Overlay.module.css';
 
 /** A patch of ground the biome brush painted. */
 const BiomeArt: React.FC<{ biome: Biome; big?: boolean }> = ({ biome, big }) => (

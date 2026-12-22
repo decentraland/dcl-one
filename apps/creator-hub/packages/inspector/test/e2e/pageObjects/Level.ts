@@ -10,7 +10,12 @@ const TOOL_BUTTON = 'button.editor-tool[title="Level editor"]';
 
 const panel = () => page.getByRole('region', { name: 'Level editor' });
 const toolbar = () => page.getByRole('toolbar', { name: 'Level editor tools', exact: true });
-const more = () => page.getByRole('toolbar', { name: 'More level editor tools' });
+
+/** The strip's tool each way of drawing or editing belongs to. */
+const TOOLS = {
+  Draw: ['Box', 'Ramp', 'Stairs', 'Cylinder', 'Arch'],
+  Shape: ['Push / pull', 'Extrude', 'Inset', 'Edges', 'Corners', 'Loop cut'],
+};
 
 class LevelPageObject {
   /** Open the level editor from the toolbar and wait for its controls over the viewport. */
@@ -26,13 +31,14 @@ class LevelPageObject {
     await toolbar().waitFor({ state: 'detached' });
   }
 
-  /** Pick one of the tools, opening More tools for one that is there. */
+  /** Pick a tool of the strip, or a way to work in one, with its tool. */
   async tool(name: string) {
-    const always = (await toolbar().getByRole('button', { name, exact: true }).count()) > 0;
-    if (!always && !(await more().isVisible())) await this.button('More tools').click();
-    const bar = always ? toolbar() : more();
-    await bar.getByRole('button', { name, exact: true }).click();
-    await bar.getByRole('button', { name, exact: true, pressed: true }).waitFor();
+    const [group] = Object.entries(TOOLS).find(([, modes]) => modes.includes(name)) ?? [name];
+    await toolbar().getByRole('button', { name: group, exact: true }).click();
+    await toolbar().getByRole('button', { name: group, exact: true, pressed: true }).waitFor();
+    if (group === name) return;
+    await panel().getByRole('radio', { name, exact: true }).click();
+    await panel().getByRole('radio', { name, exact: true, checked: true }).waitFor();
   }
 
   /** A point of the viewport, as fractions of its width and height. */
@@ -77,12 +83,16 @@ class LevelPageObject {
     return panel().getByRole('button', { name, exact: true });
   }
 
-  /** How much of one of the budget's counts the scene uses. */
+  /** How much of one of the budget's counts the scene uses, from the list the gauge opens. */
   async count(name: string) {
     const gauge = this.button(/^Scene budget/);
-    if ((await gauge.getAttribute('aria-expanded')) !== 'true') await gauge.click();
-    const row = panel().locator('dl > div').filter({ hasText: name });
-    return Number((await row.locator('dd').innerText()).split('/')[0].replace(/\D/g, ''));
+    await gauge.click();
+    const row = panel()
+      .locator('dl > div')
+      .filter({ has: page.locator('dt', { hasText: new RegExp(`^${name}`) }) });
+    const text = await row.locator('dd').innerText();
+    await gauge.click();
+    return Number(text.split('/')[0].replace(/\D/g, ''));
   }
 }
 

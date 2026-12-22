@@ -331,6 +331,7 @@ export function outlineMesh(
     positions: Float32Array.from(positions),
     indices: all,
     color: [...color, 1],
+    shading: 'unlit',
     parts: [{ indices: all, doubleSided: true }],
   };
 }

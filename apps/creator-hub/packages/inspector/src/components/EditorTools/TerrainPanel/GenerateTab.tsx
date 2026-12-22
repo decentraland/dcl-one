@@ -9,7 +9,7 @@ import { Segmented, numberOf, useImagePicker } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
-import { Hint, Info } from './Hint';
+import { Hint, Info } from '../shared/Hint';
 
 /** How long the form rests before the viewport previews it again. */
 const PREVIEW_DELAY_MS = 150;

@@ -474,6 +474,9 @@ export function registerBevyRenderer(): void {
         engineWindow: engine.engineWindow as unknown as Window,
         hostWindow: window,
         console: (cmd, args) => consoleCommand(liveEngineWindow, cmd, args),
+        canvasParent: () =>
+          (liveEngineWindow as unknown as Window | null)?.document?.querySelector('canvas')
+            ?.parentElement,
         releasePointerLock: () =>
           (liveEngineWindow as unknown as Window | null)?.document?.exitPointerLock?.(),
       });

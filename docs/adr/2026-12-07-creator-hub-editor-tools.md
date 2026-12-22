@@ -29,14 +29,18 @@ terrain is its first tool.
 3. **Viewports provide generic pieces only.** `IRenderer.tools` (`RendererToolSurface`) offers
    pointer rays, overlays, editor-only previews and hiding entities. A viewport previews either
    raw meshes or model files, and says which (`preview`). A tool works out its own hits against
-   its own data.
+   its own data. It can show a CSS cursor (`setCursor`). Both viewports set it on the element
+   around the canvas, for the canvas to inherit: Babylon scenes clear the canvas's own cursor on
+   every pointer move, and the Bevy engine hides it there while the camera turns.
 4. **Built-in tools use a plugin-ready API.** A tool reaches the editor only through
    `ToolContext`: asynchronous, plain data, checked against a manifest (`id`, `version`,
    `apiVersion` and the files and components it may read or touch). Built-in panels are React
    components; everything else a tool does could run in a sandbox unchanged. A tool shows its
    controls in the side panel (`Panel`) or over the viewport (`Overlay`); a tool with an
    overlay keeps the side panel closed while it runs, and its overlay hides while the scene
-   runs.
+   runs. Overlays share their parts (`components/EditorTools/shared`): the strip of tools, the
+   card beside it, hints, notices, the budget gauge, the label at the pointer and the list of
+   shortcuts.
 5. **Both viewports host tools.** Babylon draws previews as raw meshes. Bevy runs the engine
    in an iframe, where a scene can draw only primitives and model files, so its tool surface
    splits three ways: the editor agent scene streams the ray under the pointer and draws
@@ -366,16 +370,26 @@ The tools' pictures (presets, textures) are files beside the bundle
 The tool `dcl.level` draws boxes, ramps, stairs, cylinders and arches. A creator reshapes them
 by moving or extruding faces, moving edges and corners, framing a smaller face inside one
 (inset) and cutting a line all the way around (loop cut), and combines blocks: cut one out of
-another, join them, or keep their overlap. The panel shows the first three shapes and the two
-face tools; the rest open from More tools, and the combine buttons show once several blocks are
-picked.
+another, join them, or keep their overlap.
+
+- **Controls** are laid out as the terrain tool's. The strip has four tools: Draw, Shape, Paint
+  and Combine. The card shows the ways to work in the chosen one, a line on what to do next and
+  only the settings that matter there. Paint only picks faces, so painting can't move one, and
+  Combine picks blocks click by click. The number keys pick a tile, `[` and `]` step the grid and
+  `G` turns snapping on or off.
+- **The cursor and an outline say what a click does.** The cursor tells drawing, picking, adding
+  to the pick, ready to drag, dragging, raising, cutting, waiting and refused apart. Orange marks
+  what is selected or about to be cut; blue marks what a click takes and the blocks picked to
+  combine with it. Both colours show on snow and on dark ground, and no light changes them.
 
 - **Standing on the ground.** A shape is drawn where the pointer meets the ground or a level block
   top, whichever is nearer, and ground hides the blocks behind it from picking. On a slope its
   top is level, its height counts from the highest ground under it, and its sides go on down past
   the lowest, so no gap shows. Ramps and stairs begin at the ground of their foot instead, so a
   player can step on. The level is a grid line, so blocks on uneven ground still line up. A
-  terrain hole opens to the scene's floor, where a cellar can be drawn. A duplicate keeps its
+  open terrain hole leads to the scene's floor, where a cellar can be drawn; in a hole with a
+  dark floor a shape stands on that floor. On parcels without terrain it stands on the scene's
+  floor. A duplicate keeps its
   height over the ground, on the side where that leaves no gap, or sinks until none shows.
   Blocks stay where they are when the ground changes: other blocks may line up with them.
 - **Source and output are one file.** A block is an entity with a `GltfContainer` on
@@ -410,7 +424,7 @@ picked.
   collide as drawn.
 - **Merge** joins blocks into one entity and one model, whose parts stay editable.
 - **Limits:** a gauge shows triangles, entities, bodies, materials, textures and files against
-  the scene's limits and leads with the count nearest its own. The creator docs give 200 files
+  the scene's limits as the share of the count nearest its own, and opens a list of them all. The creator docs give 200 files
   a parcel; the content server in this repository caps a deployment at 3,000 files.
 - **Clean-up:** the files of replaced and deleted blocks stay on disk while an undo can point
   back at them. Creator Hub deletes them when it next opens the scene, before the editor has an
