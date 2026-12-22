@@ -1427,6 +1427,26 @@ async fn wake_publication(pool: &PgPool, owner: &Owner) {
     }
 }
 
+// The grid reads Ethereum only. Other consumers still need the ordinary
+// publication signals on empty ranges. Rewinds and rebuilds commit and
+// end a pass before publication, so signal those separately too.
+fn map_changed(indexer: &str, net: ChainNet, out: &PassOutcome) -> bool {
+    net == ChainNet::Ethereum
+        && matches!(
+            indexer,
+            INDEXER_NFT | INDEXER_TRADE_EVENTS | crate::rentals::index::INDEXER_RENTALS
+        )
+        && (out.rebuilt
+            || out.reorg_rewound_to.is_some()
+            || (out.published && out.rows_written > 0))
+}
+
+fn hint_map_change(pool: &PgPool, owner: &Owner, out: &PassOutcome) {
+    if map_changed(owner.indexer, owner.net, out) {
+        crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
+    }
+}
+
 fn publication_topic(indexer: &str, net: ChainNet) -> Option<&'static str> {
     use crate::shared::notifications::wake;
     match (indexer, net) {
@@ -2595,6 +2615,7 @@ pub(crate) async fn open(
         match rebuild(pool, source, ix, settings, owner, &cur, &mut out).await? {
             None => {
                 out.rebuilt = true;
+                hint_map_change(pool, owner, &out);
                 out.indexed_to = cur.start_block - 1;
             }
             Some(why) => out.quarantined = Some(why),
@@ -2797,6 +2818,7 @@ pub(crate) async fn recover(
         "marketplace index: recovered from a reorg past the confirmation depth"
     );
     out.reorg_rewound_to = Some(to);
+    hint_map_change(pool, owner, out);
     Ok(())
 }
 
@@ -3353,6 +3375,7 @@ pub(crate) async fn close(
                     .handle([ix.indexer(), net.db_name()])
                     .record(f64::from(lag));
             }
+            hint_map_change(pool, owner, out);
             ix.published(pool, out.indexed_to).await;
         }
     } else {
@@ -3445,6 +3468,35 @@ pub(crate) async fn test_owner(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn map_publication_wakes_require_changed_ethereum_inputs() {
+        use super::{
+            ChainNet::{Ethereum, Matic},
+            INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS, PassOutcome, map_changed,
+        };
+        use crate::rentals::index::INDEXER_RENTALS;
+        for index in [INDEXER_NFT, INDEXER_TRADE_EVENTS, INDEXER_RENTALS] {
+            let mut out = PassOutcome {
+                published: true,
+                ..Default::default()
+            };
+            assert!(!map_changed(index, Ethereum, &out), "head renewal");
+            out.rows_written = 1;
+            assert!(map_changed(index, Ethereum, &out));
+            assert!(!map_changed(index, Matic, &out));
+            assert!(!map_changed(INDEXER_SALES, Ethereum, &out));
+            out.published = false;
+            assert!(!map_changed(index, Ethereum, &out));
+            out.rows_written = 0;
+            out.reorg_rewound_to = Some(0);
+            assert!(map_changed(index, Ethereum, &out));
+            assert!(!map_changed(index, Matic, &out));
+            out.reorg_rewound_to = None;
+            out.rebuilt = true;
+            assert!(map_changed(index, Ethereum, &out));
+        }
+    }
+
     #[test]
     fn publication_wakes_only_consumers_of_that_chain() {
         use super::{

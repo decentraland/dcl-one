@@ -12,7 +12,7 @@ import { encodeFunctionData, parseAbi, recoverTypedDataAddress } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { catalystBase } from "@web-core/catalyst/client";
-import { refusedBeforeBroadcast, relayRefusal, type RelayRefusal } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
+import { refusedBeforeBroadcast, readRelayRefusal, relayCooldown, type RelayRefusal } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
 import { pageOverride } from "@web-core/shop-chain-env";
 import type { ContractData } from "@shop/market/lib/contracts";
 import { rpc } from "./rpc";
@@ -103,9 +103,9 @@ export function executeMetaTransactionData(kind: MetaTxKind, from: string, signa
 }
 
 /** The contract's meta-transaction nonce for `from`: the one its next meta-transaction signs. */
-export async function readNonce(contract: ContractData, from: string): Promise<bigint> {
+export async function readNonce(contract: ContractData, from: string, block?: bigint): Promise<bigint> {
   const data = encodeFunctionData({ abi: NONCE_ABI, functionName: "getNonce", args: [from as `0x${string}`] });
-  const raw = await rpc<string>(contract.chainId, "eth_call", [{ to: contract.address, data }, "latest"]);
+  const raw = await rpc<string>(contract.chainId, "eth_call", [{ to: contract.address, data }, block === undefined ? "latest" : `0x${block.toString(16)}`]);
   return BigInt(raw);
 }
 
@@ -134,12 +134,19 @@ export async function sendMetaTransaction(opts: {
    */
   review: ReviewToken;
 }): Promise<string> {
+  const base = relayBase().replace(/\/$/, "");
+  const checkCooldown = () => {
+    const refusal = relayCooldown(base);
+    if (refusal) throw new MetaTransactionError("Relay rate limited", "rate_limited", 429, false, refusal, true);
+  };
+  checkCooldown();
   const read = <T>(r: Promise<T>) => (opts.readTimeoutMs !== undefined ? bounded(r, opts.readTimeoutMs) : r);
   const from = await read(walletAccount(opts.provider));
   const expected = opts.account?.toLowerCase();
   if (expected && from !== expected) throw new WalletAccountChangedError();
   const nonce = opts.nonce ?? (await read(readNonce(opts.contract, from)));
   const typed = metaTransactionTypedData(opts.contract, opts.kind, from, nonce, opts.functionData);
+  checkCooldown();
   const signature = await signTypedData(opts.provider, from, typed, opts.review);
   if (expected) {
     const signer = await recoverTypedDataAddress({ ...typed, signature } as Parameters<typeof recoverTypedDataAddress>[0]);
@@ -148,7 +155,8 @@ export async function sendMetaTransaction(opts: {
   const txData = executeMetaTransactionData(opts.kind, from, signature, opts.functionData);
   // The wallet's wait: the confirmation may have ended while it asked.
   assertReviewLive(opts.review);
-  const res = await (opts.fetchImpl ?? fetch)(`${relayBase()}/transactions`, {
+  checkCooldown();
+  const res = await (opts.fetchImpl ?? fetch)(`${base}/transactions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ transactionData: { from, params: [opts.contract.address, txData] } }),
@@ -157,9 +165,10 @@ export async function sendMetaTransaction(opts: {
   if (!body || body.ok === false || !body.txHash) {
     // The refusal's code: `code` (the upstream transactions-server's, which dcl-one's relay also answers), else
     // dcl-one's own `error` (its only one before), else the status.
-    const code = relayRefusal(body).error ?? String(res.status);
+    const refusal = readRelayRefusal(base, res, body);
+    const code = refusal.error ?? String(res.status);
     const reason = typeof body?.reason === "string" ? body.reason : undefined;
-    throw new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, relayRefusal(body), refusedBeforeBroadcast(body), reason);
+    throw new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, refusal, refusedBeforeBroadcast(body), reason);
   }
   return body.txHash;
 }

@@ -483,7 +483,8 @@ pub(crate) async fn block_times(
     let mut times: HashMap<i64, i64> = HashMap::new();
     let mut missing: BTreeSet<i64> = BTreeSet::new();
     for log in logs {
-        let block = log_position(log).0;
+        let block = hex_to_i64(&log.block_number)
+            .ok_or_else(|| RpcError::Rpc(format!("invalid log block {}", log.block_number)))?;
         match log.block_timestamp.as_deref().and_then(hex_to_i64) {
             Some(t) => {
                 times.insert(block, t);
@@ -728,7 +729,7 @@ mod tests {
             transaction_hash: None,
         };
         let err = block_times(&rpc, &[log]).await.unwrap_err();
-        assert!(err.to_string().contains("negative log block -5"), "{err}");
+        assert!(err.to_string().contains("invalid log block 0x-5"), "{err}");
     }
 
     #[test]
