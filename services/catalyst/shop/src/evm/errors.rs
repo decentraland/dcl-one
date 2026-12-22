@@ -6,6 +6,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
+use std::sync::Arc;
 use thiserror::Error;
 
 pub mod code {
@@ -29,7 +30,7 @@ pub mod code {
     pub const PAYMENT_RULE: &str = crate::guards::ERROR_CODE;
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum ApiError {
     #[error(
         "The meta-transaction was signed with nonce {signed_nonce}, but the target currently expects {expected_nonce}. If another transaction is in flight, wait for it to finish, then refresh the nonce and sign again."
@@ -109,9 +110,15 @@ pub enum ApiError {
     #[error("{0}")]
     PaymentRule(#[from] crate::guards::Refused),
     #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
+    Database(#[source] Arc<sqlx::Error>),
     #[error("{0}")]
     Internal(String),
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(Arc::new(error))
+    }
 }
 
 impl ApiError {
