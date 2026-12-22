@@ -3707,3 +3707,85 @@ fn a_replacement_and_a_replay_are_observed_as_what_they_count_as() {
         )]
     );
 }
+
+/// A full state older than the sequence held changes nothing: it is not observed, not applied,
+/// and it does not answer the resync that is waiting, whose real answer still records the whole
+/// wait.
+#[test]
+fn a_stale_full_state_is_not_observed_and_answers_no_resync() {
+    let t0 = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.observe(true);
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), t0);
+    decoder.handle_at(delta(SUBJECT, 7, 8, 1500, 5.0), t0);
+    decoder.take_observations();
+
+    let events = decoder.handle_at(
+        player_state_full(4, 1400, 9.0),
+        t0 + Duration::from_millis(100),
+    );
+    assert!(events.is_empty(), "{events:?}");
+    assert!(decoder.take_observations().is_empty());
+    let peer = decoder
+        .peer(wallet(), t0 + Duration::from_millis(100))
+        .unwrap();
+    assert_eq!(peer.counters.full_states_applied, 0);
+
+    decoder.handle_at(
+        player_state_full(8, 1600, 5.0),
+        t0 + Duration::from_millis(300),
+    );
+    assert_eq!(
+        decoder.take_observations(),
+        [(
+            wallet(),
+            EventKind::ResyncAnswered {
+                subject_id: SUBJECT,
+                sequence: 8,
+                waited_ms: 300,
+                full: true,
+            }
+        )]
+    );
+}
+
+/// The server hands a subject id to another wallet, after the first one's leave or without it:
+/// the first wallet is observed leaving and the second joining, under the same id.
+#[test]
+fn a_reused_subject_id_is_observed_as_a_leave_and_a_join() {
+    for with_leave in [true, false] {
+        let now = Instant::now();
+        let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+        decoder.observe(true);
+        decoder.handle_at(joined_home(SUBJECT, WALLET), now);
+        decoder.take_observations();
+
+        if with_leave {
+            decoder.handle_at(left(SUBJECT), now);
+        }
+        decoder.handle_at(joined_home(SUBJECT, OTHER), now);
+        let observations = decoder.take_observations();
+        assert_eq!(
+            observations.len(),
+            2,
+            "with_leave {with_leave}: {observations:?}"
+        );
+        assert_eq!(
+            observations[0],
+            (
+                wallet(),
+                EventKind::PeerLeft {
+                    subject_id: SUBJECT
+                }
+            ),
+            "with_leave {with_leave}"
+        );
+        assert!(
+            matches!(
+                &observations[1],
+                (address, EventKind::PeerJoined { subject_id: SUBJECT, .. }) if *address == other()
+            ),
+            "with_leave {with_leave}: {observations:?}"
+        );
+    }
+}

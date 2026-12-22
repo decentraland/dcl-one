@@ -8,7 +8,7 @@ use bevy::platform::time::Instant;
 use dcl_component::proto_components::pulse;
 
 use crate::{
-    diagnostics::DiagnosticsSink,
+    diagnostics::{DiagnosticsSink, Tier},
     pulse::{PulseDecoder, PulseEvent, PulseParcelGrid},
 };
 
@@ -132,6 +132,8 @@ struct Run {
     mean: Duration,
     longest: Duration,
     main_events: usize,
+    /// Detail-tier events the run handed to the sink.
+    detail_events: usize,
 }
 
 /// One 60 s run. Only the decoder and sink work of each frame is timed; the frame's messages
@@ -145,7 +147,9 @@ fn run(detail: bool, frames: &[Vec<pulse::ServerMessage>]) -> Run {
     for peer in 0..PEERS {
         decoder.handle_at(join(peer), base);
     }
+    let mut detail_events = 0usize;
     for (wallet, kind) in decoder.take_observations() {
+        detail_events += usize::from(kind.tier() == Tier::Detail);
         sink.record(Some(wallet), kind);
     }
 
@@ -172,6 +176,7 @@ fn run(detail: bool, frames: &[Vec<pulse::ServerMessage>]) -> Run {
             }
         }
         for (wallet, kind) in decoder.take_observations() {
+            detail_events += usize::from(kind.tier() == Tier::Detail);
             sink.record(Some(wallet), kind);
         }
         if (index as u32).is_multiple_of(FRAMES_PER_SECOND) {
@@ -189,6 +194,7 @@ fn run(detail: bool, frames: &[Vec<pulse::ServerMessage>]) -> Run {
         mean: sum / times.len() as u32,
         longest: *times.last().unwrap(),
         main_events: sink.status().main_events,
+        detail_events,
     }
 }
 
@@ -230,10 +236,28 @@ fn a_crowd_of_a_hundred_costs_under_a_tenth_of_a_millisecond_a_frame() {
             milliseconds(with.longest),
             with.main_events,
         );
-        // The main ring holds only what was recorded with detail on: the off run must leave it
-        // empty, and the on run must have recorded what it observed, or nothing was measured.
-        assert_eq!(without.main_events, 0, "the off run recorded detail events");
-        assert!(with.main_events > 0, "the on run recorded no events");
+        // The off run must observe nothing and leave the main ring empty. The on run must
+        // observe detail events and keep every one of them in the main ring, or the "on" timing
+        // measured nothing. (Turning detail on records one lifecycle event of its own, so the
+        // main ring's length alone cannot show that.)
+        assert_eq!(
+            without.detail_events, 0,
+            "the off run observed detail events"
+        );
+        assert_eq!(
+            without.main_events, 0,
+            "the off run recorded into the main ring"
+        );
+        assert!(
+            with.detail_events > 0,
+            "the on run observed no detail events"
+        );
+        assert!(
+            with.main_events > with.detail_events,
+            "the main ring lost detail events: {} kept of {} recorded",
+            with.main_events,
+            with.detail_events
+        );
         off.push(without.median);
         on.push(with.median);
         main_events = main_events.max(with.main_events);
