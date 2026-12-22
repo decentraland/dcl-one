@@ -13,9 +13,10 @@ const readEstateAsShown = vi.hoisted(() => vi.fn());
 vi.mock("@shop/land/estate", async (original) => ({ ...(await original<object>()), readEstateAsShown }));
 vi.mock("../market/components/useTxWatch", async (original) => ({ ...(await original<object>()), lookAtReceipt: vi.fn(async () => "waiting") }));
 const capability = vi.hoisted(() => ({ on: false }));
-vi.mock("../market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+vi.mock("../market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, holdWallet: () => {}, ethereumWalletNow: () => null }));
 vi.mock("../market/purchase/lookAtPurchase", () => ({ lookAt: vi.fn(async () => "waiting"), lookAtApproval: vi.fn(async () => "waiting"), lookAtClearing: vi.fn(async () => "waiting") }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
+vi.mock("../market/lib/failureReport", async (original) => ({ ...(await original<object>()), reportShopFailure: vi.fn(async () => {}) }));
 // The card dialog itself is tested in its own file; here only what the notice opens it with matters.
 vi.mock("../mana/BuyManaModal", () => ({
   default: ({ network, onViewBalance }: { network?: string; onViewBalance?: () => void }) => (
@@ -37,6 +38,7 @@ import { rentalsAbi } from "./rentals";
 import { fakeWallet, rentableReads, stubClient, type Answer } from "./testkit";
 import { ShopHarness, type SessionKind } from "./testkit-react";
 import { MapNotReadyError } from "./tiles";
+import { reportShopFailure } from "../market/lib/failureReport";
 import { erc721Abi } from "@dcl/one-ui/apps/shop/land/evm";
 
 const MANA = 10n ** 18n;
@@ -947,8 +949,13 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     fireEvent(dialog, new Event("cancel", { cancelable: true }));
     expect(onClose).not.toHaveBeenCalled();
 
-    rejectTransaction(Object.assign(new Error("User rejected the request."), { code: 4001 }));
+    vi.mocked(reportShopFailure).mockClear();
+    const declined = Object.assign(new Error("User rejected the request."), { code: 4001 });
+    rejectTransaction(declined);
     expect(await within(dialog).findByRole("button", { name: "Try again" })).toBeEnabled();
+    // With no Shop session around the dialog, the account kind is unknown.
+    expect(reportShopFailure).toHaveBeenCalledTimes(1);
+    expect(reportShopFailure).toHaveBeenCalledWith({ flow: "remove_land_rental", error: declined, chainId: 1, account: "unknown" });
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(wallet.sent).toHaveLength(0);
@@ -1037,6 +1044,44 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(JSON.stringify(wallet.signed[0])).toContain('"pricePerDay":["12123456789123456789"]');
   });
 
+  it("reports a listing step the owner declined in the wallet as a failed listing", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }], writes: [erc721Abi] });
+    wallet.reject.add("eth_sendTransaction");
+    renderManage("web3", parcelResult(), {}, wallet);
+    fireEvent.click(await enabledButton("List for rent"));
+    vi.mocked(reportShopFailure).mockClear();
+    fireEvent.click(await screen.findByRole("button", { name: "Proceed" }));
+    expect(await screen.findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
+    expect(reportShopFailure).toHaveBeenCalledTimes(1);
+    expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "list_land_rental", chainId: 1, account: "web3" }));
+  });
+
+  it("reports taking the earlier listing down, on the way to an edited one, as a failed removal", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => true }], writes: [rentalsAbi] });
+    wallet.reject.add("eth_sendTransaction");
+    renderManage("web3", parcelResult({ rental: rentalListing() }), {}, wallet);
+    fireEvent.click(await enabledButton("Edit listing"));
+    const editor = await screen.findByRole("dialog", { name: "Edit listing" });
+    fireEvent.change(await within(editor).findByLabelText(/Price per day/), { target: { value: "13" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "Update listing" }));
+    vi.mocked(reportShopFailure).mockClear();
+    fireEvent.click(await within(editor).findByRole("button", { name: "Confirm transaction" }));
+    expect(await within(editor).findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
+    expect(reportShopFailure).toHaveBeenCalledTimes(1);
+    expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "remove_land_rental", chainId: 1, account: "web3" }));
+  });
+
+  it("reports nothing for a listing's approval still confirming, which nothing here watches", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }], writes: [erc721Abi], autoMine: false });
+    renderManage("web3", parcelResult(), {}, wallet);
+    fireEvent.click(await enabledButton("List for rent"));
+    vi.mocked(reportShopFailure).mockClear();
+    fireEvent.click(await screen.findByRole("button", { name: "Proceed" }));
+    expect(await screen.findByText(/still confirming/)).toBeInTheDocument();
+    expect(wallet.sent).toHaveLength(1);
+    expect(reportShopFailure).not.toHaveBeenCalled();
+  });
+
   it("asks for the Rentals operator approval before the listing form", async () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }], writes: [erc721Abi] });
     renderManage("web3", parcelResult(), {}, wallet);
@@ -1057,6 +1102,47 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
     expect(await screen.findByText("Parcel 12,-4 is back in your wallet.")).toBeInTheDocument();
     expect(wallet.sent[0]).toMatchObject({ fn: "claim" });
+    expect(reportShopFailure).not.toHaveBeenCalledWith(expect.objectContaining({ flow: "claim_land" }));
+  });
+
+  it("reports nothing for a claim that confirmed while the rentals index hadn't caught up", async () => {
+    const rental = rentalListing({ status: "cancelled" });
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi] });
+    // The index keeps answering the listing as it was.
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental }), { "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: rental } } }, wallet);
+    fireEvent.click(await enabledButton("Claim Parcel"));
+    const dialog = await screen.findByRole("dialog", { name: "Claim Parcel" });
+    vi.mocked(reportShopFailure).mockClear();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
+    expect(await within(dialog).findByText(/The transaction confirmed; the listing will update shortly\./)).toBeInTheDocument();
+    expect(wallet.sent[0]).toMatchObject({ fn: "claim" });
+    expect(reportShopFailure).not.toHaveBeenCalled();
+  });
+
+  it("reports nothing for a claim still confirming, which nothing here watches", async () => {
+    const rental = rentalListing({ status: "cancelled" });
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi], autoMine: false });
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental }), {}, wallet);
+    fireEvent.click(await enabledButton("Claim Parcel"));
+    const dialog = await screen.findByRole("dialog", { name: "Claim Parcel" });
+    vi.mocked(reportShopFailure).mockClear();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
+    expect(await within(dialog).findByText(/still confirming/)).toBeInTheDocument();
+    expect(reportShopFailure).not.toHaveBeenCalled();
+  });
+
+  it("reports a claim the owner declined in the wallet as a failed claim", async () => {
+    const rental = rentalListing({ status: "cancelled" });
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi] });
+    wallet.reject.add("eth_sendTransaction");
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental }), {}, wallet);
+    fireEvent.click(await enabledButton("Claim Parcel"));
+    const dialog = await screen.findByRole("dialog", { name: "Claim Parcel" });
+    vi.mocked(reportShopFailure).mockClear();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
+    expect(await within(dialog).findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
+    expect(reportShopFailure).toHaveBeenCalledTimes(1);
+    expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "claim_land", chainId: 1, account: "web3" }));
   });
 
   it("sends a NAME to the Creator Hub for its World", async () => {
@@ -1239,9 +1325,13 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
     fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
     fireEvent.click(await enabledButton("Rent"));
     fireEvent.change(screen.getByLabelText("Price (MANA)"), { target: { value: "14" } });
+    vi.mocked(reportShopFailure).mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     expect(await screen.findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    // Reported once, as the rent of a LAND on its chain, by the account that signs.
+    expect(reportShopFailure).toHaveBeenCalledTimes(1);
+    expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "rent_land", chainId: 1, account: "web3" }));
   });
 
   it.each([
@@ -1289,11 +1379,28 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
 
     it("a rental that confirms is a LAND rented", async () => {
       looks("confirmed");
+      vi.mocked(reportShopFailure).mockClear();
       const wallet = await confirm(100n * MANA, 0);
       expect(await screen.findByText(/Your rental was sent, and the network hasn't confirmed it yet/)).toBeInTheDocument();
       expect(screen.getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
       expect(await screen.findByRole("heading", { name: "LAND rented" })).toBeInTheDocument();
       expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
+      // Slow is not failed.
+      expect(reportShopFailure).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["reverted", "TxRevertedError"],
+      ["dropped", "TxPendingError"],
+    ] as const)("a rental the watch sees %s is reported then, once, and not while it confirms", async (end, name) => {
+      let reported = false;
+      let looked = 0;
+      vi.mocked(lookAt).mockImplementation(async () => (looked++ === 0 ? (reported = vi.mocked(reportShopFailure).mock.calls.length > 0, "waiting") : end));
+      vi.mocked(reportShopFailure).mockClear();
+      await confirm(100n * MANA, 0);
+      await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(reported).toBe(false);
+      expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "rent_land", chainId: 1, account: "web3", error: expect.objectContaining({ name, txHash: `0x${"1".padStart(64, "0")}` }) }));
     });
 
     it.each([
