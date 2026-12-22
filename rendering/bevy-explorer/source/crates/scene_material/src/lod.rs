@@ -294,11 +294,18 @@ fn select(
                     group.measure(&root, transform, projection, &settings)
                 })
                 .unwrap_or((f32::MAX, f32::INFINITY));
+            // Keep the intended destination during a fade, even if the other
+            // level still has most of the pixels. A fresh view starts unbiased.
+            let previous = (group.hysteresis > 0.
+                && !group.is_changed()
+                && cache.view != View::Missing
+                && !matches!(*state, LodState::Inactive))
+            .then_some(cache.target);
             *cache = Selection {
                 view,
                 origin: position,
                 radius_squared: radius * radius,
-                target: group.select(height),
+                target: group.select_from(height, previous),
             };
         } else if !matches!(*state, LodState::Fading { .. }) {
             continue;

@@ -164,6 +164,7 @@ pub struct SceneLodPlugin;
 impl Plugin for SceneLodPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LodTint>()
+            .init_resource::<SceneLodHysteresis>()
             .init_resource::<ImposterTiling>()
             .init_asset::<Descriptor>()
             .register_asset_loader(DescriptorLoader)
@@ -201,12 +202,24 @@ impl Plugin for SceneLodPlugin {
                     ("Far LODs paused (seconds to the next try)", "far.paused_s"),
                 ],
                 actions: &[],
-                inputs: &[DebugInput {
-                    label: "Tint stand-ins (near LOD green, far LOD blue)",
-                    field: "tint",
-                    command: "/lod_tint {value}",
-                    kind: DebugInputKind::Toggle,
-                }],
+                inputs: &[
+                    DebugInput {
+                        label: "Tint stand-ins (near LOD green, far LOD blue)",
+                        field: "tint",
+                        command: "/lod_tint {value}",
+                        kind: DebugInputKind::Toggle,
+                    },
+                    DebugInput {
+                        label: "Switch hysteresis (% each side)",
+                        field: "hysteresis",
+                        command: "/scene_lod_state --hysteresis {value}",
+                        kind: DebugInputKind::Number {
+                            min: 0.,
+                            max: 99.,
+                            step: 1.,
+                        },
+                    },
+                ],
             });
         app.add_systems(
             Update,
@@ -306,22 +319,43 @@ fn set_lod_tint(mut input: ConsoleCommand<LodTintCommand>, mut tint: ResMut<LodT
     }
 }
 
+#[derive(Resource)]
+struct SceneLodHysteresis(f32);
+
+impl Default for SceneLodHysteresis {
+    fn default() -> Self {
+        Self(5.)
+    }
+}
+
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/scene_lod_state")]
-struct LodStateCommand;
+struct LodStateCommand {
+    /// Percentage of the near/far switch distance on each side. Zero disables it.
+    #[arg(long)]
+    hysteresis: Option<f32>,
+}
 
 /// The active rings and the stand-ins by state, for the Scene stand-ins debug section, with the
 /// far LODs' missing meshes and breaker (`IpfsIo::bevy_far_lod`): `paused_s` is null unless far LODs are paused.
 /// `colliders` counts near LODs whose colliders part has started.
 fn lod_state(
     mut input: ConsoleCommand<LodStateCommand>,
+    mut margin: ResMut<SceneLodHysteresis>,
     tint: Res<LodTint>,
     config: Res<AppConfig>,
     ipfs: Res<IpfsResource>,
     lods: Query<&SceneLod>,
 ) {
-    if input.take().is_none() {
+    let Some(Ok(command)) = input.take() else {
         return;
+    };
+    if let Some(percent) = command.hysteresis {
+        if !(0.0..=99.).contains(&percent) {
+            input.reply_failed("Use a hysteresis between 0 and 99 percent");
+            return;
+        }
+        margin.0 = percent;
     }
     // waiting, loading, shown, none, colliders; per level
     let mut counts = [[0u32; 5]; 2];
@@ -360,7 +394,10 @@ fn lod_state(
         "far_start": rings.far_start,
         "far": rings.far,
     });
-    input.reply_ok(json!({"tint": tint.0, "rings": rings, "near": near, "far": far}).to_string());
+    input.reply_ok(
+        json!({"tint": tint.0, "hysteresis": margin.0, "rings": rings, "near": near, "far": far})
+            .to_string(),
+    );
 }
 
 fn level_counts([waiting, loading, shown, none, _]: [u32; 5]) -> serde_json::Value {
@@ -1544,6 +1581,7 @@ fn switch_distance(height: f32, parcels: usize, rings: &Rings) -> f32 {
 
 fn update_scene_lod_groups(
     mut commands: Commands,
+    margin: Res<SceneLodHysteresis>,
     config: Res<AppConfig>,
     lods: Query<&SceneLod>,
     mut groups: Query<(Entity, &ChildOf, &SceneLodPair, &mut LodGroup)>,
@@ -1567,6 +1605,9 @@ fn update_scene_lod_groups(
         }
         if group.forced_level.is_some() {
             continue;
+        }
+        if (group.is_added() || margin.is_changed()) && group.hysteresis != margin.0 / 100. {
+            group.hysteresis = margin.0 / 100.;
         }
         if group.is_added() || config.is_changed() {
             let distance = switch_distance(pair.height, near.parcels.len(), &config.rings());
@@ -2403,6 +2444,7 @@ mod tests {
             125,
         )))
         .init_resource::<AppConfig>()
+        .init_resource::<SceneLodHysteresis>()
         .init_resource::<LodTint>()
         .init_resource::<Assets<StandardMaterial>>()
         .init_resource::<Assets<SceneMaterial>>()
@@ -2588,6 +2630,78 @@ mod tests {
     fn group_state(app: &mut App) -> GroupState {
         let world = app.world_mut();
         *world.query::<&GroupState>().single(world).unwrap()
+    }
+
+    #[test]
+    fn scene_hysteresis_holds_the_target_even_while_fading() {
+        let mut app = group_app();
+        let world = app.world_mut();
+        let view = world
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                Projection::Perspective(PerspectiveProjection {
+                    fov: PLAYER_CAMERA_FOV,
+                    ..default()
+                }),
+                Transform::from_xyz(170., 0., -8.),
+            ))
+            .id();
+        for level in [LodLevel::Near, LodLevel::Far] {
+            let (_, model, _) = spawn_visual(world, level);
+            world.entity_mut(model).insert(processed_model());
+        }
+        app.update();
+        let world = app.world_mut();
+        let group = world.query::<&LodGroup>().single(world).unwrap();
+        let distance = projected_size(group.size, PLAYER_CAMERA_FOV, DEFAULT_LOD_BIAS)
+            / group.levels[0].screen_relative_transition_height;
+        // The nearest parcel ends at x = 160. Move around the measured switch.
+        let move_to = |app: &mut App, ratio: f32| {
+            app.world_mut()
+                .get_mut::<Transform>(view)
+                .unwrap()
+                .translation
+                .x = 160. + distance * ratio;
+            app.update();
+            group_state(app)
+        };
+        assert_eq!(move_to(&mut app, 1.01), GroupState::Showing(0));
+        assert_eq!(
+            move_to(&mut app, 1.06),
+            GroupState::Fading {
+                fine: 0,
+                fine_weight: 1.
+            }
+        );
+        assert_eq!(
+            move_to(&mut app, 0.99),
+            GroupState::Fading {
+                fine: 0,
+                fine_weight: 0.75
+            }
+        );
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(move_to(&mut app, 0.96), GroupState::Showing(1));
+        assert_eq!(
+            move_to(&mut app, 0.94),
+            GroupState::Fading {
+                fine: 0,
+                fine_weight: 0.
+            }
+        );
+
+        for _ in 0..4 {
+            app.update();
+        }
+        app.world_mut().resource_mut::<SceneLodHysteresis>().0 = 10.;
+        assert_eq!(move_to(&mut app, 0.94), GroupState::Showing(0));
+        assert_eq!(move_to(&mut app, 1.06), GroupState::Showing(0));
+        // Disabling the margin re-evaluates even if the camera stays put.
+        app.world_mut().resource_mut::<SceneLodHysteresis>().0 = 0.;
+        assert!(matches!(move_to(&mut app, 1.06), GroupState::Fading { .. }));
     }
 
     #[test]

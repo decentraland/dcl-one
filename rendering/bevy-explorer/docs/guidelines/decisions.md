@@ -736,8 +736,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   detailed on approach. The camera's field of view affects the selection, so zooming in
   can reveal finer detail within the [streaming bands](../../../../docs/adr/2026-11-09-explorer-scene-streaming.md).
   The default bias is 1 (Unity's high quality preset uses 1.25). At the normal field of view
-  this keeps the switch between half a parcel beyond the live ring and the near start ring,
-  where both meshes can be resident.
+  this puts the nominal switch between half a parcel beyond the live ring and the near
+  start ring, where both meshes can be resident.
+  Small camera movements across that switch used to reverse the fade for the whole scene.
+  A new pair selects at the nominal distance. After that it keeps its target until the
+  camera moves 5% farther out or 5% closer in, even during a fade. For a 48 m switch the
+  originals give way past 50.4 m and return at 45.6 m. Each fade still runs for the
+  configured time, so stopping inside the band lets it finish. Streaming and coverage
+  rules still take priority if either level leaves.
+  Set the percentage per side in **Scene stand-ins** or with
+  `/scene_lod_state --hysteresis 5` for the session (0 to 99, zero disables it).
+  Other `LodGroup` users default to zero and can set `hysteresis` as a fraction.
   Imposter baking keeps the original live scene as its source. The baker moves that
   scene and its camera 2,000 m below the world. Stand-ins remain at world height on
   separate roots, so even a fade or a cull cannot choose the bake's detail. They have
