@@ -52,17 +52,38 @@ type Node = { type: string; [field: string]: unknown };
 const isNode = (value: unknown): value is Node => typeof value === "object" && value !== null && typeof (value as Node).type === "string";
 const nameOf = (node: unknown): string | undefined =>
   !isNode(node) ? undefined : node.type === "Identifier" ? (node.name as string) : node.type === "Literal" ? String(node.value) : undefined;
-const fromSession = (node: Node) => isNode(node.source) && node.source.type === "Literal" && MAGIC_SESSION.test(String(node.source.value));
+/** A module path written as a literal: a string, or a template with no substitutions; `undefined` for a computed one. */
+const staticPath = (source: unknown): string | undefined => {
+  if (!isNode(source)) return undefined;
+  if (source.type === "Literal") return String(source.value);
+  if (source.type !== "TemplateLiteral" || (source.expressions as Node[]).length > 0) return undefined;
+  return ((source.quasis as Node[])[0]!.value as { cooked?: string }).cooked;
+};
+const fromSession = (node: Node) => MAGIC_SESSION.test(staticPath(node.source) ?? "");
 /** The text a node is written with, for a report. */
 const textOf = (code: string, node: Node) => code.slice(node.start as number, node.end as number).replace(/\s+/g, " ").slice(0, 80);
-// TypeScript's own expressions; every other TS node is a type, which makes no client.
-const TS_EXPRESSIONS = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSNonNullExpression", "TSTypeAssertion", "TSInstantiationExpression"]);
+// The TypeScript nodes that hold code that runs (expressions, parameter properties, enums, namespaces, `export =`); every
+// other TS node is a type, which makes no client.
+const TS_EXPRESSIONS = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression",
+  "TSParameterProperty",
+  "TSEnumDeclaration",
+  "TSEnumBody",
+  "TSEnumMember",
+  "TSModuleDeclaration",
+  "TSModuleBlock",
+  "TSExportAssignment",
+]);
 
 /**
  * How a module makes Magic clients, or `null` when it reaches no `magicClient`: `networked`, whether it calls it with a
- * second argument (on a network) or spreads its arguments; `indirect`, every other way it names it, as written: a renamed
- * import, a re-export, the module object handed on or read by a computed key, the function held, handed on or called
- * through `.call`, its name as a string, a dynamic import that keeps the module. Only a call by its own name (or through
+ * second argument (on a network); `indirect`, a call that spreads its arguments and every other way it names it, as
+ * written: a renamed import, a re-export, the module object handed on or read by a computed key, the function held, handed
+ * on or called through `.call`, its name as a string, a dynamic import that keeps the module. Only a call by its own name (or through
  * the module's namespace, by name), with its arguments written out, is a call this check can count.
  */
 function magicClientUse(path: string, code: string): { networked: boolean; indirect: string[] } | null {
@@ -107,7 +128,7 @@ function magicClientUse(path: string, code: string): { networked: boolean; indir
         if (fromSession(node)) flag(node, "re-export");
         return;
       case "ImportExpression": {
-        if (!isNode(node.source) || node.source.type !== "Literal" || !MAGIC_SESSION.test(String(node.source.value))) break;
+        if (!fromSession(node)) break;
         // Only a module taken apart as it arrives, into names that aren't `magicClient`, is one the check can follow.
         const pattern = destructured(node, ancestors);
         if (!pattern || pattern.some((key) => key === undefined || key === MAKER)) flag(node, "dynamic import");
@@ -329,7 +350,9 @@ describe("signing intents", () => {
     expect(users("MAGIC_RPC", `${SHOP}/market/ethereum/magic.ts`)).toEqual([]);
     const makers = magicClientMakers(RAW, MAGIC_SESSION_MODULE);
     expect([...makers].filter(([, use]) => use.networked).map(([path]) => path)).toEqual([`${SHOP}/market/ethereum/magic.ts`]);
-    // Every other client is made with the key alone. A new module that makes one is added here on purpose.
+    // Every other client is made with the key alone. A new module that makes one is added here on purpose. Any module that
+    // names the function, however it reaches it, is one of them: a floor under forms the reading above doesn't model.
+    expect(users(MAKER, MAGIC_SESSION_MODULE)).toEqual([...MAGIC_MAKERS].sort());
     expect([...makers.keys()].sort()).toEqual([...MAGIC_MAKERS].sort());
     // Each of them imports it by its name and calls it by that name, so that the check above sees every client it makes.
     expect(Object.fromEntries([...makers].map(([path, use]) => [path, use.indirect]))).toEqual(Object.fromEntries(MAGIC_MAKERS.map((path) => [path, []])));
@@ -355,6 +378,7 @@ describe("signing intents", () => {
       ["a type", "type Client = Awaited<ReturnType<typeof magicClient>>;"],
       ["a property of another object by that name", "const again = other.magicClient;"],
       ["a dynamic import taken apart into other names", 'void import("./magic-session").then(({ endMagicSession }) => endMagicSession());'],
+      ["a dynamic import by a template path taken apart into other names", "void import(`./magic-session`).then(({ endMagicSession }) => endMagicSession());"],
       ["a namespace's other function", `${NAMESPACE}session.magicSessionMark();`],
       ["a namespace's call by the key", `${NAMESPACE}const again = await session.magicClient(key);`],
       ["a renamed type-only import", 'import type { magicClient as Make } from "./magic-session";\ntype Again = typeof Make;'],
@@ -365,6 +389,10 @@ describe("signing intents", () => {
     it.each([
       ["a call on a network", "const c = await magicClient(key, network);"],
       ["a namespace's call on a network", `${NAMESPACE}const c = await session.magicClient(key, network);`],
+      ["a parameter property's default", "class Holder {\n  constructor(private readonly c = magicClient(key, network)) {}\n}"],
+      ["a namespace's member", "namespace Clients {\n  export const c = magicClient(key, network);\n}"],
+      ["an enum member's initializer", "enum Clients {\n  C = magicClient(key, network) as never,\n}"],
+      ["an `export =`", "export = magicClient(key, network);"],
     ])("sees %s as a networked client", (_, added) => {
       expect(withTypedData(added).get(TYPED_DATA)).toEqual({ networked: true, indirect: [] });
     });
@@ -393,6 +421,8 @@ describe("signing intents", () => {
       ["a dynamic import kept whole", 'const kept = await import("./magic-session");\nconst c = kept.magicClient(key, network);'],
       ["a dynamic import taken apart into it", 'const { magicClient: make } = await import("./magic-session");'],
       ["a dynamic import's handler taken apart into it", 'void import("./magic-session").then(({ magicClient }) => magicClient(key, network));'],
+      ["a dynamic import by a template path, kept whole", "const kept = await import(`./magic-session`);\nconst c = kept.magicClient(key, network);"],
+      ["a dynamic import by a template path, taken apart into it", "const { magicClient: make } = await import(`./magic-session`);"],
     ])("flags %s, past the module's own direct call", (_, added) => {
       expect(withTypedData(added).get(TYPED_DATA)?.indirect.length).toBeGreaterThan(0);
     });
