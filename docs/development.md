@@ -81,6 +81,7 @@ again with a fresh generation, without limit. A stack started before this policy
 ## Data profiles
 
 - `mirror` (default) refreshes the Events catalogue hourly and reads content and worlds through on a miss. Events answer 503 until their first pass. The Places and Worlds catalogues use held rows.
+- The `mirror` and `testnet` profiles use read-through without scene sync, so they cannot publish a complete [Genesis City manifest](../services/catalyst/docs/places.md#genesis-city-world-manifest). `GET /world-manifest.json` serves the last stored document or returns 503. The `offline` profile computes it after a local Genesis scene deployment.
 - `WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS` trusts the upstream's deployer list; it is not verification.
 - Deployments answer 503 except profiles (`SERVE_UNSYNCED_DEPLOY_TYPES=profile`); nothing is written upstream.
 - `offline` (`FOUNDATION_DEV_PROFILE=offline`) starts empty for local deployments. It runs no collections mirror, so the `/create` builder's draft routes answer 503 on it; `mirror` and `testnet` serve them once the first Polygon collections pass completes.
@@ -114,6 +115,35 @@ the retired source unreachable, verify a held World and the expected missing
 or denied responses on a cold node and after restart. Import wanted data
 manually using the [Worlds migration mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md).
 
+## Satellite regions
+
+`/satellite/{z}/{x}/{y}` and `/api/satellite/{z}/{x}/{y}` render PNGs from
+[stored region images](../DATABASE.md#satellite-render-caches) over the
+parcel grid. A missing region shows the grid, or transparency without a
+grid. Regions and thumbnails are read-only in every posture. No job adds,
+refreshes or prunes them. Adding new PNG regions is unsupported.
+
+Each `explore.satellite_region` row refers to a `blob_cid` object in the
+blob store. Replicas reload the index when its revision changes.
+`/mirrors` reports the local region count as `satelliteRegions`. It counts
+index rows and does not check their blobs. Rendering skips a region whose
+blob is missing or unreadable and logs a warning. That tile can stay
+cached until the next grid update, even once the blob is back. After a
+restore, restart the replicas, then fetch and decode a tile over the
+restored regions from each one. The public and admin mirror reports omit
+the retired `satellite` job.
+See the [PNG compatibility decision](adr/2026-12-21-satellite-region-pngs.md).
+
+`catalyst serve` rejects nonblank values for `SATELLITE_MIRROR_UPSTREAM_URL`,
+`SATELLITE_MIRROR_INTERVAL_SECS`, `SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM`
+and their `_FILE` forms, even an interval alone or an explicit `false`.
+The retired `--satellite-mirror-*` flags fail argument parsing for every
+subcommand.
+
+`SATELLITE_SOURCE_BUDGET_MB` and `SATELLITE_OUTPUT_ENTRIES` still size the
+renderer caches. The HUD and Shop use the separate
+[`/satellite-maps` JPEG service](../infra/containers/README.md#genesis-city-satellite-images).
+
 ## Production APIs in use
 
 dcl-one still reads these Decentraland-operated services. Each row is temporary until its exit criteria are met. Hosts are `*.decentraland.org` unless a row says otherwise, and the repo records no upstream owner for any of them.
@@ -140,7 +170,6 @@ Status values:
 | Explorer download counts (the `explorer-alpha-downloads.json` shape). Read only when the deployment sets `DOWNLOAD_COUNTS_URL`; a 2 s deadline, then the last total; with no total the home page shows "+400K". Status: production | `apps/sites/src/data/lib/download/counts.server.ts` | `@decentraland/web-applications` | No target yet |
 | Genesis Places catalogue `places` (`/api/places`, hourly). `PLACES_MIRROR_UPSTREAM=true` and a configured `PLACES_UPSTREAM_URL`. Status: inactive by default | `services/catalyst/explore/src/places/mirror.rs` | `@decentraland/apis` | The node serves its own catalogue. Use the [manual Places import](../tooling/migration/sources/places/MAPPING.md) for wanted records. |
 | Worlds catalogue `places` (`/api/worlds`, hourly). `WORLDS_MIRROR_UPSTREAM=true` and a configured `WORLDS_UPSTREAM_URL`. Status: inactive by default | `services/catalyst/explore/src/places/mirror.rs` | `@decentraland/apis` | The node serves the Worlds catalogue it holds. Use the [manual Places import](../tooling/migration/sources/places/MAPPING.md) for wanted records. |
-| Genesis City manifest (`places-dcf8abb.s3.amazonaws.com/WorldManifest.json`, daily). An explicit `WORLD_MANIFEST_UPSTREAM_URL` and `EXPLORER_MIRRORS_ENABLED=true` enable the copy. Status: inactive by default | `services/catalyst/explore/src/api/world_manifest.rs` | `@decentraland/apis` | With the URL empty the node computes the manifest from held scene pointers and roads. The Decentraland desktop explorer still reads the separate Places upload ([manifest ADR](adr/2026-12-04-world-manifest-computed-natively.md), [#1605](https://github.com/decentraland/dcl-one/issues/1605)). |
 | Events `events` (`/api/events`, `/api/events/{id}`). `EVENTS_UPSTREAM_URL`. Status: mirror | `explore/src/events/mirror.rs` | `@decentraland/apis` | `EVENTS_MIRROR_ADOPT` adopts the mirrored rows as local once the old service stops ([explore API parity ADR](adr/2026-11-05-explore-api-parity-contract.md)) |
 | Event posters `events-assets-099ac00` (`/poster/{file}`, `/poster-vertical/{file}`). `EVENTS_POSTER_UPSTREAM_URL`. Status: mirror | `explore/src/api/posters.rs` | `@decentraland/apis` | With a rewrite domain, event records use the node's `/events-assets-099ac00/poster/{file}` and `/events-assets-099ac00/poster-vertical/{file}` paths. A cache miss reads the poster from the upstream bucket. |
 | Worlds content server `worlds-content-server`. The scheduled mirror reads `/index`, `/world/{name}/{about,scenes,settings,permissions}` and scene files. With `READ_THROUGH_ENABLED` and a Worlds source set, a world with no held scenes can fill on `/about` or an unfiltered `/scenes` independently of the schedule. A CID miss on the Content and Worlds mounts can use `WORLDS_CONTENT_MIRROR_SOURCE` after `SYNC_SOURCE`. `WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS` controls acceptance of a deployment grant asserted by the source during a fill. Status: mirror | `services/catalyst/worlds/src/mirror.rs`, `worlds/src/mirror_catalogue.rs`, `worlds/src/mirror_reconcile.rs`, `worlds/src/mirror_upstream.rs`, `content/src/read_through.rs` | `@decentraland/apis` | Move publishing and permission changes to the node. Verify local reads, access checks and expected misses with the origin unreachable. [Disable the Worlds source](#worlds-isolation-and-manual-imports) and import wanted data manually. |
@@ -150,7 +179,7 @@ Status values:
 | Explorer wallet denylist `config` (`/denylist.json`, every five minutes). `EXPLORER_DENYLIST_SOURCE_URL`. The node serves the mirrored wallets with local overrides and checks the effective set for referral eligibility. Status: mirror | `explore/src/api/denylist.rs`, `social/src/communities/referral.rs` | `@decentraland/apis` | Adopt the effective set into local authority and verify that additions and removals reach the route and referral check with the origin unavailable. |
 | Comms wallet denylist `config` (`/denylist.json`, five-minute cache on admission). `DENY_LIST_URL` or `DENYLIST_JSON_URL`. Status: mirror (the dev mirror profile leaves both unset) | `comms/src/deny_list.rs`, `comms/src/archipelago/mod.rs` | `@decentraland/apis` | Admission reads an authoritative policy with equivalent wallet coverage, update and removal bounds, and tested startup and refresh failure behavior. |
 | Content moderation `asset-bundle-registry` (`/denylist`, every 120 seconds). `DENYLIST_URLS`. Content retains one stored snapshot per URL and applies those IDs alongside operator denials. Status: mirror (the dev mirror profile leaves this setting unset) | `content/src/denylist.rs`, `src/serve.rs` | `@decentraland/apis` | A local policy preserves the effective content denials and propagates additions and lifts through content and blob checks, including on cold replicas and after restart. |
-| Registry moderation feed `asset-bundle-registry` (`GET /denylist`, forwarded per request, including client HEAD). `EXPLORER_REGISTRY_DENYLIST_SOURCE_URL` (inherits `EXPLORER_REGISTRY_SOURCE_URL` if omitted). The node merges the response with operator denials. Status: mirror | `explore/src/api/registry.rs` | `@decentraland/apis` | Publish the complete denylist from local authority with compatible records. Verify that pollers receive additions and lifts, and that a failed read cannot publish a partial success. |
+| Registry moderation feed `asset-bundle-registry` (`GET /denylist`, fresh upstream GET including for HEAD, with identical anonymous polls sharing a pending read in its first second, per replica). `EXPLORER_REGISTRY_DENYLIST_SOURCE_URL` (inherits `EXPLORER_REGISTRY_SOURCE_URL` if omitted). The node merges the response with operator denials. Status: mirror | `explore/src/api/registry.rs` | `@decentraland/apis` | Publish the complete denylist from local authority with compatible records. Verify that pollers receive additions and lifts, and that a failed read cannot publish a partial success. |
 | Scene lease authorizations `decentraland.github.io` (`/linker-server-authorizations/authorizations.json`, five-minute cache). `LEASE_AUTHORIZATIONS_URL`. The gatekeeper evaluates lease plots, holders, dates and development-only entries. Status: mirror (the dev mirror profile leaves this setting unset) | `comms/src/gatekeeper/admission/scene_policy.rs`, `comms/src/gatekeeper/moderation/maintenance.rs` | `@decentraland/apis` | A local authority preserves the active grants and their expiry and revocation, with admission and moderation checks exercised on failure and restart. |
 | Explorer flags `feature-flags` (`/explorer.json`). The [shared publisher](adr/2026-12-15-shared-feature-flags.md) uses `EXPLORER_FEATURE_FLAGS_SOURCE_URL`. Every replica applies local overrides, including with mirrors disabled. | `explore/src/api/flag_publisher.rs` | `@decentraland/apis` | No target yet |
 | Event Foundation names `feature-flags` (`/events.json`). `EVENTS_FEATURE_FLAGS_URL` enables publication independently of `EXPLORER_MIRRORS_ENABLED`. The shared publisher uses the site origin and the optional `X-Address-Hash` from `EVENTS_FEATURE_FLAGS_USER_ID`. Event reads refresh stored names every five minutes. Status is mirror. | `explore/src/api/flag_publisher.rs`, `explore/src/events/foundation.rs` | `@decentraland/apis` | No target yet |

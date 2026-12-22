@@ -490,10 +490,9 @@ a read. The `catalyst-jobs` crate is its only writer.
   that lock that row before importing a page.
 - `explorer-mirrors` schedules the configured mirrors. Each operation
   retains its own lease, cadence, failure backoff and markers. Check
-  the operation generation before committing any marker, banned names,
-  denylist replacement, satellite region change (including restamps and
-  pruning) or copied world manifest. Blob storage and HTTP calls run
-  outside the transaction. The denylist keeps the first spelling of
+  the operation generation before committing any marker, banned names
+  or denylist replacement. HTTP calls run outside the transaction.
+  The denylist keeps the first spelling of
   each normalized wallet and skips unchanged rows. Adding or removing a
   wallet or changing its stored spelling wakes readers after commit.
 - `worlds-maintenance` schedules quota checks and, when an owner reader
@@ -2189,8 +2188,11 @@ world's current thumbnail also has its own reference. Once an alias
 expires, the blob is collectable if no other reference keeps it. The
 hash-to-CID mapping remains, and the content denylist can withhold the bytes.
 
-Read-through copies (explore's satellite, manifest and poster mirrors) take
-no lock: a removed blob is fetched again on its next read.
+Explore's poster copies take no lock. A configured source can supply a
+missing blob on the next poster read. The manifest publisher stores its blob
+under the shared lock ([World manifest workload](#world-manifest-workload)). Satellite
+region rows keep their blobs live for the collector. A missing region blob
+requires restoration from local data.
 
 Genesis storage management requires LAND rights at the requested parcel, using
 the published LAND manager index or its configured document source. Without a
@@ -2400,6 +2402,47 @@ delay processing queued edits while it runs. The local projection and mirror
 upserts of worlds share an advisory transaction lock. The mirror checks for
 local authority after acquiring the lock, so it cannot reinsert a world
 displaced by the local projection. The lock also orders work during lease changes.
+
+A regular scene reconciliation scans active deployments in key order.
+A row qualifies for skipping when its deployment fields and categories
+match the upsert result and no durable ranking or moderation overlay
+would fill a missing or null key. A non-null inherited value takes
+precedence on conflict. The final prune excludes the first 65,536 skipped
+IDs across all pages. After that limit the walk writes each subsequent
+row. The first successful walk of an owner and operator rebuilds rewrite
+all scenes. The owner checks its lease generation before committing each
+page, the scene prune and the world projection.
+
+`GET /api/status` reports `catalogue.places_fetched_at` as the maximum
+`fetched_at` among upstream-origin rows. This includes places derived from
+nonlocal deployments. Skipped rows keep their stamp, so the timestamp can
+stay unchanged across successful reconciliations. Monitor `places-derive`
+pass completion and errors for job health.
+
+The current owner also keeps a bounded map of active deployment IDs to
+place IDs. A scene hint on the shared deployment listener can bring a
+small edit forward. The worker compares the eligible IDs, reads metadata
+for additions and removes a departed place only once an active scene holds
+its base parcel (`content.active_pointers`). A replacement at the same base
+keeps its row. Removing a place queues the cleanup of its admins, bans and
+stream keys, which a quick redeploy at the same base must keep. The place of
+an unpublished scene therefore stays, and stays in the map, until a scene
+takes its base or the next scheduled walk removes it. A scene replaced only
+on its other parcels leaves the whole change to that walk. One transaction
+writes the changed rows and their notices, rechecks eligibility and the
+lease, and commits. Each lock wait in the probe, metadata reads and
+publication is limited to one second. The active ID scans in the probe and
+pre-commit check each have a two-second statement timeout. The worker
+releases its read transaction before reading scene files.
+
+Duplicate bases, unreadable scene files, changes to the active set during
+refresh and batches over 128 added and removed IDs can wait for normal
+reconciliation. A deferred wake publishes nothing, leaves the job error
+and POI repair schedule unchanged, and never completes an operator request.
+Database errors, lock timeouts and failed lease checks still reach the job
+report. A wake cannot postpone reconciliation or prune the whole catalogue.
+The source tables recover missed hints, in-place corrections and changes
+that send no hint. No extra database connection is reserved per handler.
 
 The local world projection chooses the newest local scene per world. It reads
 the scene's content list for a thumbnail only when the world has no thumbnail
@@ -2877,9 +2920,13 @@ rows. The shared Explore API state retains local rows for five seconds and
 coalesces concurrent refreshes. Database failures are retained for the same
 interval and return 500; a failed refresh never serves an expired successful
 list. Operator edits become visible on the next read after expiry, and process
-restart rebuilds on demand. Source moderation responses are validated on every
-request and never cached here. Merge and serialization remain per-request work;
-the cache bounds table-read frequency, not total endpoint CPU or response bytes.
+restart rebuilds on demand. An identical anonymous poll on the same replica
+can join a pending fetch, validation, merge and serialization during that
+read's first second. A joining caller gets the first poll's source data, at
+most a second older than its own request. A later poll starts its own read, so
+a stalled source cannot hold it and reads of one key can overlap.
+No completed gateway answer is reused by a new request. Each caller still
+receives its own HTTP response. No additional database reads are needed.
 No table, index or pool is added. The public feed intentionally publishes every
 local id kind and `added_by` as the operator's `created_by` wallet.
 
@@ -5929,10 +5976,10 @@ a refresh. Existing records keep their origin. See the [cutover checks](docs/adr
 - `place_local_upstream_idx ON explore.place (id) WHERE raw->>'local' = 'true'
   AND origin = 'upstream'` serves `RECLAIM_LOCAL` alone: the rows a binary
   from before `origin` derived. It is normally empty.
-- Write cost: every write of an `explore.place` row adds an entry to the
-  source index, and to the partial one only when the row matches. No write of
-  the table is HOT anyway, since every write changes `fetched_at`, which
-  `place_fetched_at_idx` holds. At 26k rows the source index is 192 KB.
+- Inserts and non-HOT updates add entries to the source index and to the
+  partial index when the row matches. Updating `fetched_at` rules out a HOT
+  update because `place_fetched_at_idx` indexes it. Skipped scenes incur no
+  index writes. At 26k rows the source index is 192 KB.
 - Both are in `schema_migrate::CONCURRENT_INDEXES`: the object pass builds
   them concurrently after the migrate transaction commits.
 
@@ -5944,17 +5991,44 @@ measured on an analyzed table.
 
 | Statement | A without the indexes | A with them | B without the indexes | B with them |
 | --- | ---: | ---: | ---: | ---: |
-| `PRUNE`, `PRUNE_RETURNING` | 5,249 (seq) | 2 | 361 (`place_fetched_at_idx`) | 361 (same) |
 | `RETIRE_DERIVED` | 5,249 (seq) | 3 | 5,259 (seq) | 5,249 (seq) |
 | `RECLAIM_LOCAL` | 5,249 (seq) | 1 | 5,259 (seq) | 1 |
 | POI `ADD` | 14 (positions GIN) | 6 | 69 (positions GIN) | 63 (same) |
 | POI `REMOVE` | 5,249 (seq) | 3 | 5,259 (seq) | 5,249 (seq) |
 | POI `REMOVE_DERIVED`, 50 ids | 17 (primary key) | 4 | 150 (primary key) | 103 (same) |
-| derive's previous rows, 50 ids | 17 (primary key) | 3 | 100 (primary key) | 24 (same) |
 | derive's failed rows `UPDATE`, 50 ids | 39 (primary key) | 29 | 1,424 (primary key) | 1,436 (same) |
 
-`PRUNE`'s generic plan is the same as its custom one. `RETIRE_DERIVED` runs
-only on a node with a places mirror, so a node like fixture B never runs it.
+`RETIRE_DERIVED` runs only on a node with a places mirror, so a node like
+fixture B never runs it.
+
+**Scene pruning with skipped rows.** Local PostgreSQL 18, default 4 MiB
+`work_mem`, analyzed `explore.place`, 1,790 worlds and the scene counts
+below. Every row predates the pass and the keep array contains all
+content-derived IDs. Each generated row uses a UUID string, a 320-byte
+description and 550 bytes of display data in `raw`. Both `PRUNE` and
+`PRUNE_RETURNING` delete zero rows and have the same buffer counts.
+`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` on prepared statements measures
+shared blocks hit or read. The last column counts temporary blocks read
+and the same number written. PostgreSQL can choose either plan type.
+
+| Derived IDs kept | Mirrored scenes | Custom plan, shared blocks | Generic plan, shared blocks | Temp blocks, custom / generic |
+| ---: | ---: | --- | --- | ---: |
+| 1 | 24,453 | 3 (`place_source_fetched_idx`) | 3 (`place_source_fetched_idx`) | 0 / 0 |
+| 24,454 | 0 | 6,561 (sequential) | 6,583 (`place_fetched_at_idx`) | 0 / 0 |
+| 65,536 | 0 | 16,832 (sequential) | 16,886 (`place_fetched_at_idx`) | 376 / 1,091 |
+
+Both larger fixtures use a hash anti-join. With many skipped scenes the
+timestamp alone eliminates few rows. At the keep limit, allow for temporary
+I/O even on a pass with no changes.
+
+**Checking stored scenes.** The page lookup joins the ranking and
+moderation overlays by place ID. On the 24,454-derived-scene fixture
+with every tenth scene ranked and every twentieth disabled, the custom
+plan used 190 shared blocks for 50 IDs and 579 for 1,000. The generic
+plan used 260 and 2,644 respectively. The custom plan scanned both
+overlay tables once. The generic plan probed the ranking primary key
+for each scene. On the mixed fixture the single derived scene without
+any overlay took three shared blocks in either plan.
 
 **Between the index build and the next ANALYZE.** On an existing database
 the object pass builds the source index after migrate, and nothing analyzes
@@ -14456,13 +14530,14 @@ builds it from its own indexes.
 
 ## Satellite render caches
 
-`/satellite/{z}/{x}/{y}` (`explore/src/api/satellite.rs`) paints a tile from
-the region renders that the `satellite` mirror pass keeps in
-`explore.satellite_region` and in the blob store. The code of the route reads
-no table: it reads the index that each process loads from that table after a
-pass, the region blobs from storage, and the tile grid in memory. Storage
-asks the moderation tables on each read. The caches of the route are process
-memory. None is stored, and a restart starts them empty.
+`/satellite/{z}/{x}/{y}` and `/api/satellite/{z}/{x}/{y}` paint PNG tiles from
+stored regions and the in-memory parcel grid (`explore/src/api/satellite.rs`).
+`explore.satellite_region` keys a blob ID by region centre and variant.
+Each process loads the index at startup and follows its revision every five
+seconds, even with mirrors disabled. The renderer reads region blobs through
+storage, which checks moderation on each read. A missing or unreadable region
+leaves the grid visible, or a transparent area without a grid. No background
+job or request downloads or prunes regions. The caches start empty on restart.
 
 - **Workload:** a map client asks for the tiles of its viewport, and each
   pan ends requests in flight. The pyramid has 349,525 tiles. A cold tile
@@ -14501,21 +14576,15 @@ document `GET /world-manifest.json` serves: Genesis City as three lists of
 `"x,y"` parcels (`roads`, `occupied`, `empty`), about 1.2 MB. Explorers read
 `occupied` as the whole city: it drives terrain and which parcels wait for a
 scene. The bytes are in the blob store (`blob_cid`, a collector root); the
-row carries their size, the three counts, the validators of a copied
-document and two stamps
+row carries their size, the three counts and two timestamps
 ([decision](docs/adr/2026-12-04-world-manifest-computed-natively.md)).
 
-- **One writer per node**, chosen by `WORLD_MANIFEST_UPSTREAM_URL`
-  (`Settings::world_manifest_copied`), both leased:
-  - **Set** (an explicit copy source): `explorer-world-manifest-mirror` copies the
-    upstream document once a day, with the explorer mirrors, and owns the
-    row. The computing job writes nothing there and only compares (below).
-  - **Unset**: `explorer-world-manifest`
-    (`explore/src/api/world_manifest/native.rs`, `watch`) computes the
-    document and owns the row, whatever `EXPLORER_MIRRORS_ENABLED` says.
-  - A node that changes side needs no step. The computing job replaces a
-    held copy as it would any other document. A computed row has no
-    validators, so a copy pass that takes it over fetches unconditionally.
+- The leased **`explorer-world-manifest` job**
+  (`explore/src/api/world_manifest/native.rs`, `watch`) owns the row
+  independently of `EXPLORER_MIRRORS_ENABLED`. Existing rows remain
+  readable. The nullable `etag` and `last_modified` columns preserve
+  compatibility with older binaries. The publisher clears both when
+  replacing the blob.
 - **Inputs of the computed document**, read in one REPEATABLE READ, READ
   ONLY snapshot with the held row and the clock:
   - `content.active_pointers` rows with `entity_type = 'scene'` and a
@@ -14541,19 +14610,13 @@ document and two stamps
   most one pass per 15 s. A steady publisher rechecks the digest by the
   next one-minute report deadline, covering missed hints, direct pointer
   repairs and road edits. Holds keep the 15 s cadence. A failed pass doubles the wait
-  up to 5 minutes. When the copy mirror runs, comparison keeps its
-  independent lease in `explorer-mirrors`. The copy mirror sends
-  `explorer-manifest-reload` after committing a new copy. The comparer
-  reloads that copy before checking its inputs and records a failed read
-  on the native marker. To pick up missed hints and local scene changes,
-  it also runs at the shorter of the copy interval and 5 minutes. This
-  leaves the copy schedule unchanged. Input hints are separate from the
+  up to 5 minutes. Input hints are separate from the
   post-publication reload signals that each API process consumes.
   - Each pass first reads its input digest in the same snapshot: the count
     and an md5 of the sorted scene pointers (the predicate above) and of the
     road positions, computed in the database, with the row's `blob_cid` and
     the blob id the process serves. After a pass that left nothing to do
-    (current, empty, or compared), a pass with the same digest repeats that
+    (current or empty), a pass with the same digest repeats that
     report without reading the lists or composing a document, until 5
     minutes after the last computation (`RECOMPUTE_INTERVAL`). Any other
     outcome, a waiting pass and a failure compute again on the next pass,
@@ -14568,7 +14631,7 @@ document and two stamps
     blob is stored again and reloaded.
   - A changed document waits until the row is 1 minute old
     (`MIN_PUBLISH_INTERVAL`), then is stored in the transaction that names
-    it (`storage::gc::store_for_row`), with an upsert guarded on the
+    it (`storage::gc::begin_for_rows`), with an upsert guarded on the
     `blob_cid` its snapshot saw, and commits only while the job's lease is
     the latest claim. A pass another writer overtook is discarded. So at
     most 60 blobs an hour are written; a replaced one has no reference left
@@ -14578,16 +14641,15 @@ document and two stamps
     otherwise; `items` is the occupied count and `cursor` the report as
     JSON. A current document is restamped (`checked_at`) with it.
 - **Invariants and guards:**
-  - `world_manifest_counts` keeps `occupied_count > 0`. A node with no
-    active Genesis scene holds no row and its route answers the unavailable
-    envelope.
+  - `world_manifest_counts` keeps `occupied_count > 0`. Without a held
+    document the route answers 503 with `Retry-After: 60`.
   - A node that syncs content (`SYNC_ENABLED`) computes nothing until its
     sync reports scenes ready (`SyncStatus::is_type_ready("scene")`), so a
     bootstrap never publishes the part it has fetched. A node with no sync
     worker is not waited for: it publishes what it holds. The exception is
     such a node with `READ_THROUGH_ENABLED`: it holds only the scenes that
-    were read, so it computes nothing and its route keeps answering the
-    envelope.
+    were read, so it computes nothing. It serves the last stored
+    document if available, even if that document is stale.
   - A document with under half the row's `occupied_count` is not written
     until it has been computed for 1 hour without a break (`SHRINK_HOLD`),
     counted in the job's memory: a restart or a lease change starts the
@@ -14596,30 +14658,17 @@ document and two stamps
     logs an error when the guard first holds and a warning when it accepts.
   - A document with no occupied parcel is never written. A held row is
     deleted after the same hold, guarded on its `blob_cid` and the lease.
-- **Comparison on a node that keeps the copy:** each pass parses the held
-  copy (once per blob id; entries are `"x,y"` or `[x, y]`) and counts, for
-  each list, the parcels only the computed document has and the parcels
-  only the copy has. The counts go to the marker and to the log when they
-  change. This is the evidence for retiring the copy: the two documents
-  agree when every count is 0.
-- **Readers:** every process reloads the row every 5 s ("Replica display
-  projections and blob authority") and reads the marker for `GET /mirrors`
-  (`worldManifestNative`). A copy is served `max-age=86400`; a computed
-  document `no-cache` with the blob id as its ETag, so a client asks before
-  each use and an unchanged document costs a 304. `If-None-Match` is
-  compared weakly (`W/"<blob id>"` matches, as does `*` or any entry of a
-  list), since a CDN that compresses on the fly weakens the tag.
-- **Deploy:** no schema step. `explorer-world-manifest` is a new lease
-  name; a process of an older binary never runs it and keeps following the
-  row. A node whose environment still names the upstream is unchanged but
-  for the marker and the log line.
-  - On a node with no upstream and more than one replica, roll every
-    replica promptly. A replica of an older binary reloads the computed row
-    within 5 s and serves it `max-age=86400`, with an `Expires` a day out,
-    as it serves a copy. A client that reaches one during the roll keeps
-    that document for up to a day and misses the changes in between. Once
-    every replica runs the new binary, each answer is `no-cache`; a client
-    that already cached the day-long answer keeps it until it expires.
+- A committed change wakes **readers** with `explorer-manifest-reload`.
+  Every process also checks the row every 5 s ("Replica display
+  projections and blob authority"). It uses the blob id for the HTTP
+  `ETag`, `fetched_at` for `Last-Modified` and `Cache-Control: no-cache`.
+  A weak `If-None-Match` match, including `W/"<blob id>"`, `*` or a matching
+  list entry, returns 304. `GET /mirrors` includes the local document's
+  metadata and the publisher's last report from the shared marker.
+- **Deployment** requires no schema step. The old download job used a different
+  lease and could overwrite the native row. Follow the
+  [writer handoff and rollback procedure](services/catalyst/docs/places.md#switching-manifest-writers)
+  before changing writers.
 
 ## Place curation overlays
 
@@ -17971,8 +18020,7 @@ has at most one sender. Writes before dispatch share a send. Writes during
 a send request one follow-up at the back of the queue. Up to four sends
 run at once per process. Waiting for a send slot has no deadline. After a
 sender gets a slot, its one-second timeout covers pool acquisition and
-`pg_notify`. A satellite pass also signals on failure or cancellation if
-region writes have already committed.
+`pg_notify`. Satellite region edits rely on the durable revision probe.
 A full notification queue cannot abort a source edit. World mirror writes,
 world rows created by access changes, direct SQL and lost hints rely on
 the durable markers. The listener coalesces repeated signals and checks
@@ -18027,10 +18075,9 @@ an unavailable manifest and continues so background jobs can retry. A changed
 manifest is read before its bytes replace the held document atomically; a failed
 or cancelled replacement read clears the previous document. Metadata changes
 for the same CID reuse the held bytes. The follower retries missing bytes even
-when the SQL row is unchanged. An absent held document makes the mirror fetch
-unconditionally, allowing a lost blob to be restored; on a node that computes
-its manifest, the computing job stores the bytes again when the row names its
-current document and the process holds none ("World manifest workload").
+when the SQL row is unchanged. If the publisher has no held document and
+the row names the document it computes, it stores the bytes again
+([World manifest workload](#world-manifest-workload)).
 Replicas require access to the shared blob store for the referenced document.
 
 The world index and anonymous Shop pick counts retain their bounded page memos.

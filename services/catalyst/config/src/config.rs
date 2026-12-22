@@ -1799,7 +1799,8 @@ mod tests {
             ),
             (Some(4_950_000), Some(30))
         );
-        assert!(!c.explore.satellite_mirror_allow_private_upstream);
+        assert_eq!(c.explore.satellite_source_budget_mb, 256);
+        assert_eq!(c.explore.satellite_output_entries, 4096);
     }
 
     #[test]

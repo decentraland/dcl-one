@@ -5,7 +5,7 @@ are external. Explorer images: pipeline.
 
 | Output (local tag) | Command | State |
 | --- | --- | --- |
-| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
+| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs; Pulse's region data (read-only, `share/dcl-one/geo`) |
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
@@ -1139,6 +1139,16 @@ Wrong settings, a refused login and a missing database or table still end the pr
 so does losing the lease.
 
 The local development launcher waits for the schema-ready API before starting Pulse.
+
+The APIs image carries the data behind the `region` label of Pulse's
+`pulse_peer_rtt_seconds` (the `pulseGeoDb` derivation in `images.nix`) at
+`share/dcl-one/geo`, and sets `PULSE_GEO_DB_DIR` to its store path. Both sources are pinned by
+hash: the two address-range files of the npm package `@ip-location-db/geo-whois-asn-country`
+at one version (NRO statistics under CC BY 4.0, attribution to nro.net; the package metadata
+says CC0-1.0, but its `NRO_LICENSE` governs the data), and GeoNames' `countryInfo.txt` (CC BY
+4.0, attribution to GeoNames) from one Wayback Machine snapshot. The folder also holds
+`NRO_LICENSE` and a `NOTICE` naming both attributions, which Pulse ignores. [Pulse metrics](../../services/catalyst/docs/metrics/pulse.md#peer-region-data) names the licences and
+how to move the pins.
 
 Upgrade Pulse and every Gatekeeper writer together while admissions are stopped;
 older binaries do not enforce generation guards and cannot safely share this deployment.

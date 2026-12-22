@@ -73,7 +73,7 @@ async fn a_refused_connect_counts_its_reason() {
         .on_connect(&mut transports, 2, Some(IP.into()), None, 0)
         .await
         .unwrap();
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     assert_only(
         &handle.render(),
@@ -124,7 +124,7 @@ async fn a_rate_limit_disconnect_counts_once() {
         .await
         .unwrap();
     server.apply(&mut transports, 1, action, 0).await.unwrap();
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     let rendered = handle.render();
     assert_only(&rendered, DisconnectReason::InputRateExceeded, 1);
@@ -160,7 +160,7 @@ async fn a_disconnect_is_counted_once_per_connection() {
         .on_corrupt_frame(&mut transports, 1, 1000)
         .await
         .unwrap();
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
     assert_only(&handle.render(), DisconnectReason::PacketCorrupted, 1);
 
     // Once the transport reports the slot free, a new connection on it counts for itself.
@@ -192,7 +192,7 @@ fn open_and_closed_connections_are_counted_per_transport() {
             .await
             .unwrap();
         server.on_disconnect(&mut transports, 0).await.unwrap();
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
 
         let rendered = handle.render();
         for (series, want) in [
@@ -333,7 +333,7 @@ async fn a_bad_signature_counts_verify_failed() {
     let action = server.dispatch(1, channel::RELIABLE, &player_handshake(b"{}"), 1000, 0);
     assert!(matches!(action, Action::Reply(_)));
     server.apply(&mut transports, 1, action, 0).await.unwrap();
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     let rendered = handle.render();
     assert_outcomes(&rendered, &[("verify_failed", 1)]);
@@ -451,7 +451,7 @@ async fn unauthenticated_input_counts_ignored_unauthenticated() {
             Action::Ignore
         );
     }
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     let rendered = handle.render();
     for transport in ["enet", "webtransport"] {
@@ -464,7 +464,7 @@ async fn unauthenticated_input_counts_ignored_unauthenticated() {
         }
     }
     // A second flush adds nothing: the tally was taken.
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
     assert_eq!(
         reading(
             &handle.render(),
@@ -489,7 +489,7 @@ async fn corrupt_packets_are_counted_before_the_budget_disconnects() {
             Action::Ignore
         );
     }
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     let rendered = handle.render();
     assert_eq!(
@@ -517,23 +517,25 @@ fn webtransport_drops_record_deltas_across_flushes() {
     let listening = testing::listen(1);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async move {
-        let (transports, _connected) = testing::connect(listening, 1).await;
-        let atomics = transports.wt_metrics().expect("a WebTransport host");
+        let (mut transports, _connected) = testing::connect(listening, 1).await;
         let mut server = PulseServer::new();
         let stale = "pulse_webtransport_drops_total{kind=\"datagram_stale\"}";
 
+        let atomics = transports.wt_metrics().expect("a WebTransport host");
         atomics.datagrams_dropped_stale.fetch_add(3, Relaxed);
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
         assert_eq!(reading(&handle.render(), stale), 3);
+        let atomics = transports.wt_metrics().expect("a WebTransport host");
         atomics.datagrams_dropped_stale.fetch_add(2, Relaxed);
-        server.flush_metrics(&transports);
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
+        server.flush_metrics(&mut transports);
         assert_eq!(reading(&handle.render(), stale), 5);
         // The atomics stay cumulative: other readers still see every drop.
+        let atomics = transports.wt_metrics().expect("a WebTransport host");
         assert_eq!(atomics.datagrams_dropped_stale.load(Relaxed), 5);
 
         atomics.peers_refused_full.fetch_add(1, Relaxed);
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
         let rendered = handle.render();
         assert_eq!(
             reading(
@@ -590,7 +592,7 @@ fn input_queued_behind_an_ended_peer_counts_pending_disconnect_on_its_transport(
             server.dispatch(wt_peer, channel::RELIABLE, &[0x0A, 0xFF], 0, 0),
             Action::Ignore
         );
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
 
         let rendered = handle.render();
         for (series, want) in [
@@ -749,13 +751,13 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
 
     for (reason, setup, channel, data) in cases {
         let (handle, _guard) = recorder();
-        let (mut server, transports) = server_with_peer(setup).await;
+        let (mut server, mut transports) = server_with_peer(setup).await;
         assert_eq!(
             server.dispatch(1, channel, data, 1000, 1000),
             Action::Ignore,
             "{reason:?}"
         );
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
 
         let rendered = handle.render();
         for other in IgnoredReason::ALL {
@@ -773,7 +775,7 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
 async fn a_handshake_from_a_peer_whose_state_was_removed_counts_pending_disconnect() {
     let (handle, _guard) = recorder();
     let (bytes, _, now_ms) = signed_handshake_request().await;
-    let (mut server, transports) = server_with_peer(|server| {
+    let (mut server, mut transports) = server_with_peer(|server| {
         // The server ended the peer and removed its state; the transport has not released it.
         server.peers.remove(&1);
     })
@@ -784,7 +786,7 @@ async fn a_handshake_from_a_peer_whose_state_was_removed_counts_pending_disconne
             Action::Ignore
         );
     }
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     assert_eq!(
         reading(
@@ -819,7 +821,7 @@ fn an_oversized_webtransport_message_with_an_application_relay_field_counts_as_c
                 ..
             }
         ));
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
 
         let rendered = handle.render();
         assert_eq!(
@@ -860,7 +862,7 @@ async fn a_banned_wallet_counts_one_banned_disconnect() {
         }
     ));
     server.apply(&mut transports, 1, action, 0).await.unwrap();
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     assert_only(&handle.render(), DisconnectReason::Banned, 1);
 }

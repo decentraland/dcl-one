@@ -16,6 +16,7 @@ use super::cluster::{
     DEFAULT_ID_PREFIX, DEFAULT_PASS_INTERVAL_MS, DEFAULT_SESSION_RETENTION_PASSES,
     format_cluster_id,
 };
+use super::geo::ContinentResolver;
 use super::handshake::MAX_TIMESTAMP_SKEW_MS;
 use super::hardening::{
     DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC, DEFAULT_INPUT_BURST,
@@ -101,6 +102,10 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     (
         "PULSE_METRICS_BIND",
         "prometheus /metrics bind address (default 127.0.0.1:5005)",
+    ),
+    (
+        "PULSE_GEO_DB_DIR",
+        "folder with geo-whois-asn-country-ipv4-num.csv, geo-whois-asn-country-ipv6-num.csv and countryInfo.txt, which give the region (continent) label of pulse_peer_rtt_seconds; unset or blank leaves every peer's region unknown, and data that is unreadable, incomplete or malformed does the same after one warning at startup (default unset; the foundation-apis image sets it to its pinned copy)",
     ),
     (
         "PULSE_INPUT_MAX_HZ",
@@ -341,6 +346,7 @@ pub struct Startup {
     bind: std::net::SocketAddr,
     wt: Option<WtConfig>,
     aoi: SpatialAreaOfInterestOptions,
+    geo_dir: Option<std::path::PathBuf>,
     avatar_authority: Option<super::server::HttpAvatarAuthority>,
     replay_state: ReplayState,
     replay_entries_per_source: usize,
@@ -419,6 +425,7 @@ impl Startup {
             bind,
             wt,
             aoi,
+            geo_dir: geo_dir_from(std::env::var("PULSE_GEO_DB_DIR")),
             avatar_authority,
             replay_state,
             replay_entries_per_source: env_or(
@@ -508,6 +515,11 @@ impl Startup {
         tracing::info!("durable Pulse handshake replay protection enabled");
         server.gameplay_limiter = self.gameplay_limiter;
         server.aoi = SpatialAreaOfInterest::new(aoi);
+        if let Some(dir) = self.geo_dir {
+            let continents =
+                tokio::task::spawn_blocking(move || ContinentResolver::load_or_empty(&dir)).await?;
+            server.set_continent_resolver(continents);
+        }
         self.scene_listeners.apply(&mut server);
         server.apply_ip_limiter_options(self.ip_limiter);
         if let Some(flags) = self.flags {
@@ -1056,6 +1068,25 @@ where
     T::Err: std::fmt::Display,
 {
     parse_or(key, env_value(key, std::env::var(key))?, default)
+}
+
+/// The folder `PULSE_GEO_DB_DIR` names, trimmed; `None` when it is unset, blank or not valid UTF-8.
+/// Bad region configuration never stops startup: a value that cannot be read logs one warning and
+/// every region reads `unknown`.
+fn geo_dir_from(raw: Result<String, VarError>) -> Option<std::path::PathBuf> {
+    match raw {
+        Ok(value) => Some(value.trim())
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::PathBuf::from),
+        Err(VarError::NotPresent) => None,
+        Err(VarError::NotUnicode(value)) => {
+            tracing::warn!(
+                value = %value.to_string_lossy(),
+                "PULSE_GEO_DB_DIR is not valid UTF-8; peer region data not loaded, every peer's region reads unknown"
+            );
+            None
+        }
+    }
 }
 
 /// Unset is the default; a value that is not UTF-8 fails startup naming the key, because reading
@@ -1893,6 +1924,20 @@ mod tests {
                 "{err}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_region_data_folder_is_trimmed_and_a_bad_value_does_not_stop_startup() {
+        use std::os::unix::ffi::OsStringExt;
+        assert_eq!(
+            geo_dir_from(Ok("  /data/geo \n".into())),
+            Some(std::path::PathBuf::from("/data/geo"))
+        );
+        assert_eq!(geo_dir_from(Ok(" \t".into())), None);
+        assert_eq!(geo_dir_from(Err(VarError::NotPresent)), None);
+        let raw = std::ffi::OsString::from_vec(vec![b'/', 0xff]);
+        assert_eq!(geo_dir_from(Err(VarError::NotUnicode(raw))), None);
     }
 
     #[cfg(unix)]
