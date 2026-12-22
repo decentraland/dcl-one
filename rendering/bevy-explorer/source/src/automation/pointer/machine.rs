@@ -99,11 +99,11 @@ impl Stage {
 /// evaluated before `started + 2` (the aim needs a frame to reach the pointer target); past
 /// `started + timeout` the job times out naming the stage it waited in; a hover's deadline is at
 /// least `started + frames + 3`, so the default timeout never cuts a long hover short. While no
-/// target is resolved the job waits (a collider may still be loading), unless the aimed point is
-/// past the cursor ray's reach; a resolved target that is not the entity fails at once. A release
-/// is done once the scene logged the `PetUp` or the release has been played (a target with no
-/// `PetUp` entry logs none). A failure does not release a press itself:
-/// [`ClickMachine::holds_press`] tells the caller to.
+/// target is resolved the job waits (a collider may still be loading, or the entity is past the
+/// cursor ray's reach); a resolved target that is not the entity fails at once. A release is done
+/// once the scene logged the `PetUp` or the release has been played (a target with no `PetUp`
+/// entry logs none). A failure does not release a press itself: [`ClickMachine::holds_press`]
+/// tells the caller to.
 pub struct ClickMachine {
     kind: ClickKind,
     entity: u32,
