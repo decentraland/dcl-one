@@ -20,7 +20,7 @@ import { CHAIN } from "@shop/model/chain";
 import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, MARKETPLACE_ABI, NATIVE_META_TX_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import { createShopContracts } from "@shop/checkout/chain/contracts";
 import { evmAddress } from "@shop/model/address";
-import { chainContracts, contractAt, replacedCreditsManager, requireContracts } from "./contracts";
+import { chainContracts, contractAt, replacedCreditsManagers, requireContracts } from "./contracts";
 import {
   chainIdSalt,
   encodeExecuteMetaTransaction,
@@ -192,11 +192,28 @@ describe("the address book", () => {
     it("keeps the replaced registry manager listed, for its approvals only", () => {
       vi.stubEnv("VITE_SHOP_CHAIN_ID", String(CHAIN.AMOY));
       vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", OWN);
-      expect(replacedCreditsManager(CHAIN.AMOY)).toMatchObject({ address: REGISTRY_AMOY, label: "CreditsManager (previous)" });
+      expect(replacedCreditsManagers(CHAIN.AMOY)).toMatchObject([{ address: REGISTRY_AMOY, label: "CreditsManager (previous)" }]);
       expect(contractAt(CHAIN.AMOY, REGISTRY_AMOY)?.label).toBe("CreditsManager (previous)");
-      expect(replacedCreditsManager(CHAIN.POLYGON)).toBeNull();
+      expect(replacedCreditsManagers(CHAIN.POLYGON)).toEqual([]);
       vi.unstubAllEnvs();
-      expect(replacedCreditsManager(CHAIN.AMOY)).toBeNull();
+      expect(replacedCreditsManagers(CHAIN.AMOY)).toEqual([]);
+    });
+
+    it("lists the registry and build spenders once each and excludes the current one", () => {
+      vi.stubEnv("VITE_SHOP_CHAIN_ID", String(CHAIN.AMOY));
+      vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", OWN);
+      try {
+        window.__DCL_PUBLIC__ = { shopChainId: "80002", shopCreditsManager: `0x${"12".repeat(20)}` };
+        const previous = () => replacedCreditsManagers(CHAIN.AMOY).map((manager) => manager.address);
+        expect(previous()).toEqual([REGISTRY_AMOY, OWN.toLowerCase()]);
+        expect(contractAt(CHAIN.AMOY, OWN)?.label).toBe("CreditsManager (previous)");
+        window.__DCL_PUBLIC__ = { shopChainId: "80002" };
+        expect(previous()).toEqual([OWN.toLowerCase()]);
+        vi.stubEnv("VITE_SHOP_CREDITS_MANAGER", REGISTRY_AMOY);
+        expect(previous()).toEqual([]);
+      } finally {
+        delete window.__DCL_PUBLIC__;
+      }
     });
 
     it("leaves the other chains' managers alone", () => {
