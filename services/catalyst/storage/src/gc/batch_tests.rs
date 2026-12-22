@@ -202,6 +202,38 @@ fn spawn_collect(rig: &Rig) -> JoinHandle<GcReport> {
     tokio::spawn(async move { collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap() })
 }
 
+/// The writer's transaction predates the scan but commits only after the unlocked precheck.
+/// No plain column names the file. Only the locked scene delta can protect it.
+#[tokio::test]
+async fn a_pending_scene_committing_across_the_walk_keeps_its_file() {
+    let Some(rig) = rig(2, &[]).await else {
+        return;
+    };
+    let mut writer = gate(&rig.pool).await.unwrap();
+    let live = &rig.keys[0];
+    assert!(rig.storage.exist(live).await.unwrap());
+    sqlx::query(
+        "INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at) \
+         VALUES ('pending', 'gc.dcl.eth', '{\"0,0\"}', $1, $2, now())",
+    )
+    .bind(serde_json::json!({"content": [{"hash": live}]}))
+    .bind(crate::shared::identity::ZERO_ADDRESS)
+    .execute(&mut *writer)
+    .await
+    .unwrap();
+    let pass = spawn_collect(&rig);
+    assert!(until_trying(&rig.pool, &pass).await);
+    writer.commit().await.unwrap();
+    let report = tokio::time::timeout(STEP, pass).await.unwrap().unwrap();
+    assert_eq!(
+        (report.candidates, report.removed, report.failed),
+        (2, 1, 0)
+    );
+    assert!(rig.storage.exist(live).await.unwrap());
+    assert!(!rig.storage.exist(&rig.keys[1]).await.unwrap());
+    std::fs::remove_dir_all(rig.dir).unwrap();
+}
+
 /// A pass over 450 orphans unlinks them all in holds of at most [`UNLINK_BATCH`], each one
 /// committed before the next is taken, and its report counts every file.
 #[tokio::test]

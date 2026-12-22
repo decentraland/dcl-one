@@ -347,6 +347,13 @@ its content copy; an evidence row keeps the copy in its recorded tree. Missing
 catalog columns refuse deletion. The periodic destination-staging sweep visits
 every bound CID tree.
 
+The collector validates active, retired and pending World scene content lists
+once per run. It holds the distinct hashes in memory and checks each chunk of
+aged content files against them. A dry run reports candidates based on this
+scan. A deletion pass also checks for new references under the exclusive
+store lock, including transactions already open when the scan began. A
+reference dropped during the walk can keep a file until the next run.
+
 The staging sweep removes only an abandoned staging file it can attribute: a
 `.tmp` whose name carries a writer's 32-hex token beside that writer's `.own`
 owner file. It counts and keeps every other `.tmp`, such as a crash leftover
