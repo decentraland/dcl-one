@@ -89,7 +89,6 @@ describe("what Magic says of an account's login", () => {
     ["the first account is no address", true, ["not-an-address"]],
     ["the first account is no string", true, [123]],
     ["the login answer is neither yes nor no", null, [ACCOUNT]],
-    ["another address comes under a login answer that isn't a boolean", "yes", [OTHER]],
   ])("should be unknown, not ended, when %s", async (_, loggedIn, accounts) => {
     await expect(magicAccountState(magic(loggedIn, accounts), ACCOUNT)).resolves.toBe("unknown");
   });

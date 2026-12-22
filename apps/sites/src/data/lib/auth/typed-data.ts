@@ -74,7 +74,7 @@ export function managedSignIn(from: string): ManagedSignIn | null {
 }
 
 /** Whether two reads are the same sign-in: a sign-out and a new sign-in of the same account are not. */
-export function sameSignIn(a: ManagedSignIn | null, b: ManagedSignIn | null): boolean {
+function sameSignIn(a: ManagedSignIn | null, b: ManagedSignIn | null): boolean {
   if (a === null || b === null) return a === b;
   if (a.kind === "thirdweb") return b.kind === "thirdweb" && a.token === b.token;
   return b.kind === "magic" && a.key === b.key && a.mark === b.mark;
@@ -92,7 +92,7 @@ export function signedInAs(from: string): () => boolean {
   return () => (held &&= sameSignIn(managedSignIn(from), now));
 }
 
-export const SIGN_IN_ENDED = "Your wallet sign-in has ended. Sign in again.";
+const SIGN_IN_ENDED = "Your wallet sign-in has ended. Sign in again.";
 
 /** A confirmed operation's signature: `live`, the confirmation it is for, and `signIn`, the sign-in it was confirmed under. */
 export type Confirmed = { live: () => boolean; signIn: ManagedSignIn | null };
@@ -135,14 +135,14 @@ async function signAs(typedData: TypedDataInput, from: string, confirmed: Confir
     return confirmed.signIn;
   };
   let signature: string;
-  if (held().kind === "thirdweb") {
+  const signIn = held();
+  if (signIn.kind === "thirdweb") {
     // Read and asked in one step: the session the request carries is the one just compared.
     const inApp = signWithInAppSession(typedData, from);
     if (!inApp) throw new WalletError(SIGN_IN_ENDED, 4100);
     signature = await inApp;
   } else {
-    const { key } = confirmed.signIn as Extract<ManagedSignIn, { kind: "magic" }>;
-    const magic = await magicClient(key);
+    const magic = await magicClient(signIn.key);
     await requireMagicAccount(magic, from);
     held();
     signature = await walletSignTypedData(typedData, from, magic.rpcProvider);

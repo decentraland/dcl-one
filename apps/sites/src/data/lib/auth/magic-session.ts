@@ -50,7 +50,7 @@ type MagicLogin = { rpcProvider: Eip1193; user: { isLoggedIn(): Promise<boolean>
  * What Magic says of `account`'s login: `current`, or `ended` only when it plainly answered that the account isn't the
  * one logged in (logged out, no account, or another address). Any other answer is `unknown`; a read that fails throws.
  * Every caller signs on the answer, and a signature can move the account's own funds, so only a login answer of exactly
- * `true` can be `current`: any other one is `unknown`, and Magic is asked nothing more.
+ * `true` can be `current`: any answer but `true` or `false` is `unknown`. Without a `true`, Magic is asked nothing more.
  */
 export async function magicAccountState(magic: MagicLogin, account: string): Promise<"current" | "ended" | "unknown"> {
   const loggedIn: unknown = await magic.user.isLoggedIn();
