@@ -378,22 +378,25 @@ fn init_asset_cmd(
     }
 }
 
-/// The folder `/init_asset` imports into: `base_dir`, or `assets/imported/<asset_id>`, refused
-/// when it would leave the scene folder (`platform::check_scene_path`).
+/// The folder `/init_asset` imports into: `base_dir` (a trailing `/` dropped), or
+/// `assets/imported/<asset_id>`, refused when it is not a path inside the scene folder
+/// (`platform::check_scene_path`).
 fn import_base_dir(asset_id: &str, base_dir: Option<String>) -> Result<String, String> {
-    let base_dir = base_dir.unwrap_or_else(|| format!("assets/imported/{asset_id}"));
+    let base_dir = match base_dir {
+        Some(base_dir) => base_dir.trim_end_matches('/').to_owned(),
+        None => format!("assets/imported/{asset_id}"),
+    };
     platform::check_scene_path(&base_dir)
-        .map(|()| base_dir.clone())
-        .map_err(|why| format!("base dir {base_dir} refused: {why}"))
+        .map_err(|why| format!("base dir {base_dir} refused: {why}"))?;
+    Ok(base_dir)
 }
 
 /// Where a catalog file goes: `path` under `base_dir`, refused when the catalog's path would take
 /// it out of the scene folder.
 fn import_path(base_dir: &str, path: &str) -> Result<String, String> {
     let rel = format!("{base_dir}/{path}");
-    platform::check_scene_path(&rel)
-        .map(|()| rel.clone())
-        .map_err(|why| format!("{rel}: refused: {why}"))
+    platform::check_scene_path(&rel).map_err(|why| format!("{rel}: refused: {why}"))?;
+    Ok(rel)
 }
 
 // --- scene target (web save folder matching) ---
@@ -446,6 +449,11 @@ mod tests {
         );
         assert_eq!(
             import_base_dir("2f9c", Some("assets/props".to_owned())),
+            Ok("assets/props".to_owned())
+        );
+        // a trailing `/` would leave an empty segment in every file's path
+        assert_eq!(
+            import_base_dir("2f9c", Some("assets/props/".to_owned())),
             Ok("assets/props".to_owned())
         );
     }

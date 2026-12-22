@@ -25,7 +25,10 @@ use bevy::{
     ecs::component::Component,
     render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection},
 };
-use std::ops::Range;
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 /// A camera's own look, as the explorer sets it: the camera's spawn, the player's settings, the
 /// console and the auto-focus. They edit this, not the camera's `Tonemapping`, `ColorGrading`,
@@ -153,11 +156,40 @@ pub struct DmHistoryReaction {
 pub mod http;
 pub use http::{fetch, within, FetchError, FetchedResponse, TracedJsonResponse};
 
-/// Whether `rel_path` names a file inside a scene's project folder, and why not when it doesn't.
-/// A scene file's path is relative to the project root and `/`-separated (the web save splits on
-/// `/` alone), so a `..` segment, a leading `/`, a `\` (Windows' other separator, which could carry
-/// either) and a `:` (a drive prefix such as `C:`, or a Windows file stream) are refused, on every
-/// platform alike.
+/// Join a path fragment that came from outside, keeping the result under the base.
+pub trait JoinRelativeExt {
+    /// `self.join(rhs)`, or `None` if `rhs` would escape `self`.
+    ///
+    /// [`Path::join`] and [`PathBuf::push`] discard the base entirely when the right side is
+    /// absolute, so any fragment whose contents we do not control has to be checked first.
+    ///
+    /// Tests the components rather than [`Path::is_absolute`], which on windows demands both a
+    /// prefix and a root and so answers `false` for `C:x` and `\\windows\\x` - both of which still
+    /// replace all or part of the base. Ordinary separators are fine; only escapes are rejected.
+    fn join_relative(&self, rhs: impl AsRef<Path>) -> Option<PathBuf>;
+}
+
+impl JoinRelativeExt for Path {
+    fn join_relative(&self, rhs: impl AsRef<Path>) -> Option<PathBuf> {
+        let rhs = rhs.as_ref();
+        use std::path::Component;
+        let escapes = rhs.components().any(|c| {
+            matches!(
+                c,
+                Component::Prefix(_) | Component::RootDir | Component::ParentDir
+            )
+        });
+        (!escapes).then(|| self.join(rhs))
+    }
+}
+
+/// Whether `rel_path` is a scene file's path, and why not when it isn't: the syntax a path inside
+/// a scene's project folder has on every platform, checked before the path is joined (natively
+/// through [`JoinRelativeExt::join_relative`]). It is relative to the project root and made of
+/// `/`-separated names, since the web save walks the project folder by `/` segments; so it refuses
+/// what `join_relative` refuses on any host (a `..` segment, a leading `/`) and also a `\`
+/// (Windows' other separator, which could carry either), a `:` (a drive prefix such as `C:`, or a
+/// Windows file stream) and an empty or `.` segment, which names no file or folder of its own.
 pub fn check_scene_path(rel_path: &str) -> Result<(), &'static str> {
     if rel_path.is_empty() {
         Err("the path is empty")
@@ -169,6 +201,11 @@ pub fn check_scene_path(rel_path: &str) -> Result<(), &'static str> {
         Err("an absolute path is outside the scene folder")
     } else if rel_path.split('/').any(|segment| segment == "..") {
         Err("a `..` segment climbs out of the scene folder")
+    } else if rel_path
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == ".")
+    {
+        Err("an empty or `.` segment names no file or folder")
     } else {
         Ok(())
     }
@@ -196,6 +233,7 @@ mod tests {
         let absolute = "an absolute path is outside the scene folder";
         let backslash = "a `\\` is a separator on Windows; scene paths use `/` alone";
         let colon = "a `:` names a drive or a Windows file stream";
+        let unnamed = "an empty or `.` segment names no file or folder";
         for (path, why) in [
             ("../escape.glb", climbs),
             ("assets/imported/../../../escape.glb", climbs),
@@ -208,8 +246,45 @@ mod tests {
             ("assets\\..\\..\\escape.glb", backslash),
             ("\\\\server\\share\\escape.glb", backslash),
             ("", "the path is empty"),
+            ("assets/props//model.glb", unnamed),
+            ("assets/props/", unnamed),
+            ("./assets/model.glb", unnamed),
+            ("assets/./model.glb", unnamed),
         ] {
             assert_eq!(check_scene_path(path), Err(why), "{path}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod join_relative_tests {
+    use super::*;
+
+    #[test]
+    fn only_escapes_are_rejected() {
+        let base = Path::new("/cache");
+        for ok in ["abc", "b64-aGVsbG8/d29ybGQ", "a/b", "./a"] {
+            assert!(base.join_relative(ok).is_some(), "{ok} should be allowed");
+        }
+        // a `b64-` id is standard base64, so `/` is expected and must stay allowed
+        assert_eq!(
+            base.join_relative("b64-aGVsbG8/d29ybGQ"),
+            Some(PathBuf::from("/cache/b64-aGVsbG8/d29ybGQ"))
+        );
+        for bad in ["/etc/x", "../x", "a/../../x"] {
+            assert!(
+                base.join_relative(bad).is_none(),
+                "{bad} should be rejected"
+            );
+        }
+        // these are only prefix/root components on windows; elsewhere they are ordinary names,
+        // which is the correct platform answer - `Component` decides, not a hand-rolled rule
+        #[cfg(windows)]
+        for bad in [r"\\host\share", r"C:\x", "C:x", r"\windows\x"] {
+            assert!(
+                base.join_relative(bad).is_none(),
+                "{bad} should be rejected"
+            );
         }
     }
 }

@@ -1,4 +1,4 @@
-use crate::CameraLook;
+use crate::{CameraLook, JoinRelativeExt};
 use async_tungstenite::{async_std::ConnectStream, WebSocketStream};
 use bevy::{
     core_pipeline::tonemapping::DebandDither, ecs::bundle::Bundle, pbr::ShadowFilteringMethod,
@@ -295,7 +295,9 @@ pub async fn write_scene_file(
     let Some(root) = local_scene_root(scene_target) else {
         return Err("not a local scene".to_string());
     };
-    let dest = root.join(rel_path);
+    let dest = root
+        .join_relative(rel_path)
+        .ok_or_else(|| "refused: the path leaves the scene folder".to_owned())?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
