@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000
 Subject: Skip block-compressed images in the pixel resizer
-Date: 2026-12-22T01:05:11+00:00
+Date: 2026-12-22T01:23:05+00:00
 
 ---
 diff --git a/crates/bevy_gltf/Cargo.toml b/crates/bevy_gltf/Cargo.toml
@@ -305,15 +305,16 @@ index ba1d64963f1280adb208b929e057e822cdaa915d..ca193128af5d358215b1e80065f2e671
      fn an_image_by_uri_is_named_from_its_textures_settings() {
          use super::{GltfImagePath, GltfImageSettings, GltfUris};
 diff --git a/crates/bevy_image/src/image.rs b/crates/bevy_image/src/image.rs
-index fd17064a7073c336290d61e317e3ff7003725cf0..6a086acc45b1092652ceca57688bbb1155427651 100644
+index fd17064a7073c336290d61e317e3ff7003725cf0..fb0df544d1d7cc2ca0107711f3e6ea656f171215 100644
 --- a/crates/bevy_image/src/image.rs
 +++ b/crates/bevy_image/src/image.rs
-@@ -707,6 +707,25 @@ impl Default for Image {
+@@ -707,6 +707,26 @@ impl Default for Image {
  }
  
  impl Image {
-+    #[cfg(feature = "reduce_image_sizes")]
-+    pub(crate) const MAX_LOAD_DIMENSION: u32 = 8192;
++    /// Keep 2D uploads within wgpu's default per-device texture dimension limit.
++    /// The KTX2 reader checks this before unpacking compressed levels.
++    pub const MAX_LOAD_DIMENSION: u32 = 8192;
 +
 +    /// Checks compressed assets before either loader applies its resize threshold.
 +    /// A narrow image can exceed the upload limit even below the glTF byte threshold.
