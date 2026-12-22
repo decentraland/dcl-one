@@ -406,9 +406,9 @@ function unwrap<T>(body: unknown): T {
   return body as T;
 }
 
-export async function fetchTrade(tradeId: string): Promise<Trade> {
+export async function fetchTrade(tradeId: string, signal?: AbortSignal): Promise<Trade> {
   try {
-    return unwrap<Trade>(await shopClient().market.trade(tradeId));
+    return unwrap<Trade>(await shopClient().market.trade(tradeId, { signal }));
   } catch (e) {
     if (isShopApiError(e) && e.status === 404) throw new TradeNotFoundError(tradeId);
     throw e;

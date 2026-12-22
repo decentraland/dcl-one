@@ -110,7 +110,7 @@ function stillOnSale(e: unknown): boolean {
  * Upstream `postListingWithRetry`: after the old listing is cancelled the indexer clears the item's "on sale"
  * flag a few seconds later, so the first POST can 409. Retry ONLY the POST (never re-sign) on that conflict.
  * `review` is the seller's confirmation: read right before every POST, retries included, so a review that ended
- * during a wait publishes nothing more (`ReviewEndedError`). A listing the Shop accepted is returned, to be
+ * during a wait publishes nothing more. A listing the Shop accepted is returned, to be
  * tracked, whatever the review does after. `signal` ends the wait: an unmounted modal must not publish later.
  */
 export async function postListingWithRetry(
@@ -145,6 +145,8 @@ export async function postListingWithRetry(
         if (attempt !== 0 || !cancelledOrderConflict(e, opts.cancelledOrder)) throw e;
       } else if (!stillOnSale(e) || attempt >= CLEAR_RETRY_DELAYS_MS.length) throw e;
       await sleep(CLEAR_RETRY_DELAYS_MS[attempt]!);
+      // No new POST was sent during the wait. Keep the known refusal if the review ended.
+      if (legacyConflict(e) && !opts.review.live()) throw e;
     }
   }
 }

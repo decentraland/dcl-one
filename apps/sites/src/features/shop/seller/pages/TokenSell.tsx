@@ -56,7 +56,9 @@ import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../mar
 import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
-import { fetchOwnOrder, fetchOwnTrade, listingOf, sameListing, sameToken, type ListingRef } from "../../market/purchase/ownListing";
+import { RemoveListing } from "../components/RemoveListingModal";
+import { ActiveListings, useSellerListings } from "../components/ActiveListings";
+import { recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
 import { type CancelledOrder, cancelledOrderConflict, legacyConflict, postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
 import styles from "./TokenSell.module.css";
@@ -83,7 +85,7 @@ type Phase =
   /** The wallet, the relay, or the Shop the signed listing was sent to had it, and its answer was lost or says neither. */
   | { kind: "unknown"; wait?: string; step: Step }
   | { kind: "changed" }
-  | { kind: "error"; message: ReactNode; retry?: boolean }
+  | { kind: "error"; message: ReactNode; retry?: boolean; recovery?: RecoveryOrder }
   | { kind: "done"; wei: ManaWei };
 
 /** The listing on screen is not the one the token has now: another was signed, or this one was taken down or sold. */
@@ -110,16 +112,13 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (error instanceof ListingChangedError) return { kind: "changed" };
   const orderRefusal = step === "publish" && isShopApiError(error) && (error.body as { ok?: unknown } | null)?.ok === false &&
     (legacyConflict(error) || (error.status === 503 && error.code === "order_lookup_unavailable"));
-  const nothingListed = removed && orderRefusal ? (
+  const nothingListed = removed ? (
     <>The earlier listing was removed. Check My items for any other listings of <TokenNameText token={token} />.</>
-  ) : removed ? (
-    <>
-      The earlier listing was taken down, so <TokenNameText token={token} /> isn&apos;t for sale now.
-    </>
   ) : (
     "Nothing was listed."
   );
-  const failed = (why: string, retry = true): Phase => ({
+  const failed = (why: string, retry = true, recovery?: RecoveryOrder): Phase => ({
+    recovery,
     retry,
     kind: "error",
     message: (
@@ -135,7 +134,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
     if (cancelledOrderConflict(error, cancelledOrder)) {
       return { kind: "error", message: "The earlier listing was removed. The Shop is still updating. Try again in a minute." };
     }
-    if (legacyConflict(error)) return failed("This item still has an on-chain listing.", false);
+    if (legacyConflict(error)) return failed("This item still has an on-chain listing.", false, recoveryOrder(error.body, token));
     return failed("The Shop couldn't check for on-chain listings. Try again in a minute.");
   }
   if (step === "publish") return listingRefused(error) ? failed("The Shop didn't accept the listing.") : { kind: "unknown", step };
@@ -182,6 +181,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   });
   const [price, setPrice] = useState(() => (current?.price ? formatMana(current.price) : ""));
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
+  const [recovering, setRecovering] = useState<RecoveryOrder>();
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
   /** The earlier listing went down in an attempt that failed later: the next one has nothing to take down. */
   const [removal, setRemoval] = useState<"trade" | CancelledOrder>();
@@ -199,15 +199,25 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const pays = !isPolygon(chainId) || classic || phase.kind === "pays";
   // An Estate is listed bound to the parcels its page shows: the Marketplace sells it only with their fingerprint.
   const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId, tokenId: token.tokenId }, true, "sell");
+  const book = useSellerListings(token);
   const signer = useSellBlock(token, pays);
-  const block: Block | null = signer ?? (estate.empty ? { text: estate.empty } : null);
+  const active = liveOrders(book.data ?? [], dead, removed ? current : null);
+  const multiple = active.length > 1;
+  const bookBlock: Block | null = book.isError ? {
+    text: "We couldn't verify your active listings.",
+    action: <DialogButton variant="primary" onClick={() => void book.refetch()}>Try again</DialogButton>,
+  } : multiple ? {
+    text: "Remove the extra listings before changing the price.",
+    action: <DialogButton variant="primary" onClick={() => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>Manage listings</DialogButton>,
+  } : null;
+  const block: Block | null = signer ?? bookBlock ?? (estate.empty ? { text: estate.empty } : null);
   const network = manaNetworkOf(chainId);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const invalidDate = !Number.isFinite(expiresAtMs) || expiresAtMs <= now();
-  const ready = amount !== null && !invalidDate && !block && !changed && estate.ready;
+  const ready = book.isSuccess && amount !== null && !invalidDate && !block && !changed && estate.ready;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
 
@@ -235,43 +245,44 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     };
     /** The listing this sale replaces, read again: one gone, or not this seller's listing of this token, sends nothing. */
     const readCurrent = async () => {
-      if (!replaces) return null;
-      const read =
-        current.kind === "trade"
-          ? await fetchOwnTrade(current.id, account, token).then((trade) => trade && ({ kind: "trade", trade } as const))
-          : await fetchOwnOrder(shopClient(), current.id, account, token).then((order) => order && ({ kind: "order", order } as const));
-      if (!read) throw new ListingChangedError();
-      return read;
+      const orders = await fetchOwnListings(shopClient(), account, token);
+      const live = liveOrders(orders, dead, removed ? current : null);
+      if (!replaces) {
+        if (live.length) throw new ListingChangedError();
+        return null;
+      }
+      const [order] = live;
+      if (live.length !== 1 || !order || !sameListing(orderRef(order), current) || !active.some((row) => sameOrder(row, order))) throw new ListingChangedError();
+      if (current.kind === "order") return { kind: "order", order } as const;
+      const trade = await fetchOwnTrade(current.id, account, token);
+      if (!trade || !sameAddress(trade.contract, order.marketplaceAddress)) throw new ListingChangedError();
+      return { kind: "trade", trade } as const;
     };
     try {
       go("approve");
       await checkToken();
-      // Checked before any wallet work, so a listing that changed asks for no permission either.
-      let old = await readCurrent();
-      // So is an Estate: one that isn't as the page shows it has nothing taken down or approved for it.
-      await estate.fingerprint();
-      // The Marketplace's permission comes before the current listing goes down: a step that fails here leaves it on sale.
-      // Given by the seller who confirmed the listing: a wallet on another account since is asked for nothing.
-      // The permission may wait behind another one this page asked for: the date and the token are read again before the
-      // wallet is asked.
-      const beforeAsk = async () => {
+      // Another permission for this collection can hold the queue. The catalogue can still
+      // show the same token when another order has appeared in the meantime.
+      const recheck = async () => {
         if (!(expiresAtMs > now())) throw new ListingDatePassedError();
         await checkToken();
+        return readCurrent();
+      };
+      const beforeAsk = async () => {
+        await recheck();
+        await estate.fingerprint();
+        if (!(expiresAtMs > now())) throw new ListingDatePassedError();
       };
       // The permission as confirmed here: this collection, to the marketplace a new listing is signed on, by this seller.
       const permission = confirmIntent({ kind: "operatorGrant", account, chainId, registry: token.contractAddress.toLowerCase(), operator: latestOffChainMarketplace(chainId).address });
-      const approval = await guardStep(intentProvider(provider, permission, () => review.live()), (to) =>
+      await guardStep(intentProvider(provider, permission, () => review.live()), (to) =>
         ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, beforeAsk }),
       );
-      if (approval !== null) {
-        // The permission waited for the wallet and the network: the date, the token and its listing are read again.
-        if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
-        await checkToken();
-        old = await readCurrent();
-        // And the Estate, before its current listing is taken down for a replacement that couldn't be signed.
-        if (old) await estate.fingerprint();
-      }
+      // A permission granted while queued skips beforeAsk. Recheck even in that case
+      // before cancelling any listing or signing a new one.
+      const old = await recheck();
       if (old) {
+        await estate.fingerprint();
         // The date once more, right before the listing on sale goes down: a replacement past it couldn't be listed.
         if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
         go("cancel");
@@ -293,6 +304,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // Read again after the wallet's steps: what is signed is the Estate as it is now, still the one the page shows.
       // A read that fails here may follow a paid cancellation: it is tried again before the attempt ends.
       const fingerprint = await estate.fingerprint({ tries: 3 });
+      if (!(expiresAtMs > now())) throw new ListingDatePassedError();
       // The listing as confirmed here: this token, this price to this account, until this date.
       const confirmed = confirmIntent({
         kind: "listing",
@@ -320,10 +332,10 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       setPhase({ kind: "done", wei: amount });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
     } catch (error) {
-      if (error instanceof ListingDatePassedError) return setPhase({ kind: "form" });
       // Taken down in this attempt, or rejected by the network (most often a listing already sold or removed): the pages read
       // the token again.
       if (down || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      if (error instanceof ListingDatePassedError) return setPhase({ kind: "form" });
       setPhase(sellFailure(error, step, current !== null && down, token, cancelledOrder));
     }
   }
@@ -352,14 +364,15 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const gone = removed ? (
     <>
       {" "}
-      The earlier listing was taken down, so it isn&apos;t for sale now.
+      The earlier listing was removed. Check My items for any other listings.
     </>
   ) : null;
   const asset = <TokenAsset token={token} price={replaces ? listingLabel(token) : null} />;
 
+  if (recovering) return <RemoveListing token={token} keep={keep} onClose={onClose} wait={wait} recovery={recovering} />;
   return (
     <DialogShell
-      title={changed ? title.changed : title[phase.kind]}
+      title={changed ? title.changed : editing && multiple && !signer ? "Multiple listings" : title[phase.kind]}
       titleIcon={phase.kind === "done" ? <GeneralVerified size={32} /> : undefined}
       subject={name}
       testId="shop-sell"
@@ -377,13 +390,15 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
           testId="shop-sell-changed"
         />
       ) : editing && block ? (
-        <BlockedBody asset={<TokenAsset token={token} />} block={block} onClose={onClose} testId="shop-sell-blocked" />
+        <BlockedBody asset={<><TokenAsset token={token} />{multiple && !signer ? <ActiveListings orders={active} /> : null}</>} block={block} onClose={onClose} testId="shop-sell-blocked" />
       ) : null}
 
-      {phase.kind === "form" && !block && !changed ? (
+      {phase.kind === "form" && !block && !changed && book.isPending ? <ProcessingBody text="Checking active listings…" /> : null}
+      {phase.kind === "form" && !block && !changed && book.isSuccess ? (
         <DialogBody>
           <p className={styles.lead}>{current ? "Set a new price for your item and choose an expiration date." : "Set a price for your item and choose an expiration date."}</p>
           {asset}
+          {gone ? <DialogNote>{gone}</DialogNote> : null}
           {estate.retry ? (
             <Alert
               tone="error"
@@ -545,7 +560,12 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline="We couldn't list it." message={phase.message} onClose={onClose} onRetry={phase.retry === false ? undefined : () => setPhase({ kind: "form" })} /> : null}
+      {phase.kind === "error" && phase.recovery ? (
+        <BlockedBody asset={asset} block={{
+          text: phase.message,
+          action: <DialogButton variant="primary" onClick={() => setRecovering(phase.recovery)}>Manage listings</DialogButton>,
+        }} onClose={onClose} testId="shop-sell-blocked" />
+      ) : phase.kind === "error" ? <ErrorBody headline="We couldn't list it." message={phase.message} onClose={onClose} onRetry={phase.retry === false ? undefined : () => setPhase({ kind: "form" })} /> : null}
 
       {phase.kind === "done" ? (
         <TokenDoneBody
