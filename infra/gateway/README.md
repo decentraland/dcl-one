@@ -85,6 +85,7 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_HOST_ALIASES` | empty | Extra apex hosts |
 | `GATEWAY_APIS_UPSTREAMS` | `apis:5210` | API destinations. Requests are spread over them, except `/auth-api/socket.io` and `/social-rpc`, which reach one of them by client address |
 | `GATEWAY_ACTIVE_READINESS` | `false` | Probe individually addressable Catalyst processes and use only admitted addresses in the full gateway |
+| `GATEWAY_HEADLESS_APIS` | `false` | Discover the API and connector pods of one headless Service. Requires active readiness and a separate presenter |
 | `GATEWAY_WORKER_DRAIN_SECONDS` | `600` | Maximum time for old nginx workers to finish requests after an active membership change |
 | `GATEWAY_SITES_UPSTREAMS` | `sites:5212` | Sites destinations |
 | `GATEWAY_PRIMARY_UPSTREAMS` | empty | One API process serving Cast presentations. Also handles connector sockets unless overridden. Falls back to the API pool when unset, so set it when running multiple API processes |
@@ -151,12 +152,23 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   Two consecutive passes end that preference. If every ready replica has
   failing diagnostics, all HTTP-ready processes remain eligible. Cast stays
   on its single primary. These probes never trigger process restarts.
-- Sampling starts at most once per second. Each round waits up to one second
-  for DNS and 2.5 seconds for concurrent HTTP checks. The supervisor applies
-  the latest membership through graceful nginx reloads at least two seconds
-  apart. When the only change adds peers to pools that can still serve
-  traffic, it waits at least ten seconds after the last reload. Sampling
-  continues during both intervals.
+- Sampling rounds start at most once per second. Each round waits up to
+  one second for DNS and 2.5 seconds for HTTP checks. The first connector
+  must pass in two regular rounds. During handoff, if the old owner is
+  gone and exactly one candidate passes for the first time, the gateway
+  checks that candidate's `/health/connector` again. It waits up to 250 ms
+  within the same HTTP budget. Two successful HTTP requests can switch
+  owners in one reload. Catalyst rechecks the listener, restart and broker
+  state on each request. It can reuse a positive lease generation check for
+  200 ms. Registration verifies the generation again under lock.
+- If the extra check fails or times out, the candidate needs two regular
+  passes. A refusal in a regular round lets the gateway try the extra
+  check again on a later handoff. Late replies cannot qualify a candidate.
+  API, Cast and diagnostic checks keep their usual cadence.
+- The supervisor applies the latest membership through graceful nginx reloads
+  at least two seconds apart. When the only change adds peers to pools that
+  can still serve traffic, it waits at least ten seconds after the last
+  reload. Sampling continues during both intervals.
 - Buffered POST, PUT, PATCH and DELETE requests to the ordinary API pool
   select a replica after the gateway has received the entire body. The
   receiving worker applies the public route, limits and trusted headers.
@@ -176,8 +188,9 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   to stdout under `gateway dispatch`. Only the outer hop applies public
   limits and headers.
 - Existing upgraded connections can finish on the old workers. The
-  supervisor verifies each revision over a private socket and stops a
-  gateway that cannot apply the revision. On SIGQUIT it waits for nginx
+  supervisor verifies each revision over a private socket. It warns after
+  five seconds and retries for up to another five seconds. A failed check
+  after that deadline stops the gateway. On SIGQUIT it waits for nginx
   to drain even during confirmation. Nginx closes remaining connections
   after `GATEWAY_WORKER_DRAIN_SECONDS`.
   Allow enough time for the longest expected upload. Clients with longer
@@ -220,6 +233,61 @@ reload confirmation within the drain interval and allow additional time for
 process exit. SIGTERM interrupts the drain.
 Allow the destination API time to finish requests it has already received.
 
+### Rolling pods with a headless Service
+
+Use this configuration when every API pod can hold the connector lease and
+the deployment replaces pods under one DNS name.
+
+```sh
+GATEWAY_ACTIVE_READINESS=true
+GATEWAY_HEADLESS_APIS=true
+GATEWAY_APIS_UPSTREAMS=api-peers:5210
+GATEWAY_CONNECTOR_UPSTREAMS=api-peers:5210
+GATEWAY_PRIMARY_UPSTREAMS=cast-presenter:5210
+```
+
+Give `api-peers` a selector for the API pods, `clusterIP: None` and
+`publishNotReadyAddresses: true`. Use the pod port. Keep the ordinary
+Service for clients that need HTTP-ready peers only. The gateway probes
+each address directly, so a storage failure can withdraw a pod from the full API pool
+while it still owns the connector. Give Cast its own single-process name
+and keep it outside the selector. A virtual IP can send the probe and
+the subsequent request to different pods.
+
+The gateway sorts and deduplicates addresses and uses IPv4 when available.
+Use one common address family throughout the fleet. It withdraws a missing
+name or an answer with more than 31 pod addresses. A temporary resolver
+failure allows up to ten seconds of continued probing of the previous
+addresses. New addresses need two passing samples for each role.
+
+If the full API pool is empty, a 503 from `/health/ready` with
+`X-Catalyst-Core-Ready: 1` can keep selected requests on previously ready
+processes. This includes Places queries, content status and deployment
+listings, auth requests and auth Socket.IO. The same method and path
+rules apply after request buffering. File downloads, uploads and
+unclassified routes stay on the full pool and receive 503 when it is
+empty. A plain 503, a timeout or withdrawal of the listener cannot grant
+fallback. Keep `/_gateway/healthz` for the running gateway's own readiness
+and `/_gateway/ready` for startup. A restored peer needs two full passes
+to resume ordinary traffic. See the
+[storage fault isolation decision](../../docs/adr/2026-12-20-storage-fault-isolation.md).
+
+Check `GET /_gateway/rollout` separately from gateway readiness. It returns
+503 during a mixed release, a surge or an incomplete pool. A 200 response
+reports `commitHash` and `replicas` when all discovered APIs are admitted,
+their two latest healthy reports agree on the revision and process count,
+that count matches the pool size and one connector is admitted. The
+response reflects the last applied nginx configuration. Compare with the
+expected image revision and deployment size. An unpublished revision
+prevents verification. This check covers the API pool only.
+
+Poll `GET /_gateway/rollout-status` to observe progress without counting
+an expected wait as a load balancer error. It returns HTTP 200 and JSON
+from the same nginx configuration. While the check is pending, `complete`
+is `false`, `commitHash` is `null` and `replicas` counts the admitted API
+addresses. Require `complete: true` and compare both the commit and replica
+count before accepting a release. Both endpoints set `Cache-Control: no-store`.
+
 ### Connector handoff
 
 Before setting `GATEWAY_CONNECTOR_UPSTREAMS`, deploy Catalyst with
@@ -229,7 +297,7 @@ candidates with the same lease namespace. Verify one answers `/health/connector`
 with 200 and the other refuses WebSocket upgrades with 503. A candidate can also
 serve API traffic. Never use the address of a pool containing API-only replicas.
 
-Choose one of two configurations for `GATEWAY_CONNECTOR_UPSTREAMS`.
+Outside headless mode, choose one of two configurations for `GATEWAY_CONNECTOR_UPSTREAMS`.
 
 - With passive routing and role discovery, name one service that publishes only the candidate
   passing `GET /health/connector` with HTTP 200. Probe each process directly.
@@ -257,6 +325,15 @@ peers and bound the handshake wait in the client.
 With a single destination the client must retry. Existing
 connections still require client reconnection when the owner exits.
 Cast uploads and slides remain pinned to `GATEWAY_PRIMARY_UPSTREAMS`.
+
+For each active gateway process, use the timestamps on `gateway revision`
+log entries. The supervisor logs each revision after nginx confirms it.
+After a nonzero connector count, measure from the first `connector=0`
+entry until the next nonzero count. Repeated zeros belong to the same
+interval. Exclude cold starts and intervals cut short by a restart, missing
+revisions or the edges of the log window. Report these durations separately
+from HTTP 5xx responses on WebSocket handshakes and the time clients take
+to reconnect after disconnection.
 
 On a planned withdrawal, measure the interval from readiness loss to the
 last new assignment at every gateway. Allow for probe intervals, discovery

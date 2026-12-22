@@ -73,7 +73,7 @@ export function useEditorHost(entrySearch: string, session: EngineSession): Edit
             login: async () => {
               const me = latest.current.profile.data
               const stored = await getLogin()
-              if (me == null || me.isGuest || stored == null) return null
+              if (me == null || stored == null) return null
               return rootAddress(stored.identity).toLowerCase() === me.address.toLowerCase() ? stored.identity : null
             },
             confirmDeployment,

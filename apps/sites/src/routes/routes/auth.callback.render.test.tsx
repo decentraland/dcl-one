@@ -3,11 +3,17 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { readProfile } from "@/data/lib/catalyst/initial-profile";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
 vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
 });
+vi.mock("@/data/lib/catalyst/initial-profile", async importOriginal => ({
+  ...await importOriginal<typeof import("@/data/lib/catalyst/initial-profile")>(),
+  readProfile: vi.fn(async () => ({ metadata: { avatars: [{ name: "Player" }] } })),
+}));
+
 vi.mock("@/features/auth/login/MagicCallback", () => ({ default: () => <p>magic callback</p> }));
 const completeInAppSession = vi.hoisted(() => vi.fn());
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ completeInAppSession, error: null }) }));
@@ -15,7 +21,7 @@ const getWalletForToken = vi.hoisted(() => vi.fn());
 vi.mock("@/data/lib/auth/thirdweb/index", () => ({ getWalletForToken }));
 const postAuthCallback = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@/data/lib/auth/session-change", () => ({ postAuthCallback }));
-const attribute = vi.hoisted(() => vi.fn(async () => true));
+const attribute = vi.hoisted(() => vi.fn(async () => false));
 vi.mock("@/data/lib/catalyst/social/referrals", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/social/referrals")>()),
   attributeInvitedSignIn: attribute,
@@ -27,6 +33,7 @@ function at(search: string) {
   const router = createMemoryRouter(
     [
       { id: "callback", path: "/auth/callback", Component: AuthCallbackRoute as never },
+      { id: "setup", path: "/auth/quick-setup", Component: () => <p>setup</p> },
       { id: "download", path: "/download", Component: () => <p>downloaded</p> },
     ],
     {
@@ -54,7 +61,8 @@ describe("the sign-in callback", () => {
     expect(screen.getByText("Sign-in didn't return a result. Please try again.")).toBeTruthy();
   });
 
-  it("attributes the invite referrer from next before navigating after an in-app sign-in", async () => {
+  it.each([true, false])("attributes an invite and routes an in-app sign-in (new=%s)", async isNew => {
+    if (isNew) attribute.mockResolvedValueOnce(true);
     const inviter = "0xabcdef0123456789abcdef0123456789abcdef01";
     const identity: AuthIdentity = {
       signer: "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295",
@@ -67,7 +75,8 @@ describe("the sign-in callback", () => {
     const authResult = encodeURIComponent(JSON.stringify({ token: "tok-1" }));
     const next = encodeURIComponent(`/download?referrer=${inviter}`);
     at(`?authResult=${authResult}&next=${next}`);
-    await waitFor(() => expect(screen.getByText("downloaded")).toBeTruthy());
-    expect(attribute).toHaveBeenCalledWith(identity, inviter);
+    await waitFor(() => expect(screen.getByText(isNew ? "setup" : "downloaded")).toBeTruthy());
+    if (isNew) expect(readProfile).not.toHaveBeenCalled();
+    expect(attribute).toHaveBeenCalledWith(identity, inviter, { signal: undefined });
   });
 });

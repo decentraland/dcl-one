@@ -293,6 +293,10 @@ pub struct NodeConfig {
     /// the lease closes existing sockets with 1012 and refuses new upgrades.
     #[arg(long, env = "CONNECTOR_ROLE_LEASED", default_value_t = false, action = clap::ArgAction::Set)]
     pub connector_role_leased: bool,
+    /// Opaque rollout identity shared by connector candidates of one revision.
+    /// During a planned handoff, briefly prefer a different cohort. Blank disables it.
+    #[arg(long, env = "CONNECTOR_ROLLOUT_COHORT")]
+    pub connector_rollout_cohort: Option<String>,
 
     /// Allow this serve to take the durable Comms cleanup leases even when
     /// FLEET_JOBS_ENABLED=false. Enable job leases on the primary and standby.

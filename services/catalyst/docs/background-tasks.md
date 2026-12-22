@@ -160,7 +160,7 @@ by one fleet leader when it holds local users, queues or sockets.
 | `worlds/src/scene_state/delegation.rs#renewal_loop` | scene | Renew scoped credentials for a running scene. | Preserve per-scene expiry, cancellation and refresh isolation. |
 | `jobs/src/wake.rs#listen` | framework | A shared PostgreSQL listener reconnects and signals local consumers. | Keep one listener per process with catch-up after reconnect. |
 | `shop/src/mana/feed_rate.rs#spawn_refresher` | registered | Each serving replica keeps a local exchange rate with adaptive delay. | Share published observations only with a bounded stale-price policy. |
-| `shop/src/market/chain_jobs/gate.rs#solo` | operation | A timer bounds each solo admission attempt. | Keep the idle deadline and total cap independent. |
+| `chain-index/src/runtime/admission.rs#solo` | operation | A timer bounds each solo admission attempt. | Keep the idle deadline and total cap independent. |
 | `shop/src/market/chain_jobs.rs#dispatch` | registered | ShopDriver issues lease requests and dispatches independent chain attempts. | Preserve per-projection failure isolation. |
 | `chain-index/src/runtime/supervisor.rs#run` | registered | The network supervisor schedules due slots, processes lease loss and drains its JoinSet before releasing leases. | Count the loop separately from its in-flight lease operations and attempts. |
 | `land-authz/src/indexer.rs#run_job_pass` | operation | A pass records an observed chain head alongside publication within a deadline. | Keep cancellation and the pass budget. This has no independent schedule. |

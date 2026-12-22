@@ -1,6 +1,6 @@
 //! Reservations for the initial player JWTs issued by Catalyst.
 use crate::gatekeeper::CommsState;
-use crate::presence::{ADMISSION_TTL, Presence, Scope};
+use crate::presence::{ADMISSION_TTL, Presence, RecoveryFailure, Scope};
 use crate::shared::livekit::{AccessToken, TOKEN_LEEWAY, WORLD_ADMISSION_GRANT};
 use crate::world_identity::WorldName;
 use futures::TryStreamExt;
@@ -19,6 +19,8 @@ pub(super) enum CapacityError {
     Full,
     #[error("Too many pending World player grants")]
     PendingLimit,
+    #[error("World occupancy changed during admission")]
+    Changed,
     #[error(transparent)]
     Unavailable(anyhow::Error),
     #[error(transparent)]
@@ -51,6 +53,24 @@ fn source_key(state: &CommsState) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
+async fn read_occupancy<T, F: Future<Output = Result<T, RecoveryFailure>>>(
+    mut read: impl FnMut() -> F,
+) -> Result<T, CapacityError> {
+    let mut retries = 2;
+    loop {
+        match read().await {
+            Ok(roster) => return Ok(roster),
+            Err(RecoveryFailure::Changed) if retries > 0 => {
+                retries -= 1;
+                // The read has released the shared admission permit before we sleep.
+                tokio::time::sleep(Duration::from_millis(rand::random_range(5..=25))).await;
+            }
+            Err(RecoveryFailure::Changed) => return Err(CapacityError::Changed),
+            Err(error) => return Err(CapacityError::Unavailable(error.into())),
+        }
+    }
+}
+
 pub(super) async fn mint(
     state: &CommsState,
     world: &WorldName,
@@ -61,9 +81,7 @@ pub(super) async fn mint(
     // carry the extra attribute at the actual signed issue time.
     let token = token.with_attribute(WORLD_ADMISSION_GRANT, Uuid::nil().to_string());
     let read = || state.presence.admission_roster(state, world.key(), scenes);
-    let first = read()
-        .await
-        .map_err(|e| CapacityError::Unavailable(e.into()))?;
+    let first = read_occupancy(read).await?;
     let limit = state.world_mint.max_users_per_world;
     if first.count >= limit {
         return Err(CapacityError::Full);
@@ -73,9 +91,7 @@ pub(super) async fn mint(
         for attempt in 0..2 {
             if attempt > 0 {
                 // The transaction has rolled back. RoomService may need another pool checkout.
-                read()
-                    .await
-                    .map_err(|e| CapacityError::Unavailable(e.into()))?;
+                read_occupancy(read).await?;
             }
             match reserve_on(
                 &state.pool,
@@ -95,9 +111,7 @@ pub(super) async fn mint(
                 Decision::Refresh => {}
             }
         }
-        Err(CapacityError::Unavailable(anyhow::anyhow!(
-            "World occupancy changed during admission"
-        )))
+        Err(CapacityError::Changed)
     };
     let grant = tokio::time::timeout(DATABASE_DEADLINE, issue)
         .await
@@ -357,6 +371,36 @@ pub(crate) async fn observe(
 mod tests {
     use super::*;
     use crate::shared::livekit::join_grants;
+
+    #[tokio::test(start_paused = true)]
+    async fn occupancy_retries_only_changes_and_stops_after_three_reads() {
+        use RecoveryFailure::{Budget, Changed, Deadline, Source};
+        use std::future::ready;
+
+        let mut reads = [Err(Changed), Err(Changed), Ok(42)].into_iter();
+        let start = tokio::time::Instant::now();
+        let count = read_occupancy(|| ready(reads.next().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(count, 42);
+        assert!(start.elapsed() >= Duration::from_millis(10));
+
+        let mut attempts = 0;
+        let result = read_occupancy(|| {
+            attempts += 1;
+            ready(Err::<(), _>(Changed))
+        })
+        .await;
+        assert!(matches!(result, Err(CapacityError::Changed)));
+        assert_eq!(attempts, 3);
+
+        for error in [Source, Budget, Deadline] {
+            let mut reads = [Err(error), Ok(42)].into_iter();
+            let result = read_occupancy(|| ready(reads.next().unwrap())).await;
+            assert!(matches!(result, Err(CapacityError::Unavailable(_))));
+            assert_eq!(reads.len(), 1);
+        }
+    }
 
     fn token(room: &str, identity: &str) -> AccessToken {
         AccessToken::new("key", "secret", identity, join_grants(room))

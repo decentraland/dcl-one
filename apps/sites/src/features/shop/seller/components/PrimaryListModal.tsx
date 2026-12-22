@@ -45,7 +45,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
   const inApp = useSignsInApp();
   const formId = useId();
   const [credits, setCredits] = useState("");
-  const write = useWrite();
+  const write = useWrite(false, { flow: "put_on_sale", chainId });
   const value = Number(credits);
   const valid = /^\d+$/.test(credits.trim()) && Number.isSafeInteger(value) && value >= 1;
   const itemHref = shopPath("itemDetail", { contractAddress: item.contractAddress, itemId: item.blockchainItemId });

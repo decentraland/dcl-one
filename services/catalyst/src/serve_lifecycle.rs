@@ -164,6 +164,7 @@ pub(super) async fn run_http(
     delay: Duration,
     app: axum::Router,
     connector_lifecycle: comms::archipelago::AppState,
+    connector_job: Option<tokio_util::sync::CancellationToken>,
     jobs: &Arc<jobs::Jobs>,
     catalog: crate::social::badges::SharedState,
 ) -> anyhow::Result<()> {
@@ -193,6 +194,13 @@ pub(super) async fn run_http(
             .started
             .store(false, std::sync::atomic::Ordering::Release);
         if !delay.is_zero() {
+            if let Some(job) = connector_job {
+                // Prevent any new term, even if a lease attempt is in flight.
+                // The role job drains sockets and stops its subscriber before
+                // releasing the lease. Other jobs keep serving HTTP traffic.
+                connector_lifecycle.restart.cancel();
+                job.cancel();
+            }
             tracing::info!(?delay, "readiness withdrawn; waiting for traffic to move");
             tokio::time::sleep(delay).await;
         }
