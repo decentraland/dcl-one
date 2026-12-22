@@ -53,6 +53,10 @@ const CLOSING_FLOOR: f64 = 5.0;
 /// ([`PathSpeeds`]), path and offset together: a walk caught up at that pace still reads as the
 /// sender's walk hurried, while a faster one reads as a different motion.
 const DRAWN_CATCH_UP: f64 = 1.3;
+/// The shortest pair whose chord is read as the path's speed, seconds: the sender's regular spacing
+/// over 1.7. While an uplink queue drains, the server keeps the newest state of each of its ticks,
+/// so a pair one tick long can cover several of the sender's.
+const CHORD_PAIR_MIN_SECS: f64 = NOMINAL_INTERVAL_SECS / 1.7;
 /// While an offset may close at its cap, its spring is stepped at least this often a second.
 const CAPPED_STEPS_PER_SEC: f64 = 480.0;
 /// The longest a frame settles the offsets, seconds: a longer one (a hidden tab, a dragged window)
@@ -1030,9 +1034,9 @@ impl PoseSampler {
             // The path itself may run faster than the cap: a playhead closing on its goal, a start
             // after a gap, two states stamped close. What the frame would move across the ground
             // past the cap stays behind as an offset, back along the path's slope, so that an
-            // avatar on a ramp stays on it. A lift or a fall is steeper than any slope the avatar
-            // walks on. The cap leaves the height alone: a fall is faster than the walk it
-            // interrupts.
+            // avatar on a ramp stays on it. The slope counts up to 45°: a lift or a fall is steeper
+            // than what the avatar walks on. The cap does not limit the height otherwise, because a
+            // fall is faster than the walk it interrupts.
             //
             // A correction does not draw the avatar back along its path either. An avatar ahead of
             // its path (a run-on past the next state, a playhead set back) halts until the path
@@ -1120,7 +1124,10 @@ impl PoseSampler {
             self.offset = Settling::default();
         } else {
             let share = self.shaping.closing_share;
-            let cap = self.cap(speeds.closing, self.pace.closing, share);
+            let rise = f64::from(speeds.rise.max(self.pace.rise));
+            let cap = self
+                .cap(speeds.closing, self.pace.closing, share)
+                .max(share * rise);
             let rate = if path_velocity.length() < REST_SPEED {
                 2.0 * OFFSET_RATE
             } else {
@@ -1215,9 +1222,12 @@ impl Settling {
 /// How fast a path goes by its points, m/s, as the caps read it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct PathSpeeds {
-    /// In three dimensions, and no less than any pair's change of height shows, a gap's too: lost
-    /// states can hide a whole fall, and the avatar must not sink from it at a walk's pace.
+    /// In three dimensions.
     closing: f32,
+    /// The fastest change of height a pair shows, a gap's too: lost states can hide a whole fall,
+    /// and the avatar must not sink from it at a walk's pace. It is apart from `closing` because a
+    /// path that stands may still have it, and must not lose [`CLOSING_FLOOR`] to it.
+    rise: f32,
     /// Across the ground alone, so that a fall does not let the avatar dash there.
     ground: f32,
 }
@@ -1230,7 +1240,8 @@ impl PathSpeeds {
             .map(|w| (w[1].position.y - w[0].position.y).abs() / pair_secs(&w[0], &w[1]))
             .fold(0.0, f32::max);
         Self {
-            closing: path_speed(points, |v| v).max(rise),
+            closing: path_speed(points, |v| v),
+            rise,
             ground: path_speed(points, horizontal),
         }
     }
@@ -1247,7 +1258,8 @@ fn pair_secs(a: &Point, b: &Point) -> f32 {
 /// fastest velocity sent, and no less than the chords show, because a platform or a lift carries
 /// the sender further than the velocity it sends. A chord's speed is the middle one of three pairs
 /// in a row, so that a single pair that jumps or is stamped close does not raise it: after a pause
-/// of the sender's uplink, one pair can cover the whole pause. A pair that is a snap moves nobody.
+/// of the sender's uplink, one pair can cover the whole pause. Three pairs with one under
+/// [`CHORD_PAIR_MIN_SECS`] show no speed. A pair that is a snap moves nobody.
 fn path_speed(points: &[Point], part: impl Fn(Vec3) -> Vec3) -> f32 {
     let sent = points
         .iter()
@@ -1263,6 +1275,7 @@ fn path_speed(points: &[Point], part: impl Fn(Vec3) -> Vec3) -> f32 {
     };
     points
         .windows(4)
+        .filter(|w| w.windows(2).all(|p| p[1].s - p[0].s >= CHORD_PAIR_MIN_SECS))
         .map(|w| {
             let (a, b, c) = (
                 chord(&w[0], &w[1]),
@@ -3634,6 +3647,31 @@ mod tests {
     }
 
     #[test]
+    fn a_run_an_outage_hid_that_ends_higher_is_reached_at_the_floor_speed() {
+        // A sender that stands runs 8 m, up 0.3 m, while its states from 1.1 to 2.1 s are lost, and
+        // stands again. The server repeats no state of a sender that stands, so the gap's pair
+        // stays the newest one.
+        let arrivals: Vec<Arrival> = (0..=10)
+            .chain([22])
+            .map(|k| {
+                let s = 0.1 * f64::from(k);
+                let position = if k > 10 {
+                    Vec3::new(8.0, 0.3, 0.0)
+                } else {
+                    Vec3::ZERO
+                };
+                Arrival {
+                    r: s + 0.02,
+                    sample: sample(s, SampleKind::Delta, moving(position, Vec3::ZERO, true)),
+                }
+            })
+            .collect();
+        let frames = play_behind(Shaping::default(), &arrivals, 5.9, 0.2);
+        let (_, pose) = frames.iter().find(|(now, _)| *now >= 4.5).unwrap();
+        assert!(pose.offset.length() < 0.5, "still {} off", pose.offset);
+    }
+
+    #[test]
     fn a_walk_that_stopped_after_a_pause_is_reached_at_the_floor_speed() {
         // A walk at 1.5 m/s whose uplink pauses from 1.0 to 3.0 s and lets everything through at
         // once; the sender stops at 3.3 s and still sends its states. The path stands three metres
@@ -4200,6 +4238,50 @@ mod tests {
             assert!(
                 fastest <= DRAWN_CATCH_UP as f32 * 8.0 + 1e-2,
                 "release at {release} s: drawn at {fastest} m/s"
+            );
+        }
+    }
+
+    #[test]
+    fn a_draining_uplink_queue_does_not_let_the_avatar_dash() {
+        // A run at 8 m/s, sent every 100 ms, whose uplink holds the states from 1.0 s on for a
+        // stall and drains them at several times real time. The server takes the newest state in on
+        // each 50 ms tick and stamps it at most 250 ms before its arrival.
+        for (stall, rate) in [(0.8, 4.0), (1.5, 4.0), (1.5, 8.0)] {
+            let reached = |s: f64| {
+                if s > 1.01 {
+                    s.max(1.0 + stall + (s - 1.0) / rate)
+                } else {
+                    s
+                }
+            };
+            let sent: Vec<f64> = (0..=60).map(|k| 0.1 * f64::from(k)).collect();
+            let mut arrivals: Vec<Arrival> = Vec::new();
+            let mut taken = 0;
+            for tick in (0..=120).map(|k| 0.05 * f64::from(k) + 0.01) {
+                let newest = sent.partition_point(|s| reached(*s) <= tick);
+                if newest == taken {
+                    continue;
+                }
+                taken = newest;
+                let s = sent[newest - 1];
+                let stamp = s.max(reached(s) - 0.25);
+                arrivals.push(Arrival {
+                    r: tick + 0.02,
+                    sample: sample(
+                        stamp,
+                        SampleKind::Delta,
+                        moving(Vec3::X * 8.0 * s as f32, Vec3::X * 8.0, true),
+                    ),
+                });
+            }
+            let fastest = drawn_velocities(&play_behind(Shaping::default(), &arrivals, 5.9, 0.35))
+                .iter()
+                .map(|(drawn, _)| drawn.length())
+                .fold(0.0, f32::max);
+            assert!(
+                fastest <= DRAWN_CATCH_UP as f32 * 8.0 + 1e-2,
+                "{stall} s at {rate} times: drawn at {fastest} m/s"
             );
         }
     }
