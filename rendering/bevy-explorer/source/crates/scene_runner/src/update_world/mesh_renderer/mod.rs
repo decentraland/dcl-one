@@ -3,7 +3,7 @@ use std::{f32::consts::FRAC_PI_2, time::Duration};
 use bevy::{
     platform::collections::HashMap,
     prelude::*,
-    render::mesh::{skinning::SkinnedMesh, VertexAttributeValues},
+    render::mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh, VertexAttributeValues},
 };
 
 use common::{sets::SceneSets, structs::AppConfig};
@@ -247,6 +247,26 @@ fn with_tangents(mut mesh: Mesh) -> Mesh {
     mesh
 }
 
+/// Gives a scene entity `mesh` with the skin and morph weights it is drawn with, in place of
+/// those of the mesh it had: the renderer binds whatever the entity holds, so a mesh drawn with
+/// another's fails.
+pub(crate) fn set_mesh(
+    entity: &mut EntityCommands,
+    mesh: Mesh3d,
+    skin: Option<SkinnedMesh>,
+    morph_weights: Option<MeshMorphWeights>,
+) {
+    entity
+        .try_remove::<(SkinnedMesh, MeshMorphWeights)>()
+        .try_insert(mesh);
+    if let Some(skin) = skin {
+        entity.try_insert(skin);
+    }
+    if let Some(morph_weights) = morph_weights {
+        entity.try_insert(morph_weights);
+    }
+}
+
 pub(crate) fn update_mesh(
     mut commands: Commands,
     pending_primitives: Query<PrimitiveData, With<PendingPrimitive>>,
@@ -275,7 +295,7 @@ pub(crate) fn update_mesh(
     // keeps its place if it was waiting
     for ent in removed_primitives.read() {
         if let Ok(mut e) = commands.get_entity(ent) {
-            e.remove::<Mesh3d>();
+            e.remove::<(Mesh3d, SkinnedMesh, MeshMorphWeights)>();
             if !has_definition.contains(ent) {
                 e.remove::<PendingPrimitive>();
             }
@@ -473,14 +493,11 @@ pub(crate) fn update_mesh(
                     warn!("gltf mesh is not loaded");
                     continue;
                 };
-                // remove skin if mesh changed
-                if maybe_existing_mesh.map(|me| &me.0) != Some(mesh.handle()) {
-                    commands.entity(ent).remove::<SkinnedMesh>();
-                }
                 mesh.handle().clone()
             }
         };
-        commands.entity(ent).try_insert(Mesh3d(handle));
+        // skinned meshes and those with morph targets are refused above
+        set_mesh(&mut commands.entity(ent), Mesh3d(handle), None, None);
 
         if maybe_material.is_none() && maybe_material_loading.is_none() {
             let mat = default_material.entry(scene_ent.root).or_insert_with(|| {

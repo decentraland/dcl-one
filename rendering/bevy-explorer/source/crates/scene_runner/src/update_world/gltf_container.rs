@@ -50,6 +50,7 @@ use crate::{
             ShadowCasterOverride,
         },
         mesh_collider::{ColliderType, CtCollider},
+        mesh_renderer::set_mesh,
         trigger_area::CtTrigger,
     },
     ContainerEntity, ContainingScene, OutOfWorld, SceneEntity, SceneSets,
@@ -2501,13 +2502,12 @@ fn expose_gltfs(
 
                 if let Some(mesh) = maybe_mesh {
                     debug!("link mesh");
-                    commands.entity(ent).try_insert(mesh.clone());
-                    // a mesh with morph targets draws only with the entity's weights
-                    if let Some(weights) = maybe_morph_weights {
-                        commands.entity(ent).try_insert(weights.clone());
-                    } else {
-                        commands.entity(ent).remove::<MeshMorphWeights>();
-                    }
+                    set_mesh(
+                        &mut commands.entity(ent),
+                        mesh.clone(),
+                        maybe_skin.cloned(),
+                        maybe_morph_weights.cloned(),
+                    );
                     // write to scene
                     scene.update_crdt(
                         SceneComponentId::MESH_RENDERER,
@@ -2522,10 +2522,6 @@ fn expose_gltfs(
                             })),
                         },
                     );
-                }
-                if let Some(skin) = maybe_skin {
-                    debug!("link skin");
-                    commands.entity(ent).try_insert(skin.clone());
                 }
                 if let Some(collider) = maybe_collider {
                     debug!("link collider");
@@ -2701,13 +2697,23 @@ fn expose_gltfs(
     }
 }
 
-/// The weights an animation gives a linked node's mesh, which the scene entity draws.
+/// The weights an animation gives a linked node's mesh, while the scene entity draws it: the
+/// entity may since be linked to another node, or have a mesh of its own.
 fn update_gltf_linked_morph_weights(
     mut commands: Commands,
-    nodes: Query<(&RendererNodeLink, &MeshMorphWeights), Changed<MeshMorphWeights>>,
+    nodes: Query<
+        (Entity, &RendererNodeLink, &Mesh3d, &MeshMorphWeights),
+        Changed<MeshMorphWeights>,
+    >,
+    linked: Query<(&SceneNodeLink, &Mesh3d)>,
 ) {
-    for (link, weights) in &nodes {
-        commands.entity(link.0).try_insert(weights.clone());
+    for (node, link, mesh, weights) in &nodes {
+        if linked
+            .get(link.0)
+            .is_ok_and(|(scene_link, drawn)| scene_link.gltf_entity == node && drawn == mesh)
+        {
+            commands.entity(link.0).try_insert(weights.clone());
+        }
     }
 }
 

@@ -316,6 +316,31 @@ fn a_changed_primitive_is_neither_charged_nor_deferred() {
     assert_eq!(charged(&app), Duration::from_millis(10));
 }
 
+/// As a `GltfNode` link leaves an entity, whose mesh a `MeshRenderer` then replaces or removes.
+#[test]
+fn a_changed_or_removed_primitive_drops_the_skin_and_morph_weights() {
+    let (mut app, root) = test_app();
+    let boxes = spawn_boxes(&mut app, root, 2);
+    app.update();
+    for entity in &boxes {
+        app.world_mut()
+            .entity_mut(*entity)
+            .insert((SkinnedMesh::default(), MeshMorphWeights::default()));
+    }
+
+    app.world_mut()
+        .entity_mut(boxes[0])
+        .insert(MeshDefinition::Sphere);
+    app.world_mut()
+        .entity_mut(boxes[1])
+        .remove::<MeshDefinition>();
+    app.update();
+
+    assert_eq!(attached(&app, &boxes), 1);
+    assert_eq!(marked::<SkinnedMesh>(&app, &boxes), 0);
+    assert_eq!(marked::<MeshMorphWeights>(&app, &boxes), 0);
+}
+
 #[test]
 fn a_primitive_removed_while_waiting_is_never_attached() {
     let (mut app, root) = test_app();

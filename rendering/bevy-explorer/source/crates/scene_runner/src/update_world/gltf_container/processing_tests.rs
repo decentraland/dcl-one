@@ -1657,17 +1657,20 @@ fn a_node_linked_in_the_tick_its_masks_change_is_linked_with_its_new_collider() 
     );
 }
 
-#[test]
-fn a_linked_node_keeps_the_nodes_morph_weights() {
-    use bevy::render::mesh::morph::MeshMorphWeights;
+fn morph_weights(value: f32) -> MeshMorphWeights {
+    MeshMorphWeights::new(vec![value]).unwrap()
+}
 
-    let mut app = written_app();
+/// A scene entity linked to a node whose mesh has a skin and morph weights of 0.5: the node and
+/// the entity.
+fn linked_morph_node(app: &mut App) -> (Entity, Entity) {
     app.add_systems(PostUpdate, update_gltf_linked_morph_weights);
-    let (root, container) = spawn_written_nodes(&mut app, &["door", "leaf", "frame"]);
-    process_loaded(&mut app, root, container);
-    let leaf = node(&mut app, "leaf");
-    let weights = |values: Vec<f32>| MeshMorphWeights::new(values).unwrap();
-    app.world_mut().entity_mut(leaf).insert(weights(vec![0.5]));
+    let (root, container) = spawn_written_nodes(app, &["door", "leaf", "frame"]);
+    process_loaded(app, root, container);
+    let leaf = node(app, "leaf");
+    app.world_mut()
+        .entity_mut(leaf)
+        .insert((SkinnedMesh::default(), morph_weights(0.5)));
 
     let linked = app
         .world_mut()
@@ -1685,25 +1688,74 @@ fn a_linked_node_keeps_the_nodes_morph_weights() {
         ))
         .id();
     app.update();
-    let linked_weights = |app: &App| {
-        app.world()
-            .get::<MeshMorphWeights>(linked)
-            .map(|weights| weights.weights().to_vec())
-    };
-    assert!(app.world().get::<Mesh3d>(linked).is_some());
-    assert_eq!(linked_weights(&app), Some(vec![0.5]));
+    (leaf, linked)
+}
+
+fn drawn_weights(app: &App, entity: Entity) -> Option<Vec<f32>> {
+    app.world()
+        .get::<MeshMorphWeights>(entity)
+        .map(|weights| weights.weights().to_vec())
+}
+
+#[test]
+fn a_linked_node_keeps_the_nodes_skin_and_morph_weights() {
+    let mut app = written_app();
+    let (leaf, linked) = linked_morph_node(&mut app);
+    assert_eq!(
+        app.world().get::<Mesh3d>(linked),
+        app.world().get::<Mesh3d>(leaf)
+    );
+    assert!(app.world().get::<SkinnedMesh>(linked).is_some());
+    assert_eq!(drawn_weights(&app, linked), Some(vec![0.5]));
 
     // an animation changes the node's weights
-    app.world_mut().entity_mut(leaf).insert(weights(vec![1.0]));
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
     app.update();
-    assert_eq!(linked_weights(&app), Some(vec![1.0]));
+    assert_eq!(drawn_weights(&app, linked), Some(vec![1.0]));
+}
 
-    // linked again, to a node without morph targets
+#[test]
+fn a_node_linked_again_leaves_the_first_nodes_skin_and_morph_weights() {
+    let mut app = written_app();
+    let (leaf, linked) = linked_morph_node(&mut app);
+
     app.world_mut()
         .entity_mut(linked)
         .insert(GltfNodeRequest("door/frame".to_owned()));
     app.update();
-    assert_eq!(linked_weights(&app), None);
+    let frame = node(&mut app, "frame");
+    assert_eq!(
+        app.world().get::<Mesh3d>(linked),
+        app.world().get::<Mesh3d>(frame)
+    );
+    assert!(app.world().get::<SkinnedMesh>(linked).is_none());
+    assert_eq!(drawn_weights(&app, linked), None);
+
+    // the first node's animation goes on
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
+    app.update();
+    assert_eq!(drawn_weights(&app, linked), None);
+}
+
+#[test]
+fn a_linked_entity_with_its_own_mesh_does_not_get_the_nodes_morph_weights() {
+    let mut app = written_app();
+    let (leaf, linked) = linked_morph_node(&mut app);
+
+    let own = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(triangle());
+    set_mesh(
+        &mut app.world_mut().commands().entity(linked),
+        Mesh3d(own),
+        None,
+        None,
+    );
+    app.world_mut().entity_mut(leaf).insert(morph_weights(1.0));
+    app.update();
+    assert!(app.world().get::<SkinnedMesh>(linked).is_none());
+    assert_eq!(drawn_weights(&app, linked), None);
 }
 
 /// The container's masks are written where the model cannot follow them: it is loaded again,
