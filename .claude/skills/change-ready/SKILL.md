@@ -9,7 +9,14 @@ A review finding usually names one site of a wider gap. Find the rest of the gap
 
 Write the answers to steps 1 to 3 in `.agent-work/` as you go, with the exact evidence, and leave out what does not apply to the change. A row you cannot fill from code you opened is an open item, not a pass. A change that alters no behaviour (prose, formatting, a rename of something nothing outside the code reads) needs only step 5.
 
-**A security problem never goes in public**, whether this change causes it or it was already there, and even when the code is public: not in the description, a reply, a commit message, a comment or a test name. A replay, a missing authorization check or access that outlives a sign-out is one. This rule wins over every step below that asks you to list or reply. Keep it in `.agent-work/`, tell the person you work for, and follow [Reporting](../../../rendering/bevy-explorer/docs/guidelines/security.md#reporting) before you publish anything about it, its fix included.
+Read the instructions of the area you change first (the nearest `AGENTS.md`, the role or guideline it names). Where they say what a pull request may tell or must state about a gap, or where a finding is kept, they win over the lines this file asks for.
+
+**Keep a security problem private**, whether this change causes it or it was already there, and even when the code is public. It is one when somebody can get or do what they should not: a claim credited twice by sending it again, a missing authorization check, access that outlives a sign-out. A reconnect that resends state by design is not. This rule wins over every step below:
+
+- Tell the person you work for and follow [Reporting](../../../rendering/bevy-explorer/docs/guidelines/security.md#reporting) as soon as you find it, even when you will push nothing.
+- Put its evidence, trace and location only in the private place that Reporting or the area names. In `.agent-work/`, write only that it was reported, with the rule number when the area has one.
+- Publish no fix, test or reproduction of it, in a draft either, until the maintainers agree to it.
+- In public, write at most the neutral status the area asks for, such as "blocked, details shared privately".
 
 ## 1. State the guarantee
 
@@ -71,6 +78,6 @@ After the last edit and before the push:
 - Prepare the title and description, and read them with the ADRs, docs and comments the change touches, sentence by sentence against the code. Correct what is no longer true, what is missing, and any claim that holds for only some of the rows in steps 2 and 3.
 - List the checks that ran on this head and those that did not.
 
-After the push, update the description and reply on each finding that awaits an answer or whose result changed, with the commit and the test that shows it.
+After the push, update the description and reply on each finding that awaits an answer or whose result changed, with the commit and the test that shows a fix, or the reason, the pending decision or what you could not verify when there is none.
 
-With an open item left, the pull request stays a draft that lists it, within what step 2 allows in public. For a security problem, the draft says nothing and the person you work for decides what happens next. A consumer you could not open does not hold the review once its line says the compatibility is unverified; one you know breaks does. This check replaces no other gate: [engine-pr-ready](../engine-pr-ready/SKILL.md) and [merge verification](../../../docs/pr-merge-verification.md) still apply.
+With an open item left, the pull request stays a draft that lists it, within what the area's instructions, the security rule above and step 2 allow in public. A consumer you could not open does not hold the review once its line says the compatibility is unverified; one you know breaks does. This check replaces no other gate: [engine-pr-ready](../engine-pr-ready/SKILL.md) and [merge verification](../../../docs/pr-merge-verification.md) still apply.
