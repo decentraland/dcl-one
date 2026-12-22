@@ -15,7 +15,7 @@ import type { Hex } from "viem";
 
 import type { ChainId } from "../../model/chain";
 import { manaToken, type ContractData } from "./contracts";
-import { ASSET_TYPE, chainSalt, DOMAIN_TYPES, lower, mismatch } from "./intentParts";
+import { ASSET_TYPE, chainSalt, DOMAIN_TYPES, lower, mismatch, uint } from "./intentParts";
 import type { OnChainTrade, OnChainTradeAsset } from "./sendIntent";
 import type { SigningIntent, TradeCancelIntent } from "./signingIntent";
 
@@ -30,8 +30,13 @@ export type IntentClass = { kind: "existing" } | { kind: "resale"; step: ResaleS
 
 const EXISTING: IntentClass = { kind: "existing" };
 
-const isManaLeg = (leg: OnChainTradeAsset, chainId: ChainId, types: readonly bigint[]) =>
-  types.includes(leg.assetType) && lower(leg.contractAddress) === manaToken(chainId).address;
+// Read as the signer hashes it: a trade built by another screen may carry its numbers as decimal strings or numbers.
+const assetType = (leg: OnChainTradeAsset) => uint(leg.assetType);
+
+const isManaLeg = (leg: OnChainTradeAsset, chainId: ChainId, types: readonly bigint[]) => {
+  const type = assetType(leg);
+  return type !== null && types.includes(type) && lower(leg.contractAddress) === manaToken(chainId).address;
+};
 
 /** A cancellation's class, from the trade's legs: a bid, a primary listing, a resale listing, or none (refused). */
 function cancelClass(intent: TradeCancelIntent): IntentClass {
@@ -40,12 +45,13 @@ function cancelClass(intent: TradeCancelIntent): IntentClass {
   const [give] = sent as [OnChainTradeAsset];
   const [take] = received as [OnChainTradeAsset];
   // A bid: the chain's MANA for one token or one item.
-  if (isManaLeg(give, intent.chainId, [ASSET_TYPE.ERC20]) && (take.assetType === ASSET_TYPE.ERC721 || take.assetType === ASSET_TYPE.COLLECTION_ITEM)) return EXISTING;
+  if (isManaLeg(give, intent.chainId, [ASSET_TYPE.ERC20]) && (assetType(take) === ASSET_TYPE.ERC721 || assetType(take) === ASSET_TYPE.COLLECTION_ITEM)) return EXISTING;
   // A primary listing: one collection item for MANA, or MANA priced in USD.
-  if (give.assetType === ASSET_TYPE.COLLECTION_ITEM && isManaLeg(take, intent.chainId, [ASSET_TYPE.ERC20, ASSET_TYPE.USD_PEGGED_MANA])) return EXISTING;
+  if (assetType(give) === ASSET_TYPE.COLLECTION_ITEM && isManaLeg(take, intent.chainId, [ASSET_TYPE.ERC20, ASSET_TYPE.USD_PEGGED_MANA])) return EXISTING;
   // A resale listing: one token for the chain's MANA.
-  if (give.assetType === ASSET_TYPE.ERC721 && isManaLeg(take, intent.chainId, [ASSET_TYPE.ERC20])) {
-    return { kind: "resale", step: "cancel", chainId: intent.chainId, contract: lower(give.contractAddress), tokenId: give.value };
+  const tokenId = uint(give.value);
+  if (assetType(give) === ASSET_TYPE.ERC721 && tokenId !== null && isManaLeg(take, intent.chainId, [ASSET_TYPE.ERC20])) {
+    return { kind: "resale", step: "cancel", chainId: intent.chainId, contract: lower(give.contractAddress), tokenId };
   }
   return mismatch("intent");
 }

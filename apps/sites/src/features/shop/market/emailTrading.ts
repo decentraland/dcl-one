@@ -1,0 +1,28 @@
+// Whether the web Shop lets the signed-in email account sell, re-price or take down its own resale
+// (`dapps-shop-email-trading`, market/access-rule.ts `emailTradingAccess`). The screens gate on it. The account's in-app
+// signer holds the same switch where it signs (`resaleAuthority.ts`): a screen that shows the buttons can still be refused
+// a signature, never the other way round.
+
+import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
+import { REMOTE_FLAG, useRemoteFlagState } from "@dcl/one-ui/apps/shop/remote-flags";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+
+import { emailTradingAccess, emailTradingToken, marketplaceSession, type MarketplaceAccess } from "@shop/market/access-rule";
+
+import { managedSignIn } from "@/data/lib/auth/typed-data";
+
+/**
+ * For the signed-in account, per render: "on" only for an email account signed in here with its in-app signer, while the
+ * Marketplace is on for everyone and the switch is on; "pending" while either is unread. `token`: the resale in question,
+ * which must be a Polygon collection's wearable or emote; null for a page that checks its token itself.
+ */
+export function useEmailTrading(token: { chainId: number; category: string } | null): MarketplaceAccess {
+  // The Marketplace's own switch, capability and wallet readiness, for its widest audience: only the audience is relaxed.
+  const marketplace = useMarketplaceAccess("everyone");
+  const flag = useRemoteFlagState(REMOTE_FLAG.emailTrading);
+  const wallet = useShopWallet();
+  const session = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false);
+  const signsHere = wallet.host?.walletKind === "managed" && session.kind === "web2" && managedSignIn(session.account) !== null;
+  const access = emailTradingAccess(marketplace, flag, session, signsHere);
+  return access !== "off" && token !== null && !emailTradingToken(token) ? "off" : access;
+}

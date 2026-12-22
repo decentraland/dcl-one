@@ -99,6 +99,17 @@ describe("when the in-app signer classifies an email account's confirmed intent"
       expect(() => intentClass(cancelOf(t))).toThrow(IntentMismatchError);
     });
 
+    it("should read the legs' numbers as the signer hashes them: decimal strings and numbers too, as Create's trades carry them", () => {
+      const loose = (l: OnChainTradeAsset, as: (n: bigint) => unknown) => ({ ...l, assetType: as(l.assetType), value: as(l.value) }) as unknown as OnChainTradeAsset;
+      for (const as of [String, Number] as const) {
+        expect(intentClass(cancelOf(trade([loose(item(), as)], [loose(mana(PRICE, 2n), String)])))).toEqual({ kind: "existing" });
+        expect(intentClass(cancelOf(trade([loose(leg(1n, MANA, PRICE), String)], [loose(token(), as)])))).toEqual({ kind: "existing" });
+        expect(intentClass(cancelOf(trade([loose(token(42n), as)], [loose(mana(), String)])))).toEqual({ kind: "resale", step: "cancel", chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n });
+      }
+      expect(() => intentClass(cancelOf(trade([loose(token(), () => "3.0")], [mana()])))).toThrow(IntentMismatchError);
+      expect(() => intentClass(cancelOf(trade([loose(token(), () => -3)], [mana()])))).toThrow(IntentMismatchError);
+    });
+
     it("should read the MANA of the cancellation's own chain", () => {
       const amoy = { ...cancelOf(trade([token()], [mana()])), chainId: CHAIN.AMOY };
       expect(() => intentClass(amoy)).toThrow(IntentMismatchError);

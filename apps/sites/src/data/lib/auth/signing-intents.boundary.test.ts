@@ -254,6 +254,9 @@ const CONFIRMATION_POINTS: Record<string, { binds: string }> = {
   [`${SHOP}/seller/pages/TokenSell.tsx`]: { binds: `${SHOP}/seller/pages/TokenSell.tsx` },
   [`${SHOP}/seller/components/PrimaryListModal.tsx`]: { binds: `${SHOP}/seller/components/PrimaryListModal.tsx` },
   [`${SHOP}/seller/components/ImportListings.tsx`]: { binds: `${SHOP}/seller/components/ImportListings.tsx` },
+  // Taking one's own listing down: for an email account, the trade read on the press and matched to the listing its list
+  // shows, bound to the removal it reviewed (`resaleAuthority.ts`).
+  [`${SHOP}/seller/components/RemoveListingModal.tsx`]: { binds: `${SHOP}/seller/components/RemoveListingModal.tsx` },
   [`${SHOP}/market/components/OfferDialog.tsx`]: { binds: `${SHOP}/market/components/OfferDialog.tsx` },
   // Cancelling one's own offer: the trade read and matched to the row as the dialog opened, and no other.
   [`${SHOP}/market/components/CancelOfferDialog.tsx`]: { binds: `${SHOP}/market/components/CancelOfferDialog.tsx` },

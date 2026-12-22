@@ -7,23 +7,25 @@
 // MANA. The wallet may be asked up to three times: to take the current listing down, to let the Marketplace move the collection's items, and to sign the listing.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopContractLink, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import { isShopApiError, raisedBeforeTransport } from "@shop/api/client";
-import { explorerTxUrl } from "@shop/checkout/chain/explorer";
+import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { friendlyError, relayLimitText, relayThrottleText } from "@shop/checkout/lib/errors";
 import { myItemsRouteFor } from "@shop/discovery/lib/routes";
 import { fetchToken } from "@shop/market/lib/api";
-import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { latestOffChainMarketplace, marketplaceForTrade, marketplaceVersion } from "@shop/market/lib/contracts";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import type { OnChainTrade } from "@shop/market/lib/sendIntent";
+import type { SigningIntent } from "@shop/market/lib/signingIntent";
 import { sameAddress } from "@shop/model/address";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
-import { assertReviewLive, liveWhile } from "@shop/model/review";
+import { assertReviewLive, liveWhile, ReviewEndedError } from "@shop/model/review";
 import { shopPath } from "@shop/route-pages";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { signedInAs } from "@/data/lib/auth/typed-data";
@@ -43,15 +45,16 @@ import {
 import { useManaRate } from "../../credits/hooks";
 import { ItemDetailRoute } from "../../detail/ItemDetail";
 import { listingLabel } from "../../market/components/AssetTile";
-import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../../market/components/kit";
+import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useRelaysOnly, useShopProvider } from "../../market/components/kit";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
 import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
-import { BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { BlockedBody, DialogHint, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
+import { useEmailTrading } from "../../market/emailTrading";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
 import { MetaTransactionError } from "../../market/lib/metaTx";
-import { cancelTrade, createManaListing, ensureApproval } from "../../market/lib/trades";
+import { ApprovalNotShownError, cancelTrade, createManaListing, ensureApproval, hasApproval, onChainTrade } from "../../market/lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../../market/lib/tx";
 import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
@@ -60,7 +63,9 @@ import { RemoveListing } from "../components/RemoveListingModal";
 import { ActiveListings, useSellerListings } from "../components/ActiveListings";
 import { recoveryOrder, type RecoveryOrder, fetchOwnListings, fetchOwnTrade, listingOf, liveOrders, orderRef, sameListing, sameToken, sameOrder, type ListingRef } from "../../market/purchase/ownListing";
 import { type CancelledOrder, cancelledOrderConflict, legacyConflict, postListingWithRetry } from "../lib/import";
+import { reviewedListing } from "../lib/emailResale";
 import { patchManageCaches } from "../lib/manage-cache";
+import { emailTradingNow, forResale, resaleHolds, reviewResale, type ReviewedListing } from "../lib/resaleAuthority";
 import styles from "./TokenSell.module.css";
 
 const DAY = 86_400_000;
@@ -73,6 +78,15 @@ const STEP_TEXT: Record<Step, string> = {
   sign: "Sign the listing in your wallet…",
   publish: "Publishing your listing…",
 };
+/** An email account's in-app wallet asks nobody: the steps only say what happens. */
+const IN_APP_STEP_TEXT: Record<Step, string> = {
+  cancel: "Taking the current listing down…",
+  approve: "Letting the Marketplace sell items of this collection…",
+  sign: "Signing the listing…",
+  publish: "Publishing your listing…",
+};
+/** The web Shop stopped letting this email account sell, as this page last read it: nothing more is signed. */
+const EMAIL_TRADING_OFF = "Selling from this account isn't available right now.";
 
 type Phase =
   | { kind: "form" }
@@ -98,6 +112,16 @@ class ListingDatePassedError extends Error {
   override name = "ListingDatePassedError";
 }
 
+/** The web Shop doesn't let this email account sell now (`reviewResale`): nothing was confirmed or signed. */
+class EmailTradingOffError extends Error {
+  override name = "EmailTradingOffError";
+}
+
+/** The same listing, read again, on the same terms as reviewed. */
+function sameReviewed(read: ReviewedListing | null, reviewed: ReviewedListing): boolean {
+  return read !== null && read.venue === reviewed.venue && read.priceWei === reviewed.priceWei && read.expiration === reviewed.expiration;
+}
+
 /**
  * The Shop's own word that it took no listing: it read the signed one and refused it. Not a 409, which it also answers for a
  * signature it already holds, nor what a gateway answers for it.
@@ -107,8 +131,11 @@ function listingRefused(error: unknown): boolean {
   return isShopApiError(error) && [400, 401, 403].includes(error.status) && (error.body as { ok?: unknown } | null)?.ok === false;
 }
 
-/** How listing it ended when `step` threw. `removed`: its earlier listing is already down. */
-function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder): Phase {
+/**
+ * How listing it ended when `step` threw. `removed`: its earlier listing is already down. `relaysOnly`: an email account's,
+ * which never sends a step itself, so a relay that sent nothing is a failure, not a fee to pay.
+ */
+function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder, relaysOnly = false): Phase {
   if (error instanceof ListingChangedError) return { kind: "changed" };
   const orderRefusal = step === "publish" && isShopApiError(error) && (error.body as { ok?: unknown } | null)?.ok === false &&
     (legacyConflict(error) || (error.status === 503 && error.code === "order_lookup_unavailable"));
@@ -129,6 +156,7 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   });
   // The Estate isn't the one the page shows, or couldn't be read: nothing is signed for it.
   if (error instanceof EstateCheckError) return failed(error.why);
+  if (error instanceof EmailTradingOffError) return failed(EMAIL_TRADING_OFF, false);
   // Signed and sent to the Shop: its words are read as its own, never as the wallet's.
   if (orderRefusal) {
     if (cancelledOrderConflict(error, cancelledOrder)) {
@@ -142,18 +170,40 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", wait: error.wait, step };
   const throttle = relayThrottleText(error);
   if (throttle) return failed(throttle);
-  if (error instanceof MetaTransactionError) return step === "cancel" ? { kind: "pays" } : failed(relayLimitText(error) ?? "The step with no network fee isn't available right now.");
+  if (error instanceof MetaTransactionError) return step === "cancel" && !relaysOnly ? { kind: "pays" } : failed(relayLimitText(error) ?? "The step with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(token.chainId)} for the network fee.`);
   if (isTxReverted(error)) return failed("The network rejected it.");
   return failed(friendlyError(error, "Try again in a moment."));
 }
 
-/** Why this account can't list the token now; null when it can. `sendsItself`: its wallet sends a step, so it needs the network. */
-function useSellBlock(token: TokenRecord, sendsItself: boolean): Block | null {
+/**
+ * What selling asks of an email account first when the Marketplace can't move the collection's items yet: a permission
+ * that covers the whole collection and lasts until it is revoked. `asks`: it is missing, so it will be asked for.
+ * Otherwise it may be: the permission couldn't be read.
+ */
+function SellApprovalNotice({ chainId, contract, asks }: { chainId: ChainId; contract: string; asks: boolean }) {
+  const name = `Decentraland Marketplace ${marketplaceVersion({ contract, chainId }) ?? ""}`.trim();
+  return (
+    <DialogHint testId="shop-sell-approval">
+      Selling uses <ShopContractLink name={name} href={explorerAddressUrl(chainId, contract)} /> on {chainLabel(chainId)}.{" "}
+      {asks ? (
+        <>Selling first lets it transfer all your items in this collection until you revoke that permission.</>
+      ) : (
+        <>If you haven&apos;t approved it, selling first lets it transfer all your items in this collection until you revoke that permission.</>
+      )}
+    </DialogHint>
+  );
+}
+
+/**
+ * Why this account can't list the token now; null when it can. `sendsItself`: its wallet sends a step, so it needs the
+ * network. `managed`: an email account's in-app wallet signs, where the web Shop lets it sell this token.
+ */
+function useSellBlock(token: TokenRecord, sendsItself: boolean, managed: boolean): Block | null {
   const { account } = useShopWallet();
   const owner = useIsOwner(token);
-  const signer = useSignerBlock({ what: "Listing an item", managed: false, sendsOn: sendsItself ? (token.chainId as ChainId) : null });
+  const signer = useSignerBlock({ what: "Listing an item", managed, sendsOn: sendsItself ? (token.chainId as ChainId) : null });
   if (!account) return signer;
   if (!owner)
     return {
@@ -170,7 +220,11 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account } = useShopWallet();
-  const provider = useShopProvider();
+  // An email account sells only where the web Shop lets it (`useEmailTrading`), with its in-app wallet, through the relay.
+  const relaysOnly = useRelaysOnly();
+  const trading = useEmailTrading(token);
+  const managed = relaysOnly && trading === "on";
+  const provider = useShopProvider({ managed });
   const rate = useManaRate().data;
   // The listing this sale replaces, as it was when the dialog opened: another one is never taken down for it.
   // A listing this page saw cancelled is down, whatever the index still says of it.
@@ -195,12 +249,33 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const attempts = useReviewAttempts(changed || moved);
   const chainId = token.chainId as ChainId;
   // Off Polygon the wallet sends the approval, and what takes a listing down, itself; a classic order's cancellation, always.
+  // An email account never does: what the relay can't take, it doesn't sell.
   const classic = replaces && current.kind === "order";
-  const pays = !isPolygon(chainId) || classic || phase.kind === "pays";
+  const pays = !relaysOnly && (!isPolygon(chainId) || classic || phase.kind === "pays");
   // An Estate is listed bound to the parcels its page shows: the Marketplace sells it only with their fingerprint.
   const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId, tokenId: token.tokenId }, true, "sell");
   const book = useSellerListings(token);
-  const signer = useSellBlock(token, pays);
+  const signer = useSellBlock(token, pays, managed);
+  // An email account replaces only a signed listing in MANA, which the relay takes down with no fee.
+  const emailBlock: Block | null = !relaysOnly || !replaces ? null : classic ? {
+    text: <>{<TokenNameText token={token} />} is on sale with an older kind of listing. Remove it from a web3 wallet before you change its price.</>,
+  } : current.price === null ? {
+    text: <>The listing of {<TokenNameText token={token} />} isn&apos;t priced in MANA, so its price can&apos;t be changed from this account.</>,
+  } : null;
+  // The Marketplace's permission over the collection, read as the dialog opens: an email account is shown what it covers
+  // before it is asked for, and asked for nothing it wasn't shown (`ensureApproval`'s `shown`).
+  const marketplace = latestOffChainMarketplace(chainId);
+  const approvalKey = ["resale-approval", chainId, token.contractAddress.toLowerCase(), marketplace.address.toLowerCase(), account?.toLowerCase()];
+  const approval = useQuery({
+    queryKey: approvalKey,
+    queryFn: () => hasApproval({ contractAddress: token.contractAddress, chainId, owner: account!, operator: marketplace.address }),
+    enabled: managed && !!account,
+    retry: false,
+  });
+  /** Listing found the permission missing after the review said nothing of it, so it asked for nothing. */
+  const [needed, setNeeded] = useState(false);
+  // Held, the review says nothing of it. Missing, it says it will be asked for. Unread, or a read that failed, that it may.
+  const notice = !managed ? null : needed ? "asks" : approval.isError ? "may" : approval.data === false ? "asks" : approval.data === true ? null : "may";
   const active = liveOrders(book.data ?? [], dead, removed ? current : null);
   const multiple = active.length > 1;
   const bookBlock: Block | null = book.isError ? {
@@ -210,7 +285,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     text: "Remove the extra listings before changing the price.",
     action: <DialogButton variant="primary" onClick={() => navigate(shopPath("tokenCancel", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>Manage listings</DialogButton>,
   } : null;
-  const block: Block | null = signer ?? bookBlock ?? (estate.empty ? { text: estate.empty } : null);
+  const block: Block | null = signer ?? emailBlock ?? bookBlock ?? (estate.empty ? { text: estate.empty } : null);
   const network = manaNetworkOf(chainId);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
@@ -227,7 +302,16 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     // The date was checked as the form drew: a dialog left open past it lists nothing.
     if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
     // The confirmation, under the sign-in it was given with: another one since signs and relays nothing of it.
-    const review = liveWhile(attempts.begin(), signedInAs(account));
+    const confirmedAs = liveWhile(attempts.begin(), signedInAs(account));
+    let review = confirmedAs;
+    /** An email account's operation as reviewed on this press (`reviewResale`), every step of which is bound to it. */
+    let resale: object | null = null;
+    /** The listing it replaces, as read and matched before anything was asked. */
+    let reviewedTrade: { id: string; listing: ReviewedListing } | null = null;
+    const bound = <I extends SigningIntent>(intent: I) => {
+      const confirmed = confirmIntent(intent);
+      return resale ? forResale(confirmed, resale) : confirmed;
+    };
     let step = "approve" as Step;
     let down = removed;
     let cancelledOrder = removal === "trade" ? undefined : removal;
@@ -261,6 +345,33 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     try {
       go("approve");
       await checkToken();
+      if (managed) {
+        // Read and matched before anything is asked: the listing this replaces, signed by this account on a deployed
+        // marketplace, at the price on screen. What is reviewed is that listing, this price and this date, and whether the
+        // permission was shown.
+        if (!(expiresAtMs > now())) throw new ListingDatePassedError();
+        const first = await readCurrent();
+        if (first && (first.kind !== "trade" || current?.price == null)) throw new ListingChangedError();
+        const listing = first ? await reviewedListing(first.trade, token, account, current!.price!) : null;
+        if (first && !listing) throw new ListingChangedError();
+        if (first && listing) reviewedTrade = { id: first.trade.id, listing };
+        resale = reviewResale(
+          {
+            op: listing ? "editPrice" : "sell",
+            account,
+            chainId,
+            contract: token.contractAddress,
+            tokenId: BigInt(token.tokenId),
+            disclosed: notice !== null,
+            current: listing,
+            next: { priceWei: amount, expiresAtMs },
+          },
+          () => confirmedAs.live(),
+        );
+        if (!resale) throw new EmailTradingOffError();
+        const held = resale;
+        review = liveWhile(confirmedAs, () => resaleHolds(held));
+      }
       // Another permission for this collection can hold the queue. The catalogue can still
       // show the same token when another order has appeared in the meantime.
       const recheck = async () => {
@@ -274,13 +385,18 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         if (!(expiresAtMs > now())) throw new ListingDatePassedError();
       };
       // The permission as confirmed here: this collection, to the marketplace a new listing is signed on, by this seller.
-      const permission = confirmIntent({ kind: "operatorGrant", account, chainId, registry: token.contractAddress.toLowerCase(), operator: latestOffChainMarketplace(chainId).address });
+      const permission = bound({ kind: "operatorGrant", account, chainId, registry: token.contractAddress.toLowerCase(), operator: latestOffChainMarketplace(chainId).address });
       await guardStep(intentProvider(provider, permission, () => review.live()), (to) =>
-        ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, beforeAsk }),
+        ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account, beforeAsk, ...(resale ? { shown: notice !== null } : {}) }),
       );
       // A permission granted while queued skips beforeAsk. Recheck even in that case
       // before cancelling any listing or signing a new one.
       const old = await recheck();
+      // An email account takes down only the listing it reviewed, as it was then: another one, or the same one changed,
+      // is a listing that changed.
+      if (resale && (old ? !reviewedTrade || old.kind !== "trade" || old.trade.id !== reviewedTrade.id || !sameReviewed(await reviewedListing(old.trade, token, account, reviewedTrade.listing.priceWei), reviewedTrade.listing) : reviewedTrade !== null)) {
+        throw new ListingChangedError();
+      }
       if (old) {
         await estate.fingerprint();
         // The date once more, right before the listing on sale goes down: a replacement past it couldn't be listed.
@@ -288,7 +404,16 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         go("cancel");
         if (old.kind === "trade") {
           const trade = old.trade;
-          await guardStep(provider, (to) => cancelTrade({ ...to, review, trade, mode: isPolygon(chainId) && !paid ? "gasless-only" : "direct", wait }));
+          if (resale) {
+            // What the account confirmed: this one trade, on the marketplace it was signed for, by its signer.
+            const venue = marketplaceForTrade({ contract: trade.contract, chainId: trade.chainId });
+            if (!venue) throw new ListingChangedError();
+            const signer = account.toLowerCase();
+            const cancellation = bound({ kind: "tradeCancel", account: signer, chainId, venue: venue.address, trade: onChainTrade(trade, signer) as unknown as OnChainTrade });
+            await guardStep(intentProvider(provider, cancellation, () => review.live()), (to) => cancelTrade({ ...to, review, trade, mode: "gasless-only", wait }));
+          } else {
+            await guardStep(provider, (to) => cancelTrade({ ...to, review, trade, mode: isPolygon(chainId) && !paid ? "gasless-only" : "direct", wait }));
+          }
           down = true;
           setRemoval("trade");
           markListingCancelled(qc, trade.id);
@@ -306,7 +431,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       const fingerprint = await estate.fingerprint({ tries: 3 });
       if (!(expiresAtMs > now())) throw new ListingDatePassedError();
       // The listing as confirmed here: this token, this price to this account, until this date.
-      const confirmed = confirmIntent({
+      const confirmed = bound({
         kind: "listing",
         account,
         chainId,
@@ -336,7 +461,22 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // the token again.
       if (down || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       if (error instanceof ListingDatePassedError) return setPhase({ kind: "form" });
-      setPhase(sellFailure(error, step, current !== null && down, token, cancelledOrder));
+      // What the permission covers is said before it is asked for: the review shows it, and another press goes on.
+      if (error instanceof ApprovalNotShownError) {
+        qc.setQueryData(approvalKey, false);
+        setNeeded(true);
+        return setPhase({ kind: "review" });
+      }
+      // The permission may have gone through on the way: the next review reads it again.
+      if (managed) {
+        setNeeded(false);
+        void qc.invalidateQueries({ queryKey: approvalKey });
+      }
+      // The web Shop stopped letting this account sell while it went on, and the in-app wallet signed nothing more for it:
+      // that is what it says. A step that went out, or may have, still says so.
+      const refused = error instanceof ReviewEndedError || (error as { code?: unknown } | null)?.code === 4100;
+      const ended = resale !== null && refused && !emailTradingNow() ? new EmailTradingOffError() : error;
+      setPhase(sellFailure(ended, step, current !== null && down, token, cancelledOrder, relaysOnly));
     }
   }
 
@@ -349,13 +489,14 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     working: heading,
     pays: heading,
     pending: "Still confirming",
-    unknown: phase.kind === "unknown" && phase.step === "publish" ? "Check your listing" : "Check your wallet",
+    unknown: (phase.kind === "unknown" && phase.step === "publish") || managed ? "Check your listing" : "Check your wallet",
     changed: "This listing changed",
     error: "Oops! Something went wrong",
     done: "Your item is on sale!",
   };
+  const stepText = managed ? IN_APP_STEP_TEXT : STEP_TEXT;
   const status: Partial<Record<Phase["kind"], string>> = {
-    working: phase.kind === "working" ? STEP_TEXT[phase.step] : "",
+    working: phase.kind === "working" ? stepText[phase.step] : "",
     pending: `${chainLabel(chainId)} hasn't confirmed it yet, and nothing was listed.`,
     unknown: "We couldn't tell how it ended.",
     done: `${name} is now on sale.`,
@@ -469,12 +610,27 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
               </dd>
             </div>
           </dl>
-          <DialogWarning testId="shop-sell-warning">
-            Anyone can buy it at this price, so check it before you go on.
-            {" Your wallet may first ask to let the Marketplace sell items of this whole collection."}
-            {replaces ? " Then it takes the current listing down and signs the new one." : ""}
-            {pays ? ` Your wallet pays the network fee on ${chainLabel(chainId)}.` : ""}
-          </DialogWarning>
+          {managed ? (
+            <>
+              <DialogWarning testId="shop-sell-warning">
+                Anyone can buy it at this price, so check it before you go on.
+                {replaces ? " The current listing is taken down first, and then the new one is listed." : ""}
+              </DialogWarning>
+              {needed ? (
+                <Alert tone="warning" role="alert" data-testid="shop-sell-approval-needed">
+                  The Marketplace needs your permission first. Review it and sell again.
+                </Alert>
+              ) : null}
+              {notice ? <SellApprovalNotice chainId={chainId} contract={marketplace.address} asks={notice === "asks"} /> : null}
+            </>
+          ) : (
+            <DialogWarning testId="shop-sell-warning">
+              Anyone can buy it at this price, so check it before you go on.
+              {" Your wallet may first ask to let the Marketplace sell items of this whole collection."}
+              {replaces ? " Then it takes the current listing down and signs the new one." : ""}
+              {pays ? ` Your wallet pays the network fee on ${chainLabel(chainId)}.` : ""}
+            </DialogWarning>
+          )}
           <DialogCtas stack>
             <DialogButton variant="secondary" onClick={() => setPhase({ kind: "form" })}>
               Back
@@ -486,7 +642,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         </DialogBody>
       ) : null}
 
-      {phase.kind === "working" ? <ProcessingBody text={STEP_TEXT[phase.step]} /> : null}
+      {phase.kind === "working" ? <ProcessingBody text={stepText[phase.step]} /> : null}
 
       {phase.kind === "pays" && !block && !changed ? (
         <DialogBody testId="shop-sell-pays">
@@ -541,7 +697,15 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
             phase.step === "publish" ? (
               <>You signed the listing of {named}, and we couldn&apos;t tell whether it was published. Check whether it&apos;s on sale in My items before you list it again.</>
             ) : phase.step === "cancel" ? (
-              <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check your wallet&apos;s activity and My items before you try again.</>
+              managed ? (
+                <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check My items before you try again.</>
+              ) : (
+                <>We couldn&apos;t tell whether the current listing of {named} was taken down, so it wasn&apos;t listed again. Check your wallet&apos;s activity and My items before you try again.</>
+              )
+            ) : managed ? (
+              <>
+                We couldn&apos;t tell whether the Marketplace&apos;s permission went through, so {named} wasn&apos;t listed. Wait a few minutes before you try again.{gone}
+              </>
             ) : (
               <>
                 We couldn&apos;t tell whether the Marketplace&apos;s permission went out, so {named} wasn&apos;t listed. Check your wallet&apos;s activity before you try again.{gone}
