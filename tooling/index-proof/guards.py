@@ -33,9 +33,20 @@ def uncommented(source):
     return "".join(kept) + source[at:]
 
 
+def rust(path):
+    return uncommented(path.read_text())
+
+
+def only(pattern, source, name):
+    found = re.findall(pattern, source, re.S)
+    if len(found) != 1:
+        raise ValueError(f"Expected one supported {name} guard")
+    return found[0]
+
+
 def guards():
-    jobs = (SERVICE / "jobs/src/lib.rs").read_text()
-    check, = re.findall(r"pub async fn check\(&self, tx: &mut PgConnection\) -> Result<\(\), FenceError> \{(.*?)\n    }", jobs, re.S)
+    jobs = rust(SERVICE / "jobs/src/lib.rs")
+    check = only(r"pub async fn check\(&self, tx: &mut PgConnection\) -> Result<\(\), FenceError> \{(.*?)\n    }", jobs, "fence")
     prefix, predicate = check.rsplit("if ", 1)
     expected = """let current: Option<i64> = sqlx::query_scalar(
         "SELECT generation FROM ops.job_lease_fence WHERE namespace = $1 AND name = $2 FOR SHARE",
@@ -49,8 +60,8 @@ def guards():
         raise ValueError("unexpected fence precondition")
     test, = re.findall(r"^(current == Some\(self\.generation\)) \{\s*Ok\(\(\)\)\s*} else \{\s*"
                        r"Err\(FenceError::Fenced \{[^{}]*}\)\s*}\s*$", predicate)
-    scan = (SERVICE / "chain-index/src/runtime/scan.rs").read_text()
-    admits, = re.findall(r"pub fn admits\(self, estimate: usize\) -> bool \{\s*([^{}]+?)\s*}", scan)
+    scan = rust(SERVICE / "chain-index/src/runtime/scan.rs")
+    admits = only(r"pub fn admits\(self, estimate: usize\) -> bool \{\s*([^{}]+?)\s*}", scan, "budget")
     if admits != "!self.first_window_used || estimate.max(1) <= self.remaining":
         raise ValueError("unsupported budget expression")
     return test, admits

@@ -208,6 +208,83 @@ export function createRendererConformanceSuite(options: RendererConformanceOptio
       });
     }
 
+    describe('tool surface', () => {
+      it('is absent or complete, and accepts and clears overlays and previews', () => {
+        const tools = renderer.tools;
+        if (!tools) return;
+        for (const method of [
+          'capturePointer',
+          'onPointer',
+          'setOverlay',
+          'setPreviewMesh',
+          'setEntitiesHidden',
+        ] as const) {
+          expect(typeof tools[method]).toBe('function');
+        }
+        const off = tools.onPointer(() => {});
+        expect(typeof off).toBe('function');
+        off();
+        tools.setOverlay('conformance', [
+          { kind: 'ring', center: { x: 1, y: 0, z: 1 }, radius: 2, color: [1, 1, 1] },
+        ]);
+        tools.setOverlay('conformance', null);
+        tools.setPreviewMesh('conformance', {
+          positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]),
+          indices: new Uint32Array([0, 1, 2]),
+          color: [1, 1, 1, 1],
+        });
+        tools.setPreviewMesh('conformance', null);
+        tools.capturePointer(true);
+        tools.capturePointer(false);
+      });
+
+      it('draws copies of a model only when it says it can, and accepts and clears them', () => {
+        const tools = renderer.tools;
+        if (!tools) return;
+        if (tools.instancing) expect(typeof tools.setInstances).toBe('function');
+        if (!tools.setInstances) return;
+        const at = (x: number) => ({
+          position: { x, y: 0, z: 1 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          scale: { x: 1, y: 1, z: 1 },
+        });
+        tools.setInstances('conformance', {
+          src: 'models/conformance.glb',
+          instances: new Map([
+            [1, at(1)],
+            [2, at(2)],
+          ]),
+        });
+        tools.setInstances('conformance', {
+          src: 'models/conformance.glb',
+          instances: new Map([[2, at(3)]]),
+        });
+        tools.setInstances('conformance', null);
+        tools.setInstances('conformance', null); // clearing twice is harmless
+      });
+
+      it('names a preview kind, and accepts a textured, multi-part live mesh', () => {
+        const tools = renderer.tools;
+        if (!tools) return;
+        expect(['mesh', 'model'].includes(tools.preview ?? 'mesh')).toBe(true);
+        tools.setPreviewMesh('conformance-parts', {
+          positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1]),
+          normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+          colors: new Float32Array(16).fill(1),
+          uvs: new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
+          indices: new Uint32Array([0, 1, 2, 1, 3, 2]),
+          color: [1, 1, 1, 1],
+          parts: [
+            { indices: new Uint32Array([0, 1, 2]) },
+            { indices: new Uint32Array([1, 3, 2]), roughness: 0.5 },
+          ],
+        });
+        tools.setPreviewMesh('conformance-parts', null);
+        // Removing an id that was never put must be harmless.
+        tools.setPreviewMesh('conformance-never', null);
+      });
+    });
+
     describe('teardown', () => {
       it('disposes idempotently without throwing', () => {
         renderer.dispose();

@@ -50,6 +50,7 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
         secondaryAction={
           <CopyFeedback
             value={community.copyHref}
+            copiedLabel={text.placeDetail.copied}
             successAnnouncement={text.communityLinkCopied}
             errorAnnouncement={text.communityLinkCopyFailed}
           >

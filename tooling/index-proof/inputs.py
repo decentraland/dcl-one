@@ -5,6 +5,8 @@ import re
 import subprocess
 import sys
 
+from guards import uncommented
+
 ROOT = Path(__file__).resolve().parents[2]
 CATALYST = "services/catalyst/"
 MARKET = CATALYST + "shop/src/market/"
@@ -85,10 +87,10 @@ def review_bytes(path, data):
 
 def switch(data, field):
     # Include the full clap attribute and each runtime assignment, even
-    # when formatted across lines.
+    # when formatted across lines. A commented-out declaration has no effect.
     config = rb"#\[arg\([^]]*\)\]\s*pub marketplace_index_" + field + rb"\s*:[^,]+,"
     wiring = rb"\b" + field + rb"\s*:[^,]+,"
-    return re.findall(config + b"|" + wiring, data)
+    return re.findall(config + b"|" + wiring, uncommented(data.decode()).encode())
 
 
 def switches(data):
