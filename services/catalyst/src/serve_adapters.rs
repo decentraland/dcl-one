@@ -382,7 +382,11 @@ impl explore::api::map::LandMarket for ShopLandMarket {
         use explore::api::map::build;
         use shop::market::land_map;
         Box::pin(async move {
-            let land_map::LandMarketMarks { ready, marks } = land_map::land_market_marks(
+            let land_map::LandMarketMarks {
+                ready,
+                marks,
+                can_idle,
+            } = land_map::land_market_marks(
                 &self.0,
                 conn,
                 chain_id,
@@ -393,7 +397,11 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             )
             .await
             .map_err(land_market_error)?;
-            Ok(build::Marks { ready, marks })
+            Ok(build::Marks {
+                ready,
+                marks,
+                can_idle,
+            })
         })
     }
 

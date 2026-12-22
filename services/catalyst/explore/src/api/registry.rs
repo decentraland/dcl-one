@@ -914,8 +914,10 @@ async fn forward(
     }
     url.set_query(uri.query());
     let backend = if native { "native" } else { "upstream" };
-    let share = (read == Read::Denylist).then_some(&*MODERATION_PERMITS);
-    let Some(_permits) = slots(share, &PERMITS, SLOT_WAIT).await else {
+    // Only moderation reads take a slot of the first limit.
+    let limits = [&*MODERATION_PERMITS, &*PERMITS];
+    let limits = &limits[usize::from(read != Read::Denylist)..];
+    let Some(_permits) = slots(limits, SLOT_WAIT).await else {
         BACKEND_REQUESTS.handle([backend, "busy"]).increment(1);
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -991,33 +993,17 @@ async fn forward(
     })
 }
 
-/// A backend slot, waiting at most `wait` for one to free up.
-pub(crate) async fn slot(
-    permits: &Semaphore,
+/// A slot of each limit, in order, all within `wait`.
+pub(crate) async fn slots<'a>(
+    limits: &[&'a Semaphore],
     wait: Duration,
-) -> Option<tokio::sync::SemaphorePermit<'_>> {
-    tokio::time::timeout(wait, permits.acquire())
-        .await
-        .ok()?
-        .ok()
-}
-
-/// A slot of `share`, when the read has one, and then of `permits`, both
-/// within `wait`.
-async fn slots<'a>(
-    share: Option<&'a Semaphore>,
-    permits: &'a Semaphore,
-    wait: Duration,
-) -> Option<(
-    Option<tokio::sync::SemaphorePermit<'a>>,
-    tokio::sync::SemaphorePermit<'a>,
-)> {
+) -> Option<Vec<tokio::sync::SemaphorePermit<'a>>> {
     tokio::time::timeout(wait, async {
-        let share = match share {
-            Some(share) => Some(share.acquire().await.ok()?),
-            None => None,
-        };
-        Some((share, permits.acquire().await.ok()?))
+        let mut held = Vec::with_capacity(limits.len());
+        for limit in limits {
+            held.push(limit.acquire().await.ok()?);
+        }
+        Some(held)
     })
     .await
     .ok()?
@@ -1297,19 +1283,19 @@ mod tests {
             Semaphore::new(IN_FLIGHT),
         );
         let mut stalled = Vec::new();
-        while let Some(held) = slots(Some(&share), &permits, SLOT_WAIT).await {
+        while let Some(held) = slots(&[&share, &permits], SLOT_WAIT).await {
             stalled.push(held);
         }
         assert_eq!(stalled.len(), MODERATION_IN_FLIGHT);
         let mut metadata = Vec::new();
-        while let Some(held) = slots(None, &permits, Duration::ZERO).await {
+        while let Some(held) = slots(&[&permits], Duration::ZERO).await {
             metadata.push(held);
         }
         assert_eq!(metadata.len(), IN_FLIGHT - MODERATION_IN_FLIGHT);
         // Neither wait keeps a slot of the share while the gateway is full.
         stalled.pop();
-        metadata.push(slots(None, &permits, SLOT_WAIT).await.unwrap());
-        assert!(slots(Some(&share), &permits, SLOT_WAIT).await.is_none());
+        metadata.push(slots(&[&permits], SLOT_WAIT).await.unwrap());
+        assert!(slots(&[&share, &permits], SLOT_WAIT).await.is_none());
         assert_eq!(share.available_permits(), 1);
     }
 

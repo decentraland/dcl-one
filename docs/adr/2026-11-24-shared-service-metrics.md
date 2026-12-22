@@ -236,7 +236,7 @@ Periodic workers report completed runs by outcome, duration, active passes and t
 | Index cursor lag, publication, mirror progress and freshness | `services/catalyst/src/index/metrics.rs` | Index |
 | Scene Insights HTTP requests, store reads, access checks, signature RPC calls and live tails | `services/catalyst/scene-insights/src/metrics.rs` and the [service metric guide](../../services/catalyst/scene-insights/README.md#service-metrics) | Scene Insights |
 | Profile image jobs and renderer runs | `services/catalyst/social/src/profile_images/worker.rs` | Profile-images |
-| Pulse handshakes, simulation and clustering | `services/catalyst/comms/src/pulse/metrics.rs` | Pulse |
+| Pulse handshakes, connections, simulation and clustering | `services/catalyst/comms/src/pulse/metrics.rs` and `services/catalyst/comms/src/pulse/metrics/`; the series are listed in [`services/catalyst/docs/metrics/pulse.md`](../../services/catalyst/docs/metrics/pulse.md) | Pulse |
 | Message delivery, latency, batch failures and connectivity | `services/catalyst/message-router/src/metrics.rs` | Message router |
 
 The complete declaration groups for serve are composed in `services/catalyst/src/serve_lifecycle.rs`. A family with no observations may be absent until its first use. For the content sync worker, `time() - content_sync_last_heartbeat_timestamp_seconds` gives the age of its last successfully persisted heartbeat in seconds.
