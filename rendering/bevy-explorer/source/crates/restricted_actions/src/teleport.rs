@@ -527,22 +527,20 @@ pub(crate) fn handle_out_of_world(
         return;
     };
 
-    // The lifecycle gives every scene it lists a context or a load state. One with neither, or
-    // whose entity is gone, never becomes ready.
-    let state = scenes
+    // The lifecycle does not count a scene whose entity is gone, or has neither a context nor a
+    // load state, as spawned: it spawns the scene again under the same hash.
+    let Some((maybe_context, maybe_loadstate, maybe_collider_data)) = scenes
         .get_mut(*scene)
         .ok()
-        .filter(|(context, loadstate, _)| context.is_some() || loadstate.is_some());
-    if state.is_none() {
-        warn!("scene {hash} has no load state, returning to world as a failed load");
-    }
+        .filter(|(context, loadstate, _)| context.is_some() || loadstate.is_some())
+    else {
+        debug!("scene {hash} has no state, waiting for it to spawn again");
+        return;
+    };
 
     // A failed load is terminal, with or without a context: a scene whose main js could not be
-    // fetched has one and never ticks past its spawn tick. A scene without state is as
-    // terminal, so it lets the player in the same way.
-    let Some((maybe_context, maybe_loadstate, maybe_collider_data)) =
-        state.filter(|(_, loadstate, _)| !matches!(loadstate, Some(SceneLoading::Failed)))
-    else {
+    // fetched has one and never ticks past its spawn tick.
+    if matches!(maybe_loadstate, Some(SceneLoading::Failed)) {
         debug!("failed, returning to world");
         end_landing(
             &mut commands,
@@ -558,7 +556,7 @@ pub(crate) fn handle_out_of_world(
             false,
         ));
         return;
-    };
+    }
 
     if let Some(context) = maybe_context {
         // A frozen scene (inspector /freeze_scene, or the editor-mode auto-freeze at tick 3) is as
@@ -641,7 +639,7 @@ pub(crate) fn handle_out_of_world(
         return;
     }
 
-    debug!("scene not loaded: {maybe_loadstate:?}");
+    debug!("scene not loaded");
 }
 
 #[cfg(test)]
@@ -1533,36 +1531,41 @@ mod tests {
         assert_eq!(last_named(&world, player), Some(("roof", false)));
     }
 
-    // A listed scene with no context and no load state, or whose entity is gone, never becomes
-    // ready: the player goes in where they are, as for a failed load.
+    // The lifecycle spawns such a scene again under the same hash: the landing waits for it and
+    // keeps the spawn point it names.
     #[test]
-    fn a_scene_without_state_lets_the_player_in_as_a_failed_load() {
-        for case in ["no context or load state", "entity gone"] {
+    fn a_scene_without_state_holds_the_player_until_it_spawns_again() {
+        for entity_gone in [false, true] {
             let (mut world, player) = landing(Some("roof"), Some((None, two_spawn_points())));
-            let scene = world.resource::<LiveScenes>().scenes["scene"];
-            match case {
-                "entity gone" => {
-                    world.despawn(scene);
-                }
-                _ => {
-                    world.entity_mut(scene).remove::<RendererSceneContext>();
-                }
+            let stale = world.resource::<LiveScenes>().scenes["scene"];
+            let context = world
+                .entity_mut(stale)
+                .take::<RendererSceneContext>()
+                .unwrap();
+            if entity_gone {
+                world.despawn(stale);
             }
 
             world.run_system_once(handle_out_of_world).unwrap();
 
-            assert!(!world.entity(player).contains::<OutOfWorld>(), "{case}");
-            assert_eq!(
-                returned(&world),
-                vec![ReturnedToWorld::SceneLoadFailed],
-                "{case}"
-            );
+            let held = world.entity(player).get::<OutOfWorld>().unwrap();
+            assert_eq!(held.spawn_point().map(String::as_str), Some("roof"));
+            assert_eq!(returned(&world), vec![], "entity gone: {entity_gone}");
+
+            let spawned_again = world.spawn((SceneHash("scene".to_owned()), context)).id();
+            world
+                .resource_mut::<LiveScenes>()
+                .scenes
+                .insert("scene".to_owned(), spawned_again);
+            world.run_system_once(handle_out_of_world).unwrap();
+
+            assert!(!world.entity(player).contains::<OutOfWorld>());
+            assert_eq!(returned(&world), vec![ReturnedToWorld::SceneReady]);
             assert_eq!(
                 world.entity(player).get::<Transform>().unwrap().translation,
-                Vec3::new(8.0, 0.0, -8.0),
-                "{case}"
+                Vec3::new(2.0, 9.0, -3.0)
             );
-            assert_eq!(last_named(&world, player), Some(("roof", false)), "{case}");
+            assert_eq!(last_named(&world, player), Some(("roof", true)));
         }
     }
 
