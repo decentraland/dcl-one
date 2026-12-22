@@ -7,7 +7,7 @@ import { createStartupWatch, ENGINE_BOOT_STALL_MS, ENGINE_FIRST_FRAME_MS, type S
 const booting = (over: Partial<StartupState> = {}): StartupState => ({
   failure: null,
   panic: null,
-  progress: 10,
+  reports: 10,
   step: 'download',
   ready: false,
   launched: false,
@@ -50,12 +50,12 @@ describe('the engine start-up watch', () => {
   it('waits as long as the boot moves, however slowly', () => {
     const watch = createStartupWatch()
     const clock = { now: 0 }
-    // one percent a minute: slow, never stalled
-    const slow = (t: number) => booting({ progress: Math.floor(t / 60_000) })
+    // one chunk a minute: slow, never stalled
+    const slow = (t: number) => booting({ reports: Math.floor(t / 60_000) })
     expect(run(watch, clock, ENGINE_BOOT_STALL_MS * 5, slow)).toBeNull()
     // a new step counts as progress too
     const from = clock.now
-    const steps = (t: number) => booting({ progress: 80, step: t - from < ENGINE_BOOT_STALL_MS * 0.9 ? 'compile' : 'init' })
+    const steps = (t: number) => booting({ step: t - from < ENGINE_BOOT_STALL_MS * 0.9 ? 'compile' : 'init' })
     expect(run(watch, clock, ENGINE_BOOT_STALL_MS * 1.5, steps)).toBeNull()
   })
 
@@ -72,15 +72,15 @@ describe('the engine start-up watch', () => {
   it('never times out while a ready engine waits for the player to launch it', () => {
     const watch = createStartupWatch()
     const clock = { now: 0 }
-    expect(run(watch, clock, ENGINE_BOOT_STALL_MS * 3, () => booting({ ready: true, progress: 100, step: null }))).toBeNull()
+    expect(run(watch, clock, ENGINE_BOOT_STALL_MS * 3, () => booting({ ready: true, step: null }))).toBeNull()
   })
 
   it('reports a launched engine that draws no first frame within the limit, counted from the launch', () => {
     const watch = createStartupWatch()
     const clock = { now: 0 }
     // a long wait on the sign-in screen first: it does not count against the first frame
-    run(watch, clock, ENGINE_FIRST_FRAME_MS * 2, () => booting({ ready: true, progress: 100, step: null }))
-    const launched = () => booting({ ready: true, progress: 100, step: null, launched: true })
+    run(watch, clock, ENGINE_FIRST_FRAME_MS * 2, () => booting({ ready: true, step: null }))
+    const launched = () => booting({ ready: true, step: null, launched: true })
     expect(run(watch, clock, ENGINE_FIRST_FRAME_MS - 1000, launched)).toBeNull()
     expect(run(watch, clock, 2000, launched)).toMatch(/did not start drawing/)
   })
@@ -88,7 +88,7 @@ describe('the engine start-up watch', () => {
   it('stops watching once the first frame came', () => {
     const watch = createStartupWatch()
     const clock = { now: 0 }
-    const drawn = () => booting({ ready: true, progress: 100, step: null, launched: true, firstFrame: true })
+    const drawn = () => booting({ ready: true, step: null, launched: true, firstFrame: true })
     expect(run(watch, clock, ENGINE_FIRST_FRAME_MS * 3, drawn)).toBeNull()
     expect(watch.settled(drawn())).toBe(true)
     expect(watch.settled(booting())).toBe(false)

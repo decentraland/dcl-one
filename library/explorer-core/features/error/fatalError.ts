@@ -26,6 +26,11 @@ export const DIALOG_TITLE: Record<DialogSource, string> = {
   realm: 'World not found',
   bridge: 'HUD not connected'
 }
+/** The session's error once the engine's start-up failed: nothing runs behind it, so it takes the
+ *  place of an error the player could dismiss, back to a loading bar that never ends. */
+export function startupFailure(prev: FatalError | null, message: string): FatalError {
+  return prev?.source === 'launch' || prev?.source === 'react' ? prev : { message, source: 'launch' }
+}
 export function isDialogSource(source: FatalError['source']): source is DialogSource {
   return source in DIALOG_TITLE
 }

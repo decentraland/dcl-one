@@ -34,6 +34,9 @@ type PageWindow = Window & {
   __bevyReadyToLaunch?: boolean
   __engineHeartbeat?: () => void
   __engineFirstFrame?: boolean
+  __bevyLoadProgress?: number
+  __bevyLoadReports?: number
+  setLoadingStepProgress?: (step: string, pct: number) => void
 }
 const page = window as PageWindow
 const realError = console.error
@@ -70,6 +73,18 @@ describe('a boot that fails before the engine runs', () => {
     await boot()
     await vi.waitFor(() => expect(page.__bevyBootFailure).toBeDefined())
     expect(page.__bevyBootFailure?.message).toContain('Unable to find a GPU!')
+  })
+
+  it('counts each report of the loader, also one that does not move the progress', async () => {
+    engine.init = () => new Promise(() => undefined)
+    await boot()
+    const progress = page.__bevyLoadProgress
+    const reports = page.__bevyLoadReports ?? 0
+    // a chunk of a wasm whose size is unknown, or one too small to move the rounded percentage
+    page.setLoadingStepProgress?.('download', 0)
+    page.setLoadingStepProgress?.('download', 0)
+    expect(page.__bevyLoadProgress).toBe(progress)
+    expect(page.__bevyLoadReports).toBe(reports + 2)
   })
 
   it('reports nothing for a boot that is still going, and marks the first frame', async () => {

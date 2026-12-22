@@ -21,7 +21,7 @@ import { walletLoginFailure } from './walletLoginError'
 import { inShell, onShellMessage, postToShell } from '@explorer-core/lib/shell'
 import { storedLoginType, type LoginType } from '@explorer-core/features/session/sessionAnalytics'
 import type { InteractableArea } from '../../lib/hudInset'
-import type { FatalError } from '@explorer-core/features/error/fatalError'
+import { startupFailure, type FatalError } from '@explorer-core/features/error/fatalError'
 import { createStartupWatch, type StartupState } from '@explorer-core/engine/startupWatch'
 import { createLoadingProgress } from '@explorer-core/features/session/loadingProgress'
 import { MOCK_HOLD_LOADING_PROGRESS, mockHold } from '@explorer-core/engine/mockBridge'
@@ -3614,7 +3614,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       const state: StartupState = {
         failure: d.bootFailure?.() ?? null,
         panic: d.enginePanic?.()?.message ?? null,
-        progress: d.loadProgress?.() ?? 0,
+        reports: d.loadReports?.() ?? 0,
         step: d.loadStep?.() ?? null,
         ready,
         launched: launchedRef.current,
@@ -3623,7 +3623,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }
       const message = watch.check(state, Date.now())
       if (message != null) {
-        setFatalError((prev) => prev ?? { message, source: 'launch' })
+        setFatalError((prev) => startupFailure(prev, message))
         return false
       }
       // a driver that cannot tell its first frame is watched up to its readiness, as before
@@ -5028,7 +5028,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (result === 'ok') pickDestination(dest)
           else {
             urlDestination.current = null
-            setFatalError({ message: realmCheckMessage(dest.realm, result), source: 'realm' })
+            // the engine's failed start-up stays: the picker this dialog leads to has no engine behind it
+            setFatalError((prev) => prev?.source === 'launch' ? prev : { message: realmCheckMessage(dest.realm, result), source: 'realm' })
             // a /hud_login's sign-in never ran: answered with that, its stored sign-in put back,
             // and it never runs later from the picker the dismissed dialog leads to (a person's
             // own link sign-in does), so the HUD goes back to its start page

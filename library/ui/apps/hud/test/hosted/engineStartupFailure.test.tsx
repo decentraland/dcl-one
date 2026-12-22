@@ -41,6 +41,7 @@ class Launching extends FakeDriver {
 
 afterEach(() => {
   vi.useRealTimers()
+  window.history.replaceState(null, '', '/')
 })
 
 describe('a web engine that fails to start', () => {
@@ -51,6 +52,12 @@ describe('a web engine that fails to start', () => {
   ])('shows the start-up error when %s', async (_, failure) => {
     const h = renderSession(undefined, new FailedBoot(failure))
     await waitFor(() => expect(h.session().fatalError).toEqual({ message: failure, source: 'launch' }))
+  })
+
+  it.each(['realm', 'runtime'])('shows the start-up error over a %s error the player could dismiss', async (sim) => {
+    window.history.replaceState(null, '', `/?simerror=${sim}`)
+    const h = renderSession(undefined, new FailedBoot('The engine could not start: no'))
+    await waitFor(() => expect(h.session().fatalError).toEqual({ message: 'The engine could not start: no', source: 'launch' }))
   })
 
   it('shows the start-up error when a launched engine draws no first frame within the limit', async () => {

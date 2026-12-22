@@ -87,6 +87,8 @@ export interface LoginDriver {
    *  the login footer bar. Optional — the mock has no engine to download. */
   loadProgress?(): number
   loadStep?(): string | null
+  /** How many times the engine loader has reported, the boot's sign of life. Optional — as above. */
+  loadReports?(): number
   /** Last Rust panic text captured from the engine, or null. Optional — the mock has no engine. */
   enginePanic?(): { message: string } | null
   /** A start-up failure the page saw before the engine could run (its boot module not loading, its

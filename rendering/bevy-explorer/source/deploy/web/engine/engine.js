@@ -110,6 +110,10 @@ function workerCrashHandler(name) {
   };
 }
 
+/** The download's percentage. 0 while the size is unknown: the bar stays, but each chunk is still
+ *  reported, which tells the host's start-up watch a slow download from a stalled one. */
+const percentOf = (received, total) => (total ? Math.min((received / total) * 100, 100) : 0);
+
 /**
  * Fetches a URL with download progress tracking.
  * @param {string} url - URL to fetch
@@ -124,8 +128,8 @@ async function fetchWithProgress(url, onProgress, expectedSize) {
   const contentLength = response.headers.get('Content-Length');
   const total = expectedSize || (contentLength ? parseInt(contentLength, 10) : null);
 
-  if (!total || !response.body) {
-    // Fallback if no size info available or no streaming support
+  if (!response.body) {
+    // Fallback if there is no streaming support
     const buffer = await response.arrayBuffer();
     onProgress(100);
     return buffer;
@@ -141,7 +145,7 @@ async function fetchWithProgress(url, onProgress, expectedSize) {
 
     chunks.push(value);
     received += value.length;
-    onProgress(Math.min((received / total) * 100, 100));
+    onProgress(percentOf(received, total));
   }
 
   // Combine chunks into single ArrayBuffer
@@ -181,21 +185,17 @@ async function compileWasmWithProgress(url, expectedSize, onProgress, onDownload
   const total = expectedSize || (contentLength ? parseInt(contentLength, 10) : null);
 
   if (typeof WebAssembly.compileStreaming === 'function' && response.body) {
-    let cancelProgress = () => {};
-    let progressTask = Promise.resolve();
-    if (total) {
-      const reader = response.clone().body.getReader();
-      cancelProgress = () => reader.cancel().catch(() => {});
-      progressTask = (async () => {
-        let received = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          received += value.length;
-          onProgress(Math.min((received / total) * 100, 100));
-        }
-      })().catch(() => {});
-    }
+    const reader = response.clone().body.getReader();
+    const cancelProgress = () => reader.cancel().catch(() => {});
+    const progressTask = (async () => {
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += value.length;
+        onProgress(percentOf(received, total));
+      }
+    })().catch(() => {});
 
     try {
       const module = await WebAssembly.compileStreaming(response);

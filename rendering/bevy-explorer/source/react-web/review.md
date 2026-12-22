@@ -1354,10 +1354,13 @@ the start-up itself (`library/explorer-core/engine/startupWatch.ts`, on its boot
   (its `error` event), or that downloads and does not run (`load` with no boot progress published).
 - **Initialisation**: a rejected `initEngine` or GPU set-up (`prepareRender`) is recorded by boot.js
   (`window.__bevyBootFailure`) with the error's text; a panic before the first frame is shown as is.
-- **Stall**: a boot whose progress and step stay unchanged for `ENGINE_BOOT_STALL_MS` while the page
-  is shown, and a launched engine with no first frame (`window.__engineFirstFrame`, set on its first
+- **Stall**: a boot whose loader reports nothing for `ENGINE_BOOT_STALL_MS` while the page is shown
+  (every chunk of the download is a report, whether or not its size is known), and a launched engine with no first frame (`window.__engineFirstFrame`, set on its first
   heartbeat) within `ENGINE_FIRST_FRAME_MS`. A ready engine waiting for the player never times out;
   hidden time and long gaps between checks (a sleeping laptop) do not count.
+- **Over another error**: it replaces one the player could dismiss (`World not found`, a runtime
+  crash), and `World not found` never replaces it.
 - Tests: `library/explorer-core/test/startupWatch.test.ts`,
   `library/ui/apps/hud/test/hosted/engineStartupFailure.test.tsx`,
-  `library/ui/apps/hud/test/engineBootModule.test.tsx`, `src/test/bootStartupFailure.test.ts`.
+  `library/ui/apps/hud/test/engineBootModule.test.tsx`, `src/test/bootStartupFailure.test.ts`,
+  `src/test/engineDownloadReports.test.ts`.

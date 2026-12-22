@@ -141,6 +141,10 @@ export class EngineDriver implements LoginDriver {
     return this.rpc.loadProgress()
   }
 
+  loadReports(): number {
+    return this.rpc.loadReports()
+  }
+
   loadStep(): string | null {
     return this.rpc.loadStep()
   }

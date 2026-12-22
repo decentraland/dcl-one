@@ -4,10 +4,10 @@
 // had no one to report it and left the loading bar up for ever. The session checks this on its boot
 // poll and shows the start-up error ('launch' on the crash screen, with Reload) for what it returns.
 
-/** How long the boot may show no change of its progress or step before it counts as stalled. The
- *  download reports every chunk, so only the steps that report nothing while they run can get near
- *  it: the wasm compile, engine_init, and the render worker's GPU cache warm-up, which compiles
- *  every pipeline the cache holds. None of them has been measured on a slow machine, so the limit
+/** How long the boot's loader may report nothing before it counts as stalled. The download reports
+ *  every chunk it receives, so a slow one never gets near it. Only the steps that report nothing
+ *  while they run can: the wasm compile, engine_init, and the render worker's GPU cache warm-up,
+ *  which compiles every pipeline the cache holds. None is measured on a slow machine, so the limit
  *  is well past anything a working boot is expected to take: a false alarm stops a boot that would
  *  have finished, while a late one only keeps a dead bar up a little longer. */
 export const ENGINE_BOOT_STALL_MS = 120_000
@@ -29,8 +29,9 @@ export interface StartupState {
   failure: string | null
   /** The engine's last panic text, or null. */
   panic: string | null
-  /** The boot's weighted progress (0–100) and its current step. */
-  progress: number
+  /** How many times the boot's loader has reported, and its current step. Not the progress it shows:
+   *  that is rounded, and does not move while a wasm of unknown size downloads. */
+  reports: number
   step: string | null
   /** Ready to be launched: the wasm compiled and the GPU cache warm. */
   ready: boolean
@@ -51,7 +52,7 @@ export interface StartupWatch {
 export function createStartupWatch(): StartupWatch {
   let lastCheck: number | null = null
   let waited = 0
-  // what the wait is measured against: the boot's progress, or the launch
+  // what the wait is measured against: the boot's last report, or the launch
   let mark: string | null = null
 
   return {
@@ -63,7 +64,7 @@ export function createStartupWatch(): StartupWatch {
 
       const gap = lastCheck == null ? 0 : Math.min(Math.max(now - lastCheck, 0), MAX_COUNTED_GAP_MS)
       lastCheck = now
-      const current = state.launched ? 'launched' : state.ready ? 'ready' : `boot:${state.step ?? ''}:${state.progress}`
+      const current = state.launched ? 'launched' : state.ready ? 'ready' : `boot:${state.step ?? ''}:${state.reports}`
       if (current !== mark) {
         mark = current
         waited = 0

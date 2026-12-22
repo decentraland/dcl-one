@@ -16,6 +16,7 @@ type EngineWindow = Window & {
   __bevyTermsAccepted?: () => boolean | null
   __bevyLoadProgress?: number
   __bevyLoadStep?: string | null
+  __bevyLoadReports?: number
   __bevyPanic?: { message: string }
   __bevyBootFailure?: { message: string }
   __engineFirstFrame?: boolean
@@ -37,6 +38,12 @@ export class EngineRpc {
   /** Overall weighted boot progress (0–100) from the engine loader; 0 if the engine isn't ready yet. */
   loadProgress(): number {
     return this.win?.__bevyLoadProgress ?? 0
+  }
+
+  /** How many times the engine loader has reported: it moves with every chunk of the download, where
+   *  the rounded progress may not. */
+  loadReports(): number {
+    return this.win?.__bevyLoadReports ?? 0
   }
 
   /** Current boot step id ('download'|'compile'|'init'|'workers'|'gpu') or null. */

@@ -23,6 +23,8 @@
 //                            page's origin, and anything else leaves the stream off
 //   provided by this module:
 //     __bevyLoadProgress / __bevyLoadStep  — weighted boot progress for the login bar
+//     __bevyLoadReports — how many times the loader has reported (every chunk of the download): the
+//       host's sign that a slow boot is still going
 //     __bevyReadyToLaunch / __bevyLaunch(realm?, position?, host?) — deferred engine_run; `host`
 //                            carries the host's own options (holdWorld, sessionId, campaignAnonUserId) for this launch
 //     __bevyPanic — readable Rust panic text (the JS throw is a generic "unreachable" trap)
@@ -92,6 +94,7 @@ function publish() {
   if (currentStep != null) total += ((STEP_WEIGHTS[currentStep] ?? 0) * currentProgress) / 100
   window.__bevyLoadProgress = Math.min(100, Math.round(total))
   window.__bevyLoadStep = currentStep
+  window.__bevyLoadReports = (window.__bevyLoadReports ?? 0) + 1
 }
 // engine.js calls these as bare globals.
 window.setLoadingStepActive = (step) => { currentStep = step; currentProgress = 0; publish() }
