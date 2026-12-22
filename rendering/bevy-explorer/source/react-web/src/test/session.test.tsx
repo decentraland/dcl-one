@@ -59,6 +59,24 @@ describe('session domain', () => {
     expect(h.driver.sentOf('getNotifications')).toHaveLength(1)
   })
 
+  it('keeps a pinned World out of the lobby boot and stays in the lobby on refusal', async () => {
+    const driver = new LaunchRecordingDriver()
+    Object.assign(driver, { homeScene: () => ({ realm: 'club.dcl.eth', parcel: '7,4', pinned: true }) })
+    const h = renderSession({ userId: null }, driver)
+    await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
+    act(() => h.session().login.exploreAsGuest())
+    await waitFor(() => expect(h.session().phase).toBe('lobby'))
+    await waitFor(() => expect(h.session().login.busy).toBe(false))
+    expect(driver.hosts).toEqual([{ holdWorld: true }])
+    expect(driver.launches).toEqual([[DEFAULT_REALM, '0,0']])
+
+    act(() => h.session().pickDestination(null))
+    const trip = driver.sentOf('teleport')[0] as { realm: string; travelId: number }
+    expect(trip).toMatchObject({ realm: 'club.dcl.eth', x: 7, y: 4 })
+    act(() => driver.emit({ kind: 'travelResult', travelId: trip.travelId, ok: false, realm: trip.realm, message: 'cancelled' }))
+    await waitFor(() => expect(h.session().phase).toBe('lobby'))
+  })
+
   it('the lobby launches holding the world, and a failed trip from it comes back to the lobby', async () => {
     const driver = new LaunchRecordingDriver()
     const h = renderSession({ userId: null }, driver)

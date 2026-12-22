@@ -3364,7 +3364,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (welcomeRef.current != null) setWelcome((w) => w ?? welcomeRef.current)
             break
           }
-          releaseLinkRef.current()
+          const releasedLink = releaseLinkRef.current()
           termsOk.current = true
           setWelcome(null)
           // the profile read for the page (a new account's) still holds the name it offered: the accept
@@ -3377,7 +3377,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             track('profile_finalized')
             // A new account made here goes straight in, to its home (Genesis Plaza), not to the lobby. A
             // link's destination was released above; a /hud_login picks its own from the lobby.
-            if (heldDest.current === undefined && welcomeLink.current == null && hudLoginPending.current == null) pickDestinationRef.current(null)
+            if (!releasedLink && hudLoginPending.current == null) pickDestinationRef.current(null)
           }
           welcomeRef.current = null
           break
@@ -4799,8 +4799,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const driver = driverRef.current
     if (!engineReady || submitted || status !== 'sign-in-or-guest' || driver?.launch == null || launchedRef.current) return
     if (urlDestination.current != null || boot.current.autoLogin != null) return
-    const home = driver.homeScene?.()
-    launchEngine(driver, home?.realm ?? DEFAULT_REALM, home?.parcel ?? '0,0', { holdWorld: true })
+    // Only a link boots with a destination. A pinned home waits for the player's
+    // choice, so refusing it keeps the lobby and its sign-out available.
+    launchEngine(driver, DEFAULT_REALM, '0,0', { holdWorld: true })
   }, [engineReady, submitted, status, launchEngine])
 
   // A destination for an engine already running at its own start realm (native, mock): runtime
@@ -4856,7 +4857,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const dest = heldDest.current
     heldDest.current = undefined
     welcomeLink.current = null
-    if (dest !== undefined && !lobbyRef.current) travelFromLobby(dest)
+    if (dest === undefined || lobbyRef.current) return false
+    travelFromLobby(dest)
+    return true
   }, [travelFromLobby])
   const releaseLinkRef = useRef(releaseLink)
   releaseLinkRef.current = releaseLink
@@ -5815,8 +5818,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         // a mock capture's hold: the sign-in stays ahead, its wait on screen
         if (MOCK_HOLD === 'verifying') return
         if (driver.launch != null && !launchedRef.current) {
-          const home = driver.homeScene?.()
-          if (!launchEngine(driver, home?.realm ?? DEFAULT_REALM, home?.parcel ?? '0,0', { holdWorld: true })) {
+          if (!launchEngine(driver, DEFAULT_REALM, '0,0', { holdWorld: true })) {
             setWelcomePending(false) // no sign-in to answer it
             // a /hud_login's sign-in never ran: answered with that, its stored sign-in put back
             restoreHudSignIn()

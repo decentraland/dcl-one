@@ -14642,7 +14642,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/session.test.tsx",
-      "sha256": "1689b8cb6e2b4a8e9139a6ddd5978813ab1518c9122184cab937f16c5b6e33e4"
+      "sha256": "1a3bf4f160e50d6d19ac009957d0a434838278d427dfcba20db633fe1d2cfce8"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/setup.ts",
@@ -18718,7 +18718,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "547a37c157e57cd8350c89017e316219a0f71181a129a313b1465e8968b2ac1b"
+      "sha256": "586680665543b8dddd6edc07e6f7d5c30191ce00232f5f465d2c81ece6d8e647"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19822,7 +19822,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
-      "sha256": "05f5a3d76697dd5f764455e66292cd116ba5d5a19df04840df8d19295de4884f"
+      "sha256": "5e2c88c03e9dbadfe8cc92bda1956e90b82541ba185a149e6447d6a257f95df5"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",

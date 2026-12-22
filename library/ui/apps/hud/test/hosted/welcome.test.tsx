@@ -225,6 +225,10 @@ describe('welcome page', () => {
       act(() => h.session().welcome.accept('NovaRiver'))
       h.driver.emit({ kind: 'welcomeAccepted', ok: true })
       await waitFor(() => expect(h.session().phase).toBe('entering'))
+      // A repeated welcome reply must never release a second trip home.
+      await waitFor(() => expect(h.session().login.busy).toBe(false))
+      h.driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      expect(h.driver.sentOf('teleport')).toHaveLength(1)
       expect(h.driver.last('teleport')).toMatchObject({ x: 10, y: 20 })
     })
   })
