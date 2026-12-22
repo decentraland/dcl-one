@@ -3084,12 +3084,14 @@ mod tests {
     #[test]
     fn a_stop_in_an_outage_does_not_turn_the_avatar_round() {
         for short in [0.0, 0.03, 0.06] {
-            stop_in_an_outage(short);
+            for fps in [60, 240] {
+                stop_in_an_outage(short, Duration::from_secs(1) / fps);
+            }
         }
     }
 
-    fn stop_in_an_outage(short: f32) {
-        let (mut app, avatar) = app_with_avatar(FRAME);
+    fn stop_in_an_outage(short: f32, step: Duration) {
+        let (mut app, avatar) = app_with_avatar(step);
         let s0 = SERVER_AHEAD + 0.5;
         let east = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
         let states = (0..60)
@@ -3116,7 +3118,7 @@ mod tests {
             let forward = app.world().get::<Transform>(avatar).unwrap().forward();
             assert!(
                 forward.x > 0.999,
-                "{short} m short: facing {forward:?} at {:.3} s",
+                "{short} m short, {step:?} a frame: facing {forward:?} at {:.3} s",
                 t_play(&app, avatar) - s0
             );
         }

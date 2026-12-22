@@ -3735,22 +3735,24 @@ mod tests {
 
     #[test]
     fn a_catch_up_along_the_sent_course_or_from_a_stand_does_not_turn_the_avatar() {
-        // Facing north, one sender runs east through the loss, one backs up south, and one stands
-        // and is next heard of 8 m to the east. Nor does any of them turn with no state lost.
-        for velocity in [Vec3::X * 6.0, Vec3::Z * 6.0, Vec3::ZERO] {
-            let samples = (0..=100)
-                .map(|k| {
-                    let s = 0.1 * f64::from(k);
-                    let stood = velocity == Vec3::ZERO && k > 10;
-                    let position = velocity * s as f32 + Vec3::X * if stood { 8.0 } else { 0.0 };
-                    (s, moving(position, velocity, true))
-                })
-                .collect::<Vec<_>>();
+        // Facing north, one sender runs east through the loss, one backs up south, and one that ran
+        // east has stopped before it and is next heard of standing 8 m to the north. Nor does any of
+        // them turn with no state lost.
+        let stood = states(|s| (Vec3::X * if s < 0.65 { 6.0 } else { 0.0 }, 0.0))
+            .into_iter()
+            .map(|(s, pose)| {
+                let position = pose.position + Vec3::NEG_Z * if s > 1.05 { 8.0 } else { 0.0 };
+                (s, Pose { position, ..pose })
+            })
+            .collect();
+        let east = states(|_| (Vec3::X * 6.0, 0.0));
+        let backing = states(|_| (Vec3::Z * 6.0, 0.0));
+        for (sender, samples) in [("east", east), ("backing", backing), ("stood", stood)] {
             let (whole, _, _) = play_jump(&samples, in_view);
             let (frames, _, _) = play_jump(&with_a_gap(samples), in_view);
             assert!(frames.iter().any(|(_, pose)| pose.offset.length() > 5.0));
             for (t, pose) in whole.into_iter().chain(frames) {
-                assert!(pose.yaw.abs() < 1e-3, "{velocity}, {t}: {pose:?}");
+                assert!(pose.yaw.abs() < 1e-3, "{sender}, {t}: {pose:?}");
             }
         }
     }
