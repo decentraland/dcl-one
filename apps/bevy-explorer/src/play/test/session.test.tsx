@@ -19,21 +19,30 @@ class LaunchRecordingDriver extends FakeDriver {
   }
 }
 
-// Simulates a boot-time engine panic: `throwOnLaunch` makes launch() throw synchronously (the generic
+// Simulates a boot-time engine panic: `panicInLaunch` makes launch() throw synchronously (the generic
 // "unreachable" wasm trap), and `panic` is the readable message the engine stashes and the host reads
-// via enginePanic(). Either the sync catch or the post-launch poll must surface it as a FATAL 'launch'
+// via enginePanic(). Either the sync catch or the start-up watch must surface it as a FATAL 'launch'
 // error rather than the dismissable 'runtime' crash the heartbeat would mislabel it as (gonpombo8's 🔴).
 class BootPanicDriver extends FakeDriver {
-  throwOnLaunch = false
+  panicInLaunch: string | null = null
+  launched = false
   panic: { message: string } | null = null
   engineReady(): boolean {
     return true
   }
   launch(): void {
-    if (this.throwOnLaunch) throw new Error('unreachable')
+    if (this.panicInLaunch != null) {
+      this.panic = { message: this.panicInLaunch }
+      throw new Error('unreachable')
+    }
+    this.launched = true
   }
   enginePanic(): { message: string } | null {
     return this.panic
+  }
+  clearEnginePanic(): void {
+    super.clearEnginePanic()
+    this.panic = null
   }
 }
 
@@ -299,8 +308,7 @@ describe('session domain', () => {
 
   it('a synchronous launch panic sets a FATAL launch error (not the dismissable runtime crash)', async () => {
     const driver = new BootPanicDriver()
-    driver.throwOnLaunch = true
-    driver.panic = { message: "panicked at inner/mod.rs:41: can't init wasm queue" }
+    driver.panicInLaunch = "panicked at inner/mod.rs:41: can't init wasm queue"
     const h = renderSession({ userId: null }, driver)
     await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
     act(() => h.session().login.exploreAsGuest())
@@ -317,12 +325,14 @@ describe('session domain', () => {
 
   it('a boot panic surfacing after launch returns (async wasm init) is caught by the poll as fatal launch', async () => {
     const driver = new BootPanicDriver()
-    driver.panic = { message: 'panicked at OnceCell: already initialized' } // launch returns fine; panic is async
     const h = renderSession({ userId: null }, driver)
     await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
     act(() => h.session().login.exploreAsGuest())
     await waitFor(() => expect(h.session().phase).toBe('lobby'))
-    // launch() returned normally, so the boot-panic poll (250ms) must catch the stashed panic and raise
+    await waitFor(() => expect(driver.launched).toBe(true))
+    expect(h.session().fatalError).toBeNull()
+    driver.panic = { message: 'panicked at OnceCell: already initialized' }
+    // launch() returned normally, so the start-up watch must catch the stashed panic and raise
     // it as fatal 'launch' — not the dismissable 'runtime' crash the heartbeat watchdog would mislabel.
     await waitFor(
       () =>

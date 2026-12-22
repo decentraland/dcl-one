@@ -13982,7 +13982,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "3e86f710e61c033c78067a3aa3f27214c30ab98858b761e6fc54c60b1179368e"
+      "sha256": "5991ac826f42c2525872b198f9dd873f646665bc12314602a6c502292cc537b9"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
@@ -14606,7 +14606,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/engineWorkerFailure.test.ts",
-      "sha256": "184e60e15a52fe9e58fa848295f4f758eef4e3cf9d5631ec17788ec7904d7786"
+      "sha256": "2cc64183a9605fe35da88c37fdd14f76176a5648334e9700ff0c0173cd20f475"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
@@ -14674,7 +14674,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/session.test.tsx",
-      "sha256": "69c4ea46bcbdb22b9e9869d87f31bf6655ac6edf4b2161f1001f065da20ce0bb"
+      "sha256": "7949c7739d05ad0724071c18ddf03e897a3ea909e80c4291e2e4ea14103f0de5"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/setup.ts",
@@ -14985,7 +14985,7 @@
     },
     {
       "path": "library/explorer-core/engine/startupWatch.ts",
-      "sha256": "5fb328965742aaccee01a473092e215a285684c43c289dbea02b742121aa4ee9"
+      "sha256": "3800999dc1bc9466ba8925d167f9b5c853ecf217e8dcb7d76a0e2243e7f8ea66"
     },
     {
       "path": "library/explorer-core/features/auth/authReturn.ts",

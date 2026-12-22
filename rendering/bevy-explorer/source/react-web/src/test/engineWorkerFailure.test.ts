@@ -66,6 +66,22 @@ describe('a worker of the engine that does not start', () => {
     await vi.waitFor(() => expect(onFailed).toHaveBeenCalledWith(new Error('no surface')))
   })
 
+  it('is reported when its script does not load', async () => {
+    const onFailed = vi.fn()
+    void (await engineModule()).prepareRender(onFailed)
+    glue.render.dispatchEvent(new Event('error'))
+    await vi.waitFor(() => expect(onFailed).toHaveBeenCalledWith(new Error("The script of one of the engine's workers could not be loaded.")))
+  })
+
+  it('is not reported for an exception that a running worker did not catch', async () => {
+    const onFailed = vi.fn()
+    const prepared = (await engineModule()).prepareRender(onFailed)
+    glue.render.dispatchEvent(new ErrorEvent('error', { message: 'Uncaught TypeError' }))
+    page.__gpuCacheReady?.()
+    await prepared
+    expect(onFailed).not.toHaveBeenCalled()
+  })
+
   it('is no failure when an older glue returns no render worker', async () => {
     glue.render = undefined as unknown as EventTarget
     const onFailed = vi.fn()

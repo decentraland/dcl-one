@@ -5,12 +5,13 @@
 // poll and shows the start-up error ('launch' on the crash screen, with Reload) for what it returns:
 // a failure is final, a stall only until the engine moves again.
 
-/** How long the boot's loader may report nothing before it counts as stalled. The download reports
- *  every chunk it receives, so a slow one never gets near it. Only the steps that report nothing
- *  while they run can: the wasm compile, engine_init, and the render worker's GPU cache warm-up,
- *  which compiles every pipeline the cache holds. None is measured on a slow machine, so the limit
- *  is well past anything a working boot is expected to take, and the error it raises is withdrawn
- *  when the boot moves after all. */
+/** How long the boot's loader may report nothing before it counts as stalled. The wasm's
+ *  download reports every chunk it receives, so a slow one never gets near it. Only the phases that
+ *  report nothing while they last can: the download of boot.js and all it imports, which comes before
+ *  its first report, the wait for the wasm's first byte, the wasm compile, engine_init, and the render
+ *  worker's GPU cache warm-up, which compiles every pipeline the cache holds. None is measured on a
+ *  slow machine or connection, so the limit is well past anything a working boot is expected to take,
+ *  and the error it raises is withdrawn when the boot moves after all. */
 export const ENGINE_BOOT_STALL_MS = 120_000
 
 /** How long a launched engine may take to draw its first frame (its first heartbeat). Building the

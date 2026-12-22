@@ -75,7 +75,8 @@ const glueUrl = new URL("./pkg/webgpu_build.js", import.meta.url).href;
 
 /**
  * Resolves once a worker bevy spawned has run its entry (it posts `__bevy_ready`), or rejects if
- * it failed to (`__bevy_ready` with an `error`).
+ * it failed to (`__bevy_ready` with an `error`) or its script did not load. An exception that nothing
+ * in a running worker caught is no proof that it did not start: workerCrashHandler records it.
  * @param {Worker} worker
  * @returns {Promise<void>}
  */
@@ -88,6 +89,10 @@ function workerReady(worker) {
       else resolve();
     };
     worker.addEventListener("message", onReady);
+    // a script that did not load fires a plain Event; an uncaught exception, an ErrorEvent
+    worker.addEventListener("error", (e) => {
+      if (!(e instanceof ErrorEvent)) reject(new Error("The script of one of the engine's workers could not be loaded."));
+    });
   });
 }
 
