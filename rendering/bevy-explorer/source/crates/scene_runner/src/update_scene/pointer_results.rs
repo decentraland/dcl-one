@@ -1604,6 +1604,60 @@ fn send_action_event(
     consumer
 }
 
+/// Writes a press or release that no entity claimed with a matching entry to the scene entity or
+/// player under the cursor, when the cursor reaches one of its entries (the gate of its hover
+/// feedback), whatever button its entries declare: while the pointer is on an interactive entity,
+/// every button edge belongs to that entity. Each scene with such an entry on the target gets the
+/// result. Scene UI is left out: a key pressed while the mouse rests on a scene UI element stays
+/// the scene root's. Returns the last scene written to, as `send_action_event` does.
+fn send_unclaimed_action_event(
+    pointer_requests: &Query<(Option<&SceneEntity>, Option<&ForeignPlayer>, &PointerEvents)>,
+    scenes: &mut Query<(Entity, &mut RendererSceneContext, &GlobalTransform)>,
+    timestamp: &MonotonicTimestamp<PbPointerEventsResult>,
+    time: &Time,
+    target: Option<&PointerTargetInfo>,
+    ev_type: PointerEventType,
+    action: InputAction,
+    synthetic: &SyntheticPointer,
+    log: &mut PointerEventLog,
+    frame: u32,
+) -> Option<Entity> {
+    let info = target.filter(|info| info.ty != PointerTargetType::Ui)?;
+    let (maybe_scene_entity, maybe_foreign_player, pe) =
+        pointer_requests.get(info.container).ok()?;
+
+    let mut reached = Vec::new();
+    for (scene, entry) in pe.iter_with_scene(maybe_scene_entity.map(|se| se.root)) {
+        if info.cursor_reaches(entry) && !reached.contains(&scene) {
+            reached.push(scene);
+        }
+    }
+
+    let mut consumer = None;
+    let scene_entity_id = resolve_scene_entity_id(maybe_scene_entity, maybe_foreign_player);
+    for scene in reached {
+        let Ok((_, mut context, scene_transform)) = scenes.get_mut(scene) else {
+            continue;
+        };
+        write_pointer_result(
+            &mut context,
+            scene_transform,
+            info,
+            scene_entity_id,
+            action,
+            ev_type,
+            None,
+            timestamp,
+            synthetic,
+            log,
+            frame,
+        );
+        context.last_action_event = Some(time.elapsed_secs_f64());
+        consumer = Some(scene);
+    }
+    consumer
+}
+
 /// Maximum `priority` across this candidate's entries that match `(category,
 /// action)` after distance and interaction-type filtering. `None` means no entry
 /// is eligible — the candidate doesn't compete in this bucket.
@@ -1935,7 +1989,21 @@ fn send_action_events(
                 consumed
             }
             None => None,
-        };
+        }
+        .or_else(|| {
+            send_unclaimed_action_event(
+                &pointer_requests,
+                &mut scenes,
+                &timestamp,
+                &time,
+                target.0.as_ref(),
+                PointerEventType::PetDown,
+                down,
+                &synthetic,
+                &mut log,
+                frame.0,
+            )
+        });
         if down != InputAction::IaWalk {
             events_and_consumers.push((PointerEventType::PetDown, down, consumed_by));
         }
@@ -1970,7 +2038,21 @@ fn send_action_events(
                 frame.0,
             ),
             None => None,
-        };
+        }
+        .or_else(|| {
+            send_unclaimed_action_event(
+                &pointer_requests,
+                &mut scenes,
+                &timestamp,
+                &time,
+                target.0.as_ref(),
+                PointerEventType::PetUp,
+                up,
+                &synthetic,
+                &mut log,
+                frame.0,
+            )
+        });
         if up != InputAction::IaWalk {
             events_and_consumers.push((PointerEventType::PetUp, up, consumed_by));
         }
@@ -2033,7 +2115,9 @@ fn send_action_events(
         locks.0.remove("pointer");
     }
 
-    // send events to scene roots
+    // send events to scene roots: an edge an entity took (by a matching entry, or as the entity
+    // under the cursor) is not repeated at the root of that entity's scene; the other scenes around
+    // the player still hear it
     if events_and_consumers.is_empty() {
         return;
     }
@@ -2265,11 +2349,13 @@ fn handle_proximity_stream(
 }
 
 #[cfg(test)]
-mod walk_toggle_tests {
+mod action_event_tests {
     use super::*;
     use crate::initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers};
     use common::inputs::InputMap;
-    use dcl_component::proto_components::sdk::components::PbPointerEvents;
+    use dcl_component::proto_components::sdk::components::{
+        pb_pointer_events::Info, PbPointerEvents,
+    };
     use dcl_types::SceneId;
     use input_manager::{update_walk_toggle, CumulativeAxisData, InputPriorities, WalkToggle};
     use prost::Message;
@@ -2280,10 +2366,50 @@ mod walk_toggle_tests {
         generation: 0,
     };
 
-    /// A scene the player stands in, with an entity under the cursor that takes any button's down
-    /// and up and locks the pointer while that button is held (`PetDown`, `PetUp` and
-    /// `PetDragLocked`, no button).
-    fn app() -> (App, Entity) {
+    /// A scene, live at `parcel` under `hash`.
+    fn spawn_scene(app: &mut App, hash: &str, parcel: IVec2) -> Entity {
+        let scene = app
+            .world_mut()
+            .spawn((
+                RendererSceneContext::new(
+                    SceneId::DUMMY,
+                    hash.to_owned(),
+                    "storage_root".to_owned(),
+                    false,
+                    0,
+                    "title".to_owned(),
+                    parcel,
+                    HashSet::from_iter([parcel]),
+                    vec![],
+                    SceneBounds::default(),
+                    vec![],
+                    Entity::PLACEHOLDER,
+                    0.,
+                    false,
+                    "sdk7",
+                    false,
+                    false,
+                ),
+                GlobalTransform::default(),
+            ))
+            .id();
+        app.world_mut().resource_mut::<ScenePointers>().insert(
+            parcel,
+            PointerResult::Exists {
+                hash: hash.to_owned(),
+                urn: None,
+            },
+        );
+        app.world_mut()
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert(hash.to_owned(), scene);
+        scene
+    }
+
+    /// A scene the player stands in, with an entity 1 m away under the cursor that has
+    /// `entries`.
+    fn app_with(entries: Vec<Entry>) -> (App, Entity) {
         let mut app = App::new();
         app.init_resource::<InputMap>()
             .init_resource::<Time>()
@@ -2300,37 +2426,10 @@ mod walk_toggle_tests {
             .init_resource::<PointerEventLog>()
             .init_resource::<FrameCount>()
             .init_resource::<PortableScenes>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
             .add_systems(Update, (update_walk_toggle, send_action_events).chain());
-        let scene = app
-            .world_mut()
-            .spawn((
-                RendererSceneContext::new(
-                    SceneId::DUMMY,
-                    "scene".to_owned(),
-                    "storage_root".to_owned(),
-                    false,
-                    0,
-                    "title".to_owned(),
-                    IVec2::ZERO,
-                    HashSet::from_iter([IVec2::ZERO]),
-                    vec![],
-                    SceneBounds::default(),
-                    vec![],
-                    Entity::PLACEHOLDER,
-                    0.,
-                    false,
-                    "sdk7",
-                    false,
-                    false,
-                ),
-                GlobalTransform::default(),
-            ))
-            .id();
-        let entry = |event_type: PointerEventType| Entry {
-            event_type: event_type as i32,
-            interaction_type: None,
-            event_info: None,
-        };
+        let scene = spawn_scene(&mut app, "scene", IVec2::ZERO);
         let container = app
             .world_mut()
             .spawn((
@@ -2340,11 +2439,7 @@ mod walk_toggle_tests {
                     id: UNDER_THE_CURSOR,
                 },
                 PointerEvents::from(PbPointerEvents {
-                    pointer_events: vec![
-                        entry(PointerEventType::PetDown),
-                        entry(PointerEventType::PetUp),
-                        entry(PointerEventType::PetDragLocked),
-                    ],
+                    pointer_events: entries,
                 }),
             ))
             .id();
@@ -2360,22 +2455,39 @@ mod walk_toggle_tests {
             ty: PointerTargetType::World,
             screen_space: false,
         })));
-        let mut pointers = ScenePointers::default();
-        pointers.insert(
-            IVec2::ZERO,
-            PointerResult::Exists {
-                hash: "scene".to_owned(),
-                urn: None,
-            },
-        );
-        let mut live = LiveScenes::default();
-        live.scenes.insert("scene".to_owned(), scene);
-        app.insert_resource(pointers).insert_resource(live);
         app.world_mut().spawn((
             PrimaryUser::default(),
             GlobalTransform::from_xyz(8.0, 0.0, -8.0),
         ));
         (app, scene)
+    }
+
+    /// An entry of `event_type` for `button` (any button when `None`), within `max_distance`
+    /// (the default reach when `None`).
+    fn entry(
+        event_type: PointerEventType,
+        button: Option<InputAction>,
+        max_distance: Option<f32>,
+    ) -> Entry {
+        Entry {
+            event_type: event_type as i32,
+            interaction_type: None,
+            event_info: Some(Info {
+                button: button.map(|b| b as i32),
+                max_distance,
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// [`app_with`] an entity that takes any button's down and up and locks the pointer while
+    /// that button is held (`PetDown`, `PetUp` and `PetDragLocked`, no button).
+    fn app() -> (App, Entity) {
+        app_with(vec![
+            entry(PointerEventType::PetDown, None, None),
+            entry(PointerEventType::PetUp, None, None),
+            entry(PointerEventType::PetDragLocked, None, None),
+        ])
     }
 
     /// One frame that took `millis` before it, with the walk key's edges set before it, then the
@@ -2494,6 +2606,168 @@ mod walk_toggle_tests {
             results(&app, scene, SceneEntityId::ROOT),
             [DOWN, UP],
             "walking toggled off"
+        );
+    }
+
+    fn press_key(app: &mut App, key: KeyCode) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+        frame(app, 16);
+    }
+
+    fn release_key(app: &mut App, key: KeyCode) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(key);
+        frame(app, 16);
+    }
+
+    fn set_target(app: &mut App, edit: impl FnOnce(&mut Option<PointerTargetInfo>)) {
+        edit(&mut app.world_mut().resource_mut::<PointerTarget>().0);
+    }
+
+    /// An entity that listens for the down and up of `IA_PRIMARY` (E) only, within `max_distance`.
+    fn primary_only(max_distance: Option<f32>) -> Vec<Entry> {
+        vec![
+            entry(
+                PointerEventType::PetDown,
+                Some(InputAction::IaPrimary),
+                max_distance,
+            ),
+            entry(
+                PointerEventType::PetUp,
+                Some(InputAction::IaPrimary),
+                max_distance,
+            ),
+        ]
+    }
+
+    const SECONDARY_DOWN: (PointerEventType, InputAction) =
+        (PointerEventType::PetDown, InputAction::IaSecondary);
+    const SECONDARY_UP: (PointerEventType, InputAction) =
+        (PointerEventType::PetUp, InputAction::IaSecondary);
+    const PRIMARY_DOWN: (PointerEventType, InputAction) =
+        (PointerEventType::PetDown, InputAction::IaPrimary);
+    const PRIMARY_UP: (PointerEventType, InputAction) =
+        (PointerEventType::PetUp, InputAction::IaPrimary);
+    const NOTHING: [(PointerEventType, InputAction); 0] = [];
+
+    #[test]
+    fn a_button_the_entity_does_not_listen_for_goes_to_the_entity_under_the_cursor() {
+        let (mut app, scene) = app_with(primary_only(None));
+        press_key(&mut app, KeyCode::KeyF);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [SECONDARY_DOWN]);
+        assert_eq!(results(&app, scene, SceneEntityId::ROOT), NOTHING);
+
+        release_key(&mut app, KeyCode::KeyF);
+        assert_eq!(
+            results(&app, scene, UNDER_THE_CURSOR),
+            [SECONDARY_DOWN, SECONDARY_UP]
+        );
+        assert_eq!(results(&app, scene, SceneEntityId::ROOT), NOTHING);
+    }
+
+    #[test]
+    fn a_button_the_entity_listens_for_goes_to_it_once() {
+        let (mut app, scene) = app_with(primary_only(None));
+        press_key(&mut app, KeyCode::KeyE);
+        release_key(&mut app, KeyCode::KeyE);
+        assert_eq!(
+            results(&app, scene, UNDER_THE_CURSOR),
+            [PRIMARY_DOWN, PRIMARY_UP]
+        );
+        assert_eq!(results(&app, scene, SceneEntityId::ROOT), NOTHING);
+    }
+
+    #[test]
+    fn an_entity_out_of_reach_leaves_every_button_to_the_root() {
+        let (mut app, scene) = app_with(primary_only(Some(3.0)));
+        set_target(&mut app, |target| {
+            target.as_mut().unwrap().distance = FloatOrd(12.0);
+        });
+        press_key(&mut app, KeyCode::KeyF);
+        press_key(&mut app, KeyCode::KeyE);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), NOTHING);
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [SECONDARY_DOWN, PRIMARY_DOWN]
+        );
+    }
+
+    #[test]
+    fn with_nothing_under_the_cursor_the_press_reaches_the_root() {
+        let (mut app, scene) = app_with(primary_only(None));
+        set_target(&mut app, |target| *target = None);
+        press_key(&mut app, KeyCode::KeyE);
+        release_key(&mut app, KeyCode::KeyE);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), NOTHING);
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [PRIMARY_DOWN, PRIMARY_UP]
+        );
+    }
+
+    #[test]
+    fn the_release_goes_where_the_pointer_is_when_the_button_is_let_go() {
+        let (mut app, scene) = app_with(primary_only(None));
+        let target = app.world().resource::<PointerTarget>().0.clone();
+
+        press_key(&mut app, KeyCode::KeyF);
+        set_target(&mut app, |target| *target = None);
+        release_key(&mut app, KeyCode::KeyF);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [SECONDARY_DOWN]);
+        assert_eq!(results(&app, scene, SceneEntityId::ROOT), [SECONDARY_UP]);
+
+        press_key(&mut app, KeyCode::KeyF);
+        set_target(&mut app, |now| *now = target);
+        release_key(&mut app, KeyCode::KeyF);
+        assert_eq!(
+            results(&app, scene, UNDER_THE_CURSOR),
+            [SECONDARY_DOWN, SECONDARY_UP]
+        );
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [SECONDARY_UP, SECONDARY_DOWN]
+        );
+    }
+
+    #[test]
+    fn an_entity_with_only_a_hover_entry_in_reach_takes_the_press() {
+        let (mut app, scene) = app_with(vec![entry(PointerEventType::PetHoverEnter, None, None)]);
+        press_key(&mut app, KeyCode::KeyF);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [SECONDARY_DOWN]);
+        assert_eq!(results(&app, scene, SceneEntityId::ROOT), NOTHING);
+    }
+
+    #[test]
+    fn scene_ui_and_a_neighbouring_scenes_entity_leave_an_undeclared_button_to_the_root() {
+        for ui in [true, false] {
+            let (mut app, scene) = app_with(primary_only(None));
+            set_target(&mut app, |target| {
+                let target = target.as_mut().unwrap();
+                if ui {
+                    target.ty = PointerTargetType::Ui;
+                } else {
+                    target.in_scene = false;
+                }
+            });
+            press_key(&mut app, KeyCode::KeyF);
+            assert_eq!(results(&app, scene, UNDER_THE_CURSOR), NOTHING);
+            assert_eq!(results(&app, scene, SceneEntityId::ROOT), [SECONDARY_DOWN]);
+        }
+    }
+
+    #[test]
+    fn the_other_scenes_around_the_player_still_hear_a_press_an_entity_took() {
+        let (mut app, scene) = app_with(primary_only(None));
+        let neighbour = spawn_scene(&mut app, "neighbour", IVec2::new(1, 0));
+        press_key(&mut app, KeyCode::KeyF);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [SECONDARY_DOWN]);
+        assert_eq!(results(&app, scene, SceneEntityId::ROOT), NOTHING);
+        assert_eq!(
+            results(&app, neighbour, SceneEntityId::ROOT),
+            [SECONDARY_DOWN]
         );
     }
 }
