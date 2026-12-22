@@ -1,5 +1,5 @@
 import type { Block } from './block';
-import { mergeBlocks, paint } from './edits';
+import { mergeBlocks, mirrored, paint } from './edits';
 import { outsideScene, sceneBudget } from './limits';
 import type { Placement } from './place';
 import { toScene } from './place';
@@ -116,5 +116,29 @@ describe('when checking a block against the scene', () => {
 
   it('should use the documented budgets', () => {
     expect(sceneBudget(1)).toMatchObject({ triangles: 10_000, materials: 20, textures: 10 });
+  });
+});
+
+describe('when mirroring a block', () => {
+  it.each([
+    ['turned and stretched', placed(5, [2, 1, 1], true)],
+    ['level', placed(5, [1, 1, 1])],
+  ])('should stand a %s block on the other side of the plane', (_, placement) => {
+    const block = {
+      ...box(),
+      shapes: [{ solid: stairsSolid({ x: 2, y: 1, z: 1 }, 'x+', 'a'), stairs: 'x+' as const }],
+    };
+    const plane: Vec3 = [7, 0, 0];
+    const copy = mirrored({ block, placement }, plane, [1, 0, 0]);
+    const at = (of: { block: Block; placement: Placement }) =>
+      of.block.shapes[0].solid.vertices.map(v => toScene(of.placement, v));
+    const seen = at({ block, placement });
+    at(copy).forEach(([x, y, z], i) => {
+      expect(x).toBeCloseTo(14 - seen[i][0]);
+      expect([y, z]).toEqual([expect.closeTo(seen[i][1]), expect.closeTo(seen[i][2])]);
+    });
+    const [{ solid, stairs }] = copy.block.shapes;
+    expect(isSound(solid)).toBe(true);
+    expect(stairsRamp(solid, stairs!)).not.toBeNull();
   });
 });

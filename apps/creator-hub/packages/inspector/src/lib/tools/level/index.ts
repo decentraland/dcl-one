@@ -11,7 +11,7 @@ export const levelTool: EditorTool<LevelState, LevelAction> = {
   manifest: {
     id: 'dcl.level',
     name: 'Level editor',
-    version: '0.5.0',
+    version: '0.6.0',
     apiVersion: EDITOR_TOOL_API_VERSION,
     permissions: {
       files: [`${LEVEL_DIR}/**`],

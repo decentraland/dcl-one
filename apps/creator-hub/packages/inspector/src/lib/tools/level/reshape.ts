@@ -34,7 +34,7 @@ export function hasPart(solid: Solid, part: Part): boolean {
   return solid.faces.some(f => faceEdges(f).some(([p, q]) => p === a && q === b));
 }
 
-const checked = (solid: Solid): PushPull => {
+export const checked = (solid: Solid): PushPull => {
   const problem = solidProblem(solid);
   return problem ? { problem } : { solid };
 };

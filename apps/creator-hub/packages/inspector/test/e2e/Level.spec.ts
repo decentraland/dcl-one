@@ -44,6 +44,12 @@ test.describe('Level editor', () => {
 
     await expect(Level.button('Remove texture')).toBeVisible();
     await expect.poll(() => Level.count('Textures')).toBe(1);
+
+    // The grey of the other faces tints it; the texture's own colours come back after.
+    await Level.button('Colour #c4c4c4').click();
+    await expect(Level.button('No tint')).toHaveAttribute('aria-pressed', 'false');
+    await Level.button('No tint').click();
+    await expect(Level.button('No tint')).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('delete the duplicate and undo it', async () => {
@@ -79,6 +85,30 @@ test.describe('Level editor', () => {
 
     await page.getByRole('button', { name: /^Undo/ }).first().click();
     await expect.poll(() => Level.count('Entities')).toBe(entities + 1);
+  });
+
+  test('bevel a block, and repeat it as one undo step', async () => {
+    const triangles = await Level.count('Triangles');
+    // Well inside a top, so the bevel leaves this point on the block.
+    const top = await Level.at(0.54, 0.58);
+    await Level.tool('Bevel');
+    await Level.drag(top, { x: top.x, y: top.y - 15 });
+    await expect.poll(() => Level.count('Triangles')).toBeGreaterThan(triangles);
+
+    const [entities, files] = [await Level.count('Entities'), await Level.count('Files')];
+    await Level.tool('Repeat');
+    await Level.drag(top, await Level.at(0.7, 0.45));
+    await expect.poll(() => Level.count('Entities')).toBeGreaterThan(entities);
+    await expect(Level.count('Files')).resolves.toBe(files);
+
+    await page.getByRole('button', { name: /^Undo/ }).first().click();
+    await expect.poll(() => Level.count('Entities')).toBe(entities);
+  });
+
+  test('put up a railing', async () => {
+    await Level.tool('Railing');
+    await Level.drag(await Level.at(0.4, 0.75), await Level.at(0.48, 0.84));
+    await expect(Hierarchy.getId('Railing')).resolves.toBeGreaterThan(0);
   });
 
   test('draw a cylinder and shade a face smooth', async () => {

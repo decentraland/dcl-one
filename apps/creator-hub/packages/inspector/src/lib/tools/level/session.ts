@@ -5,6 +5,7 @@ import { ToolPermissionError } from '../manifest';
 import { BUILTIN_TEXTURES } from '../terrain/layers';
 import { IMAGE_FILE } from '../terrain/session/state';
 import type { EcsEdit, ToolContext, ToolSession } from '../types';
+import { bevelEdges, edgesOfFace } from './bevel';
 import type { Block } from './block';
 import {
   LEVEL_DIR,
@@ -29,6 +30,7 @@ import {
   allMaterials,
   changeFaces,
   mergeBlocks,
+  mirrored,
   paint,
   shade,
   shapesIn,
@@ -41,7 +43,7 @@ import { outsideParcels, outsideScene, sceneBudget } from './limits';
 import type { LevelMode } from './modes';
 import { TASKS, taskOf } from './modes';
 import type { Placement } from './place';
-import { closestOnAxis, toLocal, toScene } from './place';
+import { closestOnAxis, point, toLocal, toScene, vec } from './place';
 import type { Part } from './reshape';
 import { cutAround, hasPart, insetFace, moveCorners, sectionLines } from './reshape';
 import type { Rise, ShapeKind } from './shapes';
@@ -50,6 +52,7 @@ import type { FaceUv, PushPull, Solid, Vec3 } from './solid';
 import {
   along,
   bounds,
+  cross,
   dot,
   faceEdges,
   faceNormal,
@@ -59,6 +62,7 @@ import {
   pushPull,
   raycastSolid,
   round,
+  sharpEdges,
   solidEdges,
   sub,
 } from './solid';
@@ -66,6 +70,7 @@ import type { BlockMaterial } from './surface';
 import { DEFAULT_COLOR, DEFAULT_UV, fitUv, materialName, plainMaterial } from './surface';
 import type { TextureChoice } from './textures';
 import { createTextures } from './textures';
+import { pathLength, railingSolids, trimPath, trimSolid } from './trims';
 
 export type { LevelMode };
 
@@ -76,6 +81,12 @@ export const GLTF = 'core::GltfContainer';
 export const GRID_SIZES = [0.1, 0.25, 0.5, 1, 2];
 /** With snapping off, positions still land on whole centimetres. */
 const FINE = 0.01;
+/** Bevels and trims are smaller than the grid, so they land on steps of this at most. */
+const SMALL = 0.05;
+/** The most copies one drag makes. */
+const MOST_COPIES = 50;
+/** A railing steeper than this (metres up per metre along) stays level instead. */
+const STEEP_RAIL = 1.2;
 /** How far under the ground a block can still be picked, where the ground's mesh is a bit off. */
 const COVER = 0.05;
 /** How far away the pointer may start a shape, so a ray near the horizon makes none. */
@@ -83,7 +94,7 @@ const REACH = 200;
 /** A viewport that can't say when it shows a model gets this long, unless it names its own. */
 const SWAP_MS = 700;
 /** Steeper than this, players slide down instead of walking up. */
-export const WALKABLE_DEGREES = 45;
+const WALKABLE_DEGREES = 45;
 const COLLIDES = 3; // CL_POINTER | CL_PHYSICS
 
 // Linear colours. Both show on white blocks and snow as well as on dark ground.
@@ -91,6 +102,21 @@ const COLLIDES = 3; // CL_POINTER | CL_PHYSICS
 const ORANGE: [number, number, number] = [1, 0.22, 0];
 /** What a click can take, and the blocks picked to combine with the selected one. */
 const BLUE: [number, number, number] = [0, 0.13, 1];
+
+/** How the next bevel, trim, railing or row of copies comes out, in metres. */
+export type LevelOptions = {
+  /** Bevels are round rather than flat. */
+  round: boolean;
+  /** How far a trim stands out. */
+  trimDepth: number;
+  /** A trim goes all the way round rather than along one edge. */
+  trimAround: boolean;
+  railingHeight: number;
+  /** Between a railing's posts. */
+  railingSpacing: number;
+  /** Between copies. */
+  gap: number;
+};
 
 export type LevelState = {
   mode: LevelMode;
@@ -118,6 +144,9 @@ export type LevelState = {
   usage: Budget;
   budget: Budget;
   sceneImages: string[];
+  /** The colours the scene's blocks have, the most used first. */
+  colors: string[];
+  options: LevelOptions;
   /** A new look goes on the whole block rather than on the selected face. */
   whole: boolean;
   busy: boolean;
@@ -129,6 +158,7 @@ export type LevelAction =
   | { type: 'grid'; grid: number }
   | { type: 'snapping'; on: boolean }
   | { type: 'whole'; on: boolean }
+  | { type: 'options'; options: Partial<LevelOptions> }
   /** `whole` changes every face of the block. */
   | { type: 'color'; color: string; whole: boolean }
   | { type: 'texture'; texture: TextureChoice | null; whole: boolean }
@@ -161,11 +191,11 @@ type GltfValue = {
 };
 
 type Ray = { origin: Vec3; dir: Vec3 };
+/** `id` changes with what is made; `notice` says why it is less than was asked for. */
+type Made = { id: string; blocks: SceneBlock[]; readout: string; notice?: string };
 /** What a shape stands on: the ground, the floor drawn in a hole, or a level at that height. */
 type Base = 'ground' | 'hole' | number;
 
-const vec = (v: { x: number; y: number; z: number }): Vec3 => [v.x, v.y, v.z];
-const point = ([x, y, z]: Vec3) => ({ x, y, z });
 const metres = (n: number) => `${Number(n.toFixed(2))}`;
 const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/'));
 const NAMES: Record<ShapeKind, string> = {
@@ -179,7 +209,8 @@ const isShape = (mode: LevelMode): mode is ShapeKind => mode in NAMES;
 const climbs = (mode: LevelMode) => mode === 'ramp' || mode === 'stairs';
 /** The modes where a press only picks. */
 const picks = (mode: LevelMode) => mode === 'paint' || mode === 'combine';
-const partKind = (mode: LevelMode) => (mode === 'edge' || mode === 'corner' ? mode : null);
+const partKind = (mode: LevelMode) =>
+  mode === 'corner' ? mode : mode === 'edge' || mode === 'bevel' ? 'edge' : null;
 /** A corner's handle, as an edge too short to see the direction of. */
 const dotAt = ([x, y, z]: Vec3): [Vec3, Vec3] => [
   [x, y - 1e-3, z],
@@ -215,6 +246,15 @@ export async function startLevelSession(
     usage: NOTHING,
     budget: NOTHING,
     sceneImages: [],
+    colors: [],
+    options: {
+      round: false,
+      trimDepth: 0.1,
+      trimAround: true,
+      railingHeight: 1,
+      railingSpacing: 1,
+      gap: 0,
+    },
     whole: false,
     busy: false,
     error: null,
@@ -258,6 +298,16 @@ export async function startLevelSession(
     readout(distance: number): string;
     /** The parts picked, once they have moved. */
     parts?(distance: number): Part[];
+    /** The steps it lands on, where those aren't the grid's. */
+    step?: number;
+  } | null = null;
+  /** New blocks that follow the pointer until it lets go: a trim, a railing or copies. */
+  let making: {
+    cursor: string;
+    /** What to make for a ray: null for nothing yet, a string when it can't be. */
+    update(ray: Ray): Made | string | null;
+    finish(blocks: SceneBlock[]): void;
+    made: Made | null;
   } | null = null;
   let eye: Vec3 = [0, 10, 0];
   /** Where the pointer is over the viewport, or null while it is off it. */
@@ -266,7 +316,8 @@ export async function startLevelSession(
   let refused = false;
 
   const step = () => (state.snapping ? state.grid : FINE);
-  const snap = (n: number) => Math.round(n / step()) * step();
+  const small = () => Math.min(step(), SMALL);
+  const snap = (n: number, by = step()) => Math.round(n / by) * by;
   const picked = () => (selection && blocks.get(selection.key)) || null;
   const pickedFace = () => {
     const solid = picked()?.block.shapes[selection!.shape]?.solid;
@@ -322,27 +373,37 @@ export async function startLevelSession(
     const looks = new Set<string>();
     const images = new Set<string>();
     const models = new Set<string>();
+    const colors = new Map<string, number>();
     for (const { block, src, collides } of blocks.values()) {
       const mesh = blockMesh(block);
       usage.triangles += (mesh.indices.length + colliderMesh(block).indices.length) / 3;
       usage.bodies += mesh.parts.length + (collides ? 1 : 0);
-      for (const part of mesh.parts) looks.add(materialName(block.materials[part.material]));
+      for (const { material } of mesh.parts) {
+        const { color } = block.materials[material];
+        looks.add(materialName(block.materials[material]));
+        colors.set(color, (colors.get(color) ?? 0) + 1);
+      }
       for (const name of blockTextures(block)) images.add(name);
       if (isLevelFile(src)) models.add(src);
     }
     usage.materials = looks.size;
     usage.textures = images.size;
     usage.files += models.size + images.size;
-    setState({ usage, budget: sceneBudget(layout?.parcels.length ?? 0) });
+    setState({
+      usage,
+      budget: sceneBudget(layout?.parcels.length ?? 0),
+      colors: [...colors].sort((a, b) => b[1] - a[1]).map(([color]) => color),
+    });
   };
 
   // --- What the viewport draws -------------------------------------------------------------
 
   const placer = (b: SceneBlock) => (v: Vec3) => toScene(b.placement, v);
 
-  const edgesOf = (b: SceneBlock, solid: Solid): Array<[Vec3, Vec3]> => {
+  /** Edges to outline a shape by; `all` has those inside a curve too. */
+  const edgesOf = (b: SceneBlock, solid: Solid, all = false): Array<[Vec3, Vec3]> => {
     const placed = solid.vertices.map(placer(b));
-    return solidEdges(solid).map(([p, q]) => [placed[p], placed[q]]);
+    return (all ? solidEdges(solid) : sharpEdges(solid)).map(([p, q]) => [placed[p], placed[q]]);
   };
 
   /** How thick a line at a point has to be to look as thin from near as from far. */
@@ -364,10 +425,10 @@ export async function startLevelSession(
     // The bars of what is picked stand in for the thin ones under them.
     const chosen = new Set(kind ? [] : faceEdges(at.face).map(String));
     const edges = b.block.shapes.flatMap(({ solid }, i) => {
-      const keep = solidEdges(solid).map(
+      const keep = (kind ? solidEdges(solid) : sharpEdges(solid)).map(
         ([p, q]) => i !== selection!.shape || !(chosen.has(`${p},${q}`) || chosen.has(`${q},${p}`)),
       );
-      return edgesOf(b, solid).filter((_, k) => keep[k]);
+      return edgesOf(b, solid, !!kind).filter((_, k) => keep[k]);
     });
     const around = kind
       ? parts.map(([p, q]): [Vec3, Vec3] => (q ? [place(p), place(q)] : dotAt(place(p))))
@@ -406,14 +467,19 @@ export async function startLevelSession(
     surface?.setPreviewMesh(`level:${key}`, null);
   };
 
+  /** Resolves once the viewport shows an entity's model, or has had the time to. */
+  const modelShown = async (entity: Entity, src: string) => {
+    const shown = await (surface?.whenModelShown?.(entity, src) ?? 'unsupported');
+    if (shown === 'unsupported') {
+      await new Promise(resolve => setTimeout(resolve, surface?.modelSwapMs ?? SWAP_MS));
+    }
+  };
+
   /** Take a preview away once the viewport shows the model saved from it. */
   const handOver = async (b: SceneBlock, src: string) => {
     const mine = previews.get(b.key);
     if (!mine || b.entity === null || !surface) return;
-    const shown = await (surface.whenModelShown?.(b.entity, src) ?? 'unsupported');
-    if (shown === 'unsupported') {
-      await new Promise(resolve => setTimeout(resolve, surface.modelSwapMs ?? SWAP_MS));
-    }
+    await modelShown(b.entity, src);
     // A newer edit may be drawing the block again.
     if (previews.get(b.key) === mine) dropPreview(b.key);
   };
@@ -579,7 +645,11 @@ export async function startLevelSession(
         await create(
           b,
           name,
-          { src, visibleMeshesCollisionMask: 0, invisibleMeshesCollisionMask: COLLIDES },
+          {
+            src,
+            visibleMeshesCollisionMask: 0,
+            invisibleMeshesCollisionMask: b.collides ? COLLIDES : 0,
+          },
           files,
         );
       }
@@ -759,18 +829,21 @@ export async function startLevelSession(
     drawShape();
   };
 
+  /** Add a new block to the scene and select it. */
+  const add = (made: SceneBlock, name: string) => {
+    const b = { ...made, key: `block-${nextKey++}` };
+    blocks.set(b.key, b);
+    showPreview(b, b.block);
+    deselect();
+    selection = { key: b.key, shape: 0, faceId: b.block.shapes[0].solid.faces[0].id };
+    void save(b, b.block, name);
+  };
+
   const finishShape = () => {
     const now = drawnBlock();
     drawn = null;
     refused = false;
-    if (now && isShape(state.mode)) {
-      const b = { ...now.b, key: `block-${nextKey++}` };
-      blocks.set(b.key, b);
-      showPreview(b, b.block);
-      deselect();
-      selection = { key: b.key, shape: 0, faceId: 1 };
-      void save(b, b.block, NAMES[state.mode]);
-    }
+    if (now && isShape(state.mode)) add(now.b, NAMES[state.mode]);
     const { notice } = state;
     drawShape(notice);
     drawOutline();
@@ -864,7 +937,7 @@ export async function startLevelSession(
 
   const startDrag = (
     b: SceneBlock,
-    how: Pick<NonNullable<typeof drag>, 'measure' | 'apply' | 'readout' | 'parts'>,
+    how: Pick<NonNullable<typeof drag>, 'measure' | 'apply' | 'readout' | 'parts' | 'step'>,
   ) => {
     const { shape } = selection!;
     const bounded = !outside(b, b.block);
@@ -878,7 +951,7 @@ export async function startLevelSession(
     let result = dragged(b, distance);
     let notice: string | null = null;
     // A move past what the block allows stops at the last grid line that works.
-    const back = Math.max(step(), Math.abs(distance - drag!.distance) / 40);
+    const back = Math.max(drag!.step ?? step(), Math.abs(distance - drag!.distance) / 40);
     while ('problem' in result) {
       notice = result.problem;
       refused = true;
@@ -899,10 +972,10 @@ export async function startLevelSession(
   };
 
   /** A distance the pointer asks for, landed on the grid. `plane` is where the drag began on it. */
-  const land = (reach: number, plane: number | null) => {
+  const land = (reach: number, plane: number | null, by = step()) => {
     const wanted = Math.min(REACH, Math.max(-REACH, reach));
-    if (Math.abs(wanted) < step() / 2) return 0;
-    return plane === null ? snap(wanted) : snap(plane + wanted) - plane;
+    if (Math.abs(wanted) < by / 2) return 0;
+    return plane === null ? snap(wanted, by) : snap(plane + wanted, by) - plane;
   };
   const signed = (distance: number) => `${distance > 0 ? '+' : ''}${metres(distance)} m`;
 
@@ -979,6 +1052,20 @@ export async function startLevelSession(
     });
   };
 
+  /** Cut the picked edges off, as far as the pointer goes from where it pressed. */
+  const startBevel = (b: SceneBlock, grabbed: Vec3) => {
+    const before = parts;
+    const { round: rounded } = state.options;
+    startDrag(b, {
+      step: small(),
+      measure: ray => land(closestOnSegment(ray, grabbed, grabbed).off, null, small()),
+      apply: (from, distance) =>
+        bevelEdges(from, before, distance, rounded, placer(b), v => toLocal(b.placement, v)),
+      readout: distance => `${metres(distance)} m`,
+      parts: distance => (distance ? [] : before),
+    });
+  };
+
   const onFacePointer = (event: ToolPointerEvent, ray: Ray) => {
     if (event.phase === 'down' && event.button === 0) {
       endDrag(false);
@@ -1020,6 +1107,7 @@ export async function startLevelSession(
     if (event.phase === 'down' && event.button === 0) {
       endDrag(false);
       const { hit, found } = pickPart(ray, kind);
+      const bevels = state.mode === 'bevel';
       const same = !!found && selection?.key === found.b.key && selection.shape === found.shape;
       const known = same ? parts.find(p => samePart(p, found.part)) : undefined;
       if (event.modifiers.shift) {
@@ -1029,6 +1117,12 @@ export async function startLevelSession(
       } else if (!found) {
         deselect();
         selection = hit && { key: hit.b.key, shape: hit.shape, faceId: hit.faceId };
+        if (hit && bevels) {
+          // Away from its edges, a face stands for all of them.
+          const { solid } = hit.b.block.shapes[hit.shape];
+          parts = edgesOfFace(solid, findFace(solid, hit.faceId)!);
+          startBevel(hit.b, toScene(hit.b.placement, hit.point));
+        }
       } else {
         if (!same) {
           deselect();
@@ -1036,7 +1130,8 @@ export async function startLevelSession(
           selection = { key: found.b.key, shape: found.shape, faceId: solid.faces[0].id };
         }
         if (!known) parts = [found.part];
-        startMove(found.b, found.at, toScene(found.b.placement, (known ?? found.part)[0]));
+        if (bevels) startBevel(found.b, found.at);
+        else startMove(found.b, found.at, toScene(found.b.placement, (known ?? found.part)[0]));
       }
       drawOutline();
       setState({ notice: null });
@@ -1044,17 +1139,30 @@ export async function startLevelSession(
     else if (event.phase === 'move' && drag) onDrag(ray);
   };
 
+  /** The edge of the face a ray hits that it passes closest to, of all of them or `among` some. */
+  const edgeBeside = (
+    { b, shape, faceId }: Hit,
+    ray: Ray,
+    among?: Array<[number, number]>,
+  ): [number, number] | null => {
+    const { solid } = b.block.shapes[shape];
+    const placed = (v: number) => toScene(b.placement, solid.vertices[v]);
+    const some = among && new Set(among.flatMap(([p, q]) => [`${p},${q}`, `${q},${p}`]));
+    const edges = faceEdges(findFace(solid, faceId)!).filter(e => !some || some.has(`${e}`));
+    if (edges.length === 0) return null;
+    return edges
+      .map(edge => ({ edge, off: closestOnSegment(ray, placed(edge[0]), placed(edge[1])).off }))
+      .reduce((best, e) => (e.off < best.off ? e : best)).edge;
+  };
+
   /** The cut across the edge nearest the pointer, or null where it would miss the shape. */
   const cutAt = (ray: Ray) => {
     const hit = pick(ray);
     if (!hit) return null;
-    const { b, shape, faceId } = hit;
+    const { b, shape } = hit;
     const { solid } = b.block.shapes[shape];
     const place = placer(b);
-    const [from, to] = faceEdges(findFace(solid, faceId)!)
-      .map(edge => edge.map(v => solid.vertices[v]))
-      .map(edge => ({ edge, off: closestOnSegment(ray, place(edge[0]), place(edge[1])).off }))
-      .reduce((best, e) => (e.off < best.off ? e : best)).edge;
+    const [from, to] = edgeBeside(hit, ray)!.map(v => solid.vertices[v]);
     const [start, end] = [place(from), place(to)];
     const size = length(sub(end, start));
     const unit = normalize(sub(end, start));
@@ -1102,6 +1210,286 @@ export async function startLevelSession(
     showCut(null);
     drawOutline();
     setState({ notice: result && 'problem' in result ? PROBLEMS[result.problem] : null });
+  };
+
+  // --- Trims, railings and copies ----------------------------------------------------------
+
+  const cancelMaking = () => {
+    if (!making) return;
+    making = null;
+    refused = false;
+    surface?.setPreviewMesh('level:new', null);
+    setState({ readout: null });
+  };
+
+  /** One mesh of several blocks, already where they stand. */
+  const previewOf = (made: SceneBlock[]) => {
+    const nothing = { block: { shapes: [], materials: {} }, placement: [] };
+    return blockPreview(mergeBlocks([nothing, ...made]), v => v, textures.of);
+  };
+
+  const showMade = (ray: Ray) => {
+    const next = making!.update(ray);
+    if (typeof next === 'string') {
+      refused = true;
+      if (state.notice !== next) setState({ notice: next });
+      return;
+    }
+    refused = !!next?.notice;
+    if (next?.id === making!.made?.id && (next?.notice ?? null) === state.notice) return;
+    making!.made = next;
+    surface?.setPreviewMesh('level:new', next && previewOf(next.blocks));
+    setState({ readout: next?.readout ?? null, notice: next?.notice ?? null });
+  };
+
+  const onMakingPointer = (
+    event: ToolPointerEvent,
+    ray: Ray,
+    start: (ray: Ray) => Omit<NonNullable<typeof making>, 'made'> | string | null,
+  ) => {
+    if (event.phase === 'down' && event.button === 0) {
+      cancelMaking();
+      const how = start(ray);
+      setState({ notice: typeof how === 'string' ? how : null });
+      if (!how || typeof how === 'string') return;
+      making = { ...how, made: null };
+      showMade(ray);
+    } else if (event.phase === 'move' && making) showMade(ray);
+    else if (event.phase === 'up' && event.button === 0 && making) {
+      const { made, finish } = making;
+      const { notice } = state;
+      cancelMaking();
+      if (made?.blocks.length) finish(made.blocks);
+      setState({ notice });
+      drawOutline();
+    }
+  };
+
+  /** Solids in scene space as one block that isn't in the scene yet, standing on its own foot. */
+  const blockOf = (solids: Solid[]): SceneBlock => {
+    const { min, max } = bounds(solids.flatMap(s => s.vertices));
+    const foot: Vec3 = [(min[0] + max[0]) / 2, min[1], (min[2] + max[2]) / 2];
+    const shapes = solids.map(solid => ({
+      solid: { ...solid, vertices: solid.vertices.map(v => round(sub(v, foot))) },
+    }));
+    const material = plainMaterial(DEFAULT_COLOR);
+    const materials = { [materialName(material)]: material };
+    const placement = [at(...foot)];
+    return {
+      key: 'new',
+      entity: null,
+      src: '',
+      collides: true,
+      placement,
+      block: { shapes, materials },
+    };
+  };
+  const PLAIN = materialName(plainMaterial(DEFAULT_COLOR));
+
+  /** Where a trim beside the edge nearest the pointer would run. */
+  const trimAt = (ray: Ray) => {
+    const hit = pick(ray);
+    if (!hit) return null;
+    const { b, shape, faceId } = hit;
+    const { solid } = b.block.shapes[shape];
+    // A side of a cylinder has no edge of its own upwards.
+    const edge = edgeBeside(hit, ray, sharpEdges(solid));
+    const path = edge && trimPath(solid, faceId, edge, state.options.trimAround, placer(b));
+    return path && { hit, edge, path };
+  };
+
+  const startTrim = (ray: Ray) => {
+    const found = trimAt(ray);
+    if (!found) return pick(ray) && 'A trim doesn’t fit along this edge.';
+    const { hit, edge, path } = found;
+    const { solid } = hit.b.block.shapes[hit.shape];
+    const placed = { ...solid, vertices: solid.vertices.map(placer(hit.b)) };
+    const [p, q] = edge.map(v => placed.vertices[v]);
+    const normal = faceNormal(placed, findFace(placed, hit.faceId)!);
+    const inward = cross(normal, normalize(sub(q, p)));
+    const long = metres(pathLength(path));
+    return {
+      cursor: 'grabbing',
+      update: (now: Ray) => {
+        const t = dot(sub(p, now.origin), normal) / dot(now.dir, normal);
+        if (!Number.isFinite(t) || t <= 0) return null;
+        const size = snap(dot(sub(along(now.origin, now.dir, t), p), inward), small());
+        if (size < FINE / 2) return null;
+        const trim = trimSolid(path, size, state.options.trimDepth, PLAIN);
+        if (!trim) return 'A trim that wide doesn’t fit here.';
+        const made = blockOf([trim]);
+        return (
+          outside(made, made.block) || {
+            id: metres(size),
+            blocks: [made],
+            readout: `${metres(size)} m ${path.band ? 'high' : 'wide'}, ${long} m long`,
+          }
+        );
+      },
+      finish: ([made]: SceneBlock[]) => add(made, 'Trim'),
+    };
+  };
+
+  /** The height of what a post stands on near a spot, or the spot's own over nothing. */
+  const standsOn = ([x, y, z]: Vec3) => {
+    const down: Ray = { origin: [x, y + 0.6, z], dir: [0, -1, 0] };
+    const met = Math.min(
+      pick(down)?.distance ?? Infinity,
+      meetGround(ctx.ground, down)?.distance ?? Infinity,
+      meetGround(holeFloors(ctx.ground), down)?.distance ?? Infinity,
+    );
+    return met < 2 ? down.origin[1] - met : y;
+  };
+
+  const startRailing = (ray: Ray) => {
+    const floor = floorAt(ray);
+    if (!floor || typeof floor === 'string') return floor;
+    const { at: from } = floor;
+    return {
+      cursor: 'crosshair',
+      update: (now: Ray) => {
+        const met = levelAt(now);
+        const level = onLevel(now, from[1]);
+        const end = met && typeof met !== 'string' ? met.at : level;
+        const run = (to: Vec3) => Math.hypot(to[0] - from[0], to[2] - from[2]);
+        const steep = !!end && Math.abs(end[1] - from[1]) > run(end) * STEEP_RAIL;
+        const to = steep ? level : end;
+        if (!to || run(to) < 0.2) return null;
+        const { railingHeight: height, railingSpacing: spacing } = state.options;
+        const made = blockOf(railingSolids(from, to, { height, spacing }, standsOn, PLAIN));
+        const slope = Math.round((Math.atan2(to[1] - from[1], run(to)) * 180) / Math.PI);
+        return (
+          outside(made, made.block) || {
+            id: to.join(),
+            blocks: [made],
+            readout: `${metres(length(sub(to, from)))} m${slope ? `, ${Math.abs(slope)}°` : ''}`,
+          }
+        );
+      },
+      finish: ([made]: SceneBlock[]) => add(made, 'Railing'),
+    };
+  };
+
+  const sceneBounds = (b: SceneBlock) =>
+    bounds(b.block.shapes.flatMap(s => s.solid.vertices.map(placer(b))));
+
+  /**
+   * Makes copies of a block moved by some metres. On the ground a copy keeps its height over
+   * it, or sinks where that leaves a gap below; `sunk` says how far.
+   */
+  const copier = (b: SceneBlock) => {
+    const { min, max } = sceneBounds(b);
+    const under = (dx: number, dz: number) =>
+      footingOn(
+        ctx.ground,
+        { min: [min[0] + dx, min[2] + dz], max: [max[0] + dx, max[2] + dz] },
+        step(),
+        null,
+      );
+    const here = under(0, 0);
+    const stands = min[1] < here.top;
+    const moved = (by: Vec3): SceneBlock => {
+      const [own, ...above] = b.placement;
+      const local = toLocal(above, by, true).map((n, i) => n + vec(own.position)[i]) as Vec3;
+      const position = point(local) as TransformType['position'];
+      return { ...b, entity: null, placement: [{ ...own, position }, ...above] };
+    };
+    return ([dx, dy, dz]: Vec3) => {
+      if (!stands || dy !== 0) return { copy: moved([dx, dy, dz]), sunk: 0 };
+      const there = under(dx, dz);
+      const up = there.level - here.level;
+      const sunk = ceilTo(Math.max(0, min[1] + up - there.low), LEVEL);
+      return { copy: moved([dx, up - sunk, dz]), sunk };
+    };
+  };
+
+  /** Copies side by side, as far as the pointer goes from where it pressed. */
+  const startRepeat = (ray: Ray) => {
+    const hit = pick(ray);
+    deselect();
+    selection = hit && { key: hit.b.key, shape: hit.shape, faceId: hit.faceId };
+    drawOutline();
+    if (!hit) return null;
+    const { b } = hit;
+    if (b.entity === null) return null;
+    const grabbed = toScene(b.placement, hit.point);
+    const { min, max } = sceneBounds(b);
+    const copyBy = copier(b);
+    const bounded = !outside(b, b.block);
+    return {
+      cursor: 'grabbing',
+      update: (now: Ray) => {
+        const moved = movedAlong(now, grabbed);
+        if (!moved) return null;
+        const k = moved.axis.indexOf(1);
+        const pitch = max[k] - min[k] + state.options.gap;
+        const wanted = Math.min(MOST_COPIES, Math.round(Math.abs(moved.distance) / pitch));
+        const by = Math.sign(moved.distance) * pitch;
+        const copies: SceneBlock[] = [];
+        let notice: string | undefined;
+        while (copies.length < wanted && !notice) {
+          const { copy } = copyBy(moved.axis.map(n => n * by * (copies.length + 1)) as Vec3);
+          notice = (bounded && outside(copy, copy.block)) || undefined;
+          if (!notice) copies.push(copy);
+        }
+        const n = copies.length;
+        if (n === 0 && !notice) return null;
+        return {
+          id: `${k}:${by}:${n}`,
+          blocks: copies,
+          readout: `${n} ${n === 1 ? 'copy' : 'copies'}, ${'XYZ'[k]} ${signed(by * n)}`,
+          notice,
+        };
+      },
+      finish: (copies: SceneBlock[]) => void addCopies(b, copies),
+    };
+  };
+
+  /** Add copies of a block to the scene as one undo step. They share its model. */
+  const addCopies = async (b: SceneBlock, copies: SceneBlock[]) => {
+    const preview = `level:copies-${nextKey++}`;
+    surface?.setPreviewMesh(preview, previewOf(copies));
+    const known = new Set([...blocks.values()].map(o => o.entity));
+    await enqueue(async () => {
+      const value = b.entity !== null && (await ctx.scene.get<GltfValue>(b.entity, GLTF));
+      if (!value) return;
+      await ctx.commit({
+        ecs: copies.map(
+          ({ placement: [{ parent, ...transform }] }, i): EcsEdit => ({
+            op: 'createEntity',
+            ref: `copy-${i}`,
+            name: NAMES.box,
+            ...(parent ? { parent } : {}),
+            components: { [TRANSFORM]: transform, [GLTF]: value },
+          }),
+        ),
+      });
+      await sync();
+    });
+    const made = [...blocks.values()].filter(o => o.src === b.src && !known.has(o.entity));
+    await Promise.all(made.map(o => o.entity !== null && modelShown(o.entity, o.src)));
+    surface?.setPreviewMesh(preview, null);
+  };
+
+  /** The block under the pointer, mirrored on the side it points at. */
+  const mirrorAt = (ray: Ray) => {
+    const hit = pick(ray);
+    if (!hit) return null;
+    const { b, shape, faceId } = hit;
+    const { solid } = b.block.shapes[shape];
+    const placed = { ...solid, vertices: solid.vertices.map(placer(b)) };
+    const normal = faceNormal(placed, findFace(placed, faceId)!);
+    const copy = { ...b, entity: null, ...mirrored(b, toScene(b.placement, hit.point), normal) };
+    return { hit, copy, problem: outside(copy, copy.block) };
+  };
+
+  const onMirrorPointer = (event: ToolPointerEvent, ray: Ray) => {
+    if (event.phase !== 'down' || event.button !== 0) return;
+    const found = mirrorAt(ray);
+    if (!found) deselect();
+    else if (!found.problem) add(found.copy, NAMES.box);
+    drawOutline();
+    setState({ notice: found?.problem ?? null });
   };
 
   // --- What the panel asks for -------------------------------------------------------------
@@ -1166,7 +1554,7 @@ export async function startLevelSession(
       const b = picked();
       const value = b && b.entity !== null && (await ctx.scene.get<GltfValue>(b.entity, GLTF));
       if (!b || !value) return;
-      const { min, max } = bounds(b.block.shapes.flatMap(s => s.solid.vertices.map(placer(b))));
+      const { min, max } = sceneBounds(b);
       const [w, d] = [max[0] - min[0], max[2] - min[2]];
       const beside: Vec3[] = [
         [w, 0, 0],
@@ -1174,29 +1562,7 @@ export async function startLevelSession(
         [0, 0, d],
         [0, 0, -d],
       ];
-      const under = ([dx, , dz]: Vec3) =>
-        footingOn(
-          ctx.ground,
-          { min: [min[0] + dx, min[2] + dz], max: [max[0] + dx, max[2] + dz] },
-          step(),
-          null,
-        );
-      const here = under([0, 0, 0]);
-      const stands = min[1] < here.top;
-      const moved = (by: Vec3): SceneBlock => {
-        const [own, ...above] = b.placement;
-        const local = toLocal(above, by, true).map((n, i) => n + vec(own.position)[i]) as Vec3;
-        const position = point(local) as TransformType['position'];
-        return { ...b, entity: null, placement: [{ ...own, position }, ...above] };
-      };
-      const copies = beside.map(([dx, , dz]) => {
-        if (!stands) return { copy: moved([dx, 0, dz]), sunk: 0 };
-        // On the ground it keeps its height over it, or sinks where that leaves a gap below.
-        const there = under([dx, 0, dz]);
-        const dy = there.level - here.level;
-        const sunk = ceilTo(Math.max(0, min[1] + dy - there.low), LEVEL);
-        return { copy: moved([dx, dy - sunk, dz]), sunk };
-      });
+      const copies = beside.map(copier(b));
       const inside = copies.filter(({ copy }) => !outside(copy, copy.block));
       const { copy } = (inside.length > 0 ? inside : copies).reduce((best, c) =>
         c.sunk < best.sunk ? c : best,
@@ -1292,7 +1658,8 @@ export async function startLevelSession(
     if (state.busy) return { cursor: 'progress' };
     if (refused) return { cursor: 'not-allowed' };
     if (drag) return { cursor: 'grabbing' };
-    if (isShape(mode)) {
+    if (making) return { cursor: making.cursor };
+    if (isShape(mode) || mode === 'railing') {
       if (drawn) return { cursor: drawn.phase === 'height' ? 'ns-resize' : 'crosshair' };
       const floor = floorAt(ray);
       return { cursor: floor && typeof floor !== 'string' ? 'crosshair' : 'not-allowed' };
@@ -1308,10 +1675,45 @@ export async function startLevelSession(
       id: name(b),
       edges: b.block.shapes.flatMap(s => edgesOf(b, s.solid)),
     });
+    const faceOf = ({ b, shape, faceId }: Hit): Hover => {
+      const { solid } = b.block.shapes[shape];
+      const edges = faceEdges(findFace(solid, faceId)!).map(edge =>
+        edge.map(v => solid.vertices[v]),
+      );
+      return {
+        id: name(b, shape, faceId),
+        edges: edges.map(([p, q]): [Vec3, Vec3] => [placer(b)(p), placer(b)(q)]),
+      };
+    };
+    if (mode === 'trim') {
+      const found = trimAt(ray);
+      if (!found) return { cursor: pick(ray) ? 'not-allowed' : null };
+      const { points, closed } = found.path;
+      const next = [...points.slice(1), ...(closed ? [points[0]] : [])];
+      const id = name(found.hit.b, 'trim', ...found.edge, found.hit.faceId, closed);
+      return { cursor: 'crosshair', hover: { id, edges: next.map((q, i) => [points[i], q]) } };
+    }
+    if (mode === 'mirror') {
+      const found = mirrorAt(ray);
+      if (!found) return { cursor: null };
+      if (found.problem) return { cursor: 'not-allowed' };
+      const { hit, copy } = found;
+      const edges = copy.block.shapes.flatMap(s => edgesOf(copy, s.solid));
+      return { cursor: 'copy', hover: { id: name(hit.b, hit.shape, hit.faceId), edges } };
+    }
+    if (mode === 'repeat') {
+      const hit = pick(ray);
+      return hit ? { cursor: 'grab', hover: whole(hit.b) } : { cursor: null };
+    }
     const kind = partKind(mode);
     if (kind) {
       const { hit, found } = pickPart(ray, kind);
-      if (!found) return hit ? { cursor: 'pointer', hover: whole(hit.b) } : { cursor: null };
+      if (!found && !hit) return { cursor: null };
+      if (!found) {
+        return mode === 'bevel' && !shift
+          ? { cursor: 'grab', hover: faceOf(hit!) }
+          : { cursor: 'pointer', hover: whole(hit!.b) };
+      }
       const { b, part } = found;
       const [p, q] = part.map(placer(b));
       const known = parts.some(o => samePart(o, part));
@@ -1331,17 +1733,9 @@ export async function startLevelSession(
       return others.has(b.key) ? { cursor: 'pointer' } : { cursor: 'copy', hover: whole(b) };
     }
     if (mode === 'combine') return { cursor: 'pointer', hover: whole(b) };
-    const { solid } = b.block.shapes[shape];
     const known =
       selection?.key === b.key && selection.shape === shape && selection.faceId === faceId;
-    const edges = faceEdges(findFace(solid, faceId)!).map((edge): [Vec3, Vec3] => {
-      const [p, q] = edge.map(v => placer(b)(solid.vertices[v]));
-      return [p, q];
-    });
-    return {
-      cursor: picks(mode) ? 'pointer' : 'grab',
-      hover: known ? undefined : { id: name(b, shape, faceId), edges },
-    };
+    return { cursor: picks(mode) ? 'pointer' : 'grab', hover: known ? undefined : faceOf(hit) };
   };
 
   let shownCursor: string | null = null;
@@ -1378,6 +1772,10 @@ export async function startLevelSession(
     if (isShape(state.mode)) onShapePointer(event, ray);
     else if (kind) onPartPointer(event, ray, kind);
     else if (state.mode === 'cut') onCutPointer(event, ray);
+    else if (state.mode === 'trim') onMakingPointer(event, ray, startTrim);
+    else if (state.mode === 'railing') onMakingPointer(event, ray, startRailing);
+    else if (state.mode === 'repeat') onMakingPointer(event, ray, startRepeat);
+    else if (state.mode === 'mirror') onMirrorPointer(event, ray);
     else onFacePointer(event, ray);
     aim = { ray, shift: event.modifiers.shift };
     look();
@@ -1396,8 +1794,9 @@ export async function startLevelSession(
       return false;
     }
     if (event.phase === 'up') return false;
-    if (event.key === 'Escape' && (drawn || drag)) {
+    if (event.key === 'Escape' && (drawn || drag || making)) {
       cancelShape();
+      cancelMaking();
       endDrag(false);
       setState({ notice: null });
       look();
@@ -1431,6 +1830,7 @@ export async function startLevelSession(
 
   function setMode(mode: LevelMode) {
     cancelShape();
+    cancelMaking();
     endDrag(false);
     showCut(null);
     parts = [];
@@ -1480,6 +1880,9 @@ export async function startLevelSession(
           return setState({ snapping: action.on });
         case 'whole':
           return setState({ whole: action.on });
+        case 'options':
+          setState({ options: { ...state.options, ...action.options } });
+          return look();
         case 'color':
           return restyle(action.whole, (block, target) =>
             paint(block, target, now => plainMaterial(action.color, now.texture)),
@@ -1533,6 +1936,7 @@ export async function startLevelSession(
     },
     dispose() {
       cancelShape();
+      cancelMaking();
       endDrag(false);
       disposed = true;
       look();

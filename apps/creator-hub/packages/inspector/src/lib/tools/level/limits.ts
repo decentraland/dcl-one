@@ -46,7 +46,7 @@ const area = (points: P2[]) =>
 const OUTSIDE = 'That is outside the scene’s parcels.';
 
 /** Whether a spot is on one of the scene's parcels, their borders included. */
-export const onParcels = (layout: SceneLayout, x: number, z: number) =>
+const onParcels = (layout: SceneLayout, x: number, z: number) =>
   layout.parcels.some(p => {
     const [dx, dz] = [x - (p.x - layout.base.x) * PARCEL, z - (p.y - layout.base.y) * PARCEL];
     return Math.min(dx, dz) >= -NEAR && Math.max(dx, dz) <= PARCEL + NEAR;

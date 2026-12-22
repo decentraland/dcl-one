@@ -6,7 +6,8 @@ import { cross } from './solid';
 /** Where an entity stands: its transform and those of its parents, nearest first. */
 export type Placement = TransformType[];
 
-const list = (v: { x: number; y: number; z: number }): Vec3 => [v.x, v.y, v.z];
+export const vec = (v: { x: number; y: number; z: number }): Vec3 => [v.x, v.y, v.z];
+export const point = ([x, y, z]: Vec3) => ({ x, y, z });
 
 function rotate(v: Vec3, q: TransformType['rotation'], inverse = false): Vec3 {
   const u: Vec3 = inverse ? [-q.x, -q.y, -q.z] : [q.x, q.y, q.z];
@@ -18,7 +19,7 @@ function rotate(v: Vec3, q: TransformType['rotation'], inverse = false): Vec3 {
 /** A point (or with `direction`, a direction) from the entity's space to the scene's. */
 export function toScene(placement: Placement, v: Vec3, direction = false): Vec3 {
   return placement.reduce((p, { position, rotation, scale }) => {
-    const [s, o] = [list(scale), direction ? [0, 0, 0] : list(position)];
+    const [s, o] = [vec(scale), direction ? [0, 0, 0] : vec(position)];
     return rotate(p.map((n, i) => n * s[i]) as Vec3, rotation).map((n, i) => n + o[i]) as Vec3;
   }, v);
 }
@@ -26,7 +27,7 @@ export function toScene(placement: Placement, v: Vec3, direction = false): Vec3 
 /** The reverse of {@link toScene}. */
 export function toLocal(placement: Placement, v: Vec3, direction = false): Vec3 {
   return placement.reduceRight((p, { position, rotation, scale }) => {
-    const [s, o] = [list(scale), direction ? [0, 0, 0] : list(position)];
+    const [s, o] = [vec(scale), direction ? [0, 0, 0] : vec(position)];
     const turned = rotate(p.map((n, i) => n - o[i]) as Vec3, rotation, true);
     return turned.map((n, i) => n / (s[i] || 1)) as Vec3;
   }, v);

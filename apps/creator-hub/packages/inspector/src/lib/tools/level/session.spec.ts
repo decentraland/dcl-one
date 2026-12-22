@@ -811,4 +811,121 @@ describe('the level editor session', () => {
       expect(placeOf(models()[0].entity)).toMatchObject(before);
     });
   });
+
+  describe('when bevelling', () => {
+    it('should cut off the dragged edge, or every edge of a dragged face', async () => {
+      await drawBox();
+      await session.perform({ type: 'mode', mode: 'bevel' });
+      await drag([5, 2, 4], [5, 2.3, 4]);
+      const [{ src }] = models();
+      expect(readBlock(files.get(src)!)!.shapes[0].solid.faces).toHaveLength(7);
+      expect(volumeOf(src)).toBeLessThan(4);
+
+      await session.perform({ type: 'options', options: { round: true } });
+      await drag([5, 1, 4], [5, 1.15, 4]);
+      const [{ src: rounded }] = models();
+      expect(
+        readBlock(files.get(rounded)!)!.shapes[0].solid.faces.filter(f => f.smooth).length,
+      ).toBeGreaterThan(12);
+    });
+
+    it('should stop where nothing more can be cut off and say so', async () => {
+      await drawBox();
+      await session.perform({ type: 'mode', mode: 'bevel' });
+      send('down', EYE, [5, 2, 4]);
+      send('move', EYE, [5, 9, 4]);
+      expect(surface.setCursor).toHaveBeenLastCalledWith('not-allowed');
+      expect(session.getState().notice).toBeTruthy();
+      send('up', EYE, [5, 9, 4]);
+      await session.settled!();
+      expect(volumeOf(models()[0].src)).toBeGreaterThan(0);
+    });
+  });
+
+  describe('when copying', () => {
+    it('should add a row of copies that share the model, as one step', async () => {
+      await drawBox();
+      await session.perform({ type: 'mode', mode: 'repeat' });
+      await session.perform({ type: 'options', options: { gap: 0.5 } });
+      const before = importAsset.mock.calls.length;
+      send('down', EYE, [5, 1, 4]);
+      send('move', EYE, [10, 1, 4]);
+      expect(session.getState().readout).toBe('2 copies, X +5 m');
+      send('up', EYE, [10, 1, 4]);
+      await session.settled!();
+      expect(new Set(models().map(m => m.src)).size).toBe(1);
+      const places = models().map(m => (engine.getComponent(TRANSFORM) as any).get(m.entity));
+      expect(places.map(t => t.position.x).sort((a, b) => a - b)).toEqual([5, 7.5, 10]);
+      expect(importAsset.mock.calls.length - before).toBeLessThanOrEqual(1);
+    });
+
+    it('should stop at the edge of the scene', async () => {
+      await drawBox();
+      await session.perform({ type: 'mode', mode: 'repeat' });
+      send('down', EYE, [5, 1, 4]);
+      send('move', EYE, [25, 1, 4]);
+      expect(session.getState().readout).toBe('5 copies, X +10 m');
+      expect(session.getState().notice).toMatch(/outside/);
+      expect(surface.setCursor).toHaveBeenLastCalledWith('not-allowed');
+      key!({
+        phase: 'down',
+        key: 'Escape',
+        modifiers: { shift: false, ctrl: false, alt: false },
+      } as ToolKeyEvent);
+      send('up', EYE, [25, 1, 4]);
+      await session.settled!();
+      expect(models()).toHaveLength(1);
+    });
+
+    it('should mirror a block against the side that is clicked', async () => {
+      await draw([4, 4], [8, 5], 2);
+      await session.perform({ type: 'mode', mode: 'bevel' });
+      await drag([6, 2, 4], [6, 2.3, 4]);
+      await session.perform({ type: 'mode', mode: 'mirror' });
+      const above = [6, 20, 4.6];
+      send('move', above, [6, 2, 4.8]);
+      expect(surface.setCursor).toHaveBeenLastCalledWith('copy');
+      send('down', above, [6, 2, 4.8]);
+      send('up', above, [6, 2, 4.8]);
+      await session.settled!();
+      const [one, two] = models();
+      expect(two.src).not.toBe(one.src);
+      expect(volumeOf(two.src)).toBeCloseTo(volumeOf(one.src));
+      expect((engine.getComponent(TRANSFORM) as any).get(two.entity).position.y).toBeCloseTo(4);
+    });
+  });
+
+  describe('when adding a trim or a railing', () => {
+    it('should run a trim around the block as one of its own', async () => {
+      await drawBox();
+      await session.perform({ type: 'mode', mode: 'trim' });
+      send('move', EYE, [5, 0.1, 4]);
+      expect(surface.setCursor).toHaveBeenLastCalledWith('crosshair');
+      send('down', EYE, [5, 0.05, 4]);
+      send('move', EYE, [5, 0.3, 4]);
+      expect(session.getState().readout).toBe('0.3 m high, 6 m long');
+      send('up', EYE, [5, 0.3, 4]);
+      await session.settled!();
+      expect(models()).toHaveLength(2);
+      expect(volumeOf(models()[1].src)).toBeCloseTo((2.2 * 1.2 - 2) * 0.3);
+    });
+
+    it('should put a railing up between two spots', async () => {
+      await session.perform({ type: 'mode', mode: 'railing' });
+      send('down', EYE, [4, 0, 4]);
+      send('move', EYE, [8, 0, 4]);
+      expect(session.getState().readout).toBe('4 m');
+      send('up', EYE, [8, 0, 4]);
+      await session.settled!();
+      expect(readBlock(files.get(models()[0].src)!)!.shapes).toHaveLength(7);
+    });
+
+    it('should lead a railing up onto a block', async () => {
+      await draw([6, 4], [10, 6], 1);
+      await session.perform({ type: 'mode', mode: 'railing' });
+      send('down', EYE, [4, 0, 5]);
+      send('move', EYE, [8, 1, 5]);
+      expect(session.getState().readout).toBe('4.12 m, 14°');
+    });
+  });
 });

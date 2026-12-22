@@ -3,7 +3,7 @@ import type { Placement } from './place';
 import { toLocal, toScene } from './place';
 import type { Rise } from './shapes';
 import type { SolidFace, SolidProblem, Vec3 } from './solid';
-import { faceNormal, mapLoops, round, volume } from './solid';
+import { along, dot, faceNormal, mapLoops, round, sub, volume } from './solid';
 import type { BlockMaterial } from './surface';
 import { DEFAULT_UV, materialName, movedUv } from './surface';
 
@@ -12,7 +12,7 @@ export const PROBLEMS: Record<SolidProblem, string> = {
   empty: 'Nothing would be left of this part.',
   collides: 'That would run into another part of the block.',
   touches: 'That would end flat against another part of the block. Stop a step short of it.',
-  unsupported: 'This face can’t move there. Try a shorter move.',
+  unsupported: 'This can’t go that far. Try a shorter move.',
 };
 
 /** What a cut-out, a join or an overlap that can't be made tells the creator. */
@@ -86,11 +86,9 @@ export const shade = (
 
 export type Placed = { block: Block; placement: Placement };
 
-/** A block's shapes in another block's space, looking and standing as they do now. */
-export function shapesIn(target: Placement, { block, placement }: Placed): Shape[] {
-  const there = (v: Vec3) => toLocal(target, toScene(placement, v));
-  const back = (v: Vec3) => toLocal(placement, toScene(target, v));
-  return block.shapes.map(({ solid, stairs }) => {
+/** Shapes with every point moved, looking the same. `back` is the way `there` turned round. */
+function movedShapes(shapes: Shape[], there: (v: Vec3) => Vec3, back: (v: Vec3) => Vec3): Shape[] {
+  return shapes.map(({ solid, stairs }) => {
     const vertices = solid.vertices.map(v => round(there(v)));
     const faces = solid.faces.map(face => ({
       ...face,
@@ -107,6 +105,28 @@ export function shapesIn(target: Placement, { block, placement }: Placed): Shape
           : moved,
     };
   });
+}
+
+/** A block's shapes in another block's space, looking and standing as they do now. */
+export const shapesIn = (target: Placement, { block, placement }: Placed): Shape[] =>
+  movedShapes(
+    block.shapes,
+    v => toLocal(target, toScene(placement, v)),
+    v => toLocal(placement, toScene(target, v)),
+  );
+
+/** A block as a mirror on a scene plane shows it, as a block of its own. */
+export function mirrored({ block, placement }: Placed, point: Vec3, normal: Vec3): Placed {
+  const reflect = (v: Vec3) => along(v, normal, -2 * dot(sub(v, point), normal));
+  const [own, ...above] = placement;
+  const [x, y, z] = toLocal(above, reflect(toScene(placement, [0, 0, 0])));
+  const target: Placement = [{ ...own, position: { x, y, z } as typeof own.position }, ...above];
+  const shapes = movedShapes(
+    block.shapes,
+    v => toLocal(target, reflect(toScene(placement, v))),
+    v => toLocal(placement, reflect(toScene(target, v))),
+  );
+  return { block: { ...block, shapes }, placement: target };
 }
 
 /** The materials of several blocks; the same name is the same look. */

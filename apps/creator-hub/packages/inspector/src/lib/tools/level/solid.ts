@@ -246,7 +246,7 @@ export function insideFace(vertices: Vec3[], face: Loops, normal: Vec3, point: V
   return inside;
 }
 
-export type SolidHit = { faceId: number; distance: number; point: Vec3 };
+type SolidHit = { faceId: number; distance: number; point: Vec3 };
 
 /** The nearest face a ray meets from outside. `distance` is in lengths of `dir`. */
 export function raycastSolid(solid: Solid, origin: Vec3, dir: Vec3): SolidHit | null {
@@ -270,6 +270,16 @@ export function solidEdges(solid: Solid): Array<[number, number]> {
   const edges: Array<[number, number]> = [];
   for (const face of solid.faces) edges.push(...faceEdges(face).filter(([a, b]) => a < b));
   return edges;
+}
+
+/** The edges that aren't shaded away between two smooth faces. */
+export function sharpEdges(solid: Solid): Array<[number, number]> {
+  const curved = new Set(
+    solid.faces.flatMap(f => (f.smooth ? faceEdges(f).map(([a, b]) => `${a},${b}`) : [])),
+  );
+  return solidEdges(solid).filter(
+    ([a, b]) => !(curved.has(`${a},${b}`) && curved.has(`${b},${a}`)),
+  );
 }
 
 /** Why a shape is not a sound block. */
@@ -403,7 +413,12 @@ function slide(solid: Solid, faceId: number, distance: number, newSides: boolean
  * The face on the other side of an edge. Where parts of a block touch along an edge, four
  * faces meet there: it is the first one reached going through the inside of the block.
  */
-function acrossEdge(solid: Solid, face: SolidFace, v: number, w: number): SolidFace | undefined {
+export function acrossEdge(
+  solid: Solid,
+  face: SolidFace,
+  v: number,
+  w: number,
+): SolidFace | undefined {
   const candidates = solid.faces.filter(
     other => other.id !== face.id && faceEdges(other).some(([a, b]) => a === w && b === v),
   );

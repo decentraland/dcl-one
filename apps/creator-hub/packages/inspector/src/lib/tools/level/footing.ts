@@ -1,4 +1,5 @@
 import type { GroundProvider } from '../../logic/ground';
+import { point } from './place';
 import type { Rise } from './shapes';
 import type { Vec3 } from './solid';
 
@@ -15,7 +16,6 @@ export const LEVEL = 0.25;
 /** How far into the ground a block goes past the lowest spot found, for those between looks. */
 const BURY = 0.1;
 
-const point = ([x, y, z]: Vec3) => ({ x, y, z });
 const floorTo = (n: number, step: number) => Math.floor((n + 0.005) / step) * step;
 export const ceilTo = (n: number, step: number) => Math.ceil(n / step - 1e-6) * step;
 
@@ -57,7 +57,7 @@ function footOf({ min, max }: Area, rise: Rise): Area {
  * How a shape stands: its level, how far it goes on below, the height its top is raised from,
  * the lowest its top may be, and the lowest ground under it.
  */
-export type Footing = { level: number; below: number; from: number; top: number; low: number };
+type Footing = { level: number; below: number; from: number; top: number; low: number };
 
 /**
  * How a shape stands on the ground under it, so that no gap shows on a slope. Its level is the

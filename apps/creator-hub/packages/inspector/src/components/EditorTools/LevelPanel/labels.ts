@@ -1,5 +1,6 @@
 import type { Budget } from '../../../lib/tools/level/limits';
 import type { LevelMode } from '../../../lib/tools/level/modes';
+import { taskOf } from '../../../lib/tools/level/modes';
 import type { LevelState } from '../../../lib/tools/level/session';
 
 const DRAW = 'Drag on the ground or on a block';
@@ -9,12 +10,17 @@ const START: Record<LevelMode, string> = {
   stairs: `${DRAW}. They rise the way you drag.`,
   cylinder: `${DRAW} to draw a cylinder.`,
   arch: `${DRAW}. It spans the longer side.`,
+  railing: 'Drag from one end of the railing to the other, up stairs too.',
+  trim: 'Point near an edge, then drag away from it.',
   push: 'Drag a face in or out. Its sides follow.',
   extrude: 'Drag a face out to add a new section to the block.',
   inset: 'Drag on a face to frame a smaller one inside it.',
   edge: 'Drag an edge up, down or sideways.',
   corner: 'Click a block to see its corners, then drag one.',
   cut: 'Point near an edge, then click to cut all the way round.',
+  bevel: 'Drag an edge, or a face to take all its edges.',
+  repeat: 'Drag a block the way its copies go.',
+  mirror: 'Click the side to mirror the block against.',
   paint: 'Click a face to paint it.',
   combine: 'Click the block to keep.',
 };
@@ -24,7 +30,7 @@ export const nextStep = (state: LevelState): string => {
   const { mode, drawing, selected, blocks } = state;
   if (drawing === 'footprint') return 'Drag to size it, then let go.';
   if (drawing === 'height') return 'Move up for the height, then click. Esc cancels.';
-  if (blocks === 0 && !['box', 'ramp', 'stairs', 'cylinder', 'arch'].includes(mode)) {
+  if (blocks === 0 && (mode === 'trim' || taskOf(mode) !== 'draw')) {
     return 'There are no blocks yet. Draw one first.';
   }
   if (selected && mode === 'paint') return 'Pick a colour or a texture, or click another face.';
@@ -46,7 +52,7 @@ export const cursorText = ({ mode, drawing, readout }: LevelState): string | nul
   return mode === 'cut' ? `${readout} · click to cut` : readout;
 };
 
-export const COUNTS: Array<{ key: keyof Budget; label: string; what: string }> = [
+const COUNTS: Array<{ key: keyof Budget; label: string; what: string }> = [
   { key: 'triangles', label: 'Triangles', what: 'The flat pieces your blocks are made of' },
   { key: 'materials', label: 'Materials', what: 'Different colours and textures on your blocks' },
   { key: 'textures', label: 'Textures', what: 'Different images on your blocks' },

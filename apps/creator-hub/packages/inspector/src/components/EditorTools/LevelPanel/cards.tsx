@@ -1,14 +1,19 @@
 import React from 'react';
 import {
   TbArrowsVertical,
+  TbBorderOuter,
   TbBox,
+  TbBoxMultiple,
   TbBuildingArch,
   TbCopy,
   TbCylinder,
+  TbFence,
+  TbFlipVertical,
   TbLayersIntersect,
   TbLayersSubtract,
   TbLayersUnion,
   TbLine,
+  TbRadiusTopRight,
   TbShape,
   TbSlice,
   TbSquareDot,
@@ -21,11 +26,11 @@ import {
 
 import type { CombineKind } from '../../../lib/tools/level/combine';
 import type { LevelMode } from '../../../lib/tools/level/modes';
-import type { LevelAction, LevelState } from '../../../lib/tools/level/session';
+import type { LevelAction, LevelOptions, LevelState } from '../../../lib/tools/level/session';
 import { GRID_SIZES } from '../../../lib/tools/level/session';
 import type { ToolPanelProps } from '../../../lib/tools/types';
 import { CheckboxField } from '../../ui';
-import { Segmented } from '../TerrainPanel/controls';
+import { CommitRange, Segmented } from '../TerrainPanel/controls';
 import { Hint } from '../shared/Hint';
 import { usePreview } from '../shared/preview';
 
@@ -43,6 +48,12 @@ const MODE_TILES: Record<Exclude<LevelMode, 'paint' | 'combine'>, Tile> = {
   stairs: { label: 'Stairs', icon: <TbStairs />, line: 'Steps players walk up smoothly' },
   cylinder: { label: 'Cylinder', icon: <TbCylinder />, line: 'Columns and round floors' },
   arch: { label: 'Arch', icon: <TbBuildingArch />, line: 'A round opening to walk through' },
+  railing: { label: 'Railing', icon: <TbFence />, line: 'Posts and rails, on stairs too' },
+  trim: {
+    label: 'Trim',
+    icon: <TbBorderOuter />,
+    line: 'Skirtings, cornices, door and window frames',
+  },
   push: {
     label: 'Push / pull',
     icon: <TbArrowsVertical />,
@@ -69,6 +80,17 @@ const MODE_TILES: Record<Exclude<LevelMode, 'paint' | 'combine'>, Tile> = {
     icon: <TbSlice />,
     line: 'Splits the faces all the way round, to shape each part',
   },
+  bevel: {
+    label: 'Bevel',
+    icon: <TbRadiusTopRight />,
+    line: 'Cuts an edge off, flat or round. A face takes all its edges',
+  },
+  repeat: {
+    label: 'Repeat',
+    icon: <TbBoxMultiple />,
+    line: 'A row of copies, for columns and fences',
+  },
+  mirror: { label: 'Mirror', icon: <TbFlipVertical />, line: 'A mirrored copy against one side' },
 };
 
 /** The ways to work in one task, with their number keys. */
@@ -172,6 +194,14 @@ export const CombineTiles: React.FC<Props> = ({ state, perform }) => {
   );
 };
 
+/** The least, the most and the steps of each size, in metres. */
+const SIZES = {
+  trimDepth: [0.05, 0.5, 0.05],
+  railingHeight: [0.5, 2, 0.1],
+  railingSpacing: [0.5, 4, 0.25],
+  gap: [0, 8, 0.25],
+};
+
 export const Snapping: React.FC<Props> = ({ state, perform }) => (
   <div className={styles.snapping}>
     <Hint label="Sizes and positions land on lines this far apart. G over the viewport">
@@ -192,6 +222,64 @@ export const Snapping: React.FC<Props> = ({ state, perform }) => (
     />
   </div>
 );
+
+/** The sizes and choices of what the mode makes next. */
+export const ModeOptions: React.FC<Props> = ({ state: { mode, options }, perform }) => {
+  const set = (patch: Partial<LevelOptions>) => void perform({ type: 'options', options: patch });
+  const size = (key: 'trimDepth' | 'railingHeight' | 'railingSpacing' | 'gap', label: string) => {
+    const [min, max, step] = SIZES[key];
+    return (
+      <CommitRange
+        label={`${label} (m)`}
+        min={min}
+        max={max}
+        step={step}
+        value={options[key]}
+        onCommit={value => set({ [key]: value })}
+      />
+    );
+  };
+  switch (mode) {
+    case 'bevel':
+      return (
+        <Segmented
+          label="Bevel"
+          value={options.round ? 'round' : 'flat'}
+          options={[
+            { value: 'flat', label: 'Flat' },
+            { value: 'round', label: 'Round' },
+          ]}
+          onChange={value => set({ round: value === 'round' })}
+        />
+      );
+    case 'trim':
+      return (
+        <>
+          <Segmented
+            label="Trim"
+            value={options.trimAround ? 'around' : 'edge'}
+            options={[
+              { value: 'around', label: 'All round' },
+              { value: 'edge', label: 'One edge' },
+            ]}
+            onChange={value => set({ trimAround: value === 'around' })}
+          />
+          {size('trimDepth', 'Stands out')}
+        </>
+      );
+    case 'railing':
+      return (
+        <>
+          {size('railingHeight', 'Height')}
+          {size('railingSpacing', 'Between posts')}
+        </>
+      );
+    case 'repeat':
+      return size('gap', 'Gap');
+    default:
+      return null;
+  }
+};
 
 /** What to do with the selected block as a whole. */
 export const BlockActions: React.FC<Props & { selected: Selected }> = ({ perform, selected }) => (

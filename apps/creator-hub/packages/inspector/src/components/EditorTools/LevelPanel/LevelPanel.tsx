@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { TbArrowsMove, TbBox, TbBrush, TbLayersSubtract, TbX } from 'react-icons/tb';
+import {
+  TbArrowsMove,
+  TbBox,
+  TbBrush,
+  TbFlipVertical,
+  TbLayersSubtract,
+  TbX,
+} from 'react-icons/tb';
 
 import { deactivateTool } from '../../../lib/tools/active';
 import type { LevelMode, LevelTask } from '../../../lib/tools/level/modes';
@@ -12,7 +19,7 @@ import type { ShortcutRow } from '../shared/onCanvas';
 import { BudgetGauge, SLOW_SAVE_MS, StripButton, Toast, useLasting } from '../shared/overlay';
 import { PreviewSlot, usePreviewSlot } from '../shared/preview';
 import type { Props } from './cards';
-import { BlockActions, CombineTiles, ModeTiles, Snapping } from './cards';
+import { BlockActions, CombineTiles, ModeOptions, ModeTiles, Snapping } from './cards';
 import { budgetOf, cursorText, nextStep } from './labels';
 import { Look, PaintTarget, Shading, Textures } from './PaintCard';
 
@@ -20,12 +27,23 @@ import overlay from '../shared/Overlay.module.css';
 import styles from './LevelPanel.module.css';
 
 const TOOLS: Array<{ task: LevelTask; label: string; title: string; icon: React.ReactNode }> = [
-  { task: 'draw', label: 'Draw', title: 'Draw: boxes, ramps, stairs and arches', icon: <TbBox /> },
+  {
+    task: 'draw',
+    label: 'Draw',
+    title: 'Draw: blocks, stairs, railings and trims',
+    icon: <TbBox />,
+  },
   {
     task: 'shape',
     label: 'Shape',
-    title: 'Shape: push, pull, slant and cut a block',
+    title: 'Shape: push, pull, slant, cut and bevel a block',
     icon: <TbArrowsMove />,
+  },
+  {
+    task: 'copy',
+    label: 'Copy',
+    title: 'Copy: repeat and mirror a block',
+    icon: <TbFlipVertical />,
   },
   {
     task: 'paint',
@@ -41,8 +59,15 @@ const TOOLS: Array<{ task: LevelTask; label: string; title: string; icon: React.
   },
 ];
 
+/** What the tiles of a task with several modes choose. */
+const MODE_LABELS: Partial<Record<LevelTask, string>> = {
+  draw: 'Shape to draw',
+  shape: 'Way to edit',
+  copy: 'Way to copy',
+};
+
 const SHORTCUTS: ShortcutRow[] = [
-  ['1 – 9', 'Pick a shape, a way to edit or a texture'],
+  ['1 – 9', 'Pick a tile or a texture'],
   ['[  ]', 'Smaller, bigger grid'],
   ['G', 'Snap to the grid, or not'],
   ['Shift click', 'Pick several'],
@@ -99,6 +124,8 @@ export const LevelPanel: React.FC<Props> = ({ state, perform }) => {
   const props = { state, perform };
   const tool = TOOLS.find(t => t.task === task)!;
   useEffect(() => previews.show(null), [mode]);
+
+  const modeLabel = MODE_LABELS[task];
 
   const section = `level:${task}`;
   const moreOpen = openSections.has(section);
@@ -179,10 +206,10 @@ export const LevelPanel: React.FC<Props> = ({ state, perform }) => {
               </span>
             </header>
             <previews.Provider value={previews.show}>
-              {(task === 'draw' || task === 'shape') && (
+              {modeLabel && (
                 <ModeTiles
                   {...props}
-                  label={task === 'draw' ? 'Shape to draw' : 'Way to edit'}
+                  label={modeLabel}
                   modes={TASKS[task]}
                 />
               )}
@@ -237,6 +264,7 @@ export const LevelPanel: React.FC<Props> = ({ state, perform }) => {
                       ))
                 }
               >
+                <ModeOptions {...props} />
                 {(task === 'draw' || task === 'shape') && <Snapping {...props} />}
                 {task !== 'paint' && selected && (
                   <BlockActions

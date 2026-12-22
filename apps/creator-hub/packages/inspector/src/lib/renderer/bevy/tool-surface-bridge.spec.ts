@@ -90,6 +90,21 @@ describe('createBevyToolSurface', () => {
     surface.disconnect();
   });
 
+  it('should pass on keys the host window gets while the pointer is over the viewport', () => {
+    const keys: string[] = [];
+    surface.onKey?.(event => void keys.push(event.key));
+    const key = (k: string) =>
+      hostWindow.dispatchEvent(Object.assign(new Event('keydown'), { key: k }));
+
+    key('1');
+    sendRay();
+    key('2');
+    iframe.dispatchEvent(new Event('pointerleave'));
+    key('3');
+
+    expect(keys).toEqual(['2']);
+  });
+
   describe('whenModelShown', () => {
     const surfaceAnswering = (answer: (cmd: string, args: string[]) => Promise<string>) => {
       surface.disconnect();

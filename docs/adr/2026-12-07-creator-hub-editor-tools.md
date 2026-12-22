@@ -369,36 +369,34 @@ The tools' pictures (presets, textures) are files beside the bundle
 
 The tool `dcl.level` draws boxes, ramps, stairs, cylinders and arches. A creator reshapes them
 by moving or extruding faces, moving edges and corners, framing a smaller face inside one
-(inset) and cutting a line all the way around (loop cut), and combines blocks: cut one out of
-another, join them, or keep their overlap.
+(inset), cutting a line all the way around (loop cut) and cutting edges off (bevel), and
+combines blocks: cut one out of another, join them, or keep their overlap. Railings, trims,
+rows of copies and mirrored copies add blocks along a line or beside one that is there.
 
-- **Controls** are laid out as the terrain tool's. The strip has four tools: Draw, Shape, Paint
-  and Combine. The card shows the ways to work in the chosen one, a line on what to do next and
-  only the settings that matter there. Paint only picks faces, so painting can't move one, and
+- **Controls** are laid out as the terrain tool's. The strip has five tools: Draw, Shape, Copy,
+  Paint and Combine. The card shows the ways to work in the chosen one, a line on what to do next
+  and only the settings that matter there. Paint only picks faces, so painting can't move one, and
   Combine picks blocks click by click. The number keys pick a tile, `[` and `]` step the grid and
   `G` turns snapping on or off.
 - **The cursor and an outline say what a click does.** The cursor tells drawing, picking, adding
   to the pick, ready to drag, dragging, raising, cutting, waiting and refused apart. Orange marks
   what is selected or about to be cut; blue marks what a click takes and the blocks picked to
   combine with it. Both colours show on snow and on dark ground, and no light changes them.
-
 - **Standing on the ground.** A shape is drawn where the pointer meets the ground or a level block
-  top, whichever is nearer, and ground hides the blocks behind it from picking. On a slope its
-  top is level, its height counts from the highest ground under it, and its sides go on down past
-  the lowest, so no gap shows. Ramps and stairs begin at the ground of their foot instead, so a
-  player can step on. The level is a grid line, so blocks on uneven ground still line up. A
-  open terrain hole leads to the scene's floor, where a cellar can be drawn; in a hole with a
-  dark floor a shape stands on that floor. On parcels without terrain it stands on the scene's
-  floor. A duplicate keeps its
-  height over the ground, on the side where that leaves no gap, or sinks until none shows.
-  Blocks stay where they are when the ground changes: other blocks may line up with them.
+  top, whichever is nearer, and ground hides the blocks behind it from picking. On a slope its top
+  is level, its height counts from the highest ground under it, and its sides go on down past the
+  lowest, so no gap shows. Ramps and stairs begin at the ground of their foot instead, so a player
+  can step on. The level is a grid line, so blocks on uneven ground still line up. An open terrain
+  hole leads to the scene's floor, where a cellar can be drawn; in a hole with a dark floor a shape
+  stands on that floor. On parcels without terrain it stands on the scene's floor. A duplicate
+  keeps its height over the ground, on the side where that leaves no gap, or sinks until none
+  shows. Blocks stay where they are when the ground changes: other blocks may line up with them.
 - **Source and output are one file.** A block is an entity with a `GltfContainer` on
-  `assets/level/block-<hash>.glb`. The model holds the drawn mesh, a collider and, in its
-  `extras`, the source: corners, faces, and for each face its openings, material, texture
-  placement and shading. The source has a version (3), and version 2, from before openings and
-  shading, still opens.
-  So copying the model, by a duplicate or a custom item, copies what is needed to edit it. The
-  name is a hash of the block, so identical blocks share a file. An edit writes a new file and
+  `assets/level/block-<hash>.glb`. The model holds the drawn mesh, a collider and, in its `extras`,
+  the source: corners, faces, and for each face its openings, material, texture placement and
+  shading. The source has a version (3), and version 2, from before openings and shading, still
+  opens. So copying the model, by a duplicate or a custom item, copies what is needed to edit it.
+  The name is a hash of the block, so identical blocks share a file. An edit writes a new file and
   points only the edited entity at it.
 - **Textures are files beside the models**, `assets/level/<name>-<hash>.<png|jpg>`, shared by
   every block that shows them, with the terrain tool's rules for images. A face keeps its
@@ -417,15 +415,31 @@ another, join them, or keep their overlap.
   (`level-worker.js`) that starts with the first combine; nothing else loads it. Its licence
   ships beside the worker (`public/LICENSE.manifold-3d`).
 - **Smooth shading** is a setting of each face: an angle in degrees, up to which its corners are
-  shaded round with the faces beside it. Cylinders and arches start with it on. It changes the
-  drawn mesh only.
+  shaded round with the faces beside it. Cylinders, arches and round bevels start with it on. It
+  changes the drawn mesh only.
+- **Bevels** replace an edge by one flat strip, or by four that are shaded as a quarter circle.
+  An edge that goes inwards is filled the same way. Dragging a face bevels all its edges at once,
+  so their strips meet in the corners. The strips are plain faces, so a bevel can't be made
+  narrower or taken off later except by undo. Bevels and trims land on steps of 5 cm, or of the
+  grid where that is finer.
+- **Railings and trims are blocks of their own**, so they are painted, repeated and deleted
+  apart from what they stand on, and don't follow it when it moves or changes. A railing goes
+  straight from one spot to another, up stairs and slopes too, and each post stands on what is
+  under it. A trim beside the foot or the top of a wall goes around the block; beside a door, up,
+  over and down it; elsewhere around the face; or along one edge only.
+- **Copies:** a repeat adds up to 50 copies along a scene axis as one undo step. They share one
+  model, and each is an entity that keeps its height over the ground. A mirrored copy is a model
+  of its own rather than an entity with a negative scale, so it is edited like any other block.
+- **Colour tints a texture:** the face's colour multiplies it, and white leaves it as it is. The
+  card offers the colours the scene's blocks have, since every new one counts as a material.
 - **Collision:** the collider is the shape itself. Stairs collide as a ramp, so a player climbs
   them smoothly, until a reshape leaves no ramp that fits or a cut goes through them, when they
   collide as drawn.
 - **Merge** joins blocks into one entity and one model, whose parts stay editable.
-- **Limits:** a gauge shows triangles, entities, bodies, materials, textures and files against
-  the scene's limits as the share of the count nearest its own, and opens a list of them all. The creator docs give 200 files
-  a parcel; the content server in this repository caps a deployment at 3,000 files.
+- **Limits:** a gauge shows triangles, entities, bodies, materials, textures and files against the
+  scene's limits as the share of the count nearest its own, and opens a list of them all. The
+  creator docs give 200 files a parcel; the content server in this repository caps a deployment at
+  3,000 files.
 - **Clean-up:** the files of replaced and deleted blocks stay on disk while an undo can point
   back at them. Creator Hub deletes them when it next opens the scene, before the editor has an
   undo history. The tool cannot do it: the scene host counts loading the scene as a step to
@@ -437,7 +451,6 @@ another, join them, or keep their overlap.
   one was saved meanwhile, it collects the files again with nothing left out.
 - **Edit shape:** a tool can offer a way in from an entity's model (`EditorTool.editModel`).
   The inspector shows its button on the entity's GLTF section.
-
 - **Files just saved:** the list of the scene's files is read again when a tool closes. Until
   then the Bevy viewport's missing-model marker counts a file the tool saved as present.
 

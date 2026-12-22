@@ -11,7 +11,7 @@ export type Rise = 'x+' | 'x-' | 'z+' | 'z-';
 const STEP_HEIGHT = 0.25;
 /** The shallowest step it makes. */
 const MIN_TREAD = 0.2;
-export const MIN_STEPS = 2;
+const MIN_STEPS = 2;
 const MAX_STEPS = 64;
 
 /** A side profile (metres along the rise, metres up) as wide as the block, in the block's space. */
@@ -42,7 +42,7 @@ type Size = { x: number; y: number; z: number };
 const lengthOf = (size: Size, rise: Rise) => (rise[0] === 'x' ? size.x : size.z);
 const widthOf = (size: Size, rise: Rise) => (rise[0] === 'x' ? size.z : size.x);
 
-export function rampSolid(size: Size, rise: Rise, material: string, below = 0): Solid {
+function rampSolid(size: Size, rise: Rise, material: string, below = 0): Solid {
   const half = lengthOf(size, rise) / 2;
   const profile: Array<[number, number]> = [
     [-half, -below],
@@ -103,7 +103,7 @@ const withFaces = (solid: Solid, changed: Map<number, SolidFace>): Solid => ({
   faces: solid.faces.map(f => changed.get(f.id) ?? f),
 });
 
-export function cylinderSolid(size: Size, material: string): Solid {
+function cylinderSolid(size: Size, material: string): Solid {
   const widest = Math.max(size.x, size.z);
   const n = widest <= 0.75 ? 12 : widest <= 6 ? 24 : 32;
   const ring = Array.from({ length: n }, (_, i): [number, number] => {
@@ -198,12 +198,16 @@ export function stairsRamp(solid: Solid, rise: Rise): Solid | null {
   const front = sign > 0 ? min[k] : -max[k];
   const back = sign > 0 ? max[k] : -min[k];
   const height = max[1] - min[1];
-  // The front edge of the first step and of the top one.
+  // The heights of the steps, by what is level on them: their edges can be bevelled.
   const at = (v: Vec3) => v[k] * sign - front;
-  const first = Math.max(...solid.vertices.filter(v => at(v) < 1e-3).map(v => v[1] - min[1]));
+  const treads = solid.faces
+    .filter(f => faceNormal(solid, f)[1] > 0.999)
+    .map(f => solid.vertices[f.loop[0]][1] - min[1])
+    .sort((a, b) => a - b);
+  const [first] = treads;
   const top = Math.min(...solid.vertices.filter(v => max[1] - v[1] < 1e-3).map(at));
-  if (first <= 0 || first >= height || top <= 0) return null;
-  const second = Math.min(...solid.vertices.map(v => v[1] - min[1]).filter(y => y > first + 1e-3));
+  if (!first || first >= height || top <= 0) return null;
+  const second = treads.find(y => y > first + 1e-3) ?? height;
   const foot = Math.max(0, first - (second - first));
   const run = ((height - foot) * top) / (height - first);
   const depth = back - front;

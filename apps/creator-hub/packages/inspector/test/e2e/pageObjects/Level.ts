@@ -13,8 +13,9 @@ const toolbar = () => page.getByRole('toolbar', { name: 'Level editor tools', ex
 
 /** The strip's tool each way of drawing or editing belongs to. */
 const TOOLS = {
-  Draw: ['Box', 'Ramp', 'Stairs', 'Cylinder', 'Arch'],
-  Shape: ['Push / pull', 'Extrude', 'Inset', 'Edges', 'Corners', 'Loop cut'],
+  Draw: ['Box', 'Ramp', 'Stairs', 'Cylinder', 'Arch', 'Railing', 'Trim'],
+  Shape: ['Push / pull', 'Extrude', 'Inset', 'Edges', 'Corners', 'Loop cut', 'Bevel'],
+  Copy: ['Repeat', 'Mirror'],
 };
 
 class LevelPageObject {

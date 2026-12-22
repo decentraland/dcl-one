@@ -17,6 +17,8 @@ describe('when saying what to do next', () => {
   it('should send a creator without blocks to draw one', () => {
     expect(nextStep(level({ blocks: 0, mode: 'paint' }))).toMatch(/Draw one first/);
     expect(nextStep(level({ blocks: 0 }))).toMatch(/draw a box/);
+    expect(nextStep(level({ blocks: 0, mode: 'trim' }))).toMatch(/Draw one first/);
+    expect(nextStep(level({ blocks: 0, mode: 'railing' }))).toMatch(/end of the railing/);
   });
 
   it('should follow the picks to combine', () => {

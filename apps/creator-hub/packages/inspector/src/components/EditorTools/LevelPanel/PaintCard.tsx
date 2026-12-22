@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { TbPhoto, TbEraser } from 'react-icons/tb';
+import { TbBan, TbEraser, TbPhoto } from 'react-icons/tb';
 
 import type { LevelAction } from '../../../lib/tools/level/session';
 import { SMOOTH_DEGREES } from '../../../lib/tools/level/shapes';
@@ -18,7 +18,12 @@ import styles from './LevelPanel.module.css';
 /** How long the colour rests before it is saved: one undo step per colour, not per pixel. */
 const COLOR_DELAY_MS = 400;
 
-const FaceColor: React.FC<{ value: string; onCommit(color: string): void }> = ({
+/** White leaves a texture as it is. */
+const NO_TINT = '#ffffff';
+const MOST_SWATCHES = 7;
+
+const FaceColor: React.FC<{ label: string; value: string; onCommit(color: string): void }> = ({
+  label,
   value,
   onCommit,
 }) => {
@@ -30,7 +35,7 @@ const FaceColor: React.FC<{ value: string; onCommit(color: string): void }> = ({
   useEffect(() => () => clearTimeout(timer.current), []);
   return (
     <ColorPicker
-      aria-label="Colour"
+      label={label}
       value={local}
       onChange={e => {
         const next = String((e.target as HTMLInputElement).value).toLowerCase();
@@ -83,6 +88,8 @@ export const Textures: React.FC<Props & { selected: Selected }> = ({
 export const Look: React.FC<Props & { selected: Selected }> = ({ state, perform, selected }) => {
   const { whole } = state;
   const { material, uv } = selected;
+  const colorLabel = material.texture ? 'Tint' : 'Colour';
+  const setColor = (color: string) => void perform({ type: 'color', color, whole });
   const setTexture = (texture: TextureChoice | null) =>
     void perform({ type: 'texture', texture, whole });
   const picker = useImagePicker('Import a texture', file => {
@@ -100,10 +107,50 @@ export const Look: React.FC<Props & { selected: Selected }> = ({ state, perform,
 
   return (
     <>
-      <FaceColor
-        value={material.color}
-        onCommit={color => void perform({ type: 'color', color, whole })}
-      />
+      <div className={styles.color}>
+        <FaceColor
+          label={colorLabel}
+          value={material.color}
+          onCommit={setColor}
+        />
+        <div
+          className={styles.swatches}
+          role="group"
+          aria-label="Colours in this scene"
+        >
+          {material.texture && (
+            <Hint label="The texture’s own colours">
+              <button
+                type="button"
+                className={styles.swatch}
+                aria-label="No tint"
+                aria-pressed={material.color === NO_TINT}
+                onClick={() => setColor(NO_TINT)}
+              >
+                <TbBan aria-hidden="true" />
+              </button>
+            </Hint>
+          )}
+          {state.colors
+            .filter(color => !material.texture || color !== NO_TINT)
+            .slice(0, MOST_SWATCHES)
+            .map(color => (
+              <Hint
+                key={color}
+                label={color}
+              >
+                <button
+                  type="button"
+                  className={styles.swatch}
+                  style={{ backgroundColor: color }}
+                  aria-label={`Colour ${color}`}
+                  aria-pressed={color === material.color}
+                  onClick={() => setColor(color)}
+                />
+              </Hint>
+            ))}
+        </div>
+      </div>
       <div className={overlay.actions}>
         <button
           type="button"
