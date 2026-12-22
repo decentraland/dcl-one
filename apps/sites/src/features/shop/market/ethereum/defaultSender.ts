@@ -1,9 +1,10 @@
 // The email account's sender as the site runs it: this build's Ethereum chain, the browser's records and Web Locks, the
-// account's wallet (thirdweb or Magic, `wallets.ts`) and the capability read at each step, and its signer of offers. Loaded
+// account's wallet (thirdweb or Magic, `wallets.ts`), held to the one each purchase or offer was confirmed with
+// (`walletHeld`), and its signer of offers. Loaded
 // only when a purchase sends or an offer is signed (`routes/shop/host.tsx`).
 import { landChainId } from "@/data/lib/shop/land-chain";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
-import { ethereumByEmailNow, ethereumWalletNow } from "./capability";
+import { ethereumWalletNow, walletHeld } from "./capability";
 import { signWithInAppSession } from "@/data/lib/auth/typed-data";
 import { webSendLock } from "./lock";
 import { magicSignTypedData, magicSigner } from "./magic";
@@ -22,12 +23,12 @@ export const defaultEthereumSend = createEthereumSender({
   lock: webSendLock,
   records: pageRecords,
   signer: createWalletSigner({ wallet: ethereumWalletNow, thirdweb: thirdwebSigner, magic: magicSigner }),
-  capable: ethereumByEmailNow,
+  held: walletHeld,
 });
 
 export const defaultEthereumOffer = createOfferSigner({
   buildChainId,
-  capable: ethereumByEmailNow,
+  held: walletHeld,
   sign: createOfferSign({
     wallet: ethereumWalletNow,
     buildChainId,

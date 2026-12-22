@@ -94,6 +94,8 @@ theorem migration (r : Cursor) (ok : Reachable r.state) :
 
 -- The primary key identifies one payment. Currency and gross must
 -- still match the staged read when PostgreSQL acquires the row lock.
+-- Payouts are inserted, never replaced. The fold only settles executions
+-- whose receipt is unread, so the payment has none yet.
 structure Payment where
   currency : Nat
   gross : Nat
@@ -107,15 +109,15 @@ def save (stored : Option Payment) (currency gross : Nat) (legs : List Nat)
   | some p =>
     if p.currency = currency ∧ p.gross = gross ∧
        Accounting.accumulate (2^256) 0 legs = some gross ∧ aborted = false then
-      some {p with settled := true, payouts := legs}
+      some {p with settled := true, payouts := p.payouts ++ legs}
     else some p
 
 theorem write (p : Payment) (currency gross : Nat) (legs : List Nat) (aborted : Bool)
-    (fits : gross < 2^256) :
+    (fits : gross < 2^256) (unread : p.payouts = []) :
     save (some p) currency gross legs aborted =
       if p.currency = currency ∧ p.gross = gross ∧ legs.sum = gross ∧ aborted = false
       then some {p with settled := true, payouts := legs} else some p := by
-  simp only [save, Accounting.saveExact gross legs fits]
+  simp only [save, Accounting.saveExact gross legs fits, unread, List.nil_append]
 
 -- DELETE ... WHERE network = $1 AND block_number > $2. Project the
 -- retained network from a relation containing interleaved networks.

@@ -7,12 +7,38 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import guards
 import inputs
-import verify
 import staged
+import verify
 
 
 class Review(unittest.TestCase):
+    def test_commented_guards_are_rejected(self):
+        original = Path.read_text
+        for name, guard in [
+            (staged.RUNTIME / "walker.rs", "check_end_evidence(&window.logs, &times.value, &header)?;"),
+            (staged.SERVICE / "jobs/src/lib.rs", "let _ = self.unlock(change.slot, name).await;"),
+        ]:
+            for hidden in ["// " + guard, "/* /* nested */ " + guard + " */"]:
+                def mutated(path):
+                    source = original(path)
+                    return source.replace(guard, hidden) if path == name else source
+                with self.subTest(hidden=hidden):
+                    self.assertEqual(original(name).count(guard), 1)
+                    staged.lean()
+                    with patch.object(Path, "read_text", mutated), self.assertRaisesRegex(ValueError, "guard"):
+                        staged.lean()
+
+    def test_comments_are_removed_outside_literals(self):
+        for literal in ['"// text"', r'"\\" ', r'"\"/* text"', 'r#"a" // text"#', 'br"\\"', "'\"'", r"'\''",
+                        r"'\u{22}'", "b'/'", "&'a str"]:
+            with self.subTest(literal=literal):
+                self.assertEqual(guards.uncommented(f"f({literal}); // gone\ng();"), f"f({literal}); \ng();")
+        for source in ['f("', 'f(r#"a")', "f(/* /* */)"]:
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "Unterminated"):
+                guards.uncommented(source)
+
     def test_rejects_uncapped_renewal_and_unconfirmed_reduction(self):
         for name, before, after, check in [
             ("admission.rs", "(now + previous.idle).min(previous.stop)", "now + previous.idle", staged.scheduling),
@@ -68,9 +94,11 @@ if [[ "$*" == *"$EMPTY_SUITE"* ]]; then count=0; fi
 echo "test result: ok. $count passed; 0 failed"
 """)
             cargo.chmod(0o755)
-            for suite in ["absent", "collections_index::tests", "catalyst-config", "chain_jobs",
-                          "dispatch::tests::leased_group_", "chain_walk::tests", "index_tests", "nft_index::tests",
-                          "committee_index::tests", "sale_fold::settlements::tests"]:
+            for suite in ["absent", "collections_index::tests", "chain_walk::tests", "index_tests",
+                          "nft_index::tests", "committee_index::tests", "sale_fold::settlements::tests",
+                          "dispatch::tests::leased_group_", "cancelling_an_acquisition", "cancelling_release_before",
+                          "shop::tests::data_plane_defaults_are_the_old_binaries_values_and_writes_are_off",
+                          "chain_jobs"]:
                 with self.subTest(suite=suite):
                     env = dict(os.environ, RUNNER_TEMP=temp, EMPTY_SUITE=suite, PATH=temp + ":" + os.environ["PATH"])
                     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, capture_output=True)
@@ -118,20 +146,34 @@ class Routing(unittest.TestCase):
             verify.drift(False)
 
     def test_index_switches_are_scoped_and_reviewed(self):
+        def settings(path, **changes):
+            shape = ("#[arg(long, default_value_t = {1})]\npub marketplace_index_{0}: bool,"
+                     if "config/" in path else "{0}: {1},")
+            return "\n".join(shape.format(field.decode(), changes.get(field.decode(), "false"))
+                             for field in inputs.SWITCH_FIELDS)
+
         for path in inputs.SWITCHES:
-            for flag in ("adaptive_windows", "share_timestamps"):
-                setting = (f"#[arg(long, default_value_t = false)]\npub marketplace_index_{flag}: bool,"
-                           if "config/" in path else f"{flag}: false,")
-                first = self.tree(path, setting)
-                verify.drift(True)
-                other = self.tree(path, setting + "\nother: true,")
-                self.assertFalse(inputs.changed(first, other))
-                verify.drift(False)
-                edited = self.tree(path, setting.replace("false", "true"))
-                self.assertTrue(inputs.changed(other, edited))
-                self.assertTrue(inputs.changed(edited, self.tree(path, "other: false,")))
-                with self.assertRaisesRegex(SystemExit, path):
+            for field in inputs.SWITCH_FIELDS:
+                flag = field.decode()
+                with self.subTest(path=path, flag=flag):
+                    first = self.tree(path, settings(path))
+                    verify.drift(True)
+                    other = self.tree(path, settings(path) + "\nother: true,")
+                    self.assertFalse(inputs.changed(first, other))
                     verify.drift(False)
+                    edited = self.tree(path, settings(path, **{flag: "true"}))
+                    self.assertTrue(inputs.changed(other, edited))
+                    with self.assertRaisesRegex(SystemExit, "Review model correspondence(.|\n)*" + path):
+                        verify.drift(False)
+                    # An absent, repeated or unparsed switch cannot be recorded.
+                    renamed = settings(path).replace(flag, "other")
+                    for text in [renamed, settings(path) + "\n" + settings(path),
+                                 settings(path).replace("(long", '(long, value_parser = ["true", "false"]')
+                                 if "config/" in path else renamed]:
+                        self.assertTrue(inputs.changed(other, self.tree(path, text)))
+                        with self.assertRaisesRegex(SystemExit, "Expected one supported .* in " + path):
+                            verify.drift(True)
+                    self.tree(path, settings(path))
 
     def test_migration_checked_on_both_sides(self):
         path = inputs.MIGRATIONS + "0055_cursor.sql"

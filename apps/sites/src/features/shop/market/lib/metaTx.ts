@@ -103,9 +103,9 @@ export function executeMetaTransactionData(kind: MetaTxKind, from: string, signa
 }
 
 /** The contract's meta-transaction nonce for `from`: the one its next meta-transaction signs. */
-export async function readNonce(contract: ContractData, from: string): Promise<bigint> {
+export async function readNonce(contract: ContractData, from: string, block?: bigint): Promise<bigint> {
   const data = encodeFunctionData({ abi: NONCE_ABI, functionName: "getNonce", args: [from as `0x${string}`] });
-  const raw = await rpc<string>(contract.chainId, "eth_call", [{ to: contract.address, data }, "latest"]);
+  const raw = await rpc<string>(contract.chainId, "eth_call", [{ to: contract.address, data }, block === undefined ? "latest" : `0x${block.toString(16)}`]);
   return BigInt(raw);
 }
 

@@ -2,13 +2,17 @@
 // starts (thirdweb when this browser holds the account's thirdweb session, otherwise its Magic sign-in), and only that
 // one. A wallet that refuses, fails or takes too long ends the step: the other is never tried. The wallet must still be
 // the same one on the same sign-in right before it is asked and once it answered, or its answer is dropped. Right before
-// it is asked, the attempt's own guard (its deadline, its review) is asked too, by the wallet itself.
+// it is asked, the attempt's own guard (its deadline, its review, the wallet it was confirmed with) is asked too, by the
+// wallet itself. A wallet that fails is never retried and never handed to the other wallet: after the sign-in changed it
+// is reported as the sign-in having ended, and the sender and the offer signer read the attempt again before calling it
+// the wallet's failure.
 import type { Hex } from "viem";
 
+import { ReviewEndedError } from "@shop/model/review";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { sameEthereumWallet, type EthereumWallet } from "./capability";
 import { forgetMagicExcept } from "./magic";
-import { forgetWalletsExcept as forgetThirdwebExcept, InAppSignerUnavailableError, type SignerFactory } from "./thirdweb";
+import { forgetWalletsExcept as forgetThirdwebExcept, SignInEndedError, type SignerFactory } from "./thirdweb";
 
 export type WalletSignerDeps = {
   /** The wallet for `account` now (`ethereumWalletNow`). */
@@ -18,25 +22,67 @@ export type WalletSignerDeps = {
   magic: (account: string, chainId: EthereumChainId, key: string) => ReturnType<SignerFactory>;
 };
 
-const ended = () => new InAppSignerUnavailableError("The account's sign-in changed.");
+const ended = () => new SignInEndedError("The account's sign-in changed.");
+
+/** A guard that remembers what it threw, so that a refusal of the attempt's own is told from the wallet's failure. */
+function remembering(guard: () => void) {
+  let refusal: { error: unknown } | null = null;
+  return {
+    ask() {
+      try {
+        guard();
+      } catch (e) {
+        refusal = { error: e };
+        throw e;
+      }
+    },
+    threw: (e: unknown) => refusal !== null && refusal.error === e,
+  };
+}
+
+/**
+ * What a wallet's rejection is reported as. The attempt's own refusal (what its guard threw: its deadline, its review)
+ * stays what it is, and so do a sign-in and a review the wallet saw end. Anything else is the wallet's failure, its own
+ * timeouts included, unless the wallet picked is no longer the account's by then: that is evidence the sign-in ended, and
+ * it says so.
+ */
+function rejection(e: unknown, own: (e: unknown) => boolean, moved: () => boolean): unknown {
+  if (e instanceof SignInEndedError || e instanceof ReviewEndedError || own(e)) return e;
+  return moved() ? ended() : e;
+}
+
+const NONE = () => false;
 
 /** A signer factory that picks the account's wallet once per signer and holds to it. */
 export function createWalletSigner(deps: WalletSignerDeps): SignerFactory {
   return async (account, chainId) => {
     const chosen = deps.wallet(account);
-    if (!chosen) throw new InAppSignerUnavailableError("No wallet of this account can sign here.");
+    // The sender read the capability before it asked for a signer: no wallet now means the sign-in changed since.
+    if (!chosen) throw new SignInEndedError("No wallet of this account can sign here.");
+    const moved = () => !sameEthereumWallet(deps.wallet(account), chosen);
     const still = () => {
-      if (!sameEthereumWallet(deps.wallet(account), chosen)) throw ended();
+      if (moved()) throw ended();
     };
-    const inner = chosen.kind === "thirdweb" ? await deps.thirdweb(account, chainId) : await deps.magic(account, chainId, chosen.key);
+    let inner: Awaited<ReturnType<SignerFactory>>;
+    try {
+      inner = chosen.kind === "thirdweb" ? await deps.thirdweb(account, chainId) : await deps.magic(account, chainId, chosen.key);
+    } catch (e) {
+      throw rejection(e, NONE, moved);
+    }
     still();
     return {
       address: inner.address,
       async signTransaction(tx, guard): Promise<Hex> {
-        const raw = await inner.signTransaction(tx, () => {
+        const asked = remembering(() => {
           guard();
           still();
         });
+        let raw: Hex;
+        try {
+          raw = await inner.signTransaction(tx, asked.ask);
+        } catch (e) {
+          throw rejection(e, asked.threw, moved);
+        }
         still();
         return raw;
       },
@@ -61,16 +107,22 @@ export function createOfferSign(deps: OfferSignDeps) {
   return async (typedData: unknown, account: string, guard: () => void): Promise<string | null> => {
     const chosen = deps.wallet(account);
     if (!chosen) return null;
+    const moved = () => !sameEthereumWallet(deps.wallet(account), chosen);
     const check = () => {
       guard();
-      if (!sameEthereumWallet(deps.wallet(account), chosen)) throw ended();
+      if (moved()) throw ended();
     };
+    const asked = remembering(check);
     let signature: string | null;
-    if (chosen.kind === "thirdweb") {
-      check();
-      signature = await deps.thirdweb(typedData, account);
-    } else {
-      signature = await deps.magic(typedData, account, deps.buildChainId(), chosen.key, check);
+    try {
+      if (chosen.kind === "thirdweb") {
+        asked.ask();
+        signature = await deps.thirdweb(typedData, account);
+      } else {
+        signature = await deps.magic(typedData, account, deps.buildChainId(), chosen.key, asked.ask);
+      }
+    } catch (e) {
+      throw rejection(e, asked.threw, moved);
     }
     check();
     return signature;
