@@ -168,15 +168,36 @@ function subscribe(l: () => void): () => void {
   };
 }
 
+/** The account's old listing whose coming down another tab wrote or cleaned up, as the event itself tells it. */
+function downTold(account: string, e: StorageEvent): string[] {
+  try {
+    if (e.storageArea !== localStorage) return [];
+  } catch {
+    return [];
+  }
+  const told = [e.oldValue, e.newValue].map((text) => (text === null ? null : parse(text)));
+  return told.flatMap((r) => (r?.downAt !== undefined && e.key === downKey(account, r.id) ? [r.id] : []));
+}
+
 /**
  * Calls `onDown` with the old listings seen to come down, now and on every change this page or another tab makes, until
  * the returned function is called: a dialog remembers what it saw, so a later cleanup of those records doesn't make one
- * actionable again.
+ * actionable again. Another tab's change is read from its event too: a page in the background can get it once that tab
+ * already cleaned the record up.
  */
 export function watchDown(account: string, onDown: (ids: readonly string[]) => void): () => void {
   const read = () => onDown(movingListings(account).filter((m) => m.state === "removed").map((m) => m.id));
+  const hear = (e: StorageEvent) => {
+    const ids = downTold(account, e);
+    if (ids.length > 0) onDown(ids);
+  };
   read();
-  return subscribe(read);
+  const unsubscribe = subscribe(read);
+  window.addEventListener("storage", hear);
+  return () => {
+    unsubscribe();
+    window.removeEventListener("storage", hear);
+  };
 }
 
 export function useMovingListings(account: string | null): readonly MovingListing[] {

@@ -741,6 +741,68 @@ describe("the listing import keeps its outcome until the creator closes it", () 
         expect(vi.mocked(importListing).mock.calls.map(([item]) => item.oldTradeId)).toEqual(["o1", "o2"]);
       });
 
+      describe("and another tab's change that reaches this one as storage events", () => {
+        const keyOf = (account: string, id = "o1") => `dcl-shop-moving-listing:v1:${account.toLowerCase()}:${id}:down`;
+        const downRecord = (over: Record<string, unknown> = {}) => JSON.stringify({ ...jacket, downAt: Date.now(), told: true, ...over });
+        const deliver = (key: string, oldValue: string | null, newValue: string | null, storageArea: Storage = localStorage) =>
+          act(() => void window.dispatchEvent(new StorageEvent("storage", { storageArea, key, oldValue, newValue })));
+        const ready = async () => {
+          importable([listing("o1", "Neon Jacket")]);
+          vi.mocked(importListing).mockResolvedValue(undefined as never);
+          const dialog = await mount("web2");
+          await waitFor(() => expect(listButton(dialog, 1)).toBeEnabled());
+          return dialog;
+        };
+        const expectHeld = (dialog: HTMLElement) => {
+          expect(within(dialog).getByText(DOWN)).toBeInTheDocument();
+          expect(within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeDisabled();
+          expect(within(dialog).queryByRole("button", { name: "List 1 item" })).toBeNull();
+          expect(importListing).not.toHaveBeenCalled();
+        };
+
+        it("holds the row when each event arrives before the next change", async () => {
+          const dialog = await ready();
+          const key = keyOf(fakeWallet().address);
+          const value = downRecord();
+          localStorage.setItem(key, value);
+          deliver(key, null, value);
+          localStorage.removeItem(key);
+          deliver(key, value, null);
+          expectHeld(dialog);
+        });
+
+        it("holds the row when both events arrive once the record is already gone", async () => {
+          const dialog = await ready();
+          const key = keyOf(fakeWallet().address);
+          const value = downRecord();
+          deliver(key, null, value);
+          expectHeld(dialog);
+          deliver(key, value, null);
+          expectHeld(dialog);
+        });
+
+        it("holds the row when only the cleanup's event arrives", async () => {
+          const dialog = await ready();
+          deliver(keyOf(fakeWallet().address), downRecord(), null);
+          expectHeld(dialog);
+        });
+
+        it.each<[string, () => [key: string, value: string, area?: Storage]]>([
+          ["another account's", () => [keyOf("0x00000000000000000000000000000000000000aa"), downRecord()]],
+          ["another old listing's", () => [keyOf(fakeWallet().address, "o7"), downRecord()]],
+          ["an attempt's, which didn't see it come down", () => [keyOf(fakeWallet().address), downRecord({ downAt: undefined })]],
+          ["the session storage's", () => [keyOf(fakeWallet().address), downRecord(), sessionStorage]],
+          ["an unreadable", () => [keyOf(fakeWallet().address), "{"]],
+        ])("still offers the row after %s record", async (_whose, event) => {
+          const dialog = await ready();
+          const [key, value, area] = event();
+          deliver(key, null, value, area);
+          deliver(key, value, null, area);
+          expect(within(dialog).queryByText(DOWN)).toBeNull();
+          expect(listButton(dialog, 1)).toBeEnabled();
+        });
+      });
+
       it("lists a new listing of the same item, which is another old listing", async () => {
         cancellationMayBeSent(fakeWallet().address, "an earlier one", jacket);
         importable([listing("o9", "Neon Jacket")]);
