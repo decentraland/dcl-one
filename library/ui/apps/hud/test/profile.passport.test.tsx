@@ -1019,6 +1019,21 @@ describe('passport equipped items', () => {
       expect(listed([TIARA, MASK, HELMET], [])).toEqual(['Neon Tiara', 'Space Helmet', 'Disco', 'Wave'])
     })
 
+    it('goes by the first of two items in one category, the one the avatar wears', () => {
+      const plain: Wearable = { ...HELMET, urn: 'urn:plain', name: 'Plain Helmet', hides: [] }
+      expect(listed([plain, HELMET, BASE_HAIR], [])).toEqual(['Plain Helmet', 'Space Helmet', 'Casual Hair', 'Disco', 'Wave'])
+    })
+
+    it("ignores an item with no model for the player's body shape, which the avatar doesn't wear", () => {
+      const unfit: Wearable = { ...HELMET, bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale'] }
+      expect(listed([unfit, BASE_HAIR], [])).toEqual(['Space Helmet', 'Casual Hair', 'Disco', 'Wave'])
+    })
+
+    it('goes by the first item that fits the body shape', () => {
+      const unfit: Wearable = { ...HELMET, urn: 'urn:unfit', name: 'Unfit Helmet', hides: [], bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale'] }
+      expect(listed([unfit, HELMET, BASE_HAIR], [])).toEqual(['Unfit Helmet', 'Space Helmet', 'Disco', 'Wave'])
+    })
+
     it('asks the catalogue about no hidden item', async () => {
       const fetchMock = stubSales()
       listed([TIARA, MASK], [])

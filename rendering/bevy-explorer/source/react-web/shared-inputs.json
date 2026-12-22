@@ -14190,7 +14190,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "bd9aa20976769291d10ab1a6151eeea6ce2b7f9735fa58ab70bd75f5a0522700"
+      "sha256": "99262ab135ecf0ff6814dcadec9a12863112735621dd70e959921fc22646c10a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14494,7 +14494,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeResolveWearables.test.ts",
-      "sha256": "70caa60f1c31d47f9d9ae43a9f785dc2426d89757d91c0c27c8d22cdc1e24c2b"
+      "sha256": "72e27460c50be02ecc41014b07c8d16f096597e9953095d6f7060fe5bb46b466"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSceneBan.test.ts",
@@ -18662,7 +18662,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "024a97b9045d990d15fcb7a65e0f3de3d2b9d5c8fdcfbe356434fb2d0b80cc7e"
+      "sha256": "21d35ee86872d8f0c048c3b71179fd17ff6b4ddb7c271faec48e1d796999087e"
     },
     {
       "path": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
@@ -19922,7 +19922,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
-      "sha256": "2e6f3e65b6ea939d7bdb293ffac32a1dcab75ac6261cf02fcf613808a9fd53c6"
+      "sha256": "0e303510639f7868b0c0eb160447a97cc893336cfeb913dce1c9efbcf09ec775"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
@@ -49805,6 +49805,21 @@
     {
       "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
       "to": "library/explorer-core/engine/avatarHides.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/explorer-core/engine/bodyShape.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/explorer-core/engine/bodyShape.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/explorer-core/engine/bodyShape.ts",
       "kind": "test:runtime"
     },
     {
