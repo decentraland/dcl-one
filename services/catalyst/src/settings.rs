@@ -89,9 +89,13 @@ pub async fn open_storage(
             "STORAGE_REQUIRE_AVAILABLE=false disables blob tree checks in a declared fleet"
         );
     }
-    storage::Storage::open_layout(storage_layout(settings)?, required)
-        .await
-        .with_context(|| format!("opening the blob store ({})", settings.describe()))
+    storage::Storage::open_with_probe_timeout(
+        storage_layout(settings)?,
+        required,
+        std::time::Duration::from_millis(settings.storage_probe_timeout_ms),
+    )
+    .await
+    .with_context(|| format!("opening the blob store ({})", settings.describe()))
 }
 
 /// The blob store as `serve` holds it ([`open_storage`]), its denylist reading `pool` for byte
@@ -306,6 +310,8 @@ pub(crate) fn market_settings(
             sales_enabled: config.marketplace.marketplace_sales_index_enabled,
             committee_enabled: config.marketplace.marketplace_committee_index_enabled,
             idle_backoff: config.marketplace.marketplace_index_idle_backoff,
+            adaptive_windows: config.marketplace.marketplace_index_adaptive_windows,
+            share_timestamps: config.marketplace.marketplace_index_share_timestamps,
             third_party_registry_enabled: config
                 .marketplace
                 .marketplace_third_party_registry_index_enabled,

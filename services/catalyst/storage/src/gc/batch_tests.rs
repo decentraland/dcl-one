@@ -372,7 +372,7 @@ async fn a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold() {
 #[tokio::test]
 async fn a_reclaim_on_a_slow_disk_settles_in_short_holds_and_a_pin_gets_in() {
     use super::handoff::HANDOFF_WINDOW;
-    use super::{Pins, UnlinkBatch, lock_store_exclusive, scan_scenes, unlink_orphans_on};
+    use super::{Pins, lock_store_exclusive, scan_scenes, unlink_orphans_on};
     const SLOW: usize = 100;
     let Some(pool) = crate::db::scratch::isolated_pool(10).await else {
         return;
@@ -402,7 +402,7 @@ async fn a_reclaim_on_a_slow_disk_settles_in_short_holds_and_a_pin_gets_in() {
                 let mut lock = lock_store_exclusive(&pool).await.unwrap();
                 let unlinked = unlink_orphans_on(
                     &mut lock,
-                    UnlinkBatch(Pins::new(&storage, &[])),
+                    Pins::new(&storage, &[]).admit_unlink().await.unwrap(),
                     &rest,
                     &scan,
                 )

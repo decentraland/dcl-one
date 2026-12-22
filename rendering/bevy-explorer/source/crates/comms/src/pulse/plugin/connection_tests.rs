@@ -229,6 +229,10 @@ impl Harness {
         world.insert_resource(realm(HOME));
         world.init_resource::<Wallet>();
         world.init_resource::<Time>();
+        // The real clock starts with the engine's: `advance_to` moves both to the same moment.
+        let mut real = Time::<Real>::new(Instant::now());
+        real.update_with_instant(real.startup());
+        world.insert_resource(real);
         world.init_resource::<crate::pulse::grant::PulseListenerGrants>();
         world.init_resource::<Events<PlayerTeleported>>();
         Self {
@@ -457,6 +461,9 @@ impl Harness {
         self.world
             .resource_mut::<Time>()
             .advance_to(Duration::from_secs_f64(now));
+        let mut real = self.world.resource_mut::<Time<Real>>();
+        let at = real.startup() + Duration::from_secs_f64(now);
+        real.update_with_instant(at);
     }
 
     /// One `pump_pulse`, with the engine's clock at `now`.
@@ -3261,4 +3268,47 @@ fn a_stall_that_began_before_detail_reports_its_true_length() {
         panic!("{resumed:#?}")
     };
     assert_eq!(resumed["stalledMs"], 2500);
+}
+
+#[test]
+fn every_input_carries_its_sample_time() {
+    let mut harness = Harness::established(10.0);
+    harness.sent();
+    let sample = |sent: &[Sent]| match sent {
+        [(FrameKind::Input, pulse::client_message::Message::Input(input))] => input.sample_ms,
+        other => panic!("{other:?}"),
+    };
+
+    harness.session_mut().server_features = 0;
+    harness.broadcast(movement());
+    harness.drain_at(30.0);
+    assert_eq!(sample(&harness.sent()), Some(30_000));
+
+    harness.broadcast(movement());
+    harness.drain_at(70.25);
+    assert_eq!(sample(&harness.sent()), Some(70_250 - 65_536));
+}
+
+/// The sample time follows the real clock, not the engine's: the engine's clock drops the part of
+/// a long frame past its cap, and the server would read that gap as a slower uplink.
+#[test]
+fn the_sample_time_follows_the_real_clock() {
+    let mut harness = Harness::established(10.0);
+    harness.sent();
+    harness.advance_to(30.0);
+    // The real clock runs 2.5 s ahead of the engine's.
+    {
+        let mut real = harness.world.resource_mut::<Time<Real>>();
+        let at = real.startup() + Duration::from_millis(32_500);
+        real.update_with_instant(at);
+    }
+
+    harness.broadcast(movement());
+    harness.world.run_system_once(drain_pulse_outbox).unwrap();
+    match harness.sent().as_slice() {
+        [(FrameKind::Input, pulse::client_message::Message::Input(input))] => {
+            assert_eq!(input.sample_ms, Some(32_500))
+        }
+        other => panic!("{other:?}"),
+    }
 }

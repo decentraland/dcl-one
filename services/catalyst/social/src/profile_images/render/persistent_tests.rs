@@ -10,6 +10,7 @@ use crate::profile_images::RawSettings;
 const RENDERER: &str = r#"#!/bin/sh
 set -eu
 root=$(dirname "$DCL_PROFILE_DIR")
+echo "$DCL_AVATAR_RENDER_TIMEOUT_MS" >> "$root/budgets"
 case "$1" in
   --avatars) echo once >> "$root/runs"; exit 3 ;;
   --serve) test "$*" = "--serve --realm https://peer.test --content-server https://peer.test" ;;
@@ -99,6 +100,37 @@ impl Fixture {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn the_bevy_renderer_gets_the_workers_budget_for_each_batch() {
+    let mut f = Fixture::new(1, 8);
+    f.renderer.cfg.timeout_seconds = 120;
+    let entries: Vec<_> = (0..8)
+        .map(|index| Entry {
+            entity: index.to_string(),
+            avatar: json!({}),
+        })
+        .collect();
+    for count in [1, 8] {
+        f.renderer
+            .run(&entries[..count], &f.root.0.join(count.to_string()))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        fs::read_to_string(f.root.0.join("budgets")).unwrap(),
+        "119000\n224000\n"
+    );
+
+    let f = Fixture::new(2, 1);
+    for mode in ["first", "second"] {
+        assert!(f.draw(mode).await.pictures.contains_key(mode));
+    }
+    assert_eq!(
+        fs::read_to_string(f.root.0.join("budgets")).unwrap(),
+        "4500\n"
+    );
 }
 
 #[tokio::test]

@@ -38,12 +38,24 @@ def records(*ips):
 class ReadinessTest(unittest.TestCase):
     def test_reload_rejects_stale_worker_revision(self):
         with patch.object(health, "HTTPConnection") as client, patch.object(socket, "socket"), \
-                patch.object(health.time, "monotonic", side_effect=[0, 1, 6]), \
+                patch.object(health.time, "monotonic", side_effect=[0, 1, 11]), \
                 patch.object(health.subprocess, "Popen") as nginx:
             nginx.return_value.poll.return_value = None
             client.return_value.getresponse.return_value.getheader.return_value = "1"
             with self.assertRaisesRegex(RuntimeError, "did not activate"):
                 health.confirm("/gateway/status.sock", 2, nginx.return_value, threading.Event())
+
+    def test_slow_reload_needs_a_matching_reply_even_after_a_scheduling_pause(self):
+        with patch.object(health, "HTTPConnection") as client, patch.object(socket, "socket"), \
+                patch.object(health.time, "monotonic", side_effect=[0, 6]), \
+                patch.object(health.sys, "stderr", new_callable=io.StringIO) as log:
+            nginx = Mock()
+            nginx.poll.return_value = None
+            reply = client.return_value.getresponse.return_value.getheader
+            reply.side_effect = ["1", "2"]
+            health.confirm("/gateway/status.sock", 2, nginx, threading.Event())
+            self.assertEqual(reply.call_count, 2)
+            self.assertIn("still waiting for nginx revision 2", log.getvalue())
 
     def test_quit_during_reload_confirmation_waits_for_draining_workers(self):
         handlers = {}
@@ -169,6 +181,17 @@ class ReadinessTest(unittest.TestCase):
         self.assertNotIn("/_gateway/ready", default)
         self.assertIn("server a:1 resolve", default)
 
+    def test_rollout_status_requires_active_headless_mode_and_starts_pending(self):
+        for cfg in (config(), config(GATEWAY_ACTIVE_READINESS="false")):
+            self.assertNotIn("/_gateway/rollout", gateway.render(TABLE, cfg, "/mime"))
+        cfg = config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                     GATEWAY_CONNECTOR_UPSTREAMS="pods:5210")
+        initial = gateway.render(TABLE, cfg, "/mime")
+        self.assertEqual(initial.count("location = /_gateway/rollout-status {"), 2)
+        self.assertIn('{"complete": false, "commitHash": null, "replicas": 0}', initial)
+        with self.assertRaisesRegex(ValueError, "invalid rollout revision"):
+            gateway.render(TABLE, cfg, "/mime", {"apis": [A], "rollout": ["invalid"]})
+
     def test_only_buffered_ordinary_api_writes_use_the_dispatch_socket(self):
         text = gateway.render({**TABLE, "deploy": ["/entities"]}, config(), "/mime")
         self.assertIn("upstream buffered_apis { server unix:/tmp/gateway/dispatch.sock; }", text)
@@ -222,6 +245,33 @@ class ReadinessTest(unittest.TestCase):
         del addresses["b:1"]
         self.assertEqual(sample()["apis"], [])
 
+    def test_only_explicit_partial_admission_preserves_core_traffic_during_recovery(self):
+        membership = health.Membership(config())
+        def sample(a, b=False):
+            return membership.select({"a:1": A, "b:1": B},
+                                     {(A, health.READY): a, (B, health.READY): b})
+
+        partial = health.CORE_ONLY
+        self.assertNotIn("independent", sample(partial))
+        self.assertEqual(sample(partial)["independent"], [A])
+        self.assertNotIn("independent", sample(None))
+        self.assertNotIn("independent", sample(False))
+        sample(True, True)
+        self.assertEqual(sample(True, True)["apis"], [A, B])
+        one = sample(partial, True)
+        self.assertEqual(one["apis"], [B])
+        self.assertNotIn("independent", one)
+        self.assertEqual(one["primary"], [])
+        failed = sample(partial, partial)
+        self.assertEqual(failed["apis"], [])
+        self.assertEqual(failed["independent"], [A, B])
+        self.assertEqual(sample(True, partial)["independent"], [A, B])
+        healthy = sample(True, partial)
+        self.assertEqual(healthy["apis"], [A])
+        self.assertNotIn("independent", healthy)
+        self.assertEqual(health.reload_interval(failed, healthy), health.MIN_RELOAD_INTERVAL)
+        self.assertEqual(health.reload_interval(healthy, failed), health.MIN_RELOAD_INTERVAL)
+
     def test_two_timeouts_withdraw_one_role_and_recovery_needs_two_passes(self):
         membership = health.Membership(config())
 
@@ -274,6 +324,151 @@ class ReadinessTest(unittest.TestCase):
         late.set_result(False)
         self.assertEqual(samples.collect([role], health.probe, 1), {role: False})
         executor.submit.assert_called_once()
+
+    def test_cold_start_needs_two_regular_connector_passes_after_initial_failure(self):
+        membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="a:1"))
+        with ThreadPoolExecutor(max_workers=4) as executor, patch.object(health, "resolve", return_value=A), \
+                patch.object(health, "probe", return_value=False) as probe:
+            samples = health.Samples(executor)
+            self.assertEqual(membership.sample(samples)["connector"], [])
+            probe.return_value = True
+            self.assertEqual(membership.sample(samples)["connector"], [])
+            self.assertEqual(membership.sample(samples)["connector"], [A])
+            self.assertEqual(probe.call_args_list.count(call(A, health.CONNECTOR)), 3)
+
+    def test_handoff_confirms_only_the_successor_in_one_round_even_after_a_gap(self):
+        cfg = config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1")
+        for gap in (0, 3):
+            membership = health.Membership(cfg)
+            owner = A
+            calls = []
+
+            def check(peer, path):
+                calls.append((peer, path))
+                return peer == owner if path == health.CONNECTOR else peer == A or owner == B
+
+            with self.subTest(gap=gap), ThreadPoolExecutor(max_workers=8) as executor, \
+                    patch.object(health, "resolve", side_effect={"a:1": A, "b:1": B}.__getitem__), \
+                    patch.object(health, "probe", side_effect=check):
+                samples = health.Samples(executor)
+                self.assertEqual(membership.sample(samples)["connector"], [])
+                self.assertEqual(membership.sample(samples)["connector"], [A])
+                owner = None
+                for _ in range(gap):
+                    self.assertEqual(membership.sample(samples)["connector"], [])
+                owner = B
+                calls.clear()
+                self.assertEqual(membership.sample(samples), {"apis": [A], "primary": [A], "connector": [B]})
+                regular = [(peer, path) for peer in (A, B) for path in (health.READY, health.REPORT, health.CONNECTOR)]
+                self.assertCountEqual(calls, [*regular, (B, health.CONNECTOR)])
+                calls.clear()
+                self.assertEqual(membership.sample(samples)["apis"], [A, B])
+                self.assertCountEqual(calls, regular)
+
+    def test_regular_refusal_allows_a_new_handoff_after_missed_confirmation(self):
+        old, new = (A, health.CONNECTOR), (B, health.CONNECTOR)
+        addresses = {"a:1": A, "b:1": B}
+        membership = health.Membership(config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1"))
+        for _ in range(2):
+            membership.select(addresses, {old: True, new: False})
+        samples = Mock()
+        samples.collect.side_effect = [{}, {new: True}]
+
+        def sample(result):
+            results = {old: False, new: result}
+            membership.confirm_handoff(samples, {old, new}, results, health.time.monotonic() + 1)
+            return membership.select(addresses, results)["connector"]
+
+        self.assertEqual(sample(True), [])  # Confirmation times out.
+        self.assertEqual(sample(None), [])
+        self.assertEqual(sample(True), [])  # Still on regular probes.
+        samples.collect.assert_called_once()
+        self.assertEqual(sample(False), [])
+        self.assertEqual(sample(True), [B])
+        self.assertEqual(samples.collect.call_count, 2)
+
+    def test_handoff_skips_confirmation_when_owner_refuses_and_two_successors_pass(self):
+        membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                                             GATEWAY_CONNECTOR_UPSTREAMS="pods:5210"))
+        pods = (A, B, "192.0.2.3:5210")
+        addresses = {"pods:5210": pods}
+        old, first, second = ((peer, health.CONNECTOR) for peer in pods)
+        for _ in range(2):
+            members = membership.select(addresses, {old: True, first: False, second: False})
+        self.assertEqual(members["connector"], [A])
+        samples = Mock()
+        results = {old: False, first: True, second: True}
+        membership.confirm_handoff(samples, set(results), results, health.time.monotonic() + 1)
+        samples.collect.assert_not_called()
+        self.assertEqual(membership.select(addresses, results)["connector"], [])
+
+    def test_handoff_confirmation_respects_deadline_and_owner_timeout(self):
+        old, new = (A, health.CONNECTOR), (B, health.CONNECTOR)
+        membership = health.Membership(config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1"))
+        membership.previous = {old: True, new: False}
+        membership.admitted.add(old)
+        samples = Mock()
+        with patch.object(health.time, "monotonic", return_value=1):
+            for first, deadline in ((True, 2), (None, 2), (False, 1)):
+                membership.confirm_handoff(samples, {old, new}, {old: first, new: True}, deadline)
+            samples.collect.assert_not_called()
+            results = {old: False, new: True}
+            samples.collect.return_value = {new: False}
+            membership.confirm_handoff(samples, {old, new}, results, 1.125)
+            samples.collect.assert_called_once_with([new], health.probe, 0.125, partial=True)
+            self.assertEqual(results[new], False)
+            self.assertEqual(membership.select({"a:1": A, "b:1": B}, results)["connector"], [])
+
+    def test_confirmation_observed_after_either_deadline_needs_two_regular_passes(self):
+        old, new = (A, health.CONNECTOR), (B, health.CONNECTOR)
+        addresses = {"a:1": A, "b:1": B}
+        for deadline, resumed in ((1.125, 1.2), (2, 1.32)):
+            with self.subTest(deadline=deadline), patch.object(health.time, "monotonic", return_value=1) as clock:
+                membership = health.Membership(config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1"))
+                membership.previous = {old: True, new: False}
+                membership.admitted.add(old)
+                samples = Mock()
+
+                def delayed_reply(*args, **kwargs):
+                    clock.return_value = resumed
+                    return {new: True}
+
+                samples.collect.side_effect = delayed_reply
+                results = {old: False, new: True}
+                membership.confirm_handoff(samples, {old, new}, results, deadline)
+                self.assertEqual(membership.select(addresses, results)["connector"], [])
+                for expected in ([], [B]):
+                    results = {old: False, new: True}
+                    membership.confirm_handoff(samples, {old, new}, results, resumed + 1)
+                    self.assertEqual(membership.select(addresses, results)["connector"], expected)
+                samples.collect.assert_called_once()
+
+    def test_late_confirmation_preserves_other_refusals_and_allows_normal_admission(self):
+        old, new, api = (A, health.CONNECTOR), (B, health.CONNECTOR), (A, health.READY)
+        membership = health.Membership(config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1"))
+        membership.previous = {old: True, new: False, api: True}
+        membership.admitted = {old, api}
+        late, refusal, fresh = Future(), Future(), Future()
+        executor = Mock()
+        executor.submit.side_effect = [refusal, late, fresh]
+        samples = health.Samples(executor)
+        self.assertEqual(samples.collect([api], health.probe, 0), {})
+        refusal.set_result(False)
+        results = {old: False, new: True}
+        with patch.object(health, "CONNECTOR_CONFIRM_TIMEOUT", 0.001):
+            membership.confirm_handoff(samples, {old, new}, results, health.time.monotonic() + 1)
+        self.assertEqual(membership.select({"a:1": A, "b:1": B}, results)["connector"], [])
+        late.set_result(True)
+        fresh.set_result(True)
+        next_round = samples.collect([new, api], health.probe, 1)
+        self.assertEqual(next_round, {new: True, api: False})
+        # A peer that can meet only the regular deadline must still get
+        # two full rounds. Retrying the short check would starve it.
+        membership.confirm_handoff(samples, {old, new}, next_round, health.time.monotonic() + 1)
+        self.assertEqual(executor.submit.call_args_list, [call(health.probe, *key) for key in (api, new, new)])
+        self.assertEqual(membership.select({"a:1": A, "b:1": B}, next_round),
+                         {"apis": [], "primary": [], "connector": []})
+        self.assertEqual(membership.select({"a:1": A, "b:1": B}, {new: True})["connector"], [B])
 
     def test_prefer_good_diagnostics_but_never_reinstate_a_refused_replica(self):
         membership = health.Membership(config())
@@ -329,6 +524,77 @@ class ReadinessTest(unittest.TestCase):
             self.assertEqual(health.resolve("api:5210"), A)
             lookup.return_value += records("2001:db8::2")
             self.assertIs(health.resolve("api:5210"), health.ResolutionError.AMBIGUOUS)
+
+    def test_headless_expansion_requires_one_explicit_pool_and_a_separate_presenter(self):
+        settings = dict(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                        GATEWAY_CONNECTOR_UPSTREAMS="pods:5210", GATEWAY_PRIMARY_UPSTREAMS="cast:5210")
+        for key, value in (("GATEWAY_ACTIVE_READINESS", "false"),
+                           ("GATEWAY_HEADLESS_APIS", "yes"),
+                           ("GATEWAY_APIS_UPSTREAMS", "pods:5210,extra:5210"),
+                           ("GATEWAY_CONNECTOR_UPSTREAMS", "other:5210"),
+                           ("GATEWAY_PRIMARY_UPSTREAMS", "pods:5210")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                config(**{**settings, key: value})
+        self.assertTrue(config(**settings)["headless"])
+
+    def test_headless_answers_are_deduplicated_ordered_and_bounded(self):
+        with patch.object(socket, "getaddrinfo") as lookup:
+            lookup.return_value = records("192.0.2.2", "2001:db8::2", "192.0.2.1", "192.0.2.1")
+            for _ in range(2):
+                self.assertEqual(health.resolve("pods:5210", True), (A, B))
+                lookup.return_value.reverse()
+            lookup.return_value = records("2001:db8::2", "2001:db8::1")
+            self.assertEqual(health.resolve("pods:5210", True), ("[2001:db8::1]:5210", "[2001:db8::2]:5210"))
+            lookup.return_value = records(*(f"192.0.2.{i}" for i in range(health.MAX_PODS + 1)))
+            self.assertIs(health.resolve("pods:5210", True), health.ResolutionError.TOO_MANY)
+
+    def test_headless_pool_expires_independently_of_cast_and_rechecks_reused_addresses(self):
+        membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                                             GATEWAY_CONNECTOR_UPSTREAMS="pods:5210"))
+        cast = "192.0.2.9:1"
+        answer = (A, B)
+        with ThreadPoolExecutor(max_workers=8) as executor, \
+                patch.object(health, "resolve", side_effect=lambda name, *_: cast if name == "a:1" else answer), \
+                patch.object(health, "probe", side_effect=lambda ip, path: path != health.CONNECTOR or ip == A):
+            samples = health.Samples(executor)
+            membership.sample(samples)
+            expected = {"apis": [A, B], "primary": [cast], "connector": [A], "rollout": []}
+            self.assertEqual(membership.sample(samples), expected)
+            answer = health.ResolutionError.TEMPORARY
+            self.assertEqual(membership.sample(samples), expected)
+            membership.pods_expire = 0
+            empty = {"apis": [], "primary": [cast], "connector": [], "rollout": []}
+            self.assertEqual(membership.sample(samples), empty)
+            answer = (A, B)
+            self.assertEqual(membership.sample(samples), empty)
+            self.assertEqual(membership.sample(samples), expected)
+            answer = health.ResolutionError.MISSING
+            self.assertEqual(membership.sample(samples), empty)
+
+    def test_rollout_needs_one_connector_and_two_matching_reports_from_every_expected_pod(self):
+        membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                                             GATEWAY_CONNECTOR_UPSTREAMS="pods:5210"))
+        old, new = health.Deployment("a" * 40, 2), health.Deployment("b" * 40, 2)
+
+        def sample(a, b, owners=(A,)):
+            pods = {pod: report for pod, report in ((A, a), (B, b)) if report is not None}
+            return membership.select({"pods:5210": tuple(pods)}, {
+                **{(ip, health.READY): True for ip in pods},
+                **{(ip, health.REPORT): report for ip, report in pods.items()},
+                **{(ip, health.CONNECTOR): ip in owners for ip in pods},
+            })["rollout"]
+
+        self.assertEqual(sample(old, old), [])
+        self.assertEqual(sample(old, old), [old.revision])
+        self.assertEqual(sample(old, new), [])
+        self.assertEqual(sample(new, new), [])
+        self.assertEqual(sample(new, new), [new.revision])
+        self.assertEqual(sample(new, None), [])
+        self.assertEqual(sample(new, new, ()), [])
+        self.assertEqual(sample(new, new, ()), [])
+        self.assertEqual(sample(new, new, (A, B)), [])
+        self.assertEqual(sample(new, new, (A, B)), [])
+        self.assertEqual(sample(new, False), [])
 
     def test_temporary_dns_failures_keep_probing_but_missing_or_ambiguous_names_withdraw(self):
         membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="a:5210", GATEWAY_PRIMARY_UPSTREAMS="a:5210"))
