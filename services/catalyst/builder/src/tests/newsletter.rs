@@ -176,6 +176,15 @@ async fn subscribe(
     (status, String::from_utf8_lossy(&bytes).into_owned(), retry)
 }
 
+/// The shared budgets refill by the real clock, so the time a test takes shortens the wait.
+fn assert_waits_about(retry: Option<String>, secs: u64) {
+    let wait: u64 = retry.expect("a retry-after").parse().unwrap();
+    assert!(
+        (secs - 60..=secs).contains(&wait),
+        "{wait} s, not about {secs} s"
+    );
+}
+
 fn email(n: usize) -> String {
     format!("jane.doe+{n}@example.com")
 }
@@ -442,10 +451,8 @@ async fn one_email_is_subscribed_at_most_three_times_a_day_whatever_its_source()
         &body_for("jane.doe@EXAMPLE.com"),
     )
     .await;
-    assert_eq!(
-        (status, answer.as_str(), retry.as_deref()),
-        (429, TOO_MANY, Some("28800"))
-    );
+    assert_eq!((status, answer.as_str()), (429, TOO_MANY));
+    assert_waits_about(retry, 28_800);
     let answer = subscribe(
         &node,
         "/v1/newsletter",
@@ -541,6 +548,7 @@ async fn the_node_forwards_at_most_its_own_bound_whatever_the_sources() {
         &body_for(&email(9)),
     )
     .await;
-    assert_eq!((status, retry.as_deref()), (429, Some("1800")));
+    assert_eq!(status, 429);
+    assert_waits_about(retry, 1_800);
     assert_eq!(fake.received().len(), 2);
 }
