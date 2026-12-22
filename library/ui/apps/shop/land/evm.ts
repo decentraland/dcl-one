@@ -7,12 +7,14 @@
 // only on the chain the caller names, and never switch it (the buyer does, from a click).
 
 import { ALLOWANCE_UNREAD, AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
-import { bounded, READ_TIMEOUT_MS } from "../../../../web-core/bounded";
-import { learnNonce, nonceUsed, noteSent, type Ask } from "@shop/market/lib/sent";
+import { bounded, READ_TIMEOUT_MS, readBudget } from "../../../../web-core/bounded";
+import { resetApprovalQueueForTests, serialized } from "../../../../web-core/approvalQueue";
+import { learnNonce, noteSent, overBy, type Ask } from "@shop/market/lib/sent";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";
 
 import type { Eip1193Provider } from "../../../../web-core/auth/eip1193";
+import { subscribeWallet } from "../../../../web-core/auth/wallet-events";
 import { catalystBase } from "../../../../web-core/catalyst/client";
 import { requireChain } from "@shop/checkout/chain/wallet-network";
 import { readContract, readContractAt, type ChainReader } from "@shop/land/read";
@@ -239,9 +241,6 @@ export type ApprovalStage = "checking" | "clearing" | "awaiting-approval" | "app
  */
 const unconfirmedApprovals = new Map<string, { hash: string; clears: boolean; allows: bigint }>();
 
-/** One approval decision at a time per key: what the next decision on that key waits for. */
-const approvalQueue = new Map<string, Promise<unknown>>();
-
 /** How long a decision waits for an earlier one on the same key, which may hold a wallet prompt or a confirmation. */
 const QUEUE_WAIT_MS = 60_000;
 
@@ -255,40 +254,19 @@ const approvalFloors = new Map<string, bigint>();
 /** How many times, `FLOOR_READ_GAP_MS` apart, the allowance is read while no node answering it has reached the key's floor. */
 const FLOOR_READS = 5;
 const FLOOR_READ_GAP_MS = 1_000;
+/**
+ * How far past the newest block its chain's reader tells a nonce's block may be: that reader may be behind the wallet's node.
+ * Past that, the block isn't taken as one of that chain's.
+ */
+const FLOOR_LEAD_BLOCKS = 64n;
 
 export function resetUnconfirmedAllowancesForTests(): void {
   unconfirmedApprovals.clear();
-  approvalQueue.clear();
+  resetApprovalQueueForTests();
   approvalFloors.clear();
 }
 
-/** An earlier approval decision for the same account and spender hasn't ended. Nothing was asked of the wallet. */
-export class ApprovalBusyError extends Error {
-  override name = "ApprovalBusyError";
-  constructor() {
-    super("Another MANA approval for this account is still in progress. Try again after it finishes. This attempt sent nothing.");
-  }
-}
-
-/**
- * Runs `decide` once every decision already queued on `key` has ended, queued at once so that two never interleave: both
- * would read the same allowance and send an approval each, and on Ethereum the second reverts. One that waits longer than
- * `waitMs` ends with ApprovalBusyError, unsent; the decisions after it still wait for the earlier ones. A decision's reads
- * are bounded, so a wallet that stops answering doesn't hold the key; its prompt isn't, as freeing the key while the
- * prompt is open would let a second approval through.
- */
-function serialized<T>(key: string, decide: () => Promise<T>, waitMs: number): Promise<T> {
-  const prior = approvalQueue.get(key) ?? Promise.resolve();
-  const mine = bounded(prior, waitMs).then(decide, () => {
-    throw new ApprovalBusyError();
-  });
-  const tail = Promise.all([prior, mine.catch(() => {})]);
-  approvalQueue.set(key, tail);
-  void tail.then(() => {
-    if (approvalQueue.get(key) === tail) approvalQueue.delete(key);
-  });
-  return mine;
-}
+export { ApprovalBusyError } from "../../../../web-core/approvalQueue";
 
 /** Whether a transaction is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
 export async function hasEnded(provider: Eip1193Provider, hash: string, readTimeoutMs = READ_TIMEOUT_MS): Promise<boolean> {
@@ -296,18 +274,45 @@ export async function hasEnded(provider: Eip1193Provider, hash: string, readTime
 }
 
 /**
- * `hasEnded`, with the block a successful receipt says it mined in: null when it reverted, when only its nonce says it
- * ended, or when the receipt names no block that can be read.
+ * `hasEnded`, with a block by which what it did shows: the one a successful receipt says it mined in, or, when only its
+ * nonce says it ended, the block by which its sender had used that nonce (`overBy`), whether it ran or another took its
+ * place. Null when it reverted, or when the receipt names no block that can be read. With `on`, the nonce is read on the
+ * wallet's node only while the wallet is on that chain, before and after, with no network change told in between, and the
+ * block it names must be within `FLOOR_LEAD_BLOCKS` of that chain's newest, read through its own reader: otherwise it says
+ * nothing ended, so another chain's nonce or block isn't taken for this one's when the wallet went there and back. From a
+ * wallet that tells no network changes, only the two checks and the block say so.
  */
-async function endedAt(provider: Eip1193Provider, hash: string, readTimeoutMs: number): Promise<{ ended: boolean; mined: bigint | null }> {
+async function endedAt(
+  provider: Eip1193Provider,
+  hash: string,
+  readTimeoutMs: number,
+  on?: { chainId: number; reader: ChainReader }
+): Promise<{ ended: boolean; by: bigint | null }> {
   // A wallet that doesn't answer, such as a sleeping WalletConnect session, doesn't hold the purchase here.
   const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, readTimeoutMs).catch(() => otherwise);
   const receipt = (await answered(provider.request({ method: "eth_getTransactionReceipt", params: [hash] }), null)) as Receipt;
   if (receipt != null) {
     const status = typeof receipt.status === "string" ? Number.parseInt(receipt.status, 16) : receipt.status;
-    return { ended: true, mined: status === 1 ? minedIn(receipt) : null };
+    return { ended: true, by: status === 1 ? minedIn(receipt) : null };
   }
-  return { ended: await answered(nonceUsed(asking(provider), hash), false), mined: null };
+  const none = { ended: false, by: null };
+  const onChain = () => (on === undefined ? Promise.resolve(true) : answered(requireChain(provider, on.chainId).then(() => true), false));
+  let moved = false;
+  const unsubscribe = on ? subscribeWallet(provider, { onChainChanged: () => (moved = true) }) : () => {};
+  try {
+    if (!(await onChain())) return none;
+    const by = await answered(overBy(asking(provider), hash), null);
+    if (by === null) return none;
+    if (on) {
+      if (!(await onChain())) return none;
+      const reader = on.reader.blockNumber ? on.reader : walletReader(provider, on.chainId);
+      const newest = await answered(reader.blockNumber!(), null);
+      if (moved || newest === null || by > newest + FLOOR_LEAD_BLOCKS) return none;
+    }
+    return { ended: true, by };
+  } finally {
+    unsubscribe();
+  }
 }
 
 /**
@@ -315,8 +320,9 @@ async function endedAt(provider: Eip1193Provider, hash: string, readTimeoutMs: n
  * asks the wallet for one approval of exactly `required` and waits for it. On Ethereum one that is set but short is
  * cleared first (`@shop/market/lib/allowance`), and what stops it after that throws `AllowanceClearedError`. While one it sent
  * before hasn't ended, it throws `TxPendingError` with that one's hash and asks for nothing. The allowance says that it ended
- * too (`tookEffect`). Decisions for one chain, token, owner and spender run one after another (`serialized`), and once an
- * approval or a clearing of theirs is seen to confirm, none reads the allowance as of an earlier block (`allowanceSince`).
+ * too (`tookEffect`). Decisions for one chain, token, owner and spender run one after another (`serialized`) until the last
+ * approval one sends is recorded, and once an approval or a clearing of theirs is seen to confirm, none reads the allowance
+ * as of an earlier block (`allowanceSince`).
  */
 export async function ensureAllowance(
   provider: Eip1193Provider,
@@ -345,15 +351,18 @@ export async function ensureAllowance(
   },
 ): Promise<string | null> {
   const key = [opts.chainId, opts.token, opts.owner, opts.spender].join(":").toLowerCase();
-  return serialized(key, () => decideAllowance(provider, opts, key), opts.queueTimeoutMs ?? QUEUE_WAIT_MS);
+  return serialized(key, (release) => decideAllowance(provider, opts, key, release), opts.queueTimeoutMs ?? QUEUE_WAIT_MS);
 }
 
 /**
  * `owner`'s allowance for `spender`, read as of the newest block a node answers and never before `floor`, the newest block
  * at which this page saw an approval for them confirm: a node behind it would answer the allowance that approval replaced.
  * A head behind the floor, or a read that fails or doesn't answer within `readMs`, is tried again with a new head, up to
- * `FLOOR_READS` tries `gapMs` apart; then it throws ALLOWANCE_UNREAD, and nothing is asked. A reader that can't read as of
- * a block leaves those reads to the wallet's. With no floor it is read once, as of the newest block, as it always was.
+ * `FLOOR_READS` tries `gapMs` apart. Their reads share one budget of two reads (`readBudget`): a head gets what is left of
+ * it, and the allowance as of a head at the floor its whole `readMs`, so a slow node isn't cut short with a head in hand.
+ * A node that stops answering holds the key for about three reads and the gaps. Once the budget is spent it throws
+ * ALLOWANCE_UNREAD, and nothing is asked. A reader that can't read as of a block leaves
+ * those reads to the wallet's. With no floor it is read once, as of the newest block, as it always was.
  */
 async function allowanceSince(
   provider: Eip1193Provider,
@@ -366,11 +375,15 @@ async function allowanceSince(
   const args = [opts.owner, opts.spender];
   if (floor === undefined) return bounded(readContract<bigint>(reader, opts.token, erc20Abi, "allowance", args), readMs);
   const pinned = reader.blockNumber && reader.callAt ? reader : walletReader(provider, opts.chainId);
-  for (let read = 0; read < FLOOR_READS; read++) {
-    if (read > 0) await new Promise((resolve) => setTimeout(resolve, gapMs));
+  const budget = readBudget(2 * readMs, readMs);
+  for (let attempt = 0; attempt < FLOOR_READS; attempt++) {
+    if (attempt > 0) {
+      if (budget.spent()) break;
+      await new Promise((resolve) => setTimeout(resolve, gapMs));
+    }
     try {
-      const head = await bounded(pinned.blockNumber!(), readMs);
-      if (head >= floor) return await bounded(readContractAt<bigint>(pinned, head, opts.token, erc20Abi, "allowance", args), readMs);
+      const head = await budget.capped(pinned.blockNumber!());
+      if (head >= floor) return await budget.whole(readContractAt<bigint>(pinned, head, opts.token, erc20Abi, "allowance", args));
     } catch {
       // No answer, or a node that hasn't got that block: tried again with a new head.
     }
@@ -378,9 +391,10 @@ async function allowanceSince(
   throw new Error(ALLOWANCE_UNREAD);
 }
 
-async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeof ensureAllowance>[1], key: string): Promise<string | null> {
+async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeof ensureAllowance>[1], key: string, release: () => void): Promise<string | null> {
   const reader = opts.reader ?? walletReader(provider, opts.chainId);
-  const readMs = opts.readTimeoutMs ?? READ_TIMEOUT_MS;
+  // The send after it reads within the same limit, whichever of the two the caller gave.
+  const readMs = opts.readTimeoutMs ?? opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   opts.onStage?.("checking");
   const earlier = unconfirmedApprovals.get(key);
   // No later decision on this key reads the allowance as of a block before one its approval or clearing mined in.
@@ -390,22 +404,30 @@ async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeo
   let ended = !earlier;
   if (earlier) {
     // One whose wait ran out may have confirmed since: its block is a floor as much as one seen confirming here.
-    const end = await endedAt(provider, earlier.hash, readMs);
+    const end = await endedAt(provider, earlier.hash, readMs, { chainId: opts.chainId, reader });
     ended = end.ended;
-    raiseFloor(end.mined);
+    raiseFloor(end.by);
   }
   const settled = async (hash: string, allows: bigint) => {
     const clears = allows === 0n;
-    unconfirmedApprovals.set(key, { hash, clears, allows });
+    const record = { hash, clears, allows };
+    unconfirmedApprovals.set(key, record);
+    // A clearing has its approval still to come, which the key holds for. Once the approval is recorded, the next decision
+    // finds it.
+    if (!clears) release();
+    // The next decision may have ended this record and set its own: only this one is taken away.
+    const forget = () => {
+      if (unconfirmedApprovals.get(key) === record) unconfirmedApprovals.delete(key);
+    };
     let block: bigint | null;
     try {
-      block = await waitForReceipt(provider, hash, { readTimeoutMs: readMs, ...opts.wait });
+      block = await waitForReceipt(provider, hash, { ...opts.wait, readTimeoutMs: opts.wait?.readTimeoutMs ?? readMs });
     } catch (e) {
       if (e instanceof TxPendingError) throw new TxPendingError(hash, clears, allows);
-      unconfirmedApprovals.delete(key);
+      forget();
       throw e;
     }
-    unconfirmedApprovals.delete(key);
+    forget();
     raiseFloor(block);
   };
   const allowance = await allowanceSince(provider, reader, opts, approvalFloors.get(key), readMs, opts.floorReadGapMs ?? FLOOR_READ_GAP_MS);
@@ -414,7 +436,8 @@ async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeo
     if (!earlier.clears && allowance >= opts.required) return null;
     throw new TxPendingError(earlier.hash, earlier.clears, earlier.allows);
   }
-  unconfirmedApprovals.delete(key);
+  // Ended: it no longer holds a second approval back.
+  if (earlier && unconfirmedApprovals.get(key) === earlier) unconfirmedApprovals.delete(key);
   if (allowance >= opts.required) return null;
   const approve = async (amount: bigint) => {
     if (opts.beforePrompt) await bounded(opts.beforePrompt(), readMs);

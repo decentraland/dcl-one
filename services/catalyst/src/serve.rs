@@ -1866,6 +1866,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         Duration::from_millis(config.node.serve_drain_delay_ms),
         app,
         connector_lifecycle,
+        comms_stage.connector_job,
         &jobs,
         social.badges.clone(),
     );

@@ -36,7 +36,7 @@ import {
   validateSaleTerms,
   type CreatorSale,
 } from "./coupons";
-import { buildEntity, hashV1, signEntityId } from "./entity";
+import { buildEntity, hashV1, signEntityId } from "@/data/lib/catalyst/deployment";
 import { DEFAULT_CAPABILITIES, myStoreAccess, myStoreAccessWith, parseAddressList, setShopCapabilities, shopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { countConfirmations, fetchImportable, ImportRestrictedError, importListing, OldListingChangedError, postListingWithRetry, RelistFailedError, type ImportItem } from "./import";
 import { patchManageCaches } from "./manage-cache";
@@ -386,12 +386,39 @@ describe("listing import is restricted to eligible primary inventory", () => {
     const conflict = Object.assign(new Error("already an open order"), {});
     const post = vi.fn().mockRejectedValueOnce(conflict).mockResolvedValue({ id: "t" });
     expect(await postListingWithRetry({} as never, { review: reviewAttempt(), post, sleep: async () => {} })).toEqual({ id: "t" });
+    const legacy = Object.assign(new Error("status code 409"), {
+      name: "ShopApiError", status: 409, code: "legacy_order_open",
+    });
+    const blocked = vi.fn().mockRejectedValue(legacy);
+    await expect(postListingWithRetry({} as never, { review: reviewAttempt(), post: blocked, sleep: async () => {} })).rejects.toBe(legacy);
+    expect(blocked).toHaveBeenCalledTimes(1);
     const other = vi.fn().mockRejectedValue(new Error("bad signature"));
     await expect(postListingWithRetry({} as never, { review: reviewAttempt(), post: other, sleep: async () => {} })).rejects.toThrow(/bad signature/);
     expect(other).toHaveBeenCalledTimes(1);
     const controller = new AbortController();
     controller.abort();
     await expect(postListingWithRetry({} as never, { review: reviewAttempt(), post, signal: controller.signal })).rejects.toBeDefined();
+  });
+
+  it("allows only one retry for the exact order just cancelled", async () => {
+    const cancelledOrder = { id: `0x${"ab".repeat(32)}`, marketplaceAddress: `0x${"78".repeat(20)}` };
+    const refusal = Object.assign(new Error("conflict"), {
+      name: "ShopApiError", status: 409, code: "legacy_order_open",
+      body: { ok: false, legacyOrder: { orderId: cancelledOrder.id, marketplaceAddress: cancelledOrder.marketplaceAddress } },
+    });
+    const post = vi.fn().mockRejectedValue(refusal);
+    const sleep = vi.fn(async () => {});
+    const signed = {} as never;
+    await expect(postListingWithRetry(signed, { review: reviewAttempt(), cancelledOrder, post, sleep })).rejects.toBe(refusal);
+    expect(sleep.mock.calls).toEqual([[3000]]);
+    expect(post).toHaveBeenCalledTimes(2);
+    for (const [body] of post.mock.calls) expect(body).toBe(signed);
+
+    const ordinary = Object.assign(new Error("already an open order"), { name: "ShopApiError", status: 409 });
+    const settling = vi.fn().mockRejectedValueOnce(refusal).mockRejectedValueOnce(ordinary).mockRejectedValueOnce(ordinary).mockResolvedValue({ id: "accepted" });
+    sleep.mockClear();
+    expect(await postListingWithRetry(signed, { review: reviewAttempt(), cancelledOrder, post: settling, sleep })).toEqual({ id: "accepted" });
+    expect(sleep.mock.calls).toEqual([[3000], [3000], [4000]]);
   });
 
   it("postListingWithRetry returns a listing the Shop accepted, even when its signal aborts meanwhile", async () => {
