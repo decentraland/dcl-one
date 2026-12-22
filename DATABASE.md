@@ -531,6 +531,11 @@ Operating the leases:
 - An API replica with `FLEET_JOBS_STANDBY=true` is such a second process for
   every job `serve` runs: it takes each lease the primary does not hold and
   keeps it until its own process or session ends.
+- A fleet sweep of `file-maintenance` also gives its lease back after three
+  failed passes in a row, since the fault can be that process's mount. It asks
+  again no sooner than its next pass was due. Other periodic jobs keep the
+  lease and back off: most of their failures are an upstream's, and a second
+  process would start its retries from the shortest delay.
 - The `sync` owner publishes `sync_state`, `sync_holder` and `sync_heartbeat`
   together on startup and every 5 seconds in `content.system_properties`.
   Each commit checks the parent lease generation. A long bootstrap still

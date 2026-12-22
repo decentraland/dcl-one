@@ -2539,7 +2539,8 @@ pub struct PeriodicCfg {
     pub error_backoff_max: Option<Duration>,
     wake_topics: Vec<&'static str>,
     wake_min_gap: Duration,
-    handoff_on_failure: bool,
+    /// Failed passes in a row after which a dispatched handler returns its lease.
+    handoff_after: Option<u32>,
 }
 
 impl PeriodicCfg {
@@ -2551,7 +2552,7 @@ impl PeriodicCfg {
             error_backoff_max: None,
             wake_topics: Vec::new(),
             wake_min_gap: Duration::from_secs(1),
-            handoff_on_failure: false,
+            handoff_after: None,
         }
     }
 

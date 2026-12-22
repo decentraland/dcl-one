@@ -333,6 +333,8 @@ deadlines and reports. A slow mount delays only its own next pass.
   their original lease names. A rolling upgrade can hand off each one
   independently between a dedicated loop and the dispatcher. The operator
   console shows each operation and its latest result alongside the parent.
+  After three failures in a row an operation gives its lease to another pod,
+  whose mount may be healthy.
   - `storage-staging-sweep` checks the last successful walk of each CID
     tree on acquisition and schedules the earliest next walk.
   - `content-partial-uploads-cleanup` reclaims expired uploads on nodes

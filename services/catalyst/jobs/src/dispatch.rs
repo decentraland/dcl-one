@@ -233,7 +233,7 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        cfg.handoff_on_failure = true;
+        cfg.handoff_after = Some(1);
         self.register_media(name, cfg, body);
     }
 
@@ -733,12 +733,18 @@ impl Route {
         measure.finish(outcome, started.elapsed());
         if let Some(error) = error {
             self.failures = self.failures.saturating_add(1);
-            if self.cfg.handoff_on_failure
+            if let Some(after) = self.cfg.handoff_after
+                && self.failures >= after
                 && let Some(leases) = &leases
                 && let Some(guard) = self.guard.take()
             {
                 Box::pin(guard.release()).await;
-                self.due = Instant::now() + leases.settings.handoff_wait(self.failures);
+                let mut wait = leases.settings.handoff_wait(self.failures);
+                // Work that waits out failures at home must not retry sooner for having yielded.
+                if after > 1 {
+                    wait = wait.max(self.cfg.wait_after_failure(self.failures));
+                }
+                self.due = Instant::now() + wait;
                 self.trace.lock().state = Some(super::JobState::Standby);
             } else {
                 self.due = now + self.cfg.wait_after_failure(self.failures);
