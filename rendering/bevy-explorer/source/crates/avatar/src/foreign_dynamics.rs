@@ -11,14 +11,16 @@
 //! 4. [`sample_remote_poses`] reads each path at its playhead, and steps the movement state
 //!    (grounded, the announced jump, air jump or glide, the take-off) to the points it passed.
 //! 5. [`write_remote_poses`] writes the pose to the transform, and the path's own velocity and the
-//!    movement state to the animation state.
+//!    movement state to the animation state. While the avatar recovers from lost states on the
+//!    ground, the velocity is the one it is drawn at.
 //! 6. [`silence_probe::probe_silent_avatars`] asks Pulse for the state of an avatar whose newest
 //!    state moves and that has heard nothing since: the delta that stopped it may be lost.
 //!
 //! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne.
 //! Where the state carries none, it comes from the path's velocity: its derivative at the
-//! playhead, the speed the body is drawn moving at. The clip's pace always follows that speed.
-//! While the avatar recovers from lost states ([`recovery`]), gait and pace follow the drawn speed.
+//! playhead. The clip's pace follows that speed.
+//! While the avatar recovers from lost states ([`recovery`]), gait and pace follow the speed it is
+//! drawn at, corrections included.
 //! A scene's clip that came with a Pulse state plays when the playhead reaches that state
 //! ([`PendingSceneAnim`]). One from the standalone packet, which carries no server time, is still
 //! applied from the newest received state, not from the playhead.

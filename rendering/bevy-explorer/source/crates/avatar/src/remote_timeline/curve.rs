@@ -782,7 +782,7 @@ pub(crate) struct RenderedPose {
     pub(crate) yaw: f32,
     pub(crate) offset: Vec3,
     /// The offset across the ground is longer than a run-on's own error leaves
-    /// ([`Shaping::run_on_error`]).
+    /// ([`Shaping::run_on_error`]), at the fastest the sender moved while it was open.
     pub(crate) offset_large: bool,
     /// The heading's correction offset.
     pub(crate) yaw_offset: f32,
@@ -839,6 +839,9 @@ pub(crate) struct PoseSampler {
     drawn: Option<Vec3>,
     /// The sender's speeds over the points of the buffer revision they were read for.
     speeds: Option<(u64, SenderSpeeds)>,
+    /// The fastest the sender moved across the ground since the offset there was last closed, m/s:
+    /// the points it ran over leave the buffer before a correction after its stop closes.
+    offset_speed: f32,
 }
 
 impl PoseSampler {
@@ -859,6 +862,7 @@ impl PoseSampler {
             blocked_at: None,
             drawn: None,
             speeds: None,
+            offset_speed: 0.0,
         }
     }
 
@@ -1052,6 +1056,11 @@ impl PoseSampler {
                 self.across.offset -= step.as_dvec3() * (1.0 - reach / length);
             }
         }
+        let offset_across = self.across.offset.length();
+        if offset_across < OFFSET_NEGLIGIBLE {
+            self.offset_speed = 0.0;
+        }
+        self.offset_speed = self.offset_speed.max(speeds.across);
         let offset = (self.across.offset + self.height.offset).as_vec3();
         let drawn_velocity = self
             .drawn
@@ -1065,8 +1074,7 @@ impl PoseSampler {
             drawn_velocity,
             yaw: wrap_angle(now.yaw + yaw_offset),
             offset,
-            offset_large: f64::from(horizontal(offset).length())
-                > shaping.run_on_error(speeds.across),
+            offset_large: offset_across > shaping.run_on_error(self.offset_speed),
             yaw_offset,
             extrapolating: now.extrapolating,
         })
