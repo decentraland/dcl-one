@@ -224,14 +224,18 @@ fn manage_audio_sources(
                     commands.entity(ent).try_remove::<Playing>();
                     continue;
                 }
-                commands.entity(ent).try_insert(Playing);
-
+                // the play starts once the page has the clip's buffer; until then it is queued
+                // and not sounding
                 let Some(new_instance) =
                     audio.start(emitter.handle.id(), emitter.seek_time, volume, panning)
                 else {
-                    commands.entity(ent).try_insert(RetryEmitter);
+                    commands
+                        .entity(ent)
+                        .try_insert(RetryEmitter)
+                        .try_remove::<Playing>();
                     continue;
                 };
+                commands.entity(ent).try_insert(Playing);
 
                 &mut audio
                     .graphs

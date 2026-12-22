@@ -26,11 +26,12 @@ use scene_runner::{
 #[derive(Component, Debug)]
 pub struct AudioSource(pub(crate) PbAudioSource);
 
-/// The emitter has a playback instance (kira natively, a page graph on the web).
+/// The emitter's play has started: kira has an instance for it natively, the page a graph on the
+/// web. A play the backend has asked for but that has not started yet is a [`RetryEmitter`].
 #[derive(Component)]
 pub struct Playing;
 
-/// The emitter's instance could not start this frame (the clip or the page buffer is not ready).
+/// The emitter's play is queued: its clip, kira's instance or the page's buffer is not ready yet.
 #[derive(Component)]
 pub struct RetryEmitter;
 

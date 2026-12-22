@@ -42,7 +42,8 @@ fn manage_audio_sources(
             Option<&RenderLayers>,
             Option<&RetryEmitter>,
         ),
-        Or<(Changed<AudioEmitter>, With<Playing>)>,
+        // a queued play is revisited until kira has made its instance
+        Or<(Changed<AudioEmitter>, With<Playing>, With<RetryEmitter>)>,
     >,
     mut instances: Local<
         HashMap<Entity, (AssetId<bevy_kira_audio::AudioSource>, Handle<AudioInstance>)>,
@@ -80,10 +81,14 @@ fn manage_audio_sources(
             Some((id, h_instance)) => {
                 if id == emitter.handle.id() {
                     match instance_assets.get_mut(h_instance.id()) {
-                        // a play still waiting for its clip to load has no instance yet: it is kept,
-                        // so it never plays twice, and starts from the time of the write that queued it
+                        // a play still waiting for its clip to load, or for kira to run it (no
+                        // output device), has no instance yet: it is kept, so it never plays twice,
+                        // and starts from the time of the write that queued it. It is not sounding.
                         None => {
-                            commands.entity(ent).try_insert(RetryEmitter);
+                            commands
+                                .entity(ent)
+                                .try_insert(RetryEmitter)
+                                .try_remove::<Playing>();
                             instances.insert(ent, (id, h_instance));
                             continue;
                         }
@@ -101,8 +106,19 @@ fn manage_audio_sources(
                                 bevy_kira_audio::PlaybackState::Playing { .. }
                             ) =>
                         {
+                            if maybe_retry.is_some() {
+                                // the queued play has its instance: it is sounding
+                                commands.entity(ent).try_insert(Playing);
+                            }
                             instances.insert(ent, (id, h_instance));
                             Some(instance)
+                        }
+                        // the queued play started and ended between two frames: it played once,
+                        // so it is sounding for this frame and ends on the next, not queued again
+                        Some(_) if maybe_retry.is_some() => {
+                            instance_assets.remove(h_instance.id());
+                            commands.entity(ent).try_insert(Playing);
+                            continue;
                         }
                         Some(_) => {
                             instance_assets.remove(h_instance.id());
@@ -132,7 +148,10 @@ fn manage_audio_sources(
 
         match existing {
             None => {
-                commands.entity(ent).try_insert(Playing);
+                // kira makes the instance when it runs the play, later this frame or once the
+                // clip loads; until then the play is queued. A play this replaces keeps
+                // `Playing`, as kira starts the new one this frame.
+                commands.entity(ent).try_insert(RetryEmitter);
                 let mut new_instance = audio.play(emitter.handle.clone());
 
                 new_instance
@@ -217,6 +236,40 @@ fn play_system_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::structs::PrimaryCameraRes;
+    use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
+
+    /// A play kira has not run (its clip loading, or no output device) is queued, never
+    /// `Playing`, however many frames it waits.
+    #[test]
+    fn a_play_kira_has_not_run_is_queued_not_playing() {
+        let mut app = App::new();
+        app.init_resource::<Assets<AudioInstance>>()
+            .init_resource::<bevy_kira_audio::Audio>()
+            .init_resource::<AudioSettings>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .insert_resource(PrimaryCameraRes(Entity::PLACEHOLDER))
+            .add_systems(Update, manage_audio_sources);
+        let emitter = app
+            .world_mut()
+            .spawn(AudioEmitter {
+                playing: true,
+                global: true,
+                ..Default::default()
+            })
+            .id();
+        for frame in 0..3 {
+            app.update();
+            let emitter = app.world().entity(emitter);
+            assert!(
+                emitter.contains::<RetryEmitter>(),
+                "frame {frame}: not queued"
+            );
+            assert!(!emitter.contains::<Playing>(), "frame {frame}: playing");
+        }
+    }
 
     #[test]
     fn despawns_only_finished_one_shot_emitters() {

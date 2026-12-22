@@ -1,7 +1,7 @@
-//! `PBAudioEvent` for scene AudioSources, after unity-explorer's `AudioEventsSystem`
-//! (`Explorer/Assets/DCL/SDKComponents/AudioSources/Systems/AudioEventsSystem.cs`): the state
-//! of each clip goes to the scene as a grow-only append whenever it changes, and a clip that
-//! plays to its end writes `playing = false` back into the scene's `PBAudioSource`.
+//! `PBAudioEvent` for scene AudioSources: the state of each clip goes to the scene as a
+//! grow-only append whenever it changes, and a clip that plays to its end writes
+//! `playing = false` back into the scene's `PBAudioSource`, so the scene can tell a clip it asked
+//! for from one that is sounding, and play it again by sending `playing = true`.
 
 use bevy::prelude::*;
 use common::structs::MonotonicTimestamp;
@@ -11,15 +11,21 @@ use dcl_component::{
 };
 use scene_runner::{renderer_context::RendererSceneContext, ContainerEntity};
 
-use crate::audio_source::{AudioSource, ClipLoad, LastPropagatedAudioState, Playing};
+use crate::audio_source::{AudioSource, ClipLoad, LastPropagatedAudioState, Playing, RetryEmitter};
 
-/// The state a clip reports (`AudioEventsSystem.GetAudioSourceState`): nothing to play, the clip
-/// loading, a load failure, or playing versus ready. A stopped or finished clip is `Ready`:
-/// Unity has no paused or finished state for clips.
+/// The state a clip reports: nothing to play, the clip loading, a load failure, or playing
+/// versus ready. A stopped or finished clip is `Ready`: clips have no paused or finished state.
+///
+/// `playing` is a started play ([`Playing`]: kira's instance, the page's graph). A `queued` play
+/// ([`RetryEmitter`]: kira has no instance yet, or the page no buffer) is not playing: it reads
+/// `Loading` until it starts, or stays `Ready` when a ready clip is played again, so a replay
+/// goes from `Ready` straight to `Playing`.
 pub(crate) fn audio_source_state(
     url_empty: bool,
     load: Option<ClipLoad>,
     playing: bool,
+    queued: bool,
+    last: MediaState,
 ) -> MediaState {
     if url_empty {
         return MediaState::MsNone;
@@ -27,19 +33,15 @@ pub(crate) fn audio_source_state(
     match load {
         None | Some(ClipLoad::Loading) => MediaState::MsLoading,
         Some(ClipLoad::Failed) => MediaState::MsError,
-        Some(ClipLoad::Loaded) => {
-            if playing {
-                MediaState::MsPlaying
-            } else {
-                MediaState::MsReady
-            }
-        }
+        Some(ClipLoad::Loaded) if playing => MediaState::MsPlaying,
+        Some(ClipLoad::Loaded) if queued && last != MediaState::MsReady => MediaState::MsLoading,
+        Some(ClipLoad::Loaded) => MediaState::MsReady,
     }
 }
 
 /// A clip played to its end: it was playing, it is ready again, `playing` is still set and it
-/// does not loop (`AudioEventsSystem.cs:111-148`). A source with `playing` cleared or looping is
-/// not a finish.
+/// does not loop. A source with `playing` cleared (the scene stopped it) or looping is not a
+/// finish.
 pub(crate) fn is_natural_finish(
     previous: MediaState,
     state: MediaState,
@@ -52,7 +54,8 @@ pub(crate) fn is_natural_finish(
 }
 
 /// Appends an `AudioEvent` for every AudioSource whose state changed since the last one, and
-/// writes the finish of a non-looping clip back as `playing = false`.
+/// writes the finish of a non-looping clip back as `playing = false`. A scene that wrote the
+/// AudioSource this frame keeps its write: the backend plays it again, so it is no finish.
 #[expect(clippy::type_complexity)]
 pub(crate) fn report_audio_source_events(
     mut sources: Query<(
@@ -60,16 +63,19 @@ pub(crate) fn report_audio_source_events(
         &mut AudioSource,
         Option<&ClipLoad>,
         Has<Playing>,
+        Has<RetryEmitter>,
         &mut LastPropagatedAudioState,
     )>,
     mut scenes: Query<&mut RendererSceneContext>,
     timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
 ) {
-    for (container, mut source, maybe_load, playing, mut last) in sources.iter_mut() {
+    for (container, mut source, maybe_load, playing, queued, mut last) in sources.iter_mut() {
         let state = audio_source_state(
             source.0.audio_clip_url.is_empty(),
             maybe_load.copied(),
             playing,
+            queued,
+            last.0,
         );
         if state == last.0 {
             continue;
@@ -77,7 +83,7 @@ pub(crate) fn report_audio_source_events(
         let Ok(mut context) = scenes.get_mut(container.root) else {
             continue;
         };
-        let finished = is_natural_finish(last.0, state, &source.0);
+        let finished = !source.is_changed() && is_natural_finish(last.0, state, &source.0);
         last.0 = state;
         // the protocol's monotonic counter, shared with the AudioStream events
         let event = PbAudioEvent {
@@ -119,15 +125,46 @@ mod tests {
     use dcl_types::SceneId;
 
     #[test]
-    fn clip_states_follow_unity() {
+    fn clip_states_follow_the_clip_and_its_play() {
         use ClipLoad::*;
         use MediaState::*;
-        assert_eq!(audio_source_state(true, Some(Loaded), true), MsNone);
-        assert_eq!(audio_source_state(false, None, true), MsLoading);
-        assert_eq!(audio_source_state(false, Some(Loading), true), MsLoading);
-        assert_eq!(audio_source_state(false, Some(Failed), true), MsError);
-        assert_eq!(audio_source_state(false, Some(Loaded), true), MsPlaying);
-        assert_eq!(audio_source_state(false, Some(Loaded), false), MsReady);
+        let state = |url_empty, load, playing, queued, last| {
+            audio_source_state(url_empty, load, playing, queued, last)
+        };
+        assert_eq!(state(true, Some(Loaded), true, false, MsPlaying), MsNone);
+        assert_eq!(state(false, None, false, true, MsNone), MsLoading);
+        assert_eq!(state(false, Some(Loading), true, false, MsNone), MsLoading);
+        assert_eq!(state(false, Some(Failed), false, true, MsLoading), MsError);
+        assert_eq!(
+            state(false, Some(Loaded), true, false, MsLoading),
+            MsPlaying
+        );
+        assert_eq!(state(false, Some(Loaded), false, false, MsPlaying), MsReady);
+    }
+
+    #[test]
+    fn a_queued_play_is_not_playing() {
+        use ClipLoad::*;
+        use MediaState::*;
+        // loaded, but kira has no instance or the page no buffer yet
+        assert_eq!(
+            audio_source_state(false, Some(Loaded), false, true, MsLoading),
+            MsLoading
+        );
+        assert_eq!(
+            audio_source_state(false, Some(Loaded), false, true, MsNone),
+            MsLoading
+        );
+        // a ready clip played again stays ready until its play starts
+        assert_eq!(
+            audio_source_state(false, Some(Loaded), false, true, MsReady),
+            MsReady
+        );
+        // a play that replaces a sounding one keeps playing
+        assert_eq!(
+            audio_source_state(false, Some(Loaded), true, true, MsPlaying),
+            MsPlaying
+        );
     }
 
     fn source(playing: bool, looping: bool) -> PbAudioSource {
@@ -189,6 +226,8 @@ mod tests {
         clip: Entity,
     }
 
+    /// A loaded clip whose scene was last told `previous`, playing or not, after a first frame:
+    /// the spawn is not a scene write in the frames the tests look at.
     fn harness(source: PbAudioSource, previous: MediaState, playing: bool) -> Harness {
         let mut app = App::new();
         app.init_resource::<MonotonicTimestamp<PbAudioEvent>>()
@@ -208,12 +247,29 @@ mod tests {
             clip.insert(Playing);
         }
         let clip = clip.id();
-        Harness { app, scene, clip }
+        let mut h = Harness { app, scene, clip };
+        h.update();
+        h.take();
+        // the first frame may have reported the clip: put it back on `previous`
+        h.app
+            .world_mut()
+            .entity_mut(clip)
+            .insert(LastPropagatedAudioState(previous));
+        h
     }
 
     impl Harness {
         fn update(&mut self) {
             self.app.update();
+        }
+
+        fn set_playing(&mut self, playing: bool) {
+            let mut clip = self.app.world_mut().entity_mut(self.clip);
+            if playing {
+                clip.insert(Playing);
+            } else {
+                clip.remove::<Playing>();
+            }
         }
 
         /// The audio events appended since the last call, and the AudioSource written back, if any.
@@ -265,12 +321,12 @@ mod tests {
 
     #[test]
     fn a_finished_clip_is_reported_ready_and_written_back_once() {
-        let mut h = harness(source(true, false), MediaState::MsPlaying, false);
+        let mut h = harness(source(true, false), MediaState::MsPlaying, true);
+        h.set_playing(false);
         h.update();
         let (events, written) = h.take();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].state, MediaState::MsReady as i32);
-        assert_eq!(events[0].timestamp, 1);
         let written = written.expect("the AudioSource is written back");
         assert_eq!(written.playing, Some(false));
         assert_eq!(
@@ -291,8 +347,22 @@ mod tests {
     }
 
     #[test]
+    fn event_timestamps_count_up() {
+        let mut h = harness(source(true, false), MediaState::MsPlaying, true);
+        h.set_playing(false);
+        h.update();
+        let (first, _) = h.take();
+        h.set_playing(true);
+        h.update();
+        let (second, _) = h.take();
+        assert_eq!(second[0].state, MediaState::MsPlaying as i32);
+        assert!(second[0].timestamp > first[0].timestamp);
+    }
+
+    #[test]
     fn a_scene_stop_is_an_event_without_a_write_back() {
-        let mut h = harness(source(false, false), MediaState::MsPlaying, false);
+        let mut h = harness(source(false, false), MediaState::MsPlaying, true);
+        h.set_playing(false);
         h.update();
         let (events, written) = h.take();
         assert_eq!(events.len(), 1);
@@ -301,8 +371,28 @@ mod tests {
     }
 
     #[test]
+    fn a_scene_write_in_the_frame_of_the_end_is_kept() {
+        let mut h = harness(source(true, false), MediaState::MsPlaying, true);
+        h.set_playing(false);
+        // the scene sends the clip again, playing, as it ends: the backend plays it again
+        let mut again = source(true, false);
+        again.volume = Some(0.75);
+        h.app
+            .world_mut()
+            .entity_mut(h.clip)
+            .insert(AudioSource(again));
+        h.update();
+        let (events, written) = h.take();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].state, MediaState::MsReady as i32);
+        assert!(written.is_none(), "the scene's own write wins");
+        assert_eq!(h.engine_source().playing, Some(true));
+    }
+
+    #[test]
     fn a_looping_clip_is_never_written_back() {
-        let mut h = harness(source(true, true), MediaState::MsPlaying, false);
+        let mut h = harness(source(true, true), MediaState::MsPlaying, true);
+        h.set_playing(false);
         h.update();
         let (events, written) = h.take();
         assert_eq!(events.len(), 1);
@@ -316,6 +406,25 @@ mod tests {
         let (events, written) = h.take();
         assert!(events.is_empty());
         assert!(written.is_none());
+    }
+
+    #[test]
+    fn a_queued_play_reports_playing_only_once_it_starts() {
+        let mut h = harness(source(true, false), MediaState::MsLoading, false);
+        h.app.world_mut().entity_mut(h.clip).insert(RetryEmitter);
+        h.update();
+        let (events, _) = h.take();
+        assert!(events.is_empty(), "still loading while queued: {events:?}");
+
+        h.app
+            .world_mut()
+            .entity_mut(h.clip)
+            .remove::<RetryEmitter>();
+        h.set_playing(true);
+        h.update();
+        let (events, _) = h.take();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].state, MediaState::MsPlaying as i32);
     }
 
     #[test]
