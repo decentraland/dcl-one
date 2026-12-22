@@ -791,7 +791,7 @@ impl RealmInitialLocation {
 }
 
 /// Failed scene requests in a row that end a landing in a new realm, see [`RealmFallback`].
-pub const REALM_LANDING_ATTEMPTS: usize = 3;
+const REALM_LANDING_ATTEMPTS: usize = 3;
 
 /// How long a realm change waits for each answer it needs from the new realm: its about, its
 /// scene list, a world's manifest. A realm that takes the request and never answers would keep the
@@ -860,7 +860,7 @@ impl RealmFallback {
 
 /// Takes the player back to the realm a change left when its landing cannot fetch its scenes,
 /// see [`RealmFallback`].
-pub fn return_after_a_failed_landing(
+fn return_after_a_failed_landing(
     mut fallback: ResMut<RealmFallback>,
     player: Query<Has<OutOfWorld>, With<PrimaryUser>>,
     mut changes: EventWriter<ChangeRealmEvent>,
