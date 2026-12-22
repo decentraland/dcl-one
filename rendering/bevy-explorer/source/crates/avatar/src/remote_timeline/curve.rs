@@ -78,6 +78,9 @@ const OFFSET_NEGLIGIBLE: f64 = 1e-6;
 /// Slower than this across the ground, m/s, a motion sent or drawn has no course to read: a slow
 /// walk's pace.
 const COURSE_SPEED_MIN: f32 = 1.0;
+/// How much longer than a run-on's reach an offset is before it is a large correction, m: a stop
+/// decodes a few centimetres off the running states before it, by the grid it is sent on.
+const COURSE_OFFSET_MARGIN: f64 = 0.1;
 /// How fast the avatar turns for a catch-up and back, rad/s: a quarter turn in 83 ms, five frames
 /// at 60 a second.
 const COURSE_TURN_RATE: f64 = 3.0 * std::f64::consts::TAU;
@@ -824,6 +827,8 @@ pub(crate) struct PoseSampler {
     course_turn: f64,
     /// The angle from the sender's course to its yaw by the newest state with a course, radians.
     bearing: Option<f32>,
+    /// The fastest the sender crossed the ground since the offset across it last closed, m/s.
+    course_speed: f32,
     /// Playhead and buffer revision of the last frame drawn.
     last: Option<(f64, u64)>,
     /// The points the last frame was drawn from.
@@ -851,6 +856,7 @@ impl PoseSampler {
             heading: Settling::default(),
             course_turn: 0.0,
             bearing: None,
+            course_speed: 0.0,
             last: None,
             path: Vec::new(),
             blocked_at: None,
@@ -1080,8 +1086,9 @@ impl PoseSampler {
     ///
     /// Large is longer than the run-on's reach at `speed`, the sender's across the ground, or at
     /// the closing floor for a slower one: the furthest a run-on alone leaves the avatar past a
-    /// stop. A reach set shorter than shipped does not lower it: small corrections come with any
-    /// jitter.
+    /// stop, and [`COURSE_OFFSET_MARGIN`] more. The speed is held while the offset is open, since
+    /// the buffer drops the running points before such an overshoot is closed. A reach set shorter
+    /// than shipped does not lower it: small corrections come with any jitter.
     fn turn_to_course(
         &mut self,
         newest: Option<&Point>,
@@ -1091,8 +1098,14 @@ impl PoseSampler {
         dt: f64,
     ) {
         let offset = self.across.offset.length();
+        self.course_speed = if offset < OFFSET_NEGLIGIBLE {
+            speed
+        } else {
+            self.course_speed.max(speed)
+        };
         let reach = self.shaping.reach.max(EXTRAPOLATE_REACH_SECS);
-        let large = offset > reach * f64::from(speed).max(self.shaping.closing_floor);
+        let run_on = reach * f64::from(self.course_speed).max(self.shaping.closing_floor);
+        let large = offset > run_on + COURSE_OFFSET_MARGIN;
         let sent = newest.and_then(|p| Some(p.yaw - course(p.velocity?)?));
         self.bearing = sent.or(self.bearing.filter(|_| large));
         let target = self
@@ -3696,6 +3709,28 @@ mod tests {
             assert!(pose.offset.length() > 1.5, "{t}: {pose:?}");
             assert!(pose.yaw.abs() < 0.02, "{t}: {pose:?}");
         }
+    }
+
+    #[test]
+    fn a_stop_first_heard_of_on_a_new_connection_does_not_turn_the_avatar_round() {
+        // A run at 10 m/s, facing across it, is cut off at 1.0 s. The next state, in a buffer
+        // without the running ones, stands 0.3 m further on: the avatar closes its run-on past it
+        // as sent.
+        let run = run_at(10.0);
+        let stood = moving(Vec3::X * 10.3, Vec3::ZERO, true);
+        let stop = buffer_of([(2.0, stood)]);
+        let mut sampler = PoseSampler::new(EdgeMode::default());
+        let mut largest = 0.0f32;
+        for k in 0..180 {
+            let t = 0.5 + f64::from(k) / 60.0;
+            let buffer = if t < 2.0 { &run } else { &stop };
+            let pose = sampler
+                .sample(buffer, &step(t, false), 1.0 / 60.0, in_view)
+                .unwrap();
+            largest = largest.max(pose.offset.length());
+            assert!(pose.yaw.abs() < 1e-3, "{t}: {pose:?}");
+        }
+        assert!(largest > 1.3, "{largest} m");
     }
 
     #[test]
