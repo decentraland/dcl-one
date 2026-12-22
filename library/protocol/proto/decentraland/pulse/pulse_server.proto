@@ -18,6 +18,9 @@ message PlayerProfileVersionsAnnounced {
   int32 version = 2;
 }
 
+// One subject's state change since `baseline_seq`, at any interest tier. The velocity and
+// movement_blend are sent at every tier whenever they change, so a velocity or movement_blend
+// field left out is unchanged. slide_blend, head_yaw and head_pitch are sent at tier 0 only.
 message PlayerStateDeltaTier0 {
   uint32 subject_id = 1;
 
@@ -26,6 +29,13 @@ message PlayerStateDeltaTier0 {
   // Without the "BaselineSeq" the client has no way to detect the package loss
   uint32 baseline_seq = 2;
   uint32 new_seq = 3;
+  // The time of the state `new_seq` names, in milliseconds on the server's clock: when the subject
+  // sampled the state (PlayerStateInput.sample_ms, mapped onto the server's clock).
+  // The times of one subject's states never go back. PlayerStateFull, PlayerJoined,
+  // TeleportPerformed, EmoteStopped and, with the sample-tick batch feature, a batch's
+  // per-subject age use this same timeline.
+  // A time can lie up to 250 ms behind the time of another subject's state that arrived at the
+  // same moment.
   uint32 server_tick = 4;
 
   // While the player doesn't cross the parcel, this field is omitted from diff
@@ -83,8 +93,7 @@ message PlayerStateDeltaTier0 {
 
 // One change of a subject's scene-driven animation, with when and where the subject made it.
 message SceneAnimationChange {
-  // How long before the delta's `server_tick` the subject made the change, milliseconds: when the
-  // input that made it reached the server.
+  // How long before the delta's `server_tick` the subject made the change, in milliseconds.
   uint32 age_ms = 1;
 
   // What changed since the previous change of the list (since the baseline, for the first):
@@ -142,7 +151,8 @@ enum EmoteStopReason {
 
 // Server → All Observers
 // Full player state is piggybacked to ensure the emote is played in the right place.
-// Observers use server_tick to scrub animation forward by transit latency.
+// Observers use server_tick to scrub animation forward by transit latency. It is the emote's
+// start on the subject's timeline (see PlayerStateDeltaTier0.server_tick).
 message EmoteStarted {
   uint32 subject_id = 1;
   uint32 sequence = 2;

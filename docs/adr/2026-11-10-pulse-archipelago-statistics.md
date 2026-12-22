@@ -4,6 +4,20 @@
 - Date: 2026-11-10
 - Superseded in part by: [Pulse is the online authority](2026-12-10-pulse-is-the-online-authority.md), for the heartbeat population and its observation and producer feeds.
 
+## Amendment (2026-12-17)
+
+The heartbeat population is deleted: `Snapshot.peers`, `Change::Peer` and `Change::Remove`,
+the `archipelago.statistics.observations.v2` and `archipelago.statistics.producer.v2`
+subjects, Pulse's observation intake and producer grants, and the connector's observation
+publisher. The same statistics stream now carries Pulse's native member table, the island
+topology and the discovery beacon, and a Pulse restart rebuilds the members from its next
+member pass. `/ws` heartbeats still place the socket's wallet on an island but enter no
+statistics. The paragraphs below on connector observations, their generations and cursors,
+their registration, their drain at shutdown and the disconnect-only bus path record what
+was decided then; they no longer describe the code. Pulse ownership of the stream, its
+replication, recovery and reader fences, the read-only view in `serve`, content enrichment
+and the compatibility pins stand.
+
 ## Decision
 
 Pulse owns the in-memory peer population used by the Archipelago statistics APIs.

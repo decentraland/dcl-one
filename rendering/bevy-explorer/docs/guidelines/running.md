@@ -290,6 +290,15 @@ Sidebar entry or Cancel (Escape), which closes any popup, menu page or side pane
 Pulse and LiveKit rooms show one connection button. It changes from **Disconnect**
 to **Connect** when paused, and is disabled when there is no controllable connection.
 
+Remote IK shares a camera-based player limit between foot placement and gaze.
+Use `/ik crowd` to read the limit, whether ranking is active and the number selected
+on the last frame. In preview, set `/ik crowd limit N` or use the Remote IK panel.
+Zero allows all remote players. The nearest N visible remote players qualify,
+including those behind the camera. Players already selected keep IK for an extra
+10% of the limit, rounded up, before fading out. Hidden players take no slots. A player
+enters the ranking once either the foot or head rig is ready. The local player
+always keeps IK.
+
 World and Scene Loading show where the player is and which load stage is active.
 Deployment shows the Sites build serving `/play` and the commit the page's `catalyst` service reports, which is
 this deployment's APIs only behind its own gateway; it reads once each time it is expanded. The Explorer's own build
@@ -347,7 +356,9 @@ State, in every build:
   parcel whose scene refuses the player, a scene or world ban, since that scene is not loaded for
   them (`sceneState:"refused"`, no `sceneHash`, a `warning`); a failed or broken scene ends the
   wait at once with `settled:false` and a `warning` naming its state, and so does a frozen one
-  once its glTFs have loaded; the timeout (60 s by default, at most 300, counted from the command, a
+  once its glTFs have loaded. A scene that has stopped also reports `loadsAgain`: `true` when it
+  failed to download for a reason that may pass, so the lifecycle loads it again later as a new
+  instance while it is required (the `warning` says so), `false` otherwise; the timeout (60 s by default, at most 300, counted from the command, a
   realm change included) answers `settled:false` with a `warning` naming what it waited for; one
   that expires before the teleport request is answered (during a realm change, say) has no
   `sceneHash`. Without `--wait` it answers at once, and `--timeout-seconds` without `--wait` is an
@@ -357,7 +368,7 @@ State, in every build:
   `reloaded`, `sceneHash`, `sceneState`, `ticksWaited`, `renderedFrames`, `settleMs`, `settled`, a
   `hint` that the scene starts from scratch (its counters and scene-UI ids are new), and a
   `warning` when the wait expired or the new instance failed, broke or froze (`the scene is
-  frozen; it will not become ready`), with `settled:false`. A ready scene is `running`: past tick 5 with nothing blocking it (its
+  frozen; it will not become ready`), with `settled:false` and `loadsAgain` as for a teleport. A ready scene is `running`: past tick 5 with nothing blocking it (its
   glTFs loaded), which is when its content replaces its stand-ins and a teleport releases the
   player; until then it is `starting` or `blocked`. A teleport also releases the player onto a
   scene that will load no further (broken, or frozen with its glTFs loaded), which is the scene a
@@ -373,7 +384,8 @@ State, in every build:
   (`state` is `running`), the scene readiness the two `--wait` commands above wait for; a
   teleport's wait also needs the player landed. Every `null` has its reason in `unavailable`. Of
   every scene: counts by load stage (`spawned`, `definition`, `crdt`, `javascript`, `failed`,
-  `running`, `blocked`, `broken`), `gltf`, `preloads`, `texturePreloads`, `current` and
+  `running`, `blocked`, `broken`), `retrying` (the failed scenes whose failure may pass, which the
+  lifecycle loads again if they are still required when their wait is over), `gltf`, `preloads`, `texturePreloads`, `current` and
   `settleWaits` (the `--wait` commands still waiting). The scene's title (`name`), SDK version
   and tick are in `/current_scene_state`, which reads the scene once the player has landed.
   `firstRing` is the latest arrival (`/world_state`'s `arrivals`) whose first ring, the player's
@@ -753,8 +765,13 @@ Movement:
 
 - `/movement_state`: the active locomotion settings, the last completed movement step's
   `requested`, `actual` and `external` velocities in SDK axes, whether the player is on the ground
-  and its height over it, and whether a tap of the walk key toggled walking on (`walkToggled`) (the
-  debug panel's Locomotion section).
+  and its height over it, whether a tap of the walk key toggled walking on (`walkToggled`), and, of
+  the last 600 frames a scene's reply moved the player, how many applied a reply from an earlier
+  frame (`reusedReplies`: `[reused, frames]`) and the longest run of them (`longestReusedRun`)
+  (the debug panel's Locomotion section). The run is how many frames late the slowest reply was. A
+  late reply counts as reused on each frame it misses and not on the frame it arrives, so half the
+  frames reused with a longest run of 1 means every reply is a frame late. That depends on the
+  machine's load: on web, read it beside the Scene Loop section's last loop budget.
 - `/move_player_to <x> <y> <z> [duration] [--camera-target x y z] [--avatar-target x y z] [--wait
   [--timeout-seconds S]]` (preview only): moves the player to a Decentraland world point, over
   `duration` seconds or at once, as a scene's `movePlayerTo` does and through the same mapping

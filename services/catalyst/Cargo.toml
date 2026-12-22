@@ -165,6 +165,8 @@ flate2 = "1.1.10"
 url = "2.5.8"
 feruca = "0.12.0"
 regex = "1.13.1"
+ab_glyph = "0.2.33"
+roxmltree = "0.20.0"
 tiny-skia = "0.12.0"
 # The Cast presenter's PDF renderer (comms/src/cast_presenter/render.rs), pure Rust.
 hayro = "0.9.0"
@@ -217,6 +219,7 @@ socketioxide = { version = "0.18.9", default-features = false }
 # (rendering/bevy-explorer/patches/client-sdk-rust/source.toml `rev`; a test of the router
 # checks both name it). Its DataReceived event carries the sender's identity.
 livekit = { git = "https://github.com/decentraland/dcl-one", rev = "b2f8bc84000333ea843578959c9d11caccaa9474", features = ["rustls-tls-webpki-roots"] }
+livekit-signaling = { git = "https://github.com/decentraland/dcl-one", rev = "b2f8bc84000333ea843578959c9d11caccaa9474" }
 
 # Dev-only, shared by the member crates' tests.
 tokio-tungstenite = "0.30.0"
@@ -264,7 +267,8 @@ urlencoding.workspace = true
 base64.workspace = true
 alloy-primitives.workspace = true
 sha2.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["multipart"] }
+zeroize = "1"
 url.workspace = true
 prost.workspace = true
 hmac.workspace = true

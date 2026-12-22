@@ -13,9 +13,12 @@ fn connection_limiter_precedes_admission_and_rolls_back_refused_pre_auth() {
     let mut srv = PulseServer::new();
     srv.ip_limiter_options.enabled = true;
     srv.ip_limiter_options.max_concurrency = 1;
-    assert_eq!(srv.connect_pending(1, "192.0.2.1".into(), 0), Ok(()));
+    assert_eq!(
+        srv.connect_pending(1, "192.0.2.1".into(), 0, Transport::Enet),
+        Ok(())
+    );
     assert!(
-        matches!(srv.connect_pending(4096, "::ffff:192.0.2.1".into(), 0), Err(reason) if reason.code() == 17)
+        matches!(srv.connect_pending(4096, "::ffff:192.0.2.1".into(), 0, Transport::Enet), Err(reason) if reason.code() == 17)
     );
     assert!(!srv.peers.contains_key(&4096));
     srv.ip_limiter_options.whitelist =
@@ -23,13 +26,16 @@ fn connection_limiter_precedes_admission_and_rolls_back_refused_pre_auth() {
     srv.pre_auth = PreAuthAdmission::new(1, 1);
     srv.pre_auth.try_admit(1, "192.0.2.1");
     assert_eq!(
-        srv.connect_pending(2, "192.0.2.1".into(), 0),
+        srv.connect_pending(2, "192.0.2.1".into(), 0, Transport::Enet),
         Err(DisconnectReason::PreAuthIpLimitExhausted)
     );
     srv.ip_limiter_options.whitelist = crate::pulse::hardening::IpWhitelist::new();
     srv.ip_limiter.release(1);
     srv.pre_auth.release_on_disconnect(1);
-    assert_eq!(srv.connect_pending(3, "192.0.2.1".into(), 0), Ok(()));
+    assert_eq!(
+        srv.connect_pending(3, "192.0.2.1".into(), 0, Transport::Enet),
+        Ok(())
+    );
 }
 
 #[test]
@@ -37,11 +43,20 @@ fn duplicate_connect_and_early_state_cleanup_cannot_replace_or_release_live_rese
     let mut srv = PulseServer::new();
     srv.ip_limiter_options.enabled = true;
     srv.ip_limiter_options.max_concurrency = 1;
-    assert_eq!(srv.connect_pending(1, "192.0.2.1".into(), 0), Ok(()));
-    assert!(srv.connect_pending(1, "192.0.2.2".into(), 0).is_err());
+    assert_eq!(
+        srv.connect_pending(1, "192.0.2.1".into(), 0, Transport::Enet),
+        Ok(())
+    );
+    assert!(
+        srv.connect_pending(1, "192.0.2.2".into(), 0, Transport::Enet)
+            .is_err()
+    );
     assert_eq!(srv.peers[&1].ip.as_deref(), Some("192.0.2.1"));
     srv.remove_peer_state(1);
-    assert!(srv.connect_pending(2, "192.0.2.1".into(), 0).is_err());
+    assert!(
+        srv.connect_pending(2, "192.0.2.1".into(), 0, Transport::Enet)
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -49,9 +64,13 @@ async fn actual_transport_disconnect_releases_after_early_cleanup_and_duplicate_
     let mut srv = PulseServer::new();
     srv.ip_limiter_options.enabled = true;
     srv.ip_limiter_options.max_concurrency = 1;
-    srv.connect_pending(1, "192.0.2.1".into(), 0).unwrap();
+    srv.connect_pending(1, "192.0.2.1".into(), 0, Transport::Enet)
+        .unwrap();
     srv.remove_peer_state(1);
-    assert!(srv.connect_pending(2, "192.0.2.1".into(), 0).is_err());
+    assert!(
+        srv.connect_pending(2, "192.0.2.1".into(), 0, Transport::Enet)
+            .is_err()
+    );
     let host = Host::bind(HostConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
         max_peers: 4,
@@ -62,8 +81,12 @@ async fn actual_transport_disconnect_releases_after_early_cleanup_and_duplicate_
     let mut transports = Transports::enet_only(host, 4);
     srv.on_disconnect(&mut transports, 1).await.unwrap();
     srv.on_disconnect(&mut transports, 1).await.unwrap();
-    srv.connect_pending(2, "192.0.2.1".into(), 0).unwrap();
-    assert!(srv.connect_pending(3, "192.0.2.1".into(), 0).is_err());
+    srv.connect_pending(2, "192.0.2.1".into(), 0, Transport::Enet)
+        .unwrap();
+    assert!(
+        srv.connect_pending(3, "192.0.2.1".into(), 0, Transport::Enet)
+            .is_err()
+    );
 }
 
 #[test]
@@ -216,6 +239,7 @@ fn gameplay_from_unauthenticated_peer_is_ignored() {
         .insert(7, PeerState::new(PeerConnectionState::PendingAuth, 0));
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(PlayerState::default()),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 0),
@@ -255,6 +279,7 @@ fn early_reserved_and_oversized_application_rejection_is_terminal_for_queued_gam
         authed(&mut srv, 7, "wallet");
         let input = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(5)),
+            sample_ms: None,
         }));
         assert_eq!(srv.dispatch(7, 1, &input, 0, 100), Action::Applied);
         let before = srv.board.try_read(7).unwrap().clone();
@@ -271,6 +296,7 @@ fn early_reserved_and_oversized_application_rejection_is_terminal_for_queued_gam
         );
         let queued = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(6)),
+            sample_ms: None,
         }));
         assert_eq!(srv.dispatch(7, 1, &queued, 0, 300), Action::Ignore);
         let teleport = client_msg(client_message::Message::Teleport(teleport_request(
@@ -290,6 +316,7 @@ fn authenticated_input_publishes_snapshot_with_real_sequence() {
     assert_eq!(srv.board.last_seq(7), crate::pulse::snapshot::NO_SEQ);
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(5)),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 100),
@@ -304,6 +331,7 @@ fn authenticated_input_publishes_snapshot_with_real_sequence() {
 
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(6)),
+        sample_ms: None,
     }));
     srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 150);
     assert_eq!(srv.board.last_seq(7), 1);
@@ -710,6 +738,7 @@ fn input_with_out_of_range_code_is_rejected() {
     state.rotation_y = 128;
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(state),
+        sample_ms: None,
     }));
     assert_eq!(
         srv.dispatch(7, channel::UNRELIABLE_SEQUENCED, &bytes, 0, 100),
@@ -1498,7 +1527,7 @@ async fn a_held_handshake_is_answered_on_release_before_the_packets_behind_it() 
         assert!(std::time::Instant::now() < deadline);
         if let Some(Event::Connect { peer: id, .. }) = transports.service().await.unwrap() {
             server
-                .connect_pending(id as u32, "127.0.0.1".into(), 0)
+                .connect_pending(id as u32, "127.0.0.1".into(), 0, Transport::Enet)
                 .unwrap();
             peer = Some(id as u32);
         }
@@ -2104,19 +2133,26 @@ fn pending_auth_budget_is_shared_by_enet_and_webtransport() {
 
     for i in 0..half {
         let ip = format!("192.0.2.{}", i % 256);
-        server.connect_pending(i, ip.clone(), 0).unwrap();
-        server.connect_pending(wt_base + i, ip, 0).unwrap();
+        server
+            .connect_pending(i, ip.clone(), 0, Transport::Enet)
+            .unwrap();
+        server
+            .connect_pending(wt_base + i, ip, 0, Transport::WebTransport)
+            .unwrap();
     }
 
-    for peer in [half, wt_base + half] {
+    for (peer, transport) in [
+        (half, Transport::Enet),
+        (wt_base + half, Transport::WebTransport),
+    ] {
         assert_eq!(
-            server.connect_pending(peer, "198.51.100.1".into(), 0),
+            server.connect_pending(peer, "198.51.100.1".into(), 0, transport),
             Err(DisconnectReason::PreAuthBudgetExhausted)
         );
     }
     server.remove_peer_state(wt_base);
     server
-        .connect_pending(half, "198.51.100.1".into(), 0)
+        .connect_pending(half, "198.51.100.1".into(), 0, Transport::Enet)
         .unwrap();
 }
 
@@ -2127,19 +2163,36 @@ fn pending_auth_source_budget_is_shared_with_mapped_ipv4_addresses() {
     let half = DEFAULT_MAX_CONCURRENT_PRE_AUTH_PER_IP as u32 / 2;
 
     for i in 0..half {
-        server.connect_pending(i, "192.0.2.1".into(), 0).unwrap();
         server
-            .connect_pending(wt_base + i, "::ffff:192.0.2.1".into(), 0)
+            .connect_pending(i, "192.0.2.1".into(), 0, Transport::Enet)
+            .unwrap();
+        server
+            .connect_pending(
+                wt_base + i,
+                "::ffff:192.0.2.1".into(),
+                0,
+                Transport::WebTransport,
+            )
             .unwrap();
     }
 
     assert_eq!(
-        server.connect_pending(wt_base + half, "192.0.2.1".into(), 0),
+        server.connect_pending(
+            wt_base + half,
+            "192.0.2.1".into(),
+            0,
+            Transport::WebTransport
+        ),
         Err(DisconnectReason::PreAuthIpLimitExhausted)
     );
     server.remove_peer_state(0);
     server
-        .connect_pending(wt_base + half, "::ffff:192.0.2.1".into(), 0)
+        .connect_pending(
+            wt_base + half,
+            "::ffff:192.0.2.1".into(),
+            0,
+            Transport::WebTransport,
+        )
         .unwrap();
 }
 
@@ -2147,15 +2200,24 @@ fn pending_auth_source_budget_is_shared_with_mapped_ipv4_addresses() {
 async fn shared_connection_capacity_is_held_until_transport_disconnect() {
     let mut server = PulseServer::new();
     let wt_base = ENET_CAPACITY_U32;
+    let transport = |peer: u32| {
+        if peer < wt_base {
+            Transport::Enet
+        } else {
+            Transport::WebTransport
+        }
+    };
     for peer in (0..wt_base - 1).chain([wt_base]) {
         // Embedded transports can report no IP. The connection still holds a slot.
-        server.connect_pending(peer, String::new(), 0).unwrap();
+        server
+            .connect_pending(peer, String::new(), 0, transport(peer))
+            .unwrap();
         server.remove_peer_state(peer);
     }
 
     let extra = wt_base + 1;
     assert_eq!(
-        server.connect_pending(extra, String::new(), 0),
+        server.connect_pending(extra, String::new(), 0, transport(extra)),
         Err(DisconnectReason::ServerFull)
     );
 
@@ -2169,9 +2231,11 @@ async fn shared_connection_capacity_is_held_until_transport_disconnect() {
     let mut transports = Transports::enet_only(host, wt_base);
     server.on_disconnect(&mut transports, 0).await.unwrap();
     server.on_disconnect(&mut transports, 0).await.unwrap();
-    server.connect_pending(extra, String::new(), 0).unwrap();
+    server
+        .connect_pending(extra, String::new(), 0, transport(extra))
+        .unwrap();
     assert_eq!(
-        server.connect_pending(wt_base - 1, String::new(), 0),
+        server.connect_pending(wt_base - 1, String::new(), 0, Transport::Enet),
         Err(DisconnectReason::ServerFull)
     );
 }
@@ -2248,16 +2312,17 @@ async fn shared_capacity_refusal_names_the_webtransport_connection_that_was_refu
     let transports = Transports::with_webtransport(enet, wt_base, wt, events);
     let mut server = PulseServer::new();
     server.max_admitted_connections = 1;
-    server.connect_pending(0, "127.0.0.1".into(), 0).unwrap();
+    server
+        .connect_pending(0, "127.0.0.1".into(), 0, Transport::Enet)
+        .unwrap();
     let reason = server
-        .connect_pending(u32::from(reused), "127.0.0.1".into(), 0)
+        .connect_pending(u32::from(reused), "127.0.0.1".into(), 0, Transport::Enet)
         .unwrap_err();
     assert_eq!(reason, DisconnectReason::ServerFull);
 
     // A different reason on the stale refusal makes misrouting visible on the wire.
-    transports
-        .refuse_webtransport_connection(first_id, DisconnectReason::PreAuthIpLimitExhausted.code());
-    transports.refuse_webtransport_connection(replacement_id, reason.code());
+    transports.refuse_webtransport_connection(first_id, DisconnectReason::PreAuthIpLimitExhausted);
+    transports.refuse_webtransport_connection(replacement_id, reason);
     let closed = tokio::time::timeout(HANG_GUARD, replacement.closed())
         .await
         .unwrap();
@@ -2302,9 +2367,13 @@ async fn run_uses_the_configured_simulation_base_tick() {
 }
 
 mod listener_grant;
+mod metrics_capacity;
+mod metrics_lifecycle;
+mod metrics_traffic;
 mod population;
 mod scene_animation;
 mod scene_listener;
+mod sender_time;
 mod socket_errors;
 
 #[tokio::test]
@@ -2360,6 +2429,7 @@ fn baseline_observer_round_trip_reseeds_once_after_history_eviction() {
         state.position_x = now - 300;
         let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(state),
+            sample_ms: None,
         }));
         srv.dispatch(
             0,
@@ -2438,6 +2508,7 @@ fn baseline_input_boundaries_duplicate_history() {
         state.position_x = seq;
         let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(state),
+            sample_ms: None,
         }));
         srv.dispatch(1, 0, &bytes, 0, seq * 100);
         let before = srv.board.try_read(1).unwrap().clone();
@@ -2458,12 +2529,16 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
     invalid.position_x = 256;
     for (message, reason) in [
         (
-            client_message::Message::Input(PlayerStateInput { state: None }),
+            client_message::Message::Input(PlayerStateInput {
+                state: None,
+                sample_ms: None,
+            }),
             DisconnectReason::InvalidInputField,
         ),
         (
             client_message::Message::Input(PlayerStateInput {
                 state: Some(invalid.clone()),
+                sample_ms: None,
             }),
             DisconnectReason::InvalidInputField,
         ),
@@ -2509,6 +2584,7 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
         );
         let next = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(1)),
+            sample_ms: None,
         }));
         assert_eq!(srv.dispatch(1, 0, &next, 0, 1000), Action::Ignore);
         assert!(srv.board.try_read(1).is_none());
@@ -2516,15 +2592,9 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
 }
 
 #[test]
-fn baseline_input_boundaries_rate_rejections_are_terminal() {
+fn baseline_input_boundaries_discrete_rate_rejections_are_terminal() {
     use crate::protocol::pulse::decentraland::pulse::EmoteStart;
     for (message, reason) in [
-        (
-            client_message::Message::Input(PlayerStateInput {
-                state: Some(valid_state(0)),
-            }),
-            DisconnectReason::InputRateExceeded,
-        ),
         (
             client_message::Message::Teleport(teleport_request(0, "realm")),
             DisconnectReason::DiscreteEventRateExceeded,
@@ -2561,6 +2631,89 @@ fn baseline_input_boundaries_rate_rejections_are_terminal() {
         srv.dispatch(1, 0, &bytes, 0, 3000);
         assert_eq!(srv.board.try_read(1).cloned(), before);
     }
+}
+
+// a position that differs for each `x`, so that no input is suppressed as a duplicate
+fn input_at(x: u32) -> Vec<u8> {
+    let mut state = valid_state(0);
+    state.set_position_x_f(1.0 + f32::from((x % 140) as u16) * 0.1);
+    client_msg(client_message::Message::Input(PlayerStateInput {
+        state: Some(state),
+        sample_ms: None,
+    }))
+}
+
+#[test]
+fn an_uplink_stall_delivered_at_once_drops_inputs_and_keeps_the_player() {
+    let mut srv = PulseServer::new();
+    authed(&mut srv, 1, "wallet");
+    let mut now = 1_000;
+    let mut x = 0;
+    for _ in 0..20 {
+        now += 100;
+        x += 1;
+        assert_eq!(srv.dispatch(1, 0, &input_at(x), 0, now), Action::Applied);
+    }
+    now += 2_000;
+    let mut applied = 0;
+    for _ in 0..23 {
+        x += 1;
+        match srv.dispatch(1, 0, &input_at(x), 0, now) {
+            Action::Applied => applied += 1,
+            Action::Ignore => {}
+            other => panic!("input {x} of the burst: {other:?}"),
+        }
+    }
+    assert_eq!(applied, DEFAULT_INPUT_BURST as usize);
+    assert_eq!(
+        srv.peers[&1].connection_state,
+        PeerConnectionState::Authenticated
+    );
+    now += 100;
+    x += 1;
+    assert_eq!(srv.dispatch(1, 0, &input_at(x), 0, now), Action::Applied);
+}
+
+#[test]
+fn a_sustained_input_flood_is_refused_after_the_window() {
+    use crate::pulse::hardening::INPUT_SUSTAINED_OVERFLOW_MS;
+    let mut srv = PulseServer::new();
+    authed(&mut srv, 1, "wallet");
+    let start = 1_000;
+    let mut now = start;
+    let mut first_drop = None;
+    let mut x = 0;
+    let refused_at = loop {
+        now += 10;
+        x += 1;
+        match srv.dispatch(1, 0, &input_at(x), 0, now) {
+            Action::Applied => {}
+            Action::Ignore => {
+                first_drop.get_or_insert(now);
+            }
+            Action::Reject {
+                reply: None,
+                reason: DisconnectReason::InputRateExceeded,
+            } => break now,
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            now - start < 4 * INPUT_SUSTAINED_OVERFLOW_MS,
+            "never refused"
+        );
+    };
+    let streak = refused_at - first_drop.expect("inputs were dropped first");
+    assert!(
+        (INPUT_SUSTAINED_OVERFLOW_MS..INPUT_SUSTAINED_OVERFLOW_MS + 100).contains(&streak),
+        "refused {streak} ms after the first drop"
+    );
+    assert_eq!(
+        srv.peers[&1].connection_state,
+        PeerConnectionState::PendingDisconnect
+    );
+    let before = srv.board.try_read(1).cloned();
+    srv.dispatch(1, 0, &input_at(x + 1), 0, now + 2_000);
+    assert_eq!(srv.board.try_read(1).cloned(), before);
 }
 
 #[test]
@@ -2633,6 +2786,7 @@ fn baseline_input_boundaries_raw_fields_and_pointing_aggregate() {
         let input = |state: &PlayerState| {
             client_msg(client_message::Message::Input(PlayerStateInput {
                 state: Some(state.clone()),
+                sample_ms: None,
             }))
         };
         srv.dispatch(1, 0, &input(&state), 0, 0);
@@ -2648,6 +2802,7 @@ fn baseline_input_boundaries_raw_fields_and_pointing_aggregate() {
     let input = |state: &PlayerState| {
         client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(state.clone()),
+            sample_ms: None,
         }))
     };
     state.state_flags = PlayerAnimationFlags::PointingAt as u32;
@@ -2704,6 +2859,7 @@ fn baseline_input_boundaries_first_post_teleport_is_published() {
         crate::protocol::pulse::decentraland::pulse::PlayerAnimationFlags::Grounded as u32;
     let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(state),
+        sample_ms: None,
     }));
     srv.dispatch(1, 0, &bytes, 0, 100);
     assert_eq!(srv.board.last_seq(1), 1);
@@ -2771,6 +2927,7 @@ fn baseline_input_boundaries_duplicate_has_no_outbound_and_resync_respects_histo
         let input = |state: &PlayerState| {
             client_msg(client_message::Message::Input(PlayerStateInput {
                 state: Some(state.clone()),
+                sample_ms: None,
             }))
         };
         srv.dispatch(1, 0, &input(&valid_state(0)), 0, 1100);
@@ -2853,6 +3010,7 @@ fn baseline_input_boundaries_history_preserves_retained_stop_reason() {
             state.position_x += n + 1;
             let bytes = client_msg(client_message::Message::Input(PlayerStateInput {
                 state: Some(state),
+                sample_ms: None,
             }));
             srv.dispatch(1, 0, &bytes, 0, 1300 + n * 100);
             let before = srv.board.last_seq(1);
@@ -3054,7 +3212,7 @@ async fn pending_enet_rig() -> (
         assert!(std::time::Instant::now() < deadline);
         if let Some(Event::Connect { peer: id, .. }) = transports.service().await.unwrap() {
             server
-                .connect_pending(id as u32, "127.0.0.1".into(), 0)
+                .connect_pending(id as u32, "127.0.0.1".into(), 0, Transport::Enet)
                 .unwrap();
             peer = Some(id as u32);
         }
@@ -3218,7 +3376,9 @@ async fn enet_gross_oversize_immediately_tears_down() {
 async fn enet_receive_limit_cleans_preauth_and_aggregate_preserves_admission() {
     let (mut server, mut transports, _client, peer) = envelope_rig().await;
     server.on_disconnect(&mut transports, peer).await.unwrap();
-    server.connect_pending(peer, "127.0.0.1".into(), 0).unwrap();
+    server
+        .connect_pending(peer, "127.0.0.1".into(), 0, Transport::Enet)
+        .unwrap();
     server
         .receive_limit(
             &mut transports,
@@ -3283,6 +3443,7 @@ fn assert_corruption_rejection_blocks_gameplay(srv: &mut PulseServer, peer: u32)
             1,
             client_message::Message::Input(PlayerStateInput {
                 state: Some(valid_state(6)),
+                sample_ms: None,
             }),
         ),
         (
@@ -3327,6 +3488,7 @@ fn decode_corruption_rejection_is_terminal_for_queued_gameplay() {
     authed(&mut srv, 7, "wallet");
     let input = client_msg(client_message::Message::Input(PlayerStateInput {
         state: Some(valid_state(5)),
+        sample_ms: None,
     }));
     assert_eq!(srv.dispatch(7, 1, &input, 0, 100), Action::Applied);
     for _ in 0..5 {
@@ -3355,6 +3517,7 @@ async fn native_corruption_rejection_is_terminal_before_transport_disconnect() {
         let (mut server, mut transports, mut client, peer) = envelope_rig().await;
         let input = client_msg(client_message::Message::Input(PlayerStateInput {
             state: Some(valid_state(5)),
+            sample_ms: None,
         }));
         assert_eq!(server.dispatch(peer, 1, &input, 0, 100), Action::Applied);
         // Decode failures and oversize native envelopes share one corruption budget.
@@ -3462,7 +3625,9 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
         );
         if let Some(Event::Connect { peer, .. }) = transports.service().await.unwrap() {
             assert_eq!(peer, 0);
-            server.connect_pending(0, "127.0.0.1".into(), 0).unwrap();
+            server
+                .connect_pending(0, "127.0.0.1".into(), 0, Transport::Enet)
+                .unwrap();
             admitted = true;
         }
         if let Some(rusty_enet::Event::Connect { .. }) = client.service().unwrap() {
@@ -3549,11 +3714,30 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
         );
         if let Some(Event::Connect { peer, .. }) = transports.service().await.unwrap() {
             assert_eq!(peer, 0);
-            server.connect_pending(0, "127.0.0.1".into(), 1).unwrap();
+            server
+                .connect_pending(0, "127.0.0.1".into(), 1, Transport::Enet)
+                .unwrap();
             break;
         }
         let _ = client.service().unwrap();
     }
     assert_eq!(server.pre_auth.in_flight(), 1);
     assert!(server.ip_limiter.contains_peer(0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn simulation_ticker_runs_one_pass_after_an_overrun() {
+    use std::time::Duration;
+
+    let period = Duration::from_millis(50);
+    let mut ticker = PulseServer::simulation_ticker(50);
+    ticker.tick().await;
+
+    tokio::time::advance(period * 4 + Duration::from_millis(10)).await;
+    let stalled = tokio::time::Instant::now();
+    ticker.tick().await;
+    assert_eq!(stalled.elapsed(), Duration::ZERO);
+
+    ticker.tick().await;
+    assert_eq!(stalled.elapsed(), period);
 }

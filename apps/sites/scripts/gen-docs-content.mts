@@ -121,10 +121,13 @@ function cleanUrl(srcRel: string): string {
 function resolveLink(fromRel: string, target: string, fuzzy = false): string {
   if (!target) return target;
   const trimmed = target.trim();
+  if (trimmed === "https://decentraland.org/storage") return "/storage";
   if (trimmed.startsWith("/docs/")) return target;
   if (trimmed.startsWith("<") && trimmed.endsWith(">")) return "<" + resolveLink(fromRel, trimmed.slice(1, -1), fuzzy) + ">";
   const [rawPath, hash] = splitHash(trimmed);
   const anchor = hash ? "#" + hash : "";
+  const paper = rawPath.match(/^https:\/\/decentraland\.org(\/whitepaper2?\.pdf)$/);
+  if (paper) return paper[1] + anchor;
   if (/^https?:\/\//i.test(rawPath)) {
     const m = rawPath.match(/^https?:\/\/docs\.decentraland\.org\/?(.*)$/i);
     if (!m) return target;

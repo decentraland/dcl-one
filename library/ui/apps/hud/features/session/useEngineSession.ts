@@ -3,13 +3,14 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
+import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
 import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm, worldOfRealmReport } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
-import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
+import type { AutoGraphicsNotice, ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, RealmKind, SatelliteView, SceneBanScope, ShopRefusal, ShopSection, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type PreviewStageTheme, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
@@ -48,11 +49,12 @@ import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { showHideUiToast, type UiHidden } from '../hideUi/hideUiToast'
 import { startBrowserKeyGuard } from '../browserKeys/browserKeyGuard'
 import { getBindingsSnapshot, isCancelKey, isEditableTarget, isSliderTarget, keyHintFor, setBindingsSnapshot, useBindingsSnapshot } from '../../lib/bindingLabels'
-import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { dispatchCancelLayer, dispatchOtherAction } from '@explorer-core/lib/cancelLayers'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
 import { applyProfileEdit } from '@explorer-core/engine/profileEdit'
 import { COMMUNITY_DELETED_NOTIFICATIONS, COMMUNITY_REQUEST_NOTIFICATIONS, COMMUNITY_REREAD_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
 import { nextRequestId } from '@explorer-core/engine/requestIds'
+import { receiveItemCreator, setItemCreatorRequester } from '../backpack/itemCreatorStore'
 import { beginProfileSave, finishProfileSave, profileChanged, profileReadFailed, receiveOwnProfile, receiveProfile, seedProfiles, setOwnProfile, setProfileRequester } from './profileStore'
 import { useWindowKeyDown } from '../../lib/useWindowKeyDown'
 import { getCursor } from '@explorer-core/features/pointer/cursorStore'
@@ -68,7 +70,7 @@ import { communityChannel, communityIdOf } from '@explorer-core/engine/community
 import { mentionName, mentionsName } from '@explorer-core/engine/mention'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
 import { chosenStagePreset, knownStagePresets } from '@explorer-core/engine/lobbyStage'
-import { PARCEL_METERS, isGenesisSatelliteView } from '@explorer-core/features/map/atlas'
+import { PARCEL_METERS, isGenesisRealm } from '@explorer-core/features/map/atlas'
 import { EDITOR_BUILD } from '@explorer-core/features/editorHost/config'
 import { editorEntry } from '@explorer-core/features/editorHost/source'
 import { hudActsOn, type EditorHudMode } from '@explorer-core/features/editorHost/hudMode'
@@ -244,6 +246,7 @@ export const SAVE_FAILED_MESSAGE = 'There was an error updating your avatar prof
 export const OUTFIT_FAILED_MESSAGE = {
   save: "Couldn't save this outfit. Try again.",
   delete: "Couldn't delete this outfit. Try again.",
+  confirmRow: 'No outfits were deleted. Select Delete again to confirm clearing the second row.',
   deleteExtraWithoutName: "Couldn't clear the second row. Check your connection and try deleting from that row again.",
   extraSlotWithoutName: 'Outfits in the second row need a NAME you own. Delete them before changing your other outfits.'
 } as const
@@ -263,18 +266,20 @@ export interface CatalogQuery {
   smartOnly?: boolean
 }
 
+const NO_WEARABLES: Wearable[] = []
+
 export interface BackpackState {
   /** The current catalog page (server-side paginated; drives the grid). */
   list: Wearable[]
   /** Total matching items for the active filters (drives the pager). */
   total: number
-  /** True while a catalog page is in flight. */
+  /** Waiting for the catalog page or the worn look. */
   loading: boolean
-  /** The newest page could not be read, so its empty list says nothing about the inventory. */
+  /** The page or the look failed to load. */
   failed: boolean
   /** Request a catalog page (page + filters); the newest response wins (stale ones are dropped). */
   query: (q: CatalogQuery) => void
-  /** Ask again for the page last requested. */
+  /** Repeat the failed look or page request, or both. */
   retry: () => void
   equipped: Wearable[]
   /** Asks the engine for the look (equipped, body shape, colours, forced categories) once a session, without opening
@@ -337,7 +342,7 @@ export interface BackpackState {
   /** Save the current look into a slot. */
   saveOutfit: (slot: number) => void
   /** Delete a saved outfit slot. */
-  deleteOutfit: (slot: number) => void
+  deleteOutfit: (slot: number, clearExtraSlots?: boolean) => void
   /** Why the last outfit save or delete was refused, or null (until the outfits next arrive). */
   outfitError: string | null
   dismissOutfitError: () => void
@@ -507,6 +512,8 @@ export interface CommunitiesState {
   list: Community[]
   /** `list` has been read for this account. */
   loaded: boolean
+  /** The last read of `list` failed; it is asked again the next time the page opens. */
+  failed: boolean
   /** The browse grid, a page at a time. */
   browse: CommunityBrowse
   /** Read the grid's first page for a search ('' for every community), replacing the grid. */
@@ -673,10 +680,15 @@ export interface MinimapState {
    *  animates it from a RAF loop, and routing 20 updates/s through React state would
    *  re-render the whole HUD tree for a transform the DOM can apply directly. */
   pose: { current: PlayerPose }
-  /** The satellite map the realm advertises, null when it has none. Only Genesis City
-   *  advertises GENESIS_SATELLITE_VIEW; anywhere else (Worlds, local scenes) the minimap forces
-   *  the engine-rendered Camera style and hides the style picker. */
+  /** The satellite map the realm advertises, null when it has none. Genesis City's imagery is
+   *  drawn only where one is advertised (see `drawsGenesisImagery`); an engine that reports no
+   *  `realmKind` also reads Genesis City from it. */
   satelliteView: SatelliteView | null
+  /** The kind of realm the engine reports. Without Genesis City's imagery (a World, a local
+   *  scene, a node that advertises no map) the minimap forces the engine-rendered Camera style
+   *  and hides the style picker. Null until a realm is set, undefined from an engine that
+   *  reports none (see `isGenesisRealm`). */
+  realmKind?: RealmKind | null
   /** Title of the scene the player is standing in, for the header. Empty on an undeployed
    *  parcel (the header falls back to "Empty parcel"). Updates as the player crosses into
    *  another scene — unlike the entry overlay's title, which never does. */
@@ -1232,16 +1244,36 @@ function soundDue(playedAt: Map<UiSound, number>, sound: UiSound): boolean {
 // `renderBusy` probe is best-effort (the engine build may not even expose `#shader-compiling`), so a
 // long cap turned a missed probe into a multi-second frozen-looking hold with the engine idle.
 const MIN_REVEAL_MS = 300
-const MAX_REVEAL_MS = 1500
+export const MAX_REVEAL_MS = 1500
 // While loading, the engine streams scenes and `visible` can briefly drop between one finishing
 // and the next starting. Revealing the world in that gap flashes the HUD (chat + sidebar) in and
 // out, so we only drop the loader once loading has been stably clear for this long.
-const REVEAL_DEBOUNCE_MS = 600
+export const REVEAL_DEBOUNCE_MS = 600
+// A bridge restart can lose a teleport reply. Drop the temporary cover after a short
+// wait. A longer stall can still delay the scene loader past this deadline.
+export const TELEPORT_REPLY_TIMEOUT_MS = 3000
 // The longest the Backpack's preview stays shut waiting for the engine's avatarPreviewReady: a bridge
 // that never sends it must not hide the preview for good.
 const AVATAR_PREVIEW_READY_TIMEOUT_MS = 3000
 // Likewise the minimap's Camera style, waiting for minimapReady.
 const MINIMAP_CAMERA_READY_TIMEOUT_MS = 3000
+
+// A loaded scene and a teleport without a loading update can both have models waiting
+// for shaders or textures. Give the renderer time to finish, with a cap for a stuck probe.
+function waitForRender(delay: number, busy: () => boolean | undefined, reveal: () => void): () => void {
+  const startedAt = performance.now()
+  let timer: ReturnType<typeof setTimeout>
+  const tick = (): void => {
+    const remaining = MAX_REVEAL_MS - (performance.now() - startedAt)
+    if (remaining <= 0 || !busy()) {
+      reveal()
+      return
+    }
+    timer = setTimeout(tick, Math.min(120, Math.ceil(remaining)))
+  }
+  timer = setTimeout(tick, delay)
+  return () => clearTimeout(timer)
+}
 
 /** A timeout started and cleared at will, and cleared on unmount. */
 function useFallbackTimer(ms: number): { start: (fire: () => void) => void; clear: () => void } {
@@ -1698,6 +1730,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     }
   })
   const [communitiesLoaded, setCommunitiesLoaded] = useState(false)
+  const [communitiesFailed, setCommunitiesFailed] = useState(false)
+  // a read under way is no longer a failed one
+  const requestCommunities = useCallback(() => {
+    setCommunitiesFailed(false)
+    driverRef.current?.send({ kind: 'getCommunities' })
+  }, [])
   const [signinStageReady, setSigninStageReady] = useState(false)
   const [avatarPreviewReady, setAvatarPreviewReady] = useState(false)
   const previewOpen = useRef(false)
@@ -1797,13 +1835,22 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // the latest counts: an earlier one is answered as superseded when a newer one replaces it.
   const travelSeq = useRef(0)
   const [travellingTo, setTravellingTo] = useState<string | null>(null)
-  // Chat's /goto answers once its request ends: the line for each outcome, by travel id. A teleport
-  // inside the realm takes its id from below zero, apart from the realm changes' own. One of each
-  // waits at a time: a realm change replaces the one before it, which is told so, and a teleport
-  // inside the realm is answered in the frame the engine reads it, so one still waiting when the
-  // next is asked for has lost its answer (the bridge scene started again).
+  // Only /goto records chat replies. Menu and /goto teleports share negative ids inside a
+  // realm. Realm changes use positive ids. The engine answers an in-realm /goto in the frame
+  // it reads it, so the next one discards a reply lost during a bridge restart.
   const gotoReplies = useRef(new Map<number, { ok: string; failed: (reason: string) => string }>())
-  const gotoTeleportSeq = useRef(0)
+  const teleportSeq = useRef(0)
+  // Cover HUD teleports from menus, the minimap and coordinate links. Scene updates carry
+  // no travel id, so a nearby scene can finish loading before the engine accepts the request.
+  const [pendingTeleport, setPendingTeleport] = useState<{ id: number; accepted: boolean } | null>(null)
+  useEffect(() => {
+    if (pendingTeleport == null) return
+    const release = () => setPendingTeleport((current) => current === pendingTeleport ? null : current)
+    // An already loaded parcel may never report loading. Allow time for a delayed update.
+    if (pendingTeleport.accepted) return waitForRender(REVEAL_DEBOUNCE_MS, () => driverRef.current?.renderBusy?.(), release)
+    const timer = setTimeout(release, TELEPORT_REPLY_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [pendingTeleport])
   // Counts the /goto commands typed: one that waits to learn its parcel gives way to a later one.
   const gotoSeq = useRef(0)
   const pushSystemMessageRef = useRef<(message: string) => void>(() => undefined)
@@ -1987,8 +2034,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [catalogTotal, setCatalogTotal] = useState(0)
   const [catalogLoading, setCatalogLoading] = useState(false)
   const [catalogFailed, setCatalogFailed] = useState(false)
+  const catalogTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
+  const lookTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
   const catalogReqId = useRef(0)
   const lastCatalogQuery = useRef<CatalogQuery | null>(null)
+  // Equip and unequip send the entire look. Keep both the grid and category slots waiting
+  // for the equipped set on open and after Revert, even when the catalog page arrived first.
+  const [lookRequest, setLookRequest] = useState<'loading' | 'failed' | null>(null)
   const [equippedWearables, setEquippedWearables] = useState<Wearable[]>([])
   const [bodyShape, setBodyShape] = useState<string | undefined>(undefined)
   const [forceRender, setForceRenderState] = useState<string[]>([])
@@ -1999,7 +2051,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => { catalogItemsRef.current = catalogItems }, [catalogItems])
   const [outfits, setOutfits] = useState<OutfitsMetadata>({ outfits: [], namesForExtraSlots: [] })
   const [outfitsLoaded, setOutfitsLoaded] = useState(false)
-  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number } | null>(null)
+  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number } | 'confirmRow' | null>(null)
   const [outfitOperation, setOutfitOperation] = useState<OutfitOperation | null>(null)
   const [outfitEquipping, setOutfitEquipping] = useState<number | null>(null)
   const [outfitHistory, setOutfitHistory] = useState<OutfitHistory>(NO_OUTFIT_HISTORY)
@@ -2126,6 +2178,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Minimap pose: a ref, not state — see MinimapState.pose for why.
   const poseRef = useRef<PlayerPose>({ x: 0, z: 0, yaw: 0, camYaw: 0 })
   const [satelliteView, setSatelliteView] = useState<SatelliteView | null>(null)
+  const [realmKind, setRealmKind] = useState<RealmKind | null | undefined>(undefined)
   const [sceneTitle, setSceneTitle] = useState('')
   // Kept as its key, so a scene report for the same place leaves the minimap's state as it was.
   const [donatePlaceKey, setDonatePlaceKey] = useState<string | null>(null)
@@ -2236,6 +2289,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     lastShopRequest.current = null
     // The profile store asks the engine itself for any address it's shown and doesn't hold.
     setProfileRequester((address, extras, requestId) => driver.send({ kind: 'getUserProfile', address, extras, requestId }))
+    setItemCreatorRequester((urn) => driver.send({ kind: 'getItemCreator', urn }))
     setMapTransport((msg) => driver.send(msg))
     nearbyPlayers.setTransport((on) => driver.send({ kind: 'watchMapPlayers', on }))
 
@@ -2351,6 +2405,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setAuth((a) => (a == null ? a : { code: msg.code }))
           break
         case 'sceneLoading':
+          if (msg.state.visible) setPendingTeleport((pending) => pending?.accepted ? null : pending)
           setSceneLoading(msg.state)
           break
         case 'textureOptimization':
@@ -2681,6 +2736,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'userProfile':
           receiveProfile(msg.address, msg.profile, msg.requestId)
           break
+        case 'itemCreator':
+          receiveItemCreator(msg.urn, msg.creator)
+          break
         case 'profileChanged':
           profileChanged(msg.address, msg.version)
           break
@@ -2717,7 +2775,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           const joined = fresh.filter((n) => n.type === 'community_request_to_join_accepted').map((n) => n.metadata?.communityId).filter((id): id is string => typeof id === 'string')
           if (joined.length > 0) {
             if (communitiesOpenRef.current) {
-              driverRef.current?.send({ kind: 'getCommunities' })
+              requestCommunities()
               if (communityBrowsePage.current > 0) loadCommunityBrowse(communityBrowseRef.current.search)
             }
           }
@@ -2774,6 +2832,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'requestFailed':
           fetchedRef.current.delete(msg.request)
           console.error(`[bridge] ${msg.request} failed:`, msg.error)
+          if (msg.request === 'getCommunities') setCommunitiesFailed(true)
+          if (msg.request === 'getWearables') {
+            lookTimer.clear()
+            setLookRequest('failed')
+          }
           if (msg.request === 'saveProfile' && profileSubmit.current) settleProfileSave({ ok: false, requestId: msg.profileSaveId })
           if (msg.request === 'getUserProfile' && msg.profileRead != null) {
             profileReadFailed(msg.profileRead.address, msg.profileRead.requestId)
@@ -2789,6 +2852,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           track('avatar_changed', { source: msg.source })
           break
         case 'wearables':
+          lookTimer.clear()
+          setLookRequest(null)
           setEquippedWearables(msg.equipped)
           if (msg.bodyShape) setBodyShape(msg.bodyShape)
           if (msg.forceRender) setForceRenderState(msg.forceRender)
@@ -2814,6 +2879,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'catalogPage':
           // Only the newest request's page wins — drop stale responses (fast page/filter changes).
           if (msg.catalog === 'wearables' && msg.requestId === catalogReqId.current) {
+            catalogTimer.clear()
             setCatalogItems(msg.items)
             setCatalogTotal(msg.total)
             setCatalogFailed(msg.failed)
@@ -2824,7 +2890,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (msg.savedWearables != null) track('save_outfit', { wearables_urn: msg.savedWearables })
           setOutfits(msg.metadata)
           setOutfitsLoaded(true)
-          setOutfitFailure(null)
+          setOutfitFailure(msg.needsRowConfirmation ? 'confirmRow' : null)
           break
         case 'outfitEquipped':
           track('equip_outfit')
@@ -2846,6 +2912,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'communities':
           setCommunities(msg.communities.map(withSavedPicture))
           setCommunitiesLoaded(true)
+          setCommunitiesFailed(false)
           break
         case 'community': {
           // one community for a card, kept apart from the browse list (replaced if already there);
@@ -3164,11 +3231,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'realmInfo':
           setSatelliteView(msg.satelliteView)
+          setRealmKind(msg.realmKind)
           {
             const world = worldOfRealmReport(msg.baseUrl ?? '', msg.realm)
             setRealmWorld(world)
             // from the report the minimap reads Genesis City from, so the two cannot disagree
-            setLinkRealm(msg.preview === true ? null : isGenesisSatelliteView(msg.satelliteView) ? DEFAULT_REALM : world)
+            setLinkRealm(msg.preview === true ? null : isGenesisRealm(msg) ? DEFAULT_REALM : world)
           }
           setArrivedRealm(null)
           break
@@ -3185,8 +3253,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             gotoReplies.current.delete(msg.travelId)
             if (!banned) pushSystemMessageRef.current(msg.ok ? reply.ok : reply.failed(msg.message ?? 'unknown error'))
           }
-          // a teleport inside the realm: no realm was left, and no loader shown
-          if (msg.travelId < 0) break
+          if (msg.travelId < 0) {
+            setPendingTeleport((pending) => {
+              if (pending?.id !== msg.travelId) return pending
+              return msg.ok ? { ...pending, accepted: true } : null
+            })
+            break
+          }
           if (msg.ok) {
             travelCount.traveled()
             setArrivedRealm(msg.realm)
@@ -3651,6 +3724,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       gotoReplies.current.delete(id)
       pushSystemMessageRef.current(GOTO_CANCELED)
     }
+    setPendingTeleport(null)
     setTravellingTo(msg.realm)
     driverRef.current?.send({ ...msg, travelId })
     return travelId
@@ -3685,7 +3759,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const headed = headedTo === DEFAULT_REALM ? 'genesis' : headedWorld != null ? 'world' : null
   const reported = headed == null && travellingTo == null
   const world = headed === 'world' ? headedWorld : reported ? realmWorld : null
-  const genesis = headed != null ? headed === 'genesis' : reported && isGenesisSatelliteView(satelliteView)
+  const genesis = headed != null ? headed === 'genesis' : reported && isGenesisRealm({ realmKind, satelliteView })
   hereRef.current = { kind: genesis ? 'genesis' : world != null ? 'world' : 'other', realm: world, parcel: mapParcel, heading: travellingTo }
   const goto = useCallback(
     async (target: GotoTarget, local: boolean) => {
@@ -3717,7 +3791,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }
       const { spawnPoint } = plan
       if (plan.kind === 'teleport') {
-        const travelId = --gotoTeleportSeq.current
+        const travelId = --teleportSeq.current
         for (const id of gotoReplies.current.keys()) if (id < 0) gotoReplies.current.delete(id)
         gotoReplies.current.set(travelId, { ok: plan.reply, failed: (reason) => `🔴 Error: ${reason}` })
         driverRef.current?.send({ kind: 'teleport', x: plan.x, y: plan.y, spawnPoint, travelId })
@@ -3844,7 +3918,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     []
   )
   const send = useCallback(
-    (kind: 'getSettings' | 'getProfile' | 'getNotifications' | 'getEmotes' | 'getWearables' | 'getCommunities' | 'getMap') => {
+    (kind: 'getSettings' | 'getProfile' | 'getNotifications' | 'getEmotes' | 'getCommunities' | 'getMap') => {
       driverRef.current?.send({ kind })
     },
     []
@@ -3856,9 +3930,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     (kind: 'getSettings' | 'getProfile' | 'getEmotes' | 'getWearables' | 'getOutfits' | 'getCommunities') => {
       if (fetchedRef.current.has(kind)) return
       fetchedRef.current.add(kind)
-      driverRef.current?.send({ kind })
+      if (kind === 'getWearables') {
+        setLookRequest('loading')
+        lookTimer.start(() => {
+          fetchedRef.current.delete(kind)
+          setLookRequest('failed')
+        })
+      }
+      if (kind === 'getCommunities') requestCommunities()
+      else driverRef.current?.send({ kind })
     },
-    []
+    [lookTimer, requestCommunities]
   )
   const loadLobbyEvents = eventsData.loadLobby
   const warmLobby = useCallback(() => {
@@ -4287,7 +4369,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const takePhoto = useCallback(() => {
     driverRef.current?.send({ kind: 'takePhoto' })
   }, [])
+  // A failed read asked again reads as loading until its answer.
   const loadGalleryPhoto = useCallback((id: string) => {
+    setGalleryMetas((prev) => {
+      if (prev[id] !== null) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
     driverRef.current?.send({ kind: 'getGalleryPhoto', id })
   }, [])
   // A reply that never comes (the bridge scene reloaded mid-request) resolves null after
@@ -4404,14 +4493,16 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   )
   const teleport = useCallback((x: number, y: number) => {
     setLobbyOpen(false)
-    driverRef.current?.send({ kind: 'teleport', x, y })
+    const travelId = --teleportSeq.current
+    setPendingTeleport({ id: travelId, accepted: false })
+    driverRef.current?.send({ kind: 'teleport', x, y, travelId })
   }, [])
   const teleportToPlace = useCallback(
     (x: number, y: number) => {
-      if (!isGenesisSatelliteView(satelliteView)) travel({ kind: 'teleport', realm: DEFAULT_REALM, x, y })
+      if (!isGenesisRealm({ realmKind, satelliteView })) travel({ kind: 'teleport', realm: DEFAULT_REALM, x, y })
       else teleport(x, y)
     },
-    [satelliteView, teleport, travel]
+    [realmKind, satelliteView, teleport, travel]
   )
   // The in-world lobby: open it over the world (closing other pages), and travel from it the
   // way any in-world pick does — a runtime realm change or teleport, then close.
@@ -4971,9 +5062,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const revertSave = useCallback(() => {
     setSaveError(null)
     driverRef.current?.send({ kind: 'revertAvatar' })
-    send('getWearables')
+    setEquippedWearables([])
+    fetchedRef.current.delete('getWearables')
+    ensure('getWearables')
     send('getEmotes')
-  }, [send])
+  }, [ensure, send])
   // Closing the Backpack (its own toggle, or another page opening) deploys its look in one go, as
   // Unity does; the bridge skips it when nothing changed.
   // The randomize history only covers one Backpack session. It resets first, so a roll still loading
@@ -5040,11 +5133,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     catalogReqId.current += 1
     lastCatalogQuery.current = q
     setCatalogLoading(true)
+    // A bridge reload can lose both replies. Neither wait should hide Retry indefinitely.
+    catalogTimer.start(() => {
+      catalogReqId.current += 1
+      setCatalogLoading(false)
+      setCatalogFailed(true)
+    })
     driverRef.current?.send({ kind: 'catalogQuery', catalog: 'wearables', requestId: catalogReqId.current, ...q })
-  }, [])
+  }, [catalogTimer])
   const retryCatalog = useCallback(() => {
+    if (lookRequest === 'failed') {
+      ensure('getWearables')
+      if (!catalogFailed) return
+    }
     if (lastCatalogQuery.current != null) queryCatalog(lastCatalogQuery.current)
-  }, [queryCatalog])
+  }, [catalogFailed, ensure, lookRequest, queryCatalog])
   // A page the bridge never answers (or no engine) reads as a failed one.
   const queryGifting = useCallback(
     async (q: GiftingQuery): Promise<GiftingPageMessage> =>
@@ -5067,25 +5170,27 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setOutfitOperation({ slot, action: 'save' })
     driver.send({ kind: 'saveOutfit', slot })
   }, [])
-  const deleteOutfit = useCallback((slot: number) => {
+  const deleteOutfit = useCallback((slot: number, clearExtraSlots?: boolean) => {
     const driver = driverRef.current
     if (driver == null) return
     setOutfitOperation({ slot, action: 'delete' })
-    driver.send({ kind: 'deleteOutfit', slot })
+    driver.send({ kind: 'deleteOutfit', slot, clearExtraSlots })
   }, [])
   const dismissOutfitError = useCallback(() => setOutfitFailure(null), [])
   // The live names lookup decides; until it answers, the outfits read does. An occupied extra slot
   // stays visible so the player can still delete it.
-  const extraSlotCount = outfits.outfits.filter((o) => o.slot >= 5).length
+  const extraSlotCount = outfits.outfits.filter((o) => o.slot >= FREE_SLOTS).length
   const extraOutfitSlots =
     extraSlotCount > 0 || (ownedNamesKnown ? ownedNames.length > 0 : outfits.namesForExtraSlots.length > 0)
   const extraSlotsWithoutName = ownedNamesKnown && ownedNames.length === 0 && extraSlotCount > 0
   const warnAboutClearingExtraOutfits = extraSlotsWithoutName && extraSlotCount > 1
   let outfitError: string | null = null
-  if (outfitFailure != null) {
+  if (outfitFailure === 'confirmRow') {
+    if (warnAboutClearingExtraOutfits) outfitError = OUTFIT_FAILED_MESSAGE.confirmRow
+  } else if (outfitFailure != null) {
     outfitError = OUTFIT_FAILED_MESSAGE[outfitFailure.action]
     if (extraSlotsWithoutName) {
-      if (outfitFailure.action !== 'delete' || outfitFailure.slot < 5) {
+      if (outfitFailure.action !== 'delete' || outfitFailure.slot < FREE_SLOTS) {
         outfitError = OUTFIT_FAILED_MESSAGE.extraSlotWithoutName
       } else if (warnAboutClearingExtraOutfits) {
         outfitError = OUTFIT_FAILED_MESSAGE.deleteExtraWithoutName
@@ -5536,6 +5641,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setProfileSaving(false)
     setProfileSaveError(null)
     setSaveError(null)
+    lookTimer.clear()
+    catalogTimer.clear()
+    catalogReqId.current += 1
+    lastCatalogQuery.current = null
+    setCatalogLoading(false)
+    setCatalogFailed(false)
+    setCatalogItems([])
+    setCatalogTotal(0)
+    setLookRequest(null)
     setEquippedWearables([])
     setBodyShape(undefined)
     setForceRenderState([])
@@ -5553,6 +5667,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setActiveVoiceChatsLoaded(false)
     setCommunities([])
     setCommunitiesLoaded(false)
+    setCommunitiesFailed(false)
     resetEvents()
     setCommunityCards({})
     setCommunityInvites(null)
@@ -5594,8 +5709,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setAutoGraphicsNotice(null)
     setBanConfirmed(false)
     travelSeq.current++
+    setPendingTeleport(null)
     setTravellingTo(null)
-  }, [closeAllPanels, resetEvents, setUiHidden])
+  }, [catalogTimer, closeAllPanels, lookTimer, resetEvents, setUiHidden])
   const logout = useCallback(() => signOut(true), [signOut])
   // Cancel on Verifying, or a sign-in that took too long (`error`): the first screen, the stored
   // sign-in kept, and the error shown there.
@@ -5998,19 +6114,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     prevSceneVisible.current = visible
     if (!justLoaded || typeof driverRef.current?.renderBusy !== 'function') return
     setRevealing(true)
-    const startedAt = performance.now()
-    let timer: ReturnType<typeof setTimeout>
-    const tick = (): void => {
-      const elapsed = performance.now() - startedAt
-      const stillRendering = driverRef.current?.renderBusy?.() === true
-      if ((elapsed >= MIN_REVEAL_MS && !stillRendering) || elapsed >= MAX_REVEAL_MS) {
-        setRevealing(false)
-        return
-      }
-      timer = setTimeout(tick, 120)
-    }
-    timer = setTimeout(tick, MIN_REVEAL_MS)
-    return () => clearTimeout(timer)
+    return waitForRender(MIN_REVEAL_MS, () => driverRef.current?.renderBusy?.(), () => setRevealing(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sceneLoading?.visible])
 
@@ -6024,18 +6128,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // bridge-scene's domain, and until it's running and reports otherwise the world isn't ready
   // (on native the engine relay itself sends no loading state at all).
   const loadingNow = travellingTo != null || sceneLoading?.visible !== false || !playerReady || revealing
-  const [loaderActive, setLoaderActive] = useState(true)
+  const [holdingLoader, setHoldingLoader] = useState(true)
+  // Show the loader in the same render that closes the page. Only the reveal waits on an effect.
+  const loaderActive = pendingTeleport != null || loadingNow || holdingLoader
   useEffect(() => {
     if (loadingNow) {
-      setLoaderActive(true)
+      setHoldingLoader(true)
       return
     }
     // No engine to stream scenes (mock / tests) → nothing to bridge, reveal immediately.
     if (typeof driverRef.current?.renderBusy !== 'function') {
-      setLoaderActive(false)
+      setHoldingLoader(false)
       return
     }
-    const t = setTimeout(() => setLoaderActive(false), REVEAL_DEBOUNCE_MS)
+    const t = setTimeout(() => setHoldingLoader(false), REVEAL_DEBOUNCE_MS)
     return () => clearTimeout(t)
   }, [loadingNow])
 
@@ -6418,6 +6524,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       else setLobbyOpen(false)
       return
     }
+    dispatchOtherAction()
     // the startup lobby mounts only what it opens itself; the world's hotkeys wait for the world
     if (phase === 'lobby') return
     if (hasOpenPopup()) return
@@ -6500,6 +6607,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     () => ({
       pose: poseRef,
       satelliteView,
+      realmKind,
       sceneTitle,
       restrictions: mic.sceneBlocked ? [NEARBY_VOICE_RESTRICTION] : [],
       sceneBan,
@@ -6509,7 +6617,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       cameraReady: minimapCameraReady,
       reloadScene
     }),
-    [satelliteView, sceneTitle, mic.sceneBlocked, sceneBan, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
+    [satelliteView, realmKind, sceneTitle, mic.sceneBlocked, sceneBan, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
   )
   // Where this host has an in-world Shop the HUD may open: not while the scene editor holds the Shop's surface.
   const editorHoldsShop = EDITOR_BUILD && !hudActsOn(editorMode, 'Shop')
@@ -6651,13 +6759,16 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     emotes: { list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote },
     queryGifting,
     backpack: {
-      list: catalogItems, total: catalogTotal, loading: catalogLoading, failed: catalogFailed, query: queryCatalog, retry: retryCatalog,
-      equipped: equippedWearables, loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
-      outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 10 : 5, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
+      list: lookRequest == null ? catalogItems : NO_WEARABLES, total: catalogTotal,
+      equipped: lookRequest == null ? equippedWearables : NO_WEARABLES,
+      loading: catalogLoading || lookRequest === 'loading', failed: catalogFailed || lookRequest === 'failed',
+      query: queryCatalog, retry: retryCatalog,
+      loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
+      outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 2 * FREE_SLOTS : FREE_SLOTS, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },
-    communities: { list: communities, loaded: communitiesLoaded, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, members: communityMembers, loadMembers: loadCommunityMembers, loadMoreMembers: loadMoreCommunityMembers, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, requestsReceived, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, loadMoreMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, photos: communityPhotos, loadMorePhotos: loadMoreCommunityPhotos, retryPhotos: retryCommunityPhotos, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, events: communityEvents, loadEvents: loadCommunityEvents, loadMoreEvents: loadMoreCommunityEvents, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
+    communities: { list: communities, loaded: communitiesLoaded, failed: communitiesFailed, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, members: communityMembers, loadMembers: loadCommunityMembers, loadMoreMembers: loadMoreCommunityMembers, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, requestsReceived, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, loadMoreMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, photos: communityPhotos, loadMorePhotos: loadMoreCommunityPhotos, retryPhotos: retryCommunityPhotos, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, events: communityEvents, loadEvents: loadCommunityEvents, loadMoreEvents: loadMoreCommunityEvents, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
     map: mapSlice,
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },

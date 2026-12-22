@@ -513,9 +513,9 @@ async fn the_welcome_announces_the_session() {
     assert!(bus.published().is_empty(), "the announce crosses no broker");
 }
 
-/// Closing every authenticated socket emits an independent statistical disconnect.
+/// Closing an authenticated socket crosses no broker: Pulse counts native sessions only.
 #[tokio::test]
-async fn a_closed_socket_publishes_only_its_statistics_disconnect() {
+async fn a_closed_socket_publishes_nothing() {
     let (port, state, bus, lookups) = start_announcing_server(10_000).await;
     let wallet = PrivateKeySigner::random();
     let address = format!("{:#x}", wallet.address());
@@ -542,25 +542,7 @@ async fn a_closed_socket_publishes_only_its_statistics_disconnect() {
     )
     .await
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while bus.published().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let published = bus.published();
-    assert_eq!(published.len(), 1);
-    assert_eq!(
-        published[0].0,
-        catalyst::comms::protocol::bus::statistics::OBSERVATIONS_SUBJECT
-    );
-    let observation =
-        catalyst::comms::protocol::bus::statistics::Observation::decode(&published[0].1).unwrap();
-    assert_eq!(
-        observation.event,
-        catalyst::comms::protocol::bus::statistics::Event::Disconnect { address }
-    );
+    assert!(bus.published().is_empty(), "{:?}", bus.published());
     assert_eq!(state.outbox.dropped(), 0);
 }
 
@@ -633,20 +615,6 @@ async fn a_live_socket_retains_its_assignment_until_teardown_without_heartbeat_e
     assert_eq!(
         recv_island(&mut ws, Duration::from_secs(3)).await,
         Some("island-kept".into())
-    );
-    archipelago::snapshot(&state, |snapshot| {
-        snapshot
-            .peers
-            .push(catalyst::comms::protocol::bus::statistics::Peer {
-                address: address.clone(),
-                position: [0.; 3],
-                time: chrono::Utc::now().timestamp_millis() - 86_400_000,
-            })
-    })
-    .await;
-    assert!(
-        archipelago::peer(&state, &address).is_some(),
-        "statistics have no peer TTL"
     );
     assert_eq!(
         state.enforcement.island_of(&address),
@@ -1169,18 +1137,14 @@ async fn replacement_socket_has_no_predecessor_delivery_state_or_delayed_predece
 }
 
 #[tokio::test]
-async fn each_device_disconnect_removes_statistics_but_only_last_socket_clears_enforcement() {
-    use catalyst::comms::protocol::archipelago::{Position, archipelago::Heartbeat};
-    use catalyst::comms::protocol::bus::statistics::{
-        OBSERVATIONS_SUBJECT, Observation, ProducerReply, ProducerRequest,
-    };
-    let (port, state, bus) = start_server(0).await;
+async fn only_the_last_device_socket_clears_enforcement() {
+    let (port, state, _bus) = start_server(0).await;
     let wallet = PrivateKeySigner::random();
     let address = format!("{:#x}", wallet.address());
     let first = Device::new();
     let second = Device::new();
     let mut a = handshake(port, &wallet, &first).await;
-    let mut b = handshake(port, &wallet, &second).await;
+    let _b = handshake(port, &wallet, &second).await;
     assert_eq!(state.registry.authenticated_count(), 2);
     assert_eq!(
         route_island(
@@ -1191,38 +1155,11 @@ async fn each_device_disconnect_removes_statistics_but_only_last_socket_clears_e
         ),
         Routed::Delivered
     );
-    let beat = |x| {
-        WsMessage::Binary(
-            ClientPacket {
-                request_sequence: 0,
-                message: Some(client_packet::Message::Heartbeat(Heartbeat {
-                    position: Some(Position { x, y: 2., z: 3. }),
-                    desired_room: Some("invalid\ncontrol-realm".into()),
-                    sample_sequence: None,
-                })),
-            }
-            .encode_to_vec()
-            .into(),
-        )
-    };
-    let events = || {
-        bus.published()
-            .iter()
-            .filter(|(subject, _)| subject == OBSERVATIONS_SUBJECT)
-            .map(|(_, bytes)| Observation::decode(bytes).expect("valid statistical observation"))
-            .collect::<Vec<_>>()
-    };
-    let settle = |count| {
-        let bus = bus.clone();
+    let authenticated = |count| {
+        let state = state.clone();
         async move {
             tokio::time::timeout(Duration::from_secs(3), async {
-                while bus
-                    .published()
-                    .iter()
-                    .filter(|(subject, _)| subject == OBSERVATIONS_SUBJECT)
-                    .count()
-                    < count
-                {
+                while state.registry.authenticated_count() != count {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             })
@@ -1230,94 +1167,20 @@ async fn each_device_disconnect_removes_statistics_but_only_last_socket_clears_e
             .unwrap();
         }
     };
-    a.send(beat(1.)).await.unwrap();
-    settle(1).await;
-    b.send(beat(2.)).await.unwrap();
-    settle(2).await;
-    let observed = events()[0].clone();
-    let begin = ProducerRequest::Begin {
-        incarnation: observed.incarnation,
-        producer: observed.producer,
-    };
-    let response = bus
-        .statistics_control(begin.encode().unwrap())
-        .await
-        .unwrap();
-    let Some(ProducerReply::Active(active)) = ProducerReply::decode(&response) else {
-        panic!("connector producer must already be registered")
-    };
-    assert_eq!(active.incarnation, observed.incarnation);
-    assert_eq!(active.producer, observed.producer);
-    assert_eq!(active.generation, observed.generation);
-    // Replay the wire events through an independently registered Pulse projection.
-    let mut pulse =
-        catalyst::comms::pulse::statistics::Statistics::with_incarnation(active.incarnation);
-    let ProducerReply::Grant(grant) = pulse.control(begin) else {
-        panic!("replay producer candidate")
-    };
-    assert_eq!(grant.incarnation, active.incarnation);
-    assert_eq!(grant.producer, active.producer);
-    assert_eq!(grant.generation, active.generation);
-    assert_eq!(
-        pulse.control(ProducerRequest::Confirm(grant.clone())),
-        ProducerReply::Active(grant)
-    );
-    let mut replayed = 0;
-    for event in events().into_iter().skip(replayed) {
-        assert!(pulse.observe(event, 100));
-        replayed += 1;
-    }
-    assert_eq!(pulse.snapshot().peers.len(), 1);
-    assert_eq!(pulse.snapshot().peers[0].position[0], 2.);
     a.close(None).await.unwrap();
-    settle(3).await;
-    for event in events().into_iter().skip(replayed) {
-        assert!(pulse.observe(event, 200));
-        replayed += 1;
-    }
-    assert!(pulse.snapshot().peers.is_empty());
-    assert_eq!(state.registry.authenticated_count(), 1);
+    authenticated(1).await;
     assert_eq!(
         state.enforcement.island_of(&address).as_deref(),
         Some("island-retained")
     );
-    b.send(beat(f32::INFINITY)).await.unwrap();
-    settle(4).await;
-    for event in events().into_iter().skip(replayed) {
-        assert!(pulse.observe(event, 300));
-        replayed += 1;
-    }
-    assert_eq!(pulse.snapshot().peers[0].position[0], f64::INFINITY);
+    // A new socket of the second device replaces its first one.
     let mut replacement = handshake(port, &wallet, &second).await;
-    settle(5).await;
-    for event in events().into_iter().skip(replayed) {
-        assert!(pulse.observe(event, 400));
-        replayed += 1;
-    }
-    assert!(
-        pulse.snapshot().peers.is_empty(),
-        "replaced socket disconnect is still a statistical deletion"
-    );
-    assert_eq!(state.registry.authenticated_count(), 1);
+    authenticated(1).await;
     assert_eq!(
         state.enforcement.island_of(&address).as_deref(),
         Some("island-retained")
     );
-    replacement.send(beat(4.)).await.unwrap();
-    settle(6).await;
-    for event in events().into_iter().skip(replayed) {
-        assert!(pulse.observe(event, 500));
-        replayed += 1;
-    }
-    assert_eq!(pulse.snapshot().peers[0].time, 500);
     replacement.close(None).await.unwrap();
-    settle(7).await;
-    for event in events().into_iter().skip(replayed) {
-        assert!(pulse.observe(event, 600));
-        replayed += 1;
-    }
-    assert_eq!(replayed, 7);
-    assert!(pulse.snapshot().peers.is_empty());
     tokio::time::timeout(Duration::from_secs(3), async {
         while state.enforcement.island_of(&address).is_some() {
             tokio::task::yield_now().await;

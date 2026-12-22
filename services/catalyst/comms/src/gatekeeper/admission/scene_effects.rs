@@ -203,7 +203,13 @@ pub(crate) async fn kick(state: &CommsState, rooms: &[String], address: &Address
         return;
     }
     let client = state.room_service();
-    futures::stream::iter(rooms)
+    let audiences = crate::gatekeeper::streaming::cast::audience_rooms(&state.pool, rooms)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "failed to resolve Cast rooms for removal");
+            Vec::new()
+        });
+    futures::stream::iter(rooms.iter().chain(&audiences))
         .for_each_concurrent(KICK_CONCURRENCY, |room| {
             let client = &client;
             async move {

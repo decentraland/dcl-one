@@ -119,17 +119,12 @@ pub(super) fn store_failed(
     hash: &str,
     error: catalyst_storage::StorageError,
 ) -> Response {
-    if let catalyst_storage::StorageError::NotRefreshed(error) = &error {
-        tracing::warn!(hash, %error, "deploy: a stored file could not be kept");
-        let mut response = rejection(
+    if error.retryable_write() {
+        tracing::warn!(hash, %error, "deploy: a stored file could not be published");
+        return catalyst_storage::retry_later(rejection(
             StatusCode::SERVICE_UNAVAILABLE,
             "The content store is busy; retry shortly",
-        );
-        response.headers_mut().insert(
-            axum::http::header::RETRY_AFTER,
-            catalyst_storage::REFRESH_RETRY_AFTER_SECS.into(),
-        );
-        return response;
+        ));
     }
     internal(format!("{what} {hash}: {error}")).into_response()
 }
@@ -1126,6 +1121,14 @@ pub(super) async fn validate(
     })
 }
 
+pub(super) fn publish_error(error: crate::comms::worlds_envelope::ApiError) -> Response {
+    if error.status() == 503 {
+        error.into_response()
+    } else {
+        internal(format!("Failed to check deployment content: {error:?}")).into_response()
+    }
+}
+
 /// A publish the store refused, or the scene row's creation time (ms).
 #[allow(
     clippy::too_many_arguments,
@@ -1139,8 +1142,11 @@ pub(super) async fn publish(
     signer: &Address,
     deployment_auth_chain: &Value,
     validated: &Validated,
-    completion: Option<&store::PartialCompletion<'_>>,
+    verified: &HashSet<&str>,
 ) -> Result<i64, Response> {
+    let files = store::SceneFiles::verify(&state.storage, entity_id, entity, verified)
+        .await
+        .map_err(publish_error)?;
     let mut conn = state.pool.acquire().await.map_err(|e| {
         internal(format!(
             "Failed to persist deployment {entity_id} to {}: {e:?}",
@@ -1156,18 +1162,13 @@ pub(super) async fn publish(
         signer,
         deployment_auth_chain,
         validated,
-        completion,
+        None,
+        files,
     )
     .await?;
     drop(conn);
     Ok(finish_publish(
-        state,
-        headers,
-        entity_id,
-        signer,
-        validated,
-        completion.is_some(),
-        deployed,
+        state, headers, entity_id, signer, validated, false, deployed,
     )
     .await)
 }
@@ -1185,6 +1186,7 @@ pub(super) async fn persist_publish_on(
     deployment_auth_chain: &Value,
     validated: &Validated,
     completion: Option<&store::PartialCompletion<'_>>,
+    files: store::SceneFiles<'_>,
 ) -> Result<store::Deployed, Response> {
     let Validated {
         world,
@@ -1211,7 +1213,7 @@ pub(super) async fn persist_publish_on(
         scoped: matches!(replacement, Deploy::Scoped(_)),
     };
 
-    let persisted = store::deploy_scene_with_on(
+    let persisted = store::deploy_verified_scene_with_on(
         &mut *conn,
         &state.storage,
         SceneDeployment {
@@ -1228,6 +1230,7 @@ pub(super) async fn persist_publish_on(
             name_check: Some(&name_check),
         },
         completion,
+        files,
     )
     .await;
     let deployed = match persisted {
@@ -1243,7 +1246,7 @@ pub(super) async fn persist_publish_on(
             }
             if e.status() == 503 {
                 tracing::warn!(world = %world, entity_id = %entity_id, reason = %reason, "deploy deferred: stored content changed under it");
-                return Err(unavailable(reason).into_response());
+                return Err(e.into_response());
             }
             if e.is_forbidden() || e.is_bad_request() {
                 tracing::info!(world = %world, entity_id = %entity_id, reason = %reason, "deploy refused");
@@ -1280,7 +1283,7 @@ pub(super) async fn finish_publish(
     } = validated;
     let replacement = replacement.as_ref().expect("persisted authorization");
     let name_owner = name_owner.as_ref().expect("persisted owner");
-    crate::jobs::shared_cache::hint(&state.pool, "world-index-reload");
+    crate::jobs::hint(&state.pool, "world-index-reload");
     // A new holder's publish moved worlds.owner: re-decide the previous one now.
     if let Some(previous) = &deployed.previous_owner {
         state.policy.note_owner(world, Some(name_owner));
@@ -1393,10 +1396,15 @@ async fn deploy_entity_inner(
     }
 
     // Every upload is referenced and named by its own hash, as validation checked.
-    for blob in uploads.by_name.values() {
-        if let Err(e) = state.storage.store_file(&blob.hash, &blob.path).await {
-            return store_failed("Failed to persist deployment content", &blob.hash, e);
-        }
+    let uploads: Vec<_> = uploads.by_name.values().collect();
+    if let Err(resp) = store_uploads(
+        &state.storage,
+        &uploads,
+        "Failed to persist deployment content",
+    )
+    .await
+    {
+        return resp;
     }
 
     let created_ms = match publish(
@@ -1407,7 +1415,7 @@ async fn deploy_entity_inner(
         &signer,
         &auth_chain_value,
         &validated,
-        None,
+        &uploads.iter().map(|file| file.hash.as_str()).collect(),
     )
     .await
     {
@@ -1428,6 +1436,33 @@ async fn deploy_entity_inner(
         }),
     )
         .into_response()
+}
+
+/// Let independent copies catch up in parallel, keeping single-tree stores sequential.
+pub(super) async fn store_uploads(
+    storage: &catalyst_storage::Storage,
+    files: &[&SpooledFile],
+    context: &str,
+) -> Result<(), Response> {
+    use catalyst_storage::upload_spool::{self, UploadMode};
+    let mode = if storage.has_read_views() {
+        UploadMode::Concurrent
+    } else {
+        UploadMode::Sequential
+    };
+    let writes: Vec<_> = files
+        .iter()
+        .copied()
+        .map(|file| async move {
+            storage
+                .store_file(&file.hash, &file.path)
+                .await
+                .map_err(|error| (file.hash.as_str(), error))
+        })
+        .collect();
+    upload_spool::store_uploads(writes, mode)
+        .await
+        .map_err(|(hash, error)| store_failed(context, hash, error))
 }
 
 /// The entity JSON of an uploaded or stored entity file, at most [`MAX_ENTITY_FILE_SIZE_BYTES`].

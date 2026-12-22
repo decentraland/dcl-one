@@ -120,11 +120,8 @@ test.describe('Hierarchy', () => {
     const renamed = 'renamed  by  blur';
     await Hierarchy.startRenameAndBlur(entity, renamed);
     await expect(
-      page
-        .locator('.EditTree span')
-        .first()
-        .evaluate(el => (el as HTMLElement).innerText),
-    ).resolves.toBe(`Do you want to rename "${label}" to "${renamed}"`);
+      page.locator('.EditTree .ModalText').evaluate(el => (el as HTMLElement).innerText),
+    ).resolves.toBe(`Do you want to rename "${label}" to "${renamed}"?`);
 
     await page.locator('.EditTree button', { hasText: 'Cancel' }).click();
     await Hierarchy.remove(entity);

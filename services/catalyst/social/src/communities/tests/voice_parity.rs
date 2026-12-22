@@ -398,7 +398,9 @@ async fn voice_sql_failures_degrade_separately_from_core_community_failures() {
         &crate::http::Outbound::for_tests(),
         rig.state.explore.clone(),
     ));
-    state.pass_markers.insert(None, None);
+    state
+        .pass_markers
+        .insert(None, crate::shared::as_of::Freshness::Live);
     let app = Router::new().nest("/social-api", crate::social_api_gateway(router(state)));
     let fixture: Value=serde_json::from_str(include_str!(concat!(env!("DCL_ONE_ROOT"),"/services/catalyst/tests/fixtures/conformance/social/source-contracts/community-voice-errors.json"))).unwrap();
     let mut compared = 0;

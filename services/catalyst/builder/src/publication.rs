@@ -134,10 +134,7 @@ pub(super) async fn mark_missing_bytes(
             let stored = match held.get(&hash) {
                 Some(stored) => *stored,
                 None => {
-                    let stored = blobs
-                        .exist(&hash)
-                        .await
-                        .map_err(|e| ApiError::internal(e.to_string()))?;
+                    let stored = blobs.published(&hash).await?;
                     held.insert(hash, stored);
                     stored
                 }
