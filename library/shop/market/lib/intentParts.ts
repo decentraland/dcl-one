@@ -135,6 +135,7 @@ export function readMetaTransaction<C extends MetaTxContract>(
   if (!isRecord(types)) mismatch("types");
   if ("EIP712Domain" in types ? !sameFields(types.EIP712Domain, DOMAIN_TYPES) : domainType === "declared") mismatch("types");
   const names = Object.keys(types).filter((name) => name !== "EIP712Domain");
+  // Written here, not taken from the builders' `metaTxType`: a change there must not change what is accepted.
   const expected = [
     { name: "nonce", type: "uint256" },
     { name: "from", type: "address" },

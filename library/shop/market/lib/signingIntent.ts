@@ -29,7 +29,6 @@ import {
   DOMAIN_TYPES,
   emptyBytes,
   hasExactly,
-  HEX,
   isRecord,
   lower,
   mismatch,
@@ -279,18 +278,13 @@ function checkTrade(intent: ListingIntent | BidIntent, typedData: Record<string,
 }
 
 function checkTransfer(intent: TransferIntent, typedData: Record<string, unknown>): void {
-  const { domain, message } = typedData;
-  if (!isRecord(domain) || !isRecord(message)) mismatch("message");
-  // The collection's meta-transaction domain carries the chain in `salt`, as every sender here builds it.
-  if (lower(domain.verifyingContract) !== intent.contract.toLowerCase() || lower(domain.salt) !== chainSalt(intent.chainId)) mismatch("contract");
-  if (lower(message.from) !== intent.account.toLowerCase()) mismatch("from");
-  const fields = ["functionData", "functionSignature"].filter((name) => name in message);
-  if (fields.length !== 1) mismatch("call");
-  const data = message[fields[0]!];
-  if (typeof data !== "string" || !HEX.test(data)) mismatch("call");
+  if (!ADDRESS.test(intent.contract)) mismatch("intent");
+  // The collection's own meta-transaction, as the transfer sender builds it: its call under `functionSignature`. The
+  // domain's type, which the sender writes out, may also be left out for the wallet to derive, as a purchase's may.
+  const { call: data } = readMetaTransaction(typedData, [collectionV2(intent.chainId, intent.contract)], () => "functionSignature", intent.chainId, intent.account, "derived");
   let decoded: ReturnType<typeof decodeFunctionData<typeof TRANSFERS>>;
   try {
-    decoded = decodeFunctionData({ abi: TRANSFERS, data: data as Hex });
+    decoded = decodeFunctionData({ abi: TRANSFERS, data });
   } catch {
     mismatch("call");
   }
