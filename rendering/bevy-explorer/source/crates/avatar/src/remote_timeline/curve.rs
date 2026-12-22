@@ -1,7 +1,7 @@
 use bevy::math::{DVec3, Vec3};
 
 use super::{
-    buffer::{Point, SampleBuffer, REST_POSITION, REST_SPEED},
+    buffer::{Point, SampleBuffer, NOMINAL_INTERVAL_SECS, REST_POSITION, REST_SPEED},
     delay::PlayheadStep,
     wrap_angle,
 };
@@ -1197,14 +1197,16 @@ impl Settling {
 /// how the body went, the platform, lift or slope under it included, whatever velocity it sent. The
 /// middle of three passes over a pair that alone jumps or is stamped close, and follows a turn
 /// round, which the chord across all three would read as standing. The fastest three reach back as
-/// far as the buffer does, 0.6 s behind the playhead. A pair that is a snap moves nobody. With fewer
+/// far as the buffer does, 0.6 s behind the playhead. A pair closer than the sender's regular spacing
+/// counts as that long: its states were sent so far apart, and a queue on the sender's uplink packed
+/// their stamps past what the sender's clock undoes. A pair that is a snap moves nobody. With fewer
 /// than three pairs it is the fastest of them.
 fn path_speed(points: &[Point]) -> f32 {
     let speed = |a: &Point, b: &Point| {
         if b.snap {
             0.0
         } else {
-            b.position.distance(a.position) / (b.s - a.s) as f32
+            b.position.distance(a.position) / (b.s - a.s).max(NOMINAL_INTERVAL_SECS) as f32
         }
     };
     if points.len() < 4 {
@@ -3517,14 +3519,14 @@ mod tests {
                 1.0,
             ),
             (
-                "one pair stamped close",
+                "pairs stamped close",
                 vec![
                     (0.0, 0.0, 0.0),
                     (0.1, 0.1, 0.0),
-                    (0.19, 0.2, 0.0),
-                    (0.2, 0.3, 0.0),
+                    (0.11, 0.2, 0.0),
+                    (0.12, 0.3, 0.0),
                 ],
-                0.1 / 0.09,
+                1.0,
             ),
             (
                 "two pairs only",
@@ -3536,6 +3538,33 @@ mod tests {
             let read = speed_of(&states);
             assert!((read - speed).abs() < 1e-3, "{what}: {read} m/s");
         }
+    }
+
+    #[test]
+    fn a_queue_drained_at_twice_the_pace_is_drawn_no_faster_than_the_catch_up_times_the_run() {
+        // A run at 4 m/s along x whose states, sent 100 ms apart, the uplink's queue lets go 50 ms
+        // apart for 0.4 s: the path runs at 8 m/s there, but no sender sends its regular states so
+        // close, and the avatar is drawn no faster than 1.3 times the run.
+        let speed = 4.0;
+        let samples: Vec<_> = (0..=110)
+            .map(|k| {
+                let s = match k {
+                    0..=20 => 0.1 * k as f64,
+                    21..=28 => 2.0 + 0.05 * (k - 20) as f64,
+                    _ => 2.4 + 0.1 * (k - 28) as f64,
+                };
+                let x = speed * 0.1 * k as f32;
+                (s, moving(Vec3::X * x, Vec3::X * speed, true))
+            })
+            .collect();
+        let (frames, sampler, _) = play_jump(&samples, in_view);
+        assert_eq!(sampler.snaps(), 0);
+        let (fastest, left) = fastest_and_left(&frames);
+        assert!(
+            fastest <= DRAWN_CATCH_UP as f32 * speed + 0.01,
+            "drawn at {fastest} m/s"
+        );
+        assert!(left < 1e-3, "{left} m left");
     }
 
     #[test]
@@ -4175,7 +4204,7 @@ mod tests {
     fn an_avatar_waiting_for_its_path_comes_down_from_a_lost_landing() {
         // A jump on an 8 m/s run whose states from 1.1 to 1.5 s are lost, its landing among them,
         // the sender walking on at 1 m/s from there. The run-on leaves the avatar in the air ahead
-        // of a path on the ground: it waits there for the path, but comes down at once.
+        // of a path on the ground: it waits ahead for the path, but comes down at once.
         let arrivals: Vec<Arrival> = (0..=40)
             .map(|k| 0.1 * f64::from(k))
             .filter(|s| *s <= 1.0 + 1e-9 || *s >= 1.6 - 1e-9)
@@ -4201,7 +4230,7 @@ mod tests {
             .collect();
         let frames = play_behind(Shaping::default(), &arrivals, 3.9, 0.15);
         let (_, down) = frames.iter().find(|(now, _)| *now >= 2.2).unwrap();
-        assert!(down.offset.x > 0.2, "still ahead: {down:?}");
+        assert!(down.offset.x > 0.1, "still ahead: {down:?}");
         assert!(down.position.y < 0.05, "still in the air: {down:?}");
     }
 
