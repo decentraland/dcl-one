@@ -69,6 +69,8 @@ fn send(mut out: impl Write, header: Header, data: &[u8], png: &[u8]) -> io::Res
     if header.len() > MAX_HEADER {
         return Err(invalid());
     }
+    #[cfg(test)]
+    out.write_all(b"CAST\n")?;
     out.write_all(
         &u32::try_from(header.len())
             .map_err(|_| invalid())?
@@ -95,9 +97,7 @@ pub fn render_once() -> io::Result<()> {
     if file.len() > MAX_FILE_SIZE {
         return Err(invalid());
     }
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    #[cfg(test)]
-    out.write_all(b"CAST\n")?;
+    let out = io::BufWriter::new(io::stdout().lock());
     let Ok(doc) = PdfDocument::load(file) else {
         return send(out, Header::Invalid, &[], &[]);
     };
