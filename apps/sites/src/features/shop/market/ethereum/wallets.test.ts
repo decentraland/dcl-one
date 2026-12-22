@@ -10,7 +10,7 @@ import { createOfferSign, createWalletSigner } from "./wallets";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const THIRDWEB: EthereumWallet = { kind: "thirdweb", session: "1" };
-const MAGIC: EthereumWallet = { kind: "magic", key: "pk_example_magic" };
+const MAGIC: EthereumWallet = { kind: "magic", key: "pk_example_magic", mark: "example-mark-1" };
 const tx: SignableTransaction = { chainId: TEST_CHAIN, nonce: 1, to: `0x${"c3".repeat(20)}`, data: "0x", value: 0n, gas: 21_000n, maxFeePerGas: 1n, maxPriorityFeePerGas: 1n };
 
 const GO = () => {};
@@ -90,13 +90,11 @@ describe("the wallet that signs a step", () => {
     expect(signer.signed).toEqual([tx]);
   });
 
-  it("should hand the wallet the attempt's guard, so an attempt that ended asks it nothing", async () => {
-    for (const wallet of [THIRDWEB, MAGIC]) {
-      const signer = testSigner();
-      const sign = createWalletSigner({ wallet: () => wallet, thirdweb: async () => signer, magic: async () => signer });
-      await expect((await sign(ACCOUNT, TEST_CHAIN)).signTransaction(tx, ENDED)).rejects.toThrow("the attempt ended");
-      expect(signer.signed).toEqual([]);
-    }
+  it.each([THIRDWEB, MAGIC])("should hand the wallet the attempt's guard, so an attempt that ended asks it nothing ($kind)", async (wallet) => {
+    const signer = testSigner();
+    const sign = createWalletSigner({ wallet: () => wallet, thirdweb: async () => signer, magic: async () => signer });
+    await expect((await sign(ACCOUNT, TEST_CHAIN)).signTransaction(tx, ENDED)).rejects.toThrow("the attempt ended");
+    expect(signer.signed).toEqual([]);
   });
 });
 
@@ -109,75 +107,134 @@ describe("a wallet that fails", () => {
     let now: EthereumWallet | null = wallet;
     return { read: () => now, change: () => void (now = OTHER_SIGN_IN) };
   };
+  /** Each wallet, with the sign-in changing while it fails or not. */
+  const CASES = [THIRDWEB, MAGIC].flatMap((wallet) => [
+    { wallet, changes: true, says: "the sign-in ended" },
+    { wallet, changes: false, says: "the wallet failed" },
+  ]);
 
-  it.each([THIRDWEB, MAGIC])("should say the sign-in ended when its signer can't be made after the sign-in changed, and the wallet's failure otherwise (%o)", async (wallet) => {
-    for (const changes of [true, false]) {
-      const account = changing(wallet);
-      const other = vi.fn();
-      const failing = async () => {
-        if (changes) account.change();
-        throw down;
-      };
-      const sign = createWalletSigner({ wallet: account.read, thirdweb: wallet.kind === "thirdweb" ? failing : other, magic: wallet.kind === "magic" ? failing : other });
-      const answer = await sign(ACCOUNT, TEST_CHAIN).catch((e: unknown) => e);
-      if (changes) expect(answer).toBeInstanceOf(SignInEndedError);
-      else expect(answer).toBe(down);
-      expect(other).not.toHaveBeenCalled();
-    }
+  it.each(CASES)("should say $says when its signer can't be made ($wallet.kind, sign-in changed: $changes)", async ({ wallet, changes }) => {
+    const account = changing(wallet);
+    const other = vi.fn();
+    const failing = async () => {
+      if (changes) account.change();
+      throw down;
+    };
+    const sign = createWalletSigner({ wallet: account.read, thirdweb: wallet.kind === "thirdweb" ? failing : other, magic: wallet.kind === "magic" ? failing : other });
+    const answer = await sign(ACCOUNT, TEST_CHAIN).catch((e: unknown) => e);
+    if (changes) expect(answer).toBeInstanceOf(SignInEndedError);
+    else expect(answer).toBe(down);
+    expect(other).not.toHaveBeenCalled();
   });
 
-  it.each([THIRDWEB, MAGIC])("should say the sign-in ended when its signature fails after the sign-in changed, and the wallet's failure otherwise (%o)", async (wallet) => {
-    for (const changes of [true, false]) {
-      const account = changing(wallet);
-      const other = vi.fn();
-      const failing = { address: ACCOUNT, signTransaction: async () => (changes && account.change(), Promise.reject(down)) };
-      const sign = createWalletSigner({ wallet: account.read, thirdweb: wallet.kind === "thirdweb" ? async () => failing : other, magic: wallet.kind === "magic" ? async () => failing : other });
-      const answer = await (await sign(ACCOUNT, TEST_CHAIN)).signTransaction(tx, GO).catch((e: unknown) => e);
-      if (changes) expect(answer).toBeInstanceOf(SignInEndedError);
-      else expect(answer).toBe(down);
-      expect(other).not.toHaveBeenCalled();
-    }
+  it.each(CASES)("should say $says when its signature fails ($wallet.kind, sign-in changed: $changes)", async ({ wallet, changes }) => {
+    const account = changing(wallet);
+    const other = vi.fn();
+    const failing = { address: ACCOUNT, signTransaction: async () => (changes && account.change(), Promise.reject(down)) };
+    const sign = createWalletSigner({ wallet: account.read, thirdweb: wallet.kind === "thirdweb" ? async () => failing : other, magic: wallet.kind === "magic" ? async () => failing : other });
+    const answer = await (await sign(ACCOUNT, TEST_CHAIN)).signTransaction(tx, GO).catch((e: unknown) => e);
+    if (changes) expect(answer).toBeInstanceOf(SignInEndedError);
+    else expect(answer).toBe(down);
+    expect(other).not.toHaveBeenCalled();
   });
 
-  it("should keep the attempt's own refusal, an ended review and a deadline what they are, even once the sign-in changed", async () => {
+  it.each(CASES)("should say $says when an offer's wallet fails ($wallet.kind, sign-in changed: $changes)", async ({ wallet, changes }) => {
+    const account = changing(wallet);
+    const other = vi.fn();
+    const failing = async () => {
+      if (changes) account.change();
+      throw down;
+    };
+    const sign = createOfferSign({ wallet: account.read, buildChainId: () => TEST_CHAIN, thirdweb: wallet.kind === "thirdweb" ? failing : other, magic: wallet.kind === "magic" ? failing : other });
+    const answer = await sign(typed, ACCOUNT, GO).catch((e: unknown) => e);
+    if (changes) expect(answer).toBeInstanceOf(SignInEndedError);
+    else expect(answer).toBe(down);
+    expect(other).not.toHaveBeenCalled();
+  });
+
+  /** A step whose wallet changes the sign-in, then (having asked the guard when `asks`) fails with `failure`. */
+  const failingAfterChange = (failure: unknown, asks: boolean) => {
+    const account = changing(THIRDWEB);
+    const failing = {
+      address: ACCOUNT,
+      signTransaction: async (_tx: SignableTransaction, asked: () => void) => {
+        account.change();
+        if (asks) asked();
+        throw failure;
+      },
+    };
+    return createWalletSigner({ wallet: account.read, thirdweb: async () => failing, magic: vi.fn() });
+  };
+
+  it("should keep the attempt's own refusal what it is, even once the sign-in changed", async () => {
     const own = new Error("the attempt ended");
-    for (const [guard, wallet, thrown] of [
-      [() => { throw own; }, null, own],
-      [GO, new ReviewEndedError(), null],
-      [GO, new DeadlineError(), null],
-    ] as const) {
-      const account = changing(THIRDWEB);
-      const failing = {
-        address: ACCOUNT,
-        signTransaction: async (_tx: SignableTransaction, asked: () => void) => {
-          account.change();
-          if (!wallet) asked();
-          throw wallet;
-        },
-      };
-      const sign = createWalletSigner({ wallet: account.read, thirdweb: async () => failing, magic: vi.fn() });
-      // The guard runs first, so the attempt's refusal reaches the wallet before the wallet's own check does.
-      const step = await sign(ACCOUNT, TEST_CHAIN);
-      await expect(step.signTransaction(tx, guard)).rejects.toBe(thrown ?? wallet);
-    }
+    // The guard runs first, so the attempt's refusal reaches the wallet before the wallet's own check does.
+    const step = await failingAfterChange(null, true)(ACCOUNT, TEST_CHAIN);
+    await expect(
+      step.signTransaction(tx, () => {
+        throw own;
+      }),
+    ).rejects.toBe(own);
   });
 
-  it("should say the sign-in ended when an offer's wallet fails after the sign-in changed, and the wallet's failure otherwise", async () => {
-    for (const wallet of [THIRDWEB, MAGIC]) {
-      for (const changes of [true, false]) {
-        const account = changing(wallet);
-        const other = vi.fn();
-        const failing = async () => {
-          if (changes) account.change();
-          throw down;
-        };
-        const sign = createOfferSign({ wallet: account.read, buildChainId: () => TEST_CHAIN, thirdweb: wallet.kind === "thirdweb" ? failing : other, magic: wallet.kind === "magic" ? failing : other });
-        const answer = await sign(typed, ACCOUNT, GO).catch((e: unknown) => e);
-        if (changes) expect(answer).toBeInstanceOf(SignInEndedError);
-        else expect(answer).toBe(down);
-        expect(other).not.toHaveBeenCalled();
-      }
-    }
+  it("should keep the attempt's deadline what it is, even once the sign-in changed", async () => {
+    const deadline = new DeadlineError();
+    const step = await failingAfterChange(null, true)(ACCOUNT, TEST_CHAIN);
+    await expect(
+      step.signTransaction(tx, () => {
+        throw deadline;
+      }),
+    ).rejects.toBe(deadline);
+  });
+
+  it("should keep a review the wallet saw end what it is, even once the sign-in changed", async () => {
+    const review = new ReviewEndedError();
+    const step = await failingAfterChange(review, false)(ACCOUNT, TEST_CHAIN);
+    await expect(step.signTransaction(tx, GO)).rejects.toBe(review);
+  });
+
+  it("should say the sign-in ended when the wallet's own timeout comes after the sign-in changed", async () => {
+    const step = await failingAfterChange(new DeadlineError(), false)(ACCOUNT, TEST_CHAIN);
+    await expect(step.signTransaction(tx, GO)).rejects.toBeInstanceOf(SignInEndedError);
+  });
+
+  it("should keep the wallet's own timeout the wallet's failure on the same sign-in", async () => {
+    const timeout = new DeadlineError();
+    const failing = { address: ACCOUNT, signTransaction: async () => Promise.reject(timeout) };
+    const step = await createWalletSigner({ wallet: () => THIRDWEB, thirdweb: async () => failing, magic: vi.fn() })(ACCOUNT, TEST_CHAIN);
+    await expect(step.signTransaction(tx, GO)).rejects.toBe(timeout);
+  });
+
+  it("should report the attempt's own refusal when the attempt ended while the wallet signed, and the wallet then failed", async () => {
+    const review = new ReviewEndedError();
+    let live = true;
+    const failing = {
+      address: ACCOUNT,
+      signTransaction: async (_tx: SignableTransaction, asked: () => void) => {
+        asked();
+        live = false;
+        throw down;
+      },
+    };
+    const step = await createWalletSigner({ wallet: () => THIRDWEB, thirdweb: async () => failing, magic: vi.fn() })(ACCOUNT, TEST_CHAIN);
+    const guard = () => {
+      if (!live) throw review;
+    };
+    await expect(step.signTransaction(tx, guard)).rejects.toBe(review);
+  });
+
+  it("should report the attempt's own refusal when an offer's attempt ended while its wallet signed, and the wallet then failed", async () => {
+    const review = new ReviewEndedError();
+    let live = true;
+    const thirdweb = async () => {
+      live = false;
+      throw down;
+    };
+    const sign = createOfferSign({ wallet: () => THIRDWEB, buildChainId: () => TEST_CHAIN, thirdweb, magic: vi.fn() });
+    const guard = () => {
+      if (!live) throw review;
+    };
+    await expect(sign(typed, ACCOUNT, guard)).rejects.toBe(review);
   });
 
   it("should keep the attempt's own refusal what it is when Magic passes it on for an offer", async () => {

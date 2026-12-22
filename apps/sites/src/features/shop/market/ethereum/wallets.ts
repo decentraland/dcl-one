@@ -3,13 +3,13 @@
 // one. A wallet that refuses, fails or takes too long ends the step: the other is never tried. The wallet must still be
 // the same one on the same sign-in right before it is asked and once it answered, or its answer is dropped. Right before
 // it is asked, the attempt's own guard (its deadline, its review) is asked too, by the wallet itself. A wallet that fails
-// after the sign-in changed is reported as the sign-in having ended, never retried and never handed to the other wallet.
+// is never retried and never handed to the other wallet: once the attempt ended meanwhile (its review closed, its deadline
+// passed) it is reported as the attempt's own refusal, and after the sign-in changed as the sign-in having ended.
 import type { Hex } from "viem";
 
 import { ReviewEndedError } from "@shop/model/review";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { sameEthereumWallet, type EthereumWallet } from "./capability";
-import { DeadlineError } from "./deadline";
 import { forgetMagicExcept } from "./magic";
 import { forgetWalletsExcept as forgetThirdwebExcept, SignInEndedError, type SignerFactory } from "./thirdweb";
 
@@ -39,13 +39,21 @@ function remembering(guard: () => void) {
   };
 }
 
+const GO = () => {};
+
 /**
- * What a wallet's rejection is reported as. The attempt's own refusal (what its guard threw, an ended review, a deadline)
- * and a sign-in the wallet saw end stay what they are. Anything else is the wallet's failure, unless the wallet picked is
- * no longer the account's by then: that is evidence the sign-in ended, and it says so.
+ * What a wallet's rejection is reported as. The attempt's own refusal stays what it is: what its guard threw (its deadline,
+ * its review), or throws when asked again once the wallet failed (an attempt that ended while the wallet signed). So do a
+ * sign-in and a review the wallet saw end. Anything else is the wallet's failure, its own timeouts included, unless the
+ * wallet picked is no longer the account's by then: that is evidence the sign-in ended, and it says so.
  */
-function rejection(e: unknown, own: (e: unknown) => boolean, moved: () => boolean): unknown {
-  if (e instanceof SignInEndedError || e instanceof ReviewEndedError || e instanceof DeadlineError || own(e)) return e;
+function rejection(e: unknown, own: (e: unknown) => boolean, moved: () => boolean, guard: () => void = GO): unknown {
+  if (e instanceof SignInEndedError || e instanceof ReviewEndedError || own(e)) return e;
+  try {
+    guard();
+  } catch (stopped) {
+    return stopped;
+  }
   return moved() ? ended() : e;
 }
 
@@ -79,7 +87,7 @@ export function createWalletSigner(deps: WalletSignerDeps): SignerFactory {
         try {
           raw = await inner.signTransaction(tx, asked.ask);
         } catch (e) {
-          throw rejection(e, asked.threw, moved);
+          throw rejection(e, asked.threw, moved, guard);
         }
         still();
         return raw;
@@ -120,7 +128,7 @@ export function createOfferSign(deps: OfferSignDeps) {
         signature = await deps.magic(typedData, account, deps.buildChainId(), chosen.key, asked.ask);
       }
     } catch (e) {
-      throw rejection(e, asked.threw, moved);
+      throw rejection(e, asked.threw, moved, guard);
     }
     check();
     return signature;

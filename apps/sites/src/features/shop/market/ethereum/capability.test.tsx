@@ -9,7 +9,7 @@ import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { REMOTE_FLAG } from "@shop/discovery/lib/rolloutFlags";
 import { evmAddress } from "@shop/model/address";
-import { markMagicSession } from "@/data/lib/auth/magic-session";
+import { magicSessionMark, markMagicSession } from "@/data/lib/auth/magic-session";
 import { forgetSignIn, recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb/session";
 import { fixtureHost, type SessionKind } from "../../discovery/fixtures";
@@ -69,9 +69,18 @@ describe("the Ethereum capability of an email account", () => {
   describe("when the account signed in through Magic", () => {
     beforeEach(() => magicSignIn());
 
+    it("should be another wallet once the account signs in through Magic again, with the same key", () => {
+      flags(true, true);
+      const before = ethereumWalletNow(ACCOUNT);
+      markMagicSession();
+      const after = ethereumWalletNow(ACCOUNT);
+      expect(after).toMatchObject({ kind: "magic", key: KEY });
+      expect(sameEthereumWallet(before, after)).toBe(false);
+    });
+
     it("should be Magic, with this page's key, only with both switches on", () => {
       flags(true, true);
-      expect(ethereumWalletNow(ACCOUNT)).toEqual({ kind: "magic", key: KEY });
+      expect(ethereumWalletNow(ACCOUNT)).toEqual({ kind: "magic", key: KEY, mark: magicSessionMark() });
       flags(true, false);
       expect(ethereumWalletNow(ACCOUNT)).toBeNull();
       flags(false, true);
@@ -140,13 +149,17 @@ describe("the Ethereum capability of an email account", () => {
   });
 
   describe("when two wallets are compared", () => {
+    it("should tell a new Magic sign-in of the same account and key from the one before, as the signer does", () => {
+      expect(sameEthereumWallet({ kind: "magic", key: KEY, mark: "1" }, { kind: "magic", key: KEY, mark: "2" })).toBe(false);
+    });
+
     it("should be the same only for the same kind and sign-in", () => {
-      expect(sameEthereumWallet({ kind: "magic", key: KEY }, { kind: "magic", key: KEY })).toBe(true);
-      expect(sameEthereumWallet({ kind: "magic", key: KEY }, { kind: "magic", key: "pk_example_other" })).toBe(false);
+      expect(sameEthereumWallet({ kind: "magic", key: KEY, mark: "1" }, { kind: "magic", key: KEY, mark: "1" })).toBe(true);
+      expect(sameEthereumWallet({ kind: "magic", key: KEY, mark: "1" }, { kind: "magic", key: "pk_example_other", mark: "1" })).toBe(false);
       expect(sameEthereumWallet({ kind: "thirdweb", session: "1" }, { kind: "thirdweb", session: "1" })).toBe(true);
       expect(sameEthereumWallet({ kind: "thirdweb", session: "1" }, { kind: "thirdweb", session: "2" })).toBe(false);
-      expect(sameEthereumWallet({ kind: "thirdweb", session: "1" }, { kind: "magic", key: KEY })).toBe(false);
-      expect(sameEthereumWallet({ kind: "magic", key: KEY }, null)).toBe(false);
+      expect(sameEthereumWallet({ kind: "thirdweb", session: "1" }, { kind: "magic", key: KEY, mark: "1" })).toBe(false);
+      expect(sameEthereumWallet({ kind: "magic", key: KEY, mark: "1" }, null)).toBe(false);
       expect(sameEthereumWallet(null, null)).toBe(false);
     });
   });

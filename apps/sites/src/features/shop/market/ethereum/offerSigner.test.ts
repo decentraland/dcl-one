@@ -115,22 +115,23 @@ describe("an email account's offer on Ethereum", () => {
     await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
   });
 
-  it("should say the sign-in ended when thirdweb fails after the account's wallet changed, and the wallet failed otherwise", async () => {
-    for (const [changes, reason] of [[true, "capability"], [false, "signer"]] as const) {
-      let current: { kind: "thirdweb"; session: string } = { kind: "thirdweb", session: "one sign-in" };
-      const magic = vi.fn();
-      const thirdweb = vi.fn(async () => {
-        if (changes) current = { kind: "thirdweb", session: "another sign-in" };
-        throw new Error("thirdweb is down");
-      });
-      const picked = createOfferSign({ wallet: () => current, buildChainId: () => CHAIN.ETHEREUM, thirdweb, magic });
-      await expect(make(bid(), {}, wallet(createOfferSigner({ buildChainId: () => CHAIN.ETHEREUM, capable: () => capable, sign: picked })))).rejects.toMatchObject({ reason });
-      expect(thirdweb).toHaveBeenCalledOnce();
-      // Nothing falls back to Magic or to the everyday signer.
-      expect(magic).not.toHaveBeenCalled();
-      expect(everyday).not.toHaveBeenCalled();
-      expect(asked).not.toHaveBeenCalled();
-    }
+  it.each([
+    ["the sign-in ended when thirdweb fails after the account's wallet changed", true, "capability"],
+    ["the wallet failed when thirdweb fails on the same sign-in", false, "signer"],
+  ] as const)("should say %s", async (_, changes, reason) => {
+    let current: { kind: "thirdweb"; session: string } = { kind: "thirdweb", session: "one sign-in" };
+    const magic = vi.fn();
+    const thirdweb = vi.fn(async () => {
+      if (changes) current = { kind: "thirdweb", session: "another sign-in" };
+      throw new Error("thirdweb is down");
+    });
+    const picked = createOfferSign({ wallet: () => current, buildChainId: () => CHAIN.ETHEREUM, thirdweb, magic });
+    await expect(make(bid(), {}, wallet(createOfferSigner({ buildChainId: () => CHAIN.ETHEREUM, capable: () => capable, sign: picked })))).rejects.toMatchObject({ reason });
+    expect(thirdweb).toHaveBeenCalledOnce();
+    // Nothing falls back to Magic or to the everyday signer.
+    expect(magic).not.toHaveBeenCalled();
+    expect(everyday).not.toHaveBeenCalled();
+    expect(asked).not.toHaveBeenCalled();
   });
 
   it("should be refused where no host handed the wallet a signer of offers", async () => {
@@ -183,7 +184,7 @@ describe("an offer on Ethereum signed through Magic", () => {
     const signOffer = createOfferSigner({
       buildChainId: () => CHAIN.ETHEREUM,
       capable: () => true,
-      sign: createOfferSign({ wallet: () => ({ kind: "magic", key: "pk_example_magic" }), buildChainId: () => CHAIN.ETHEREUM, thirdweb: () => null, magic: magicSignTypedData }),
+      sign: createOfferSign({ wallet: () => ({ kind: "magic", key: "pk_example_magic", mark: "example-mark-1" }), buildChainId: () => CHAIN.ETHEREUM, thirdweb: () => null, magic: magicSignTypedData }),
     });
     return createBidTrade(
       {

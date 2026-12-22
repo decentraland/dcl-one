@@ -779,22 +779,27 @@ describe("bids are MANA only", () => {
       }
     });
 
-    it("signs and sends nothing of it once its owner signed in again while the offer was read, holding the permission or not", async () => {
+    const session = (token: string) => (address: string) => setThirdwebSession({ token, address });
+
+    it.each([
+      ["without the permission", [] as string[]],
+      ["holding the permission", [NEWEST]],
+    ])("signs and sends nothing of it once its owner signed in again while the offer was read, %s", async (_, approved) => {
       onTestFinished(() => setThirdwebSession(null));
-      const session = (token: string) => (address: string) => setThirdwebSession({ token, address });
-      for (const approved of [[], [NEWEST]]) {
-        const intents: unknown[] = [];
-        const done = await accept((t) => t, { approved, bound: (intent) => void intents.push(intent), signIn: session("example-session-1"), onTradeRead: session("example-session-2") });
-        expect((done as { error?: unknown }).error, `holding ${approved.length}`).toBeInstanceOf(ReviewEndedError);
-        expect([intents, done.signs, done.sends, done.approvals], `holding ${approved.length}`).toEqual([[], 0, 0, []]);
-      }
-      // The sign-in it began under, still there as the offer is read: the owner accepts it.
-      const kept = await accept((t) => t, { approved: [], bound: () => {}, signIn: session("example-session-1"), onTradeRead: session("example-session-1") });
+      const intents: unknown[] = [];
+      const done = await accept((t) => t, { approved, bound: (intent) => void intents.push(intent), signIn: session("example-session-1"), onTradeRead: session("example-session-2") });
+      expect((done as { error?: unknown }).error).toBeInstanceOf(ReviewEndedError);
+      expect([intents, done.signs, done.sends, done.approvals]).toEqual([[], 0, 0, []]);
+    });
+
+    it.each([
+      ["asks for the permission and accepts it, without the permission", [] as string[], [[NEWEST, true]]],
+      ["accepts it, holding the permission", [NEWEST], []],
+    ])("still under the sign-in it began with as the offer is read, %s", async (_, approved, approvals) => {
+      onTestFinished(() => setThirdwebSession(null));
+      const kept = await accept((t) => t, { approved, bound: () => {}, signIn: session("example-session-1"), onTradeRead: session("example-session-1") });
       expect(kept).not.toHaveProperty("error");
-      expect([kept.approvals, kept.acceptedOn]).toEqual([[[NEWEST, true]], [NEWEST]]);
-      const held = await accept((t) => t, { approved: [NEWEST], bound: () => {}, signIn: session("example-session-1"), onTradeRead: session("example-session-1") });
-      expect(held).not.toHaveProperty("error");
-      expect([held.approvals, held.acceptedOn]).toEqual([[], [NEWEST]]);
+      expect([kept.approvals, kept.acceptedOn]).toEqual([approvals, [NEWEST]]);
     });
 
     it("asks about, approves and accepts on the marketplace an older offer was signed for", async () => {
