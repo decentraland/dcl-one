@@ -73,6 +73,30 @@ class Review(unittest.TestCase):
             with patch.object(Path, "read_text", mutated), self.assertRaises(ValueError):
                 check()
 
+    def test_group_width_resets_are_required(self):
+        path = staged.MARKET / "chain_group.rs"
+        original = Path.read_text
+        source = original(path)
+        renew = "width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);"
+        before_read = source[source.index("        if readers != initial_members {"):
+                             source.index("        walking.sort_by_key(|w| w.member.slot);")]
+        after_commit = source[source.index("        if survivors.len() != readers {"):
+                              source.index("        walking = survivors;")]
+        for reset in [before_read, after_commit]:
+            self.assertEqual(source.count(reset), 1)
+            self.assertEqual(reset.count(renew), 1)
+            for edited in [source.replace(reset, ""), source.replace(reset, reset.replace(renew, "")),
+                           source.replace(reset, reset.replace(renew, "// " + renew)),
+                           source.replace(reset, reset.replace("!=", "=="))]:
+                staged.adaptive()
+                with patch.object(Path, "read_text", lambda at: edited if at == path else original(at)), \
+                        self.assertRaisesRegex(ValueError, "guard"):
+                    staged.adaptive()
+        late = source.replace(before_read, "").replace("        let walker::VerifiedWindow {", before_read + "        let walker::VerifiedWindow {")
+        with patch.object(Path, "read_text", lambda at: late if at == path else original(at)), \
+                self.assertRaisesRegex(ValueError, "guard"):
+            staged.adaptive()
+
     def test_generation_guard_rejects_unmodeled_inputs(self):
         source = (staged.FOLD / "mod.rs").read_text()
         staged.generation(source)
