@@ -72,15 +72,17 @@ reports. The spec's realm fails the files' first GETs.
 
 `audio`, parcel `0,32`, spawn at `(8, 0, 4)` facing the emitters: the scene of
 `specs/audio-events.test.ts`, in the workspace but not in `SCENES`, so without a reference, and
-left out of the visual specs' realm, so its sound plays only beside its own spec. Four boxes,
+left out of the visual specs' realm, so its sound plays only beside its own spec. Five boxes,
 each an emitter: `clip` (at `(4, 1.5, 8)`), an `AudioSource` that plays
-`assets/audio/tone_440_3s.mp3` once (3 s of a 440 Hz tone); `bad clip` (at `(4, 1.5, 12)`), an
+`assets/audio/tone_440_3s.mp3` once (3 s of a 440 Hz tone); `fading clip` (at `(8, 1.5, 12)`),
+an `AudioSource` that plays a copy of that tone (`assets/audio/tone_440_fade.mp3`) once while
+the scene writes its volume in every tick, as a fade does; `bad clip` (at `(4, 1.5, 12)`), an
 `AudioSource` of a path the scene's content does not have; `stream` (at `(8, 1.5, 8)`), an
 `AudioStream` of the scene's own `assets/audio/tone_440_loop.mp3` (the same tone for 20 s); and
-`bad stream` (at `(12, 1.5, 8)`), an `AudioStream` of a url nothing serves. `audio/generate-fixture.sh` writes both files with ffmpeg. It logs `audio ready` once all
+`bad stream` (at `(12, 1.5, 8)`), an `AudioStream` of a url nothing serves. `audio/generate-fixture.sh` writes the files with ffmpeg. It logs `audio ready` once all
 exist, `audio <name> state=<MediaState>` (`MS_LOADING`, `MS_PLAYING`, ...) for every `AudioEvent`
-the engine appends, in order, and `audio clip playing=<bool>` whenever the clip's `playing`
-changes, which the engine sets to false when the clip ends.
+the engine appends, in order, and `audio clip playing=<bool>` or `audio fading clip playing=<bool>`
+whenever that clip's `playing` changes, which the engine sets to false when the clip ends.
 
 `bin/`, `node_modules/` and the other build outputs are ignored. The `.glb`, `.png`, `.jpg`,
 `.webm` and `.mp3` assets are in Git LFS.

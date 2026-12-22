@@ -3,7 +3,7 @@
   "runtimeVersion": "7",
   "display": {
     "title": "audio",
-    "description": "Scene audio: an AudioSource clip that ends, one whose file is missing, an AudioStream and an unreachable AudioStream, and the AudioEvents they report"
+    "description": "Scene audio: an AudioSource clip that ends, one its scene writes in every tick, one whose file is missing, an AudioStream and an unreachable AudioStream, and the AudioEvents they report"
   },
   "owner": "",
   "contact": {

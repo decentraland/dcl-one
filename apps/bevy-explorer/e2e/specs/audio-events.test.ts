@@ -1,20 +1,24 @@
 // Audio events: unity-explorer's AudioEventsSystemShould tests, as far as a scene can show them, as
 // the table below classes them. The `audio` scene (`scenes/audio`) plays a clip that ends, a clip
-// whose file it lacks, a stream and a stream nothing serves, and logs every `AudioEvent` the engine
-// appends to each
-// (`audio <name> state=<MediaState>`) and each change of the clip's `playing`
-// (`audio clip playing=<bool>`).
+// whose volume it writes in every tick, a clip whose file it lacks, a stream and a stream nothing
+// serves, and logs every `AudioEvent` the engine appends to each
+// (`audio <name> state=<MediaState>`) and each change of the two clips' `playing`
+// (`audio clip playing=<bool>`, `audio fading clip playing=<bool>`).
 //
 // | Unity test | Here | Class |
 // | --- | --- | --- |
-// | WriteBackNaturalFinishExactlyOnce | the clip ends: `playing=false` written back once, its url and loop kept | Port |
+// | WriteBackNaturalFinishExactlyOnce | the clip ends: `playing=false` written back, its url and loop kept, and the clip does not play again; that the write-back is sent once is the engine's unit test | Port |
 // | NotEmitEventsWhenStateIsUnchanged | the clip reports Loading, Playing, Ready, each once; no stream repeats a state | Port |
 // | ReportErrorWhenClipLoadingFailed, ReportErrorWhenConsumedPromiseProducedNoClip | a clip whose path the scene's content lacks reports Error and never plays; an unreachable stream reports Error | Port |
 // | NotWriteBackWhenSceneStoppedPlayback, NotWriteBackLoopingAudioSource, DetectNaturalFinishOnlyOnPlayingToReadyTransitionOfNonLoopingPlayingSource | | Gap: the engine's unit tests cover them; the scene shows one clip |
 // | NotEmitAudioEventForVideoPlayerOnlyEntity | | Gap: only an entity with an AudioSource is read for clip events |
 //
-// | Scenario                     | Session                      | Needs           |
-// | audio events reach the scene | guest, on the loopback realm | the scene built |
+// Beside those tests, `fading clip` shows a scene that writes its AudioSource in every tick, as a
+// fade does: a write lands in every frame around the clip's end, and the clip still reports its end,
+// has `playing=false` written back and does not play again.
+//
+// | Scenario                     | Session                      | Needs                                                           |
+// | audio events reach the scene | guest, on the loopback realm | the scene built; on the standalone, an audio output device      |
 //
 // The scenario boots a guest on a loopback realm of its own (`driver/realm.ts`) that serves
 // `scenes/audio`, points the scene commands at the scene with `/set_scene`, and reads the scene's
@@ -36,11 +40,15 @@ const SCENE_TITLE = 'audio'
 const CLIP_URL = 'assets/audio/tone_440_3s.mp3'
 /** A path the scene's content does not have. */
 const MISSING_CLIP_URL = 'assets/audio/missing.mp3'
+/** The clip whose volume the scene writes in every tick. */
+const FADING_CLIP_URL = 'assets/audio/tone_440_fade.mp3'
+/** The states of a clip that loads, plays once and ends. */
+const PLAYED_ONCE = ['MS_LOADING', 'MS_PLAYING', 'MS_READY']
 /** The scene's boot and the clip's load, 3 s of play and end, and the streams' first open. */
 const EVENTS_TIMEOUT_MS = 60_000
 /** The unreachable stream's last state, once it has given up. */
 const LAST_ERROR_TIMEOUT_MS = 10_000
-/** Longer than the second a repeated state or a second write-back would need to show. */
+/** Longer than the second a repeated state or a clip that plays again would need to show. */
 const SETTLE_MS = 1_500
 /** Every wait below at its longest (the scene, the events and, on the web, the reopens), with slack. */
 const SCENARIO_TIMEOUT_MS = 3 * EVENTS_TIMEOUT_MS + LAST_ERROR_TIMEOUT_MS + SETTLE_MS + 30_000
@@ -75,8 +83,9 @@ const states = (logs: string[], name: string): string[] =>
 /** The states that follow the same state. */
 const repeats = (list: string[]): string[] => list.filter((state, i) => i > 0 && state === list[i - 1])
 
-/** The values the scene logged for the clip's `playing`, in order (`audio clip playing=false`). */
-const playingValues = (logs: string[]): string[] => logs.flatMap((line) => line.match(/audio clip playing=(\w+)/)?.[1] ?? [])
+/** The values the scene logged for a clip's `playing`, in order (`audio clip playing=false`). */
+const playingValues = (logs: string[], name: string): string[] =>
+  logs.flatMap((line) => line.match(new RegExp(`audio ${name} playing=(\\w+)`))?.[1] ?? [])
 
 scenario(
   'audio events reach the scene',
@@ -101,17 +110,21 @@ scenario(
     const logs = await until(
       () => explorer.sceneLogs(200),
       (lines) => {
-        const clip = states(lines, 'clip')
-        const clipDone = clip.includes('MS_ERROR') || (clip.includes('MS_PLAYING') && clip.at(-1) === 'MS_READY')
+        const clipDone = (name: string) => {
+          const clip = states(lines, name)
+          return clip.includes('MS_ERROR') || (clip.includes('MS_PLAYING') && clip.at(-1) === 'MS_READY')
+        }
         const badClipDone = states(lines, 'bad clip').includes('MS_ERROR')
-        return clipDone && badClipDone && settled(states(lines, 'stream')) && states(lines, 'bad stream').includes('MS_ERROR')
+        return clipDone('clip') && clipDone('fading clip') && badClipDone && settled(states(lines, 'stream')) && states(lines, 'bad stream').includes('MS_ERROR')
       },
-      { timeoutMs: EVENTS_TIMEOUT_MS, intervalMs: 500, what: 'the clip to play and end, the missing clip to fail, the stream to play and the unreachable stream to fail' }
+      { timeoutMs: EVENTS_TIMEOUT_MS, intervalMs: 500, what: 'both clips to play and end, the missing clip to fail, the stream to play and the unreachable stream to fail' }
     )
-    for (const name of ['clip', 'bad clip', 'stream', 'bad stream']) t.diagnostic(`${name}: ${states(logs, name).join(', ')}`)
+    for (const name of ['clip', 'fading clip', 'bad clip', 'stream', 'bad stream']) t.diagnostic(`${name}: ${states(logs, name).join(', ')}`)
 
-    // The clip: Loading, Playing once its play has started, Ready once it ends; nothing twice.
-    assert.deepEqual(states(logs, 'clip'), ['MS_LOADING', 'MS_PLAYING', 'MS_READY'])
+    // The clips: Loading, Playing once the play has started, Ready once it ends; nothing twice.
+    // The scene's write of the fading clip in every tick hides neither its end nor plays it again.
+    assert.deepEqual(states(logs, 'clip'), PLAYED_ONCE)
+    assert.deepEqual(states(logs, 'fading clip'), PLAYED_ONCE)
 
     // The write-back: the clip's AudioSource reads playing=false, its other fields kept; the
     // missing clip's is as the scene wrote it.
@@ -125,14 +138,22 @@ scenario(
     t.diagnostic(`clip source after its end: ${JSON.stringify(source)}`)
     assert.equal(source.playing, false, 'the engine wrote playing=false back after the clip ended')
     assert.equal(source.loop, false, 'the write-back kept loop')
+    const fading = sources.get(FADING_CLIP_URL)
+    assert.ok(fading, `the scene has no AudioSource for ${FADING_CLIP_URL}`)
+    t.diagnostic(`fading clip source after its end: ${JSON.stringify(fading)}`)
+    assert.equal(fading.playing, false, "the engine wrote playing=false back after the fading clip ended, over the scene's writes")
     assert.equal(sources.get(MISSING_CLIP_URL)?.playing, true, 'a clip that never played is not written back')
     const later = await explorer.sceneLogs(200)
     assert.ok(later.some((line) => line.includes('audio clip playing=false')), 'the scene never saw playing=false')
+    assert.ok(later.some((line) => line.includes('audio fading clip playing=false')), 'the scene never saw playing=false for the fading clip')
     // `/media_state` lists every scene's clips: this scene's rows, by clip.
     const rows = (await explorer.mediaState()).clips.filter((clip) => clip.scene === SCENE_TITLE)
     const row = rows.find((clip) => clip.clip === CLIP_URL)
     assert.ok(row, `/media_state lists no clip ${CLIP_URL} for the scene`)
     assert.deepEqual([row.requested, row.playing, row.loadState, row.lastEvent], [false, false, 'Loaded', 'MS_READY'])
+    const fadingRow = rows.find((clip) => clip.clip === FADING_CLIP_URL)
+    assert.ok(fadingRow, `/media_state lists no clip ${FADING_CLIP_URL} for the scene`)
+    assert.deepEqual([fadingRow.requested, fadingRow.playing, fadingRow.loadState, fadingRow.lastEvent], [false, false, 'Loaded', 'MS_READY'])
 
     // The missing clip: its load fails, which the scene reads as an error; it never plays.
     const badClip = states(logs, 'bad clip')
@@ -158,13 +179,16 @@ scenario(
       what: 'the unreachable stream to log MS_ERROR last'
     })
 
-    // Once, not again: everything has settled, so a state sent a second time or a second
-    // write-back would show within the next second.
+    // Not again: everything has settled, so a state sent a second time or a clip that plays
+    // again would show within the next second. A second identical write-back would not: the
+    // scene logs `playing` only when it changes, and the engine's unit tests cover that.
     await sleep(SETTLE_MS)
     const end = await explorer.sceneLogs(200)
     t.diagnostic(`bad stream at the end: ${states(end, 'bad stream').join(', ')}`)
-    assert.deepEqual(states(end, 'clip'), ['MS_LOADING', 'MS_PLAYING', 'MS_READY'], 'the clip reported a state again')
-    assert.deepEqual(playingValues(end), ['true', 'false'], "the clip's playing changed again after its end")
+    for (const name of ['clip', 'fading clip']) {
+      assert.deepEqual(states(end, name), PLAYED_ONCE, `the ${name} reported a state again`)
+      assert.deepEqual(playingValues(end, name), ['true', 'false'], `the ${name}'s playing changed again after its end`)
+    }
     for (const name of ['bad clip', 'stream', 'bad stream']) assert.deepEqual(repeats(states(end, name)), [], `${name} repeated a state`)
   },
   { session: SESSION, closeSession: true, timeoutMs: SCENARIO_TIMEOUT_MS }
