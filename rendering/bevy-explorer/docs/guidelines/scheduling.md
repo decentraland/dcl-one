@@ -219,7 +219,7 @@ the scene lifecycle. `Broadcast` runs after `TransformPropagate`:
 | `SpringBones` | Spring-bone simulation of wearables' own bones, from post-IK poses computed from local transforms |
 | `Nametag` | Nametag positioning from post-IK globals |
 | `AttachSync` | Avatar-attach and scene-proxy position sync |
-| `Billboard` | Billboard orientation, facing this frame's camera |
+| `Billboard` | Billboard orientation, facing this frame's camera. Here and in `EarlyBillboard`, a billboard less than 0.25 m from the camera, or from its target entity when it has one, keeps the rotation it has, in every mode: one its scene writes there stays as written |
 | `CameraFit` | Geometry fitted to a camera's final projection, after bevy's `CameraUpdateSystem` (a resize resets a projection's aspect ratio there) |
 | `PostProcessing` | Cameras' tonemapping, colour grading, bloom and depth of field, written from their `CameraLook` with scenes' settings over it, after every writer of a look and after `CameraUpdate` |
 | `Broadcast` | The local player's frame as it goes out, from the pose `PlayerUpdate`, `CameraUpdate` and the head sync wrote this frame, never the frame before's: `broadcast_position`, the player's teleports offered to the Pulse pacer, the frame's silence probes, and the debug self replica's own sender |

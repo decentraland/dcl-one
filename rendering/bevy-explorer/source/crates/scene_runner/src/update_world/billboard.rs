@@ -94,6 +94,10 @@ impl From<PbBillboard> for Billboard {
     }
 }
 
+/// Metres. Closer than this to what it faces, a billboard keeps its rotation: a small move of
+/// either one there swings the direction between them.
+const MINIMUM_DISTANCE_TO_ROTATE: f32 = 0.25;
+
 fn rotations_equal(a: Quat, b: Quat) -> bool {
     const EPSILON: f32 = 1e-5;
     let aligned = if a.dot(b) < 0.0 { -b } else { b };
@@ -139,6 +143,13 @@ pub(crate) fn update_billboards(
         let (_, target_g_rotation, target_g_translation) =
             target_global_transform.to_scale_rotation_translation();
 
+        let target_direction = target_g_translation - global_transform.translation();
+        if target_direction.length_squared()
+            < MINIMUM_DISTANCE_TO_ROTATE * MINIMUM_DISTANCE_TO_ROTATE
+        {
+            continue;
+        }
+
         // get reference frame
         let frame = global_transforms.get(parent.parent()).unwrap();
 
@@ -147,7 +158,6 @@ pub(crate) fn update_billboards(
 
         // overwrite only the requested axes
         let (mut yaw, mut pitch, mut roll) = g_rotation.to_euler(EulerRot::YXZ);
-        let target_direction = target_g_translation - g_translation;
         if billboard.mode.yaw() {
             yaw = target_direction.x.atan2(target_direction.z);
         }
@@ -176,6 +186,8 @@ pub(crate) fn update_billboards(
 
 #[cfg(test)]
 mod tests {
+    use bevy::transform::plugins::propagate_transforms;
+
     use super::*;
 
     fn setup_billboard_app(
@@ -345,6 +357,208 @@ mod tests {
             angular_err < 1e-4,
             "slow camera drift exceeded tolerance: angular_err={angular_err}"
         );
+    }
+
+    // the dead zone is measured in the world, so the parent moves and scales the billboard
+    const PARENT: Transform = Transform {
+        translation: Vec3::new(8.0, 1.0, 8.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::splat(4.0),
+    };
+    const BILLBOARD_LOCAL: Vec3 = Vec3::new(0.5, 0.25, -0.5);
+    const BILLBOARD_WORLD: Vec3 = Vec3::new(10.0, 2.0, 6.0);
+
+    fn scene_rotation() -> Quat {
+        Quat::from_euler(EulerRot::YXZ, 0.9, 0.3, -0.2)
+    }
+
+    fn camera_near_billboard(direction: Vec3, distance: f32) -> Transform {
+        Transform::from_translation(BILLBOARD_WORLD + direction.normalize() * distance)
+            .with_rotation(Quat::from_euler(EulerRot::YXZ, 0.3, -0.2, 0.4))
+    }
+
+    fn dead_zone_app(camera_transform: Transform, mode: u32) -> (App, Entity, Entity) {
+        setup_billboard_app(
+            PARENT,
+            Transform::from_translation(BILLBOARD_LOCAL).with_rotation(scene_rotation()),
+            camera_transform,
+            BillboardMode(mode),
+        )
+    }
+
+    fn rotation(app: &App, entity: Entity) -> Quat {
+        app.world().get::<Transform>(entity).unwrap().rotation
+    }
+
+    /// Runs a frame and returns whether it wrote the billboard's transform.
+    fn frame_writes(app: &mut App, billboard: Entity) -> bool {
+        app.world_mut().increment_change_tick();
+        let before = app.world().read_change_tick();
+        app.update();
+        let after = app.world().read_change_tick();
+        app.world()
+            .entity(billboard)
+            .get_ref::<Transform>()
+            .unwrap()
+            .last_changed()
+            .is_newer_than(before, after)
+    }
+
+    #[test]
+    fn every_mode_turns_outside_the_dead_zone() {
+        for mode in 1..=BillboardMode::ALL {
+            let camera = camera_near_billboard(Vec3::new(1.0, 2.0, -2.0), 0.26);
+            let (mut app, _, billboard) = dead_zone_app(camera, mode);
+            assert!(frame_writes(&mut app, billboard), "mode {mode}");
+            assert!(
+                !rotations_equal(rotation(&app, billboard), scene_rotation()),
+                "mode {mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn billboard_turns_at_exactly_the_dead_zone_distance() {
+        let camera = camera_near_billboard(Vec3::X, 0.25);
+        let (mut app, _, billboard) = dead_zone_app(camera, BillboardMode::ALL);
+        assert!(frame_writes(&mut app, billboard));
+    }
+
+    #[test]
+    fn billboard_created_in_the_dead_zone_keeps_the_scene_rotation() {
+        for mode in 1..=BillboardMode::ALL {
+            let camera = camera_near_billboard(Vec3::new(1.0, 2.0, -2.0), 0.24);
+            let (mut app, _, billboard) = dead_zone_app(camera, mode);
+            assert!(!frame_writes(&mut app, billboard), "mode {mode}");
+            assert_eq!(rotation(&app, billboard), scene_rotation(), "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn billboard_keeps_its_last_facing_while_the_camera_moves_in_the_dead_zone() {
+        for mode in 1..=BillboardMode::ALL {
+            let outside = camera_near_billboard(Vec3::new(1.0, 2.0, -2.0), 3.0);
+            let (mut app, camera, billboard) = dead_zone_app(outside, mode);
+            app.update();
+            let last_facing = rotation(&app, billboard);
+            assert!(!rotations_equal(last_facing, scene_rotation()));
+
+            for direction in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::new(-1.0, -1.0, 1.0)] {
+                *app.world_mut().get_mut::<Transform>(camera).unwrap() =
+                    camera_near_billboard(direction, 0.24).with_rotation(Quat::IDENTITY);
+                assert!(!frame_writes(&mut app, billboard), "mode {mode}");
+                assert_eq!(rotation(&app, billboard), last_facing, "mode {mode}");
+            }
+
+            *app.world_mut().get_mut::<Transform>(camera).unwrap() =
+                camera_near_billboard(Vec3::new(-1.0, -1.0, 1.0), 0.26)
+                    .with_rotation(Quat::IDENTITY);
+            assert!(frame_writes(&mut app, billboard), "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn scene_write_in_the_dead_zone_survives_both_billboard_steps() {
+        #[derive(Resource)]
+        struct NextCamera(Vec3);
+
+        fn move_camera(
+            next: Res<NextCamera>,
+            mut camera: Single<&mut Transform, With<PrimaryCamera>>,
+        ) {
+            camera.translation = next.0;
+        }
+
+        let mut app = App::new();
+        let near = |direction| camera_near_billboard(direction, 0.24).translation;
+        app.add_plugins(TransformPlugin)
+            .insert_resource(NextCamera(near(Vec3::NEG_X)))
+            .add_systems(
+                PostUpdate,
+                (
+                    propagate_transforms,
+                    update_billboards,
+                    move_camera,
+                    update_billboards,
+                )
+                    .chain()
+                    .before(TransformSystem::TransformPropagate),
+            );
+        app.world_mut().spawn((
+            PrimaryCamera::default(),
+            Transform::from_translation(near(Vec3::X)),
+        ));
+        let root = app.world_mut().spawn(PARENT).id();
+        let billboard = app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(BILLBOARD_LOCAL),
+                ChildOf(root),
+                Billboard {
+                    mode: BillboardMode(BillboardMode::ALL),
+                    target: None,
+                },
+                SceneEntity {
+                    root,
+                    scene_id: crate::SceneId(root),
+                    id: SceneEntityId::new(1, 0),
+                },
+            ))
+            .id();
+        app.update();
+
+        app.world_mut()
+            .get_mut::<Transform>(billboard)
+            .unwrap()
+            .rotation = scene_rotation();
+        app.update();
+        assert_eq!(rotation(&app, billboard), scene_rotation());
+
+        app.world_mut().resource_mut::<NextCamera>().0 = near(Vec3::X) + Vec3::X;
+        assert!(frame_writes(&mut app, billboard));
+    }
+
+    #[test]
+    fn dead_zone_is_measured_to_the_target_entity() {
+        let target_id = SceneEntityId::new(2, 0);
+        let far = camera_near_billboard(Vec3::Z, 5.0);
+        let near = camera_near_billboard(Vec3::new(1.0, 2.0, -2.0), 0.24);
+
+        for (camera, target, turns) in [(far, near, false), (near, far, true)] {
+            let (mut app, _, billboard) = dead_zone_app(camera, BillboardMode::ALL);
+            let target = app
+                .world_mut()
+                .spawn((target, GlobalTransform::from(target)))
+                .id();
+            let root = app.world().get::<SceneEntity>(billboard).unwrap().root;
+            let mut context = RendererSceneContext::new(
+                crate::SceneId(root),
+                "hash".to_owned(),
+                String::new(),
+                false,
+                0,
+                "title".to_owned(),
+                IVec2::ZERO,
+                [IVec2::ZERO].into_iter().collect(),
+                default(),
+                default(),
+                default(),
+                root,
+                0.0,
+                false,
+                "7",
+                false,
+                false,
+            );
+            context.associate_bevy_entity(target_id, target);
+            app.world_mut().entity_mut(root).insert(context);
+            app.world_mut()
+                .get_mut::<Billboard>(billboard)
+                .unwrap()
+                .target = Some(target_id);
+
+            assert_eq!(frame_writes(&mut app, billboard), turns);
+        }
     }
 }
 
