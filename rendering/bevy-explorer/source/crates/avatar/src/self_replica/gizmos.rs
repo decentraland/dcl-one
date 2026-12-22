@@ -315,6 +315,7 @@ mod tests {
             grounded: true,
             jump_count: 0,
             announced: Announced::None,
+            fall: Default::default(),
             movement_blend: None,
             full_velocity: false,
             snap: false,

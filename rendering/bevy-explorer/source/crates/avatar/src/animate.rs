@@ -1,3 +1,5 @@
+#[cfg(feature = "explorer")]
+pub mod remote_stance;
 mod scene_clips;
 
 use std::{
@@ -65,7 +67,7 @@ use scene_runner::{
 };
 
 #[cfg(feature = "explorer")]
-use crate::foreign_dynamics::RemoteGait;
+use crate::foreign_dynamics::{RemoteGait, RemoteStance};
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
     process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
@@ -137,6 +139,8 @@ pub(crate) const VELOCITY_DAMPING_SECS: f32 = 0.1;
 const FALLBACK_STILL_SPEED: f32 = 0.1;
 /// The velocity fallback walks up to this damped horizontal speed and runs beyond it, m/s.
 const FALLBACK_WALK_SPEED: f32 = 2.6;
+/// Where the jump clip holds the pose of a fall, seconds: its touchdown follows.
+const JUMP_CLIP_FALL_SECS: f32 = 0.5833;
 /// The transition into each clip the velocity fallback picks, seconds.
 pub(crate) const FALLBACK_TRANSITION: f32 = 0.4;
 /// The speeds the walk and run clips show at their own pace, m/s.
@@ -1076,7 +1080,8 @@ pub fn animate(
         ),
         Without<FrozenPose>,
     >,
-    #[cfg(feature = "explorer")] remote_gaits: Query<&RemoteGait>,
+    #[cfg(feature = "explorer")] remotes: Query<(&RemoteGait, &RemoteStance)>,
+    #[cfg(feature = "explorer")] movement_scene: Option<Res<remote_stance::MovementSceneClips>>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,
@@ -1283,6 +1288,22 @@ pub fn animate(
         let time_to_peak = (jump_height * -gravity * 2.0).sqrt() / -gravity;
         let just_jumped = dynamic_state.jump_time
             > (time.elapsed_secs_f64() - time_to_peak as f64 / 2.0).max(0.0);
+        // The clip of the fall or hard landing a remote player sends, unless it sends a scene clip.
+        #[cfg(feature = "explorer")]
+        let stance = remotes
+            .get(avatar_ent)
+            .ok()
+            .and_then(|(_, stance)| stance.0)
+            .filter(|_| scene_anim.is_none())
+            .zip(movement_scene.as_deref());
+        #[cfg(feature = "explorer")]
+        let left_fall = stance.is_none()
+            && scene_anim.is_none()
+            && movement_scene
+                .as_ref()
+                .is_some_and(|clips| clips.is_falling_in(&active_emote));
+        #[cfg(not(feature = "explorer"))]
+        let left_fall = false;
         let (velocity_emote, velocity_move_kind) =
             if dynamic_state.move_kind == MoveKind::DoubleJump {
                 // Set on foreign avatars while the state at their playhead has jump_count >= 2
@@ -1337,11 +1358,12 @@ pub fn animate(
                         speed: time_to_peak.recip() * 0.5,
                         transition_seconds: 0.1,
                         initial_audio_mark: if !just_jumped { Some(0.1) } else { None },
+                        pending_seek: (left_fall && !just_jumped).then_some(JUMP_CLIP_FALL_SECS),
                         ..Default::default()
                     },
                     move_kind,
                 )
-            } else if active_emote.urn == *URN_JUMP && !active_emote.finished {
+            } else if (active_emote.urn == *URN_JUMP && !active_emote.finished) || left_fall {
                 (
                     ActiveEmote {
                         playback: EmotePlayback {
@@ -1351,6 +1373,7 @@ pub fn animate(
                         speed: 1.5,
                         transition_seconds: 0.1,
                         initial_audio_mark: Some(0.1),
+                        pending_seek: left_fall.then_some(JUMP_CLIP_FALL_SECS),
                         ..Default::default()
                     },
                     dynamic_state.move_kind,
@@ -1361,10 +1384,10 @@ pub fn animate(
                 // A remote avatar shows the gait its sender sends; every other avatar, and a
                 // remote one without a sent gait, the gait of its speed.
                 #[cfg(feature = "explorer")]
-                let gait = remote_gaits
+                let gait = remotes
                     .get(avatar_ent)
                     .ok()
-                    .and_then(|gait| gait.move_kind())
+                    .and_then(|(gait, _)| gait.move_kind())
                     .unwrap_or_else(|| fallback_gait(damped_velocity_len));
                 #[cfg(not(feature = "explorer"))]
                 let gait = fallback_gait(damped_velocity_len);
@@ -1386,6 +1409,12 @@ pub fn animate(
                     gait,
                 )
             };
+
+        #[cfg(feature = "explorer")]
+        let (velocity_emote, velocity_move_kind) = match stance {
+            Some((stance, clips)) => clips.show(stance, &active_emote, velocity_emote),
+            None => (velocity_emote, velocity_move_kind),
+        };
 
         // play requested emote
         *active_emote = if let Some(requested_emote) = requested_emote {
@@ -2375,8 +2404,11 @@ fn play_slot(
     if playback.urn == *URN_JUMP && active_animation.seek_time() >= 0.4 && playback.repeat {
         active_animation.set_speed(speed * 0.125);
     }
-    if playback.urn == *URN_JUMP && active_animation.seek_time() >= 0.5833 && playback.repeat {
-        active_animation.seek_to(0.5833);
+    if playback.urn == *URN_JUMP
+        && active_animation.seek_time() >= JUMP_CLIP_FALL_SECS
+        && playback.repeat
+    {
+        active_animation.seek_to(JUMP_CLIP_FALL_SECS);
         active_animation.set_speed(0.0);
     }
 

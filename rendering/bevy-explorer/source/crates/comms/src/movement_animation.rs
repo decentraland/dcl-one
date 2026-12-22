@@ -1,7 +1,8 @@
 //! The animation fields of the rfc4 `Movement` that this client sends. Jumps and the glider come
 //! from the file name of the clip that the movement scene plays. Under any other scene, `double` or
 //! `glide` in its clip's path marks the air jump or the glide. Under every scene, a jump the engine
-//! has in flight from the player's take-off counts too. This client sends no stun.
+//! has in flight from the player's take-off counts too. The slide and the stun come from the
+//! movement scene's clips alone.
 
 use bevy::prelude::*;
 use common::{movement_clip::ClipMotion, structs::LocomotionSpeeds};
@@ -11,6 +12,8 @@ use crate::gait;
 
 /// m/s, up positive. An avatar off the ground that falls faster is in a long fall.
 const LONG_FALLING_SPEED: f32 = -8.0;
+/// m/s, up positive. A jump that rises faster is a long jump.
+const LONG_JUMP_SPEED: f32 = 9.0;
 
 /// The prop state of the glider that the clip shows.
 fn glide_state(motion: ClipMotion) -> GlideState {
@@ -53,9 +56,14 @@ pub fn wire_animation(
     rfc4::Movement {
         movement_blend_value: gait::movement_blend(velocity.xz().length(), speeds),
         is_grounded: grounded,
+        // the clip is all or nothing, so is the blend
+        slide_blend_value: f32::from(u8::from(motion == ClipMotion::Slide)),
         is_jumping: !grounded && jump_count > 0 && !is_falling,
+        // only of a jump: a peer that reads the flag takes it for one
+        is_long_jump: jump_count > 0 && velocity.y > LONG_JUMP_SPEED,
         is_falling,
         is_long_fall: !grounded && velocity.y < LONG_FALLING_SPEED,
+        is_stunned: motion == ClipMotion::Stunned,
         jump_count: jump_count as i32,
         glide_state: glide_state(motion) as i32,
         ..Default::default()
@@ -65,6 +73,7 @@ pub fn wire_animation(
 #[cfg(test)]
 mod tests {
     use common::structs::MoveKind;
+    use dcl_component::proto_components::pulse::PlayerAnimationFlags;
 
     use super::*;
 
@@ -183,5 +192,70 @@ mod tests {
             wire(Vec3::ZERO, true, ClipMotion::None, 0).glide_state,
             GlideState::PropClosed as i32
         );
+    }
+
+    /// What Pulse is sent of a frame on which the movement scene plays `clip`: the state's flags
+    /// and its slide blend.
+    fn sent(clip: &str, velocity: Vec3, grounded: bool, jumps: u32) -> (u32, f32) {
+        let motion = ClipMotion::of_clip(&format!("assets/animations/{clip}.glb"));
+        let state = crate::pulse::from_movement(
+            &wire_animation(velocity, &GAITS, grounded, motion, jumps),
+            &crate::pulse::PulseParcelGrid::default(),
+        )
+        .unwrap();
+        (state.state_flags, state.slide_blend_dequantized())
+    }
+
+    fn has(flags: u32, flag: PlayerAnimationFlags) -> bool {
+        flags & flag as u32 != 0
+    }
+
+    #[test]
+    fn the_slide_clip_sends_a_full_slide_blend() {
+        let down = Vec3::new(1.0, -5.0, 0.0);
+        let (flags, blend) = sent("Slide", down, false, 0);
+        assert_eq!(blend, 1.0);
+        assert!(has(flags, PlayerAnimationFlags::Falling));
+        assert!(!has(flags, PlayerAnimationFlags::Grounded));
+        for clip in ["Jump_Fall_Loop", "Long_Fall_Loop", "Idle"] {
+            assert_eq!(sent(clip, down, false, 0).1, 0.0, "{clip}");
+        }
+    }
+
+    #[test]
+    fn a_hard_landing_sends_a_stun_until_its_exit_clip() {
+        for (clip, stunned) in [
+            ("Long_Fall_Loop", false),
+            ("Hard_Landing_Enter", true),
+            ("Hard_Landing_Loop", true),
+            ("Hard_Landing_Exit", false),
+            ("Idle_Jump_End", false),
+        ] {
+            let (flags, _) = sent(clip, Vec3::ZERO, true, 0);
+            assert_eq!(has(flags, PlayerAnimationFlags::Stunned), stunned, "{clip}");
+        }
+    }
+
+    #[test]
+    fn a_long_fall_is_sent_below_eight_metres_a_second() {
+        for (speed, long) in [(-7.9, false), (-8.1, true)] {
+            let (flags, _) = sent("Jump_Fall_Loop", Vec3::new(0.0, speed, 0.0), false, 0);
+            assert_eq!(has(flags, PlayerAnimationFlags::LongFall), long, "{speed}");
+        }
+    }
+
+    /// a jog's jump leaves the ground at 8.9 m/s, a run's at 11 and an air jump at 12.6
+    #[test]
+    fn a_long_jump_is_sent_while_a_jump_rises_faster_than_nine_metres_a_second() {
+        for (speed, jumps, long) in [
+            (8.9, 1, false),
+            (11.0, 1, true),
+            (12.6, 2, true),
+            // carried up without a jump
+            (11.0, 0, false),
+        ] {
+            let (flags, _) = sent("Run_Jump_Start", Vec3::new(0.0, speed, 0.0), false, jumps);
+            assert_eq!(has(flags, PlayerAnimationFlags::LongJump), long, "{speed}");
+        }
     }
 }

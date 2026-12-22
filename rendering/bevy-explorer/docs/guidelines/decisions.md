@@ -2024,6 +2024,28 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **Slides, stuns and long falls also travel as movement fields.** Beside the scene's clip, a
+  movement carries the slide blend and the long-fall, long-jump and stunned flags unity-explorer
+  sends (`comms/src/movement_animation.rs`). A player who sends them without a clip is drawn in
+  the long fall, slide and hard landing clips of the observer's own movement scene
+  (`avatar/src/animate/remote_stance.rs`), or in the engine's jump clip when no movement scene has
+  them. A player who sends a clip is drawn from the clip alone. Differences and limits:
+  - The slide and the stun are read from the name of the clip the movement scene plays
+    (`ClipMotion`), so a scene that moves the player with its own clips sends neither. A phase
+    published by the movement scene (#2378) would replace that reading and leave the wire and
+    the receive side as they are.
+  - The slide blend is sent as 0 or 1, not the eased value. A received blend shows the slide clip
+    from 0.6 and gives the fall back below 0.4, the movement scene's own thresholds, instead of
+    mixing the two clips.
+  - unity-explorer reads no sliding state from Pulse and resets a remote player's slide blend
+    without one, so it shows a slide sent to it as a fall.
+  - The long jump is sent for a counted jump that rises faster than 9 m/s, unity-explorer's
+    threshold at its default run jump height; a scene that changes that height does not move the
+    threshold here. Neither client has a clip for it: it is drawn as a jump.
+  - The stun is sent for as long as the first two hard landing clips play, so for at least the
+    0.5 s of the first one, however short a scene makes the hard landing.
+  - The clip of getting up after a hard landing is not played for a player without scene clips:
+    the stun ends in the gait. Nor are the movement scene's fall, slide and hard landing sounds.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in
   the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s

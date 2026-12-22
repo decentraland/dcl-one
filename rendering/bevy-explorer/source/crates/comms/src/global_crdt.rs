@@ -691,6 +691,20 @@ impl LocalAudioSource {
     }
 }
 
+/// What a sender's movement says of its avatar's fall, of what the fall turns into and of the
+/// landing that ends it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SentFall {
+    /// How far the slide down a steep face has taken over the fall's pose, 0 to 1.
+    pub slide_blend: f32,
+    pub falling: bool,
+    pub long_fall: bool,
+    /// The hard landing holds the avatar in place.
+    pub stunned: bool,
+    /// The glider is opening and does not carry the avatar yet.
+    pub glide_opening: bool,
+}
+
 /// A positional update for a foreign player from the Pulse-decoded movement stream, with the
 /// scene-driven animation it brought.
 #[derive(Event, Clone)]
@@ -715,6 +729,7 @@ pub struct PlayerPositionEvent {
     pub glide_state: rfc4::movement::GlideState,
     /// `is_jumping` or `is_long_jump`. Pulse sends no `is_jumping`.
     pub jumping: bool,
+    pub fall: SentFall,
     /// The sender's `movement_blend_value`: 0 to 3 over idle, walk, jog and run (see `gait`).
     /// On Pulse, a delta that leaves it out leaves it unchanged.
     pub movement_blend: f32,
@@ -980,6 +995,13 @@ pub fn position_event(
         jump_count: m.jump_count.max(0) as u32,
         glide_state: m.glide_state(),
         jumping: m.is_jumping || m.is_long_jump,
+        fall: SentFall {
+            slide_blend: m.slide_blend_value,
+            falling: m.is_falling,
+            long_fall: m.is_long_fall,
+            stunned: m.is_stunned,
+            glide_opening: m.glide_state() == rfc4::movement::GlideState::OpeningProp,
+        },
         movement_blend: m.movement_blend_value,
         teleport,
         precision,
@@ -1577,7 +1599,7 @@ fn resolve_remote_anim(
 }
 
 /// The URN a scene clip plays under.
-fn scene_anim_urn(scene_hash: &str, content_hash: &str) -> String {
+pub fn scene_anim_urn(scene_hash: &str, content_hash: &str) -> String {
     format!("urn:decentraland:off-chain:scene-emote:{scene_hash}-{content_hash}-false")
 }
 
@@ -1924,6 +1946,49 @@ pub fn acceptable_emote_urn(urn: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_movements_fall_reaches_the_playback_as_sent() {
+        let fall =
+            |m: rfc4::Movement| position_event(&m, Entity::PLACEHOLDER, 0.0, false, None).fall;
+        assert_eq!(fall(rfc4::Movement::default()), SentFall::default());
+        assert_eq!(
+            fall(rfc4::Movement {
+                slide_blend_value: 0.75,
+                is_falling: true,
+                is_long_fall: true,
+                ..Default::default()
+            }),
+            SentFall {
+                slide_blend: 0.75,
+                falling: true,
+                long_fall: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            fall(rfc4::Movement {
+                is_grounded: true,
+                is_stunned: true,
+                ..Default::default()
+            }),
+            SentFall {
+                stunned: true,
+                ..Default::default()
+            }
+        );
+        for (glide, glide_opening) in [
+            (rfc4::movement::GlideState::OpeningProp, true),
+            (rfc4::movement::GlideState::Gliding, false),
+            (rfc4::movement::GlideState::ClosingProp, false),
+        ] {
+            let sent = fall(rfc4::Movement {
+                glide_state: glide as i32,
+                ..Default::default()
+            });
+            assert_eq!(sent.glide_opening, glide_opening, "{glide:?}");
+        }
+    }
 
     /// A speaker fully to one side is placed at three quarters of the way, not the edge, by
     /// default, and a full-strength setting still reaches the edge.

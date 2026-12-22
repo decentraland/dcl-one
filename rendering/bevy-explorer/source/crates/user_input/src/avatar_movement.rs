@@ -1,5 +1,6 @@
 use std::f32::consts::TAU;
 
+use avatar::animate::remote_stance::MovementSceneClips;
 use bevy::{
     diagnostic::{Diagnostic, DiagnosticPath, Diagnostics, FrameCount, RegisterDiagnostic},
     math::{DVec2, DVec3},
@@ -98,6 +99,7 @@ impl Plugin for AvatarMovementPlugin {
                     )
                     .before(avatar::animate::animate)
                     .before(avatar::animate::play_scene_driven_sounds),
+                find_movement_scene_clips.before(avatar::animate::animate),
                 start_movement_periods,
             )
                 .in_set(SceneSets::PostLoop),
@@ -167,6 +169,29 @@ fn update_priority_scene(
         }
         None => {
             updates.priority_scenes.remove("movement_controller");
+        }
+    }
+}
+
+/// Gives the movement scene's fall, slide and hard landing clips to the remote avatars whose
+/// clients send those states and no clip.
+fn find_movement_scene_clips(
+    mut commands: Commands,
+    started: Query<&RendererSceneContext, Added<RendererSceneContext>>,
+    portables: Res<PortableScenes>,
+    ipfas: IpfsAssetServer,
+) {
+    for scene in &started {
+        if !is_startup_portable(scene, &portables) {
+            continue;
+        }
+        let ipfs_ctx = ipfas.ipfs().context.blocking_read();
+        let clips = MovementSceneClips::resolve(&scene.hash, |file| {
+            let file = IpfsType::new_content_file(scene.hash.to_string(), file.to_lowercase());
+            IpfsPath::new(file).hash(&ipfs_ctx)
+        });
+        if let Some(clips) = clips {
+            commands.insert_resource(clips);
         }
     }
 }
@@ -1908,6 +1933,22 @@ mod tests {
             ContentMap::from_content([
                 ("Walk.glb".to_owned(), "bafywalk".to_owned()),
                 ("Run.glb".to_owned(), "bafyrun".to_owned()),
+                (
+                    "assets/animations/Long_Fall_Loop.glb".to_owned(),
+                    "bafylongfall".to_owned(),
+                ),
+                (
+                    "assets/animations/Slide.glb".to_owned(),
+                    "bafyslide".to_owned(),
+                ),
+                (
+                    "assets/animations/Hard_Landing_Enter.glb".to_owned(),
+                    "bafyenter".to_owned(),
+                ),
+                (
+                    "assets/animations/Hard_Landing_Loop.glb".to_owned(),
+                    "bafyloop".to_owned(),
+                ),
             ]),
             None,
             None,
@@ -1995,6 +2036,40 @@ mod tests {
             requested_animation(&app, player).as_deref(),
             Some("Walk.glb")
         );
+    }
+
+    /// the movement scene's clips are found when it starts, and no other scene's
+    #[test]
+    fn remote_avatars_get_the_movement_scenes_clips() {
+        use scene_runner::initialize_scene::{PortableKind, PortableSource};
+
+        for (kind, found) in [(PortableKind::Startup, true), (PortableKind::Scene, false)] {
+            let (mut app, player) = scene_animation_app("scene", default());
+            app.add_systems(Update, find_movement_scene_clips);
+            app.world_mut().resource_mut::<PortableScenes>().insert(
+                "scene".to_owned(),
+                PortableSource {
+                    pid: "movement".to_owned(),
+                    parent_scene: None,
+                    ens: None,
+                    super_user: false,
+                    kind,
+                    realm_name: None,
+                },
+            );
+            let scene = app
+                .world()
+                .get::<ActivePlayerComponent<AvatarMovement>>(player)
+                .unwrap()
+                .scene;
+            app.world_mut()
+                .get_mut::<RendererSceneContext>(scene)
+                .unwrap()
+                .is_portable = true;
+            app.update();
+            let clips = app.world().get_resource::<MovementSceneClips>();
+            assert_eq!(clips.is_some(), found);
+        }
     }
 
     use common::structs::PermissionValue;

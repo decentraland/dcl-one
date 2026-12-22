@@ -1,0 +1,318 @@
+//! The fall and the hard landing of a remote player who sends them as movement fields and no scene
+//! clip, drawn with the clips of the local player's own movement scene.
+
+use bevy::prelude::Resource;
+use collectibles::EmoteUrn;
+use common::structs::MoveKind;
+use comms::global_crdt::scene_anim_urn;
+
+use super::{ActiveEmote, ActiveEmoteSource, EmotePlayback};
+use crate::remote_timeline::legacy_animation::Stance;
+
+/// The transition into each clip, seconds, as the movement scene plays it.
+const LONG_FALL_TRANSITION: f32 = 0.337;
+const SLIDE_TRANSITION: f32 = 1.0 / 7.0;
+const HARD_LANDING_TRANSITION: f32 = 0.0585;
+const HARD_LANDING_LOOP_TRANSITION: f32 = 0.15;
+
+/// The movement scene's clips for the stances. Absent until a movement scene that has them all
+/// runs: the avatars then keep the engine's own clips.
+#[derive(Resource, Clone, Debug, PartialEq)]
+pub struct MovementSceneClips {
+    long_fall: EmoteUrn,
+    slide: EmoteUrn,
+    hard_landing_enter: EmoteUrn,
+    hard_landing_loop: EmoteUrn,
+}
+
+impl MovementSceneClips {
+    /// The clips of the scene `scene_hash`, whose content hash for a file `content_hash` gives.
+    /// `None` when the scene lacks one of them.
+    pub fn resolve(
+        scene_hash: &str,
+        content_hash: impl Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
+        let clip = |name: &str| {
+            let file = content_hash(&format!("assets/animations/{name}.glb"))?;
+            EmoteUrn::new(&scene_anim_urn(scene_hash, &file)).ok()
+        };
+        Some(Self {
+            long_fall: clip("Long_Fall_Loop")?,
+            slide: clip("Slide")?,
+            hard_landing_enter: clip("Hard_Landing_Enter")?,
+            hard_landing_loop: clip("Hard_Landing_Loop")?,
+        })
+    }
+
+    /// Whether `active` is the long fall or the slide of a remote stance.
+    pub(super) fn is_falling_in(&self, active: &ActiveEmote) -> bool {
+        active.source == ActiveEmoteSource::VelocitySelected
+            && (active.urn == self.long_fall || active.urn == self.slide)
+    }
+
+    /// What an avatar that plays `active` plays next in `stance`; `fallback` while the clip loads
+    /// and if it cannot be played.
+    pub(super) fn show(
+        &self,
+        stance: Stance,
+        active: &ActiveEmote,
+        fallback: ActiveEmote,
+    ) -> (ActiveEmote, MoveKind) {
+        let landed = active.urn == self.hard_landing_loop
+            || (active.urn == self.hard_landing_enter && active.finished);
+        let (urn, repeat, transition_seconds, move_kind) = match stance {
+            Stance::LongFall => (
+                &self.long_fall,
+                true,
+                LONG_FALL_TRANSITION,
+                MoveKind::LongFalling,
+            ),
+            Stance::Slide => (&self.slide, true, SLIDE_TRANSITION, MoveKind::Falling),
+            Stance::Stunned if landed => (
+                &self.hard_landing_loop,
+                true,
+                HARD_LANDING_LOOP_TRANSITION,
+                MoveKind::Idle,
+            ),
+            Stance::Stunned => (
+                &self.hard_landing_enter,
+                false,
+                HARD_LANDING_TRANSITION,
+                MoveKind::Idle,
+            ),
+        };
+        let emote = ActiveEmote {
+            playback: EmotePlayback {
+                urn: urn.clone(),
+                repeat,
+                ..Default::default()
+            },
+            transition_seconds,
+            fallback: Some(Box::new(fallback)),
+            ..Default::default()
+        };
+        (emote, move_kind)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bevy::prelude::*;
+    use common::structs::{
+        AvatarDynamicState, EmoteLifecycleEvent, ForeignAvatar, MoveKind, SceneDrivenAnim,
+        SceneDrivenAnimationRequest,
+    };
+
+    use super::{super::*, *};
+    use crate::foreign_dynamics::{RemoteGait, RemoteStance};
+
+    fn urn(file: &str) -> EmoteUrn {
+        EmoteUrn::new(&format!(
+            "urn:decentraland:off-chain:scene-emote:bafymove-bafy{file}-false"
+        ))
+        .unwrap()
+    }
+
+    fn clips() -> MovementSceneClips {
+        MovementSceneClips {
+            long_fall: urn("longfall"),
+            slide: urn("slide"),
+            hard_landing_enter: urn("enter"),
+            hard_landing_loop: urn("loop"),
+        }
+    }
+
+    /// `animate` over one remote avatar, in the air without a jump.
+    fn falling_app(clips: Option<MovementSceneClips>) -> (App, Entity) {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .add_event::<EmoteLifecycleEvent>()
+            .add_systems(Update, animate);
+        if let Some(clips) = clips {
+            app.insert_resource(clips);
+        }
+        let avatar = app
+            .world_mut()
+            .spawn((
+                ForeignAvatar,
+                GlobalTransform::default(),
+                AvatarDynamicState {
+                    ground_height: 1.0,
+                    jump_time: -1.0,
+                    velocity: Vec3::new(0.0, -9.0, 0.0),
+                    ..Default::default()
+                },
+                RemoteGait::default(),
+                RemoteStance::default(),
+            ))
+            .id();
+        show(&mut app, avatar, None, false);
+        (app, avatar)
+    }
+
+    /// Two frames of `stance`: the first gives a new avatar its slots.
+    fn show(app: &mut App, avatar: Entity, stance: Option<Stance>, grounded: bool) {
+        app.world_mut().get_mut::<RemoteStance>(avatar).unwrap().0 = stance;
+        let mut dynamics = app
+            .world_mut()
+            .get_mut::<AvatarDynamicState>(avatar)
+            .unwrap();
+        dynamics.ground_height = if grounded { 0.0 } else { 1.0 };
+        if grounded {
+            dynamics.velocity = Vec3::ZERO;
+        }
+        for _ in 0..2 {
+            step(app);
+        }
+    }
+
+    fn step(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(20));
+        app.update();
+    }
+
+    fn active(app: &App, avatar: Entity) -> &ActiveEmote {
+        app.world().get::<ActiveEmote>(avatar).unwrap()
+    }
+
+    fn move_kind(app: &App, avatar: Entity) -> MoveKind {
+        app.world()
+            .get::<AvatarDynamicState>(avatar)
+            .unwrap()
+            .move_kind
+    }
+
+    #[test]
+    fn a_long_fall_and_a_slide_loop_the_movement_scenes_clips() {
+        let clips = clips();
+        let (mut app, avatar) = falling_app(Some(clips.clone()));
+        assert_eq!(active(&app, avatar).urn, *URN_JUMP);
+        for (stance, urn, kind) in [
+            (Stance::LongFall, &clips.long_fall, MoveKind::LongFalling),
+            (Stance::Slide, &clips.slide, MoveKind::Falling),
+        ] {
+            show(&mut app, avatar, Some(stance), false);
+            let shown = active(&app, avatar);
+            assert_eq!(shown.urn, *urn, "{stance:?}");
+            assert!(shown.repeat && shown.speed == 1.0, "{stance:?}");
+            // what plays while the clip loads, or if it cannot
+            let fallback = shown.fallback.as_ref().expect("the engine's own clip");
+            assert_eq!(fallback.urn, *URN_JUMP, "{stance:?}");
+            assert_eq!(move_kind(&app, avatar), kind, "{stance:?}");
+        }
+    }
+
+    #[test]
+    fn a_stun_plays_the_hard_landing_once_then_holds_its_loop() {
+        let clips = clips();
+        let (mut app, avatar) = falling_app(Some(clips.clone()));
+        show(&mut app, avatar, Some(Stance::LongFall), false);
+        show(&mut app, avatar, Some(Stance::Stunned), true);
+        let shown = active(&app, avatar);
+        assert_eq!(shown.urn, clips.hard_landing_enter);
+        assert!(!shown.repeat);
+        assert_eq!(move_kind(&app, avatar), MoveKind::Idle);
+
+        // the play system marks the clip's end
+        let mut landing = app.world_mut().get_mut::<ActiveEmote>(avatar).unwrap();
+        landing.playback.finished = true;
+        for _ in 0..3 {
+            step(&mut app);
+            let shown = active(&app, avatar);
+            assert_eq!(shown.urn, clips.hard_landing_loop);
+            assert!(shown.repeat);
+        }
+        show(&mut app, avatar, None, true);
+        assert_eq!(active(&app, avatar).urn, *URN_IDLE);
+    }
+
+    /// The jump clip's falling pose lies past its start: a fall that ends in it, or on the ground,
+    /// joins it there instead of playing the take-off.
+    #[test]
+    fn a_long_fall_ends_in_the_jump_clips_fall_or_touchdown() {
+        for grounded in [false, true] {
+            let (mut app, avatar) = falling_app(Some(clips()));
+            show(&mut app, avatar, Some(Stance::LongFall), false);
+            app.world_mut().get_mut::<RemoteStance>(avatar).unwrap().0 = None;
+            app.world_mut()
+                .get_mut::<AvatarDynamicState>(avatar)
+                .unwrap()
+                .ground_height = if grounded { 0.0 } else { 1.0 };
+            step(&mut app);
+            let shown = active(&app, avatar);
+            assert_eq!(shown.urn, *URN_JUMP, "{grounded}");
+            assert_eq!(shown.repeat, !grounded);
+            assert_eq!(shown.pending_seek, Some(0.5833), "{grounded}");
+            step(&mut app);
+            let shown = active(&app, avatar);
+            assert_eq!(shown.urn, *URN_JUMP, "{grounded}");
+            assert_eq!(shown.pending_seek, None, "{grounded}");
+        }
+    }
+
+    #[test]
+    fn without_a_movement_scene_the_engines_own_clips_stay() {
+        let (mut app, avatar) = falling_app(None);
+        for stance in [Stance::LongFall, Stance::Slide] {
+            show(&mut app, avatar, Some(stance), false);
+            assert_eq!(active(&app, avatar).urn, *URN_JUMP, "{stance:?}");
+        }
+    }
+
+    #[test]
+    fn a_scene_clip_wins_over_every_stance() {
+        let scene_clip = urn("theirs");
+        for stance in [Stance::LongFall, Stance::Slide, Stance::Stunned] {
+            let (mut app, avatar) = falling_app(Some(clips()));
+            app.world_mut().entity_mut(avatar).insert(SceneDrivenAnim {
+                active: Some(SceneDrivenAnimationRequest {
+                    urn: scene_clip.as_str().to_owned(),
+                    r#loop: true,
+                    speed: 1.0,
+                    ..Default::default()
+                }),
+            });
+            show(&mut app, avatar, Some(stance), false);
+            let shown = active(&app, avatar);
+            assert_eq!(shown.urn, scene_clip, "{stance:?}");
+            assert_eq!(shown.source, ActiveEmoteSource::SceneMovementAnim);
+            assert_eq!(shown.fallback.as_ref().unwrap().urn, *URN_JUMP);
+        }
+    }
+
+    #[test]
+    fn the_clips_are_named_by_the_scenes_own_files() {
+        let hash_of = |missing: &'static str| {
+            move |path: &str| {
+                let file = path.strip_prefix("assets/animations/")?;
+                let file = file.strip_suffix(".glb")?;
+                (file != missing).then(|| format!("bafy{}", file.replace('_', "").to_lowercase()))
+            }
+        };
+        assert_eq!(
+            MovementSceneClips::resolve("bafymove", hash_of("")),
+            Some(MovementSceneClips {
+                long_fall: urn("longfallloop"),
+                slide: urn("slide"),
+                hard_landing_enter: urn("hardlandingenter"),
+                hard_landing_loop: urn("hardlandingloop"),
+            })
+        );
+        for missing in [
+            "Long_Fall_Loop",
+            "Slide",
+            "Hard_Landing_Enter",
+            "Hard_Landing_Loop",
+        ] {
+            assert_eq!(
+                MovementSceneClips::resolve("bafymove", hash_of(missing)),
+                None,
+                "{missing}"
+            );
+        }
+    }
+}

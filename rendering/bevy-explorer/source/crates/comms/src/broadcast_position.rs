@@ -369,8 +369,6 @@ impl PositionSender {
             velocity_x: sent_velocity.x,
             velocity_y: sent_velocity.y,
             velocity_z: -sent_velocity.z,
-            slide_blend_value: 0.0,
-            is_long_jump: false,
             is_emoting: dynamics.move_kind == MoveKind::Emote,
             // Interpolation hint other clients read; this sender never teleports through it.
             is_instant: false,
@@ -599,6 +597,36 @@ pub(crate) mod tests {
         assert_eq!(animation.content_hash.as_deref(), Some("bafywalk"));
         assert_eq!(animation.sequence, Some(1));
         assert_eq!(animation.r#loop, Some(true));
+    }
+
+    /// the slide and the stun of the movement scene's clip leave in the movement itself, for the
+    /// players whose client draws no scene clip
+    #[test]
+    fn a_slide_and_a_stun_go_out_in_the_movement() {
+        for (clip, slide_blend, stunned) in [
+            ("Slide.glb", 1.0, false),
+            ("Hard_Landing_Enter.glb", 0.0, true),
+            ("Hard_Landing_Loop.glb", 0.0, true),
+            ("Idle.glb", 0.0, false),
+        ] {
+            let sent = sent_packets(
+                SceneDrivenAnimationRequest {
+                    src: format!("assets/animations/{clip}"),
+                    movement_scene: true,
+                    ..Default::default()
+                },
+                true,
+            );
+            let [rfc4::packet::Message::Movement(movement)] = sent.as_slice() else {
+                panic!("{sent:?}");
+            };
+            assert_eq!(
+                (movement.slide_blend_value, movement.is_stunned),
+                (slide_blend, stunned),
+                "{clip}"
+            );
+            assert!(movement.scene_driven_animation.is_some(), "{clip}");
+        }
     }
 
     /// a local dev server's clip goes out on neither carrier, sounds and seek included, until the

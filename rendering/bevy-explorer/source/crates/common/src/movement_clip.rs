@@ -51,6 +51,11 @@ pub enum ClipMotion {
     GlideOpening,
     Gliding,
     GlideClosing,
+    /// Down a face too steep to stand on.
+    Slide,
+    /// The hard landing that holds the avatar where a long fall ended. Its last clip, the getting
+    /// up, plays once the hold is over and is no motion.
+    Stunned,
 }
 
 impl ClipMotion {
@@ -64,6 +69,8 @@ impl ClipMotion {
             | "Gliding_Idle_Jump_EndRig"
             | "Gliding_Jog_Jump_EndRig"
             | "Gliding_Run_Jump_EndRig" => Self::GlideClosing,
+            "Slide" => Self::Slide,
+            "Hard_Landing_Enter" | "Hard_Landing_Loop" => Self::Stunned,
             _ => Self::None,
         }
     }
@@ -94,7 +101,7 @@ impl ClipMotion {
         match self {
             Self::Jump => 1,
             Self::DoubleJump | Self::GlideOpening | Self::Gliding => 2,
-            Self::None | Self::GlideClosing => 0,
+            Self::None | Self::GlideClosing | Self::Slide | Self::Stunned => 0,
         }
     }
 }
@@ -137,9 +144,10 @@ mod tests {
             ("Gliding_Idle_Jump_EndRig.glb", ClipMotion::GlideClosing),
             ("Gliding_Jog_Jump_EndRig.glb", ClipMotion::GlideClosing),
             ("Gliding_Run_Jump_EndRig.glb", ClipMotion::GlideClosing),
-            // a hard landing is no motion the clip names
-            ("Hard_Landing_Enter.glb", ClipMotion::None),
-            ("Hard_Landing_Loop.glb", ClipMotion::None),
+            ("Slide.glb", ClipMotion::Slide),
+            ("Hard_Landing_Enter.glb", ClipMotion::Stunned),
+            ("Hard_Landing_Loop.glb", ClipMotion::Stunned),
+            // plays once the stun is over
             ("Hard_Landing_Exit.glb", ClipMotion::None),
         ] {
             assert_eq!(
@@ -183,6 +191,7 @@ mod tests {
             ("Jump_Start.glb", ClipMotion::None),
             ("Gliding_AvatarForwardRig.glb", ClipMotion::None),
             ("Hard_Landing_Enter.glb", ClipMotion::None),
+            ("Slide.glb", ClipMotion::None),
             ("gl", ClipMotion::None),
         ] {
             assert_eq!(ClipMotion::of_other_scene_clip(clip), motion, "{clip}");
