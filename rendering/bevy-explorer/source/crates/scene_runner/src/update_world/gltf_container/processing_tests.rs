@@ -970,6 +970,27 @@ fn a_drawn_morph_mesh_uploads_its_targets_once() {
         .any(|event| *event == AssetEvent::Modified { id: target }));
 }
 
+/// As the loader leaves a mesh whose targets it could not read.
+#[test]
+fn morph_weights_without_targets_are_dropped() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (morphed, _) = loaded_morph_triangle(&mut app);
+    spawn_drawn_mesh(&mut app, root, "morphed", morphed);
+    spawn_drawn_mesh(&mut app, root, "targetless", triangle());
+    let nodes = ["morphed", "targetless"].map(|name| node(&mut app, name));
+    for node in nodes {
+        app.world_mut().entity_mut(node).insert(morph_weights(0.5));
+    }
+    give_context(&mut app, root);
+    app.update();
+
+    assert_eq!(
+        nodes.map(|node| drawn_weights(&app, node)),
+        [Some(vec![0.5]), None]
+    );
+}
+
 /// A triangle with joints and weights, in main-world memory only, as the scene loader loads it.
 fn loaded_jointed_triangle() -> Mesh {
     let mut mesh = triangle()
@@ -1671,6 +1692,8 @@ fn linked_morph_node(app: &mut App) -> (Entity, Entity) {
     app.world_mut()
         .entity_mut(leaf)
         .insert((SkinnedMesh::default(), morph_weights(0.5)));
+    // the weights are not new when the entity is linked: the link itself copies them
+    app.update();
 
     let linked = app
         .world_mut()

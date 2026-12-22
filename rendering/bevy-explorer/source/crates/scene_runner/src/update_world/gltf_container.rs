@@ -1220,6 +1220,7 @@ type GltfNode = (
     Option<&'static DirectionalLight>,
     Option<&'static PointLight>,
     Option<&'static SpotLight>,
+    Has<MeshMorphWeights>,
 );
 
 /// What processing a node reads and writes, besides its model's progress and its scene's
@@ -1327,6 +1328,7 @@ impl NodeProcessing<'_, '_> {
             maybe_directional,
             maybe_point,
             maybe_spot,
+            has_morph_weights,
         )) = gltf_spawned_entities.get(spawned_ent)
         {
             // remove directional lights
@@ -1419,6 +1421,11 @@ impl NodeProcessing<'_, '_> {
             if read_only_mesh_data.count_vertices() == 0 {
                 commands.entity(spawned_ent).try_remove::<Mesh3d>();
                 return Ok(());
+            }
+
+            if has_morph_weights && !read_only_mesh_data.has_morph_targets() {
+                // the loader gives weights even when it could not read the mesh's targets
+                commands.entity(spawned_ent).remove::<MeshMorphWeights>();
             }
 
             let Some((mesh, data, converted)) = shared_meshes.get_or_convert(

@@ -579,17 +579,15 @@ fn a_gltf_mesh_with_morph_targets_is_not_drawn() {
         .edit_schedule(Update, |schedule| {
             schedule.set_executor_kind(ExecutorKind::SingleThreaded);
         });
-    let scene_entity = scene_entity(&mut app, root);
-    let renderer = app
-        .world_mut()
-        .spawn((
-            scene_entity,
-            MeshDefinition::Gltf {
-                src: MODEL.to_owned(),
-                name: "box".to_owned(),
-            },
-        ))
-        .id();
+    let morphed = || MeshDefinition::Gltf {
+        src: MODEL.to_owned(),
+        name: "box".to_owned(),
+    };
+    // it draws a box until its mesh changes
+    let renderer = spawn_boxes(&mut app, root, 1)[0];
+    app.update();
+    assert!(app.world().get::<Mesh3d>(renderer).is_some());
+    app.world_mut().entity_mut(renderer).insert(morphed());
     let warnings = WarningMessages::default();
 
     with_default(registry().with(warnings.clone()), || {
@@ -608,4 +606,20 @@ fn a_gltf_mesh_with_morph_targets_is_not_drawn() {
         )]
     );
     assert!(app.world().get::<Mesh3d>(renderer).is_none());
+
+    // an entity linked to the mesh's node draws it, also once the scene writes the mesh back
+    let gltf_meshes = app.world().resource::<Assets<GltfMesh>>();
+    let linked = Mesh3d(
+        gltf_meshes.iter().next().unwrap().1.primitives[0]
+            .mesh
+            .clone(),
+    );
+    app.world_mut().entity_mut(renderer).insert((
+        linked.clone(),
+        MeshMorphWeights::default(),
+        morphed(),
+    ));
+    app.update();
+    assert_eq!(app.world().get::<Mesh3d>(renderer), Some(&linked));
+    assert!(app.world().get::<MeshMorphWeights>(renderer).is_some());
 }

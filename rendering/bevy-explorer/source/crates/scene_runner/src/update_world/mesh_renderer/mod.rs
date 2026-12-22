@@ -357,6 +357,13 @@ pub(crate) fn update_mesh(
                     warn!(
                         "mesh {name} of {src} has morph targets; a MeshRenderer does not draw it"
                     );
+                    // nor what it drew before. A linked node's mesh stays: the scene may write
+                    // back the `MeshRenderer` that the link gave it
+                    if maybe_existing_mesh.is_some_and(|existing| existing.0 != h_mesh) {
+                        commands
+                            .entity(ent)
+                            .remove::<(Mesh3d, SkinnedMesh, MeshMorphWeights)>();
+                    }
                     commands.entity(ent).remove::<PendingPrimitive>();
                     continue;
                 }
