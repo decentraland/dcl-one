@@ -6,6 +6,7 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { dclLogoUrl, NavBar, NavCreditsBalance, NavManaBalance, decentralandPublicNavSections } from "@dcl/one-ui";
 import { sitesNavigationLabel } from "./sites-navigation-copy";
+import layout from "./SitesLayout.module.css";
 import styles from "./SitesTopBar.module.css";
 
 document.body.style.margin = "0";
@@ -19,8 +20,8 @@ function Fixture() {
     translateLabel: (label) => sitesNavigationLabel(french ? "fr" : "en", label),
   });
   return (
-    <>
-      <header aria-label="Decentraland" className={styles.root}>
+    <div data-site-layout="" className={layout.root}>
+      <header data-site-layout-navigation="" aria-label="Decentraland" className={styles.root}>
         <NavBar
           icons={{ logo: <img src={dclLogoUrl} width={40} height={40} alt="" /> }}
           sections={desktop}
@@ -43,7 +44,7 @@ function Fixture() {
       <button type="button" id="toggle-balances" onClick={() => setShort(!short)}>Change balances</button>
       <button type="button" id="auth" onClick={() => setSignedIn(!signedIn)}>Toggle session</button>
       <button type="button" id="translate" onClick={() => setFrench(true)}>French</button>
-    </>
+    </div>
   );
 }
 
