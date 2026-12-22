@@ -847,6 +847,26 @@ async fn one_run_finishes_an_upload_with_more_files_than_a_hold_takes() {
     assert_eq!(pending_count(&f.pool, "many-files").await, 1);
     assert!(f.storage.exist(&keys[0]).await.unwrap());
 
+    // Stopped during its first hold, a run finishes that hold and takes no other.
+    let stopping = CancellationToken::new();
+    let mut writer = f.pool.begin().await.unwrap();
+    catalyst_storage::gc::lock_store_shared(&mut writer)
+        .await
+        .unwrap();
+    let (report, ()) = tokio::join!(
+        partial::delete_expired_uploads(&f.state, stopping.clone()),
+        async {
+            trying_exclusive(&f.pool).await;
+            stopping.cancel();
+            writer.commit().await.unwrap();
+        }
+    );
+    assert_eq!(
+        (report.outcome, report.removed, report.failed),
+        ("deferred", 0, 0)
+    );
+    assert_eq!(pending_count(&f.pool, "many-files").await, 1);
+
     let report = partial::delete_expired_uploads(&f.state, CancellationToken::new()).await;
     assert_eq!(
         (report.outcome, report.removed, report.failed),

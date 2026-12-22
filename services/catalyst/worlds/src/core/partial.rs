@@ -1655,7 +1655,7 @@ async fn run_cleanup(
     };
     let mut fixed: Option<HashSet<String>> = None;
     let mut after: Option<(NaiveDateTime, String)> = None;
-    loop {
+    'run: loop {
         let page: Vec<(String, NaiveDateTime)> = sqlx::query_as(
             "SELECT entity_id, created_at FROM worlds.pending_scenes \
              WHERE created_at <= timezone('UTC', now()) - make_interval(secs => $1::float8 / 1000) \
@@ -1680,10 +1680,14 @@ async fn run_cleanup(
         for batch in page.chunks(RECLAIM_BATCH) {
             if cancel.is_cancelled() {
                 report.outcome = "deferred";
-                return Ok(report);
+                break 'run;
             }
             let mut ids: Vec<String> = batch.iter().map(|(id, _)| id.clone()).collect();
             match reclaim(state, limits, fixed_refs, &mut ids, again, &mut report).await {
+                Ok(()) if cancel.is_cancelled() && !ids.is_empty() => {
+                    report.outcome = "deferred";
+                    break 'run;
+                }
                 Ok(()) => {}
                 Err(ReclaimError::Deferred(error)) => {
                     tracing::warn!(
