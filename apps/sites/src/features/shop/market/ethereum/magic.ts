@@ -4,9 +4,10 @@
 // Decentraland's RPC for Magic: Magic's frame refuses the RPCs it doesn't allow. That client is not the one Sites signs in
 // with or signs Polygon's typed data with, and it never logs out: a sign-out through either of those ends Magic's session,
 // which this one then finds before it signs.
-// Only `eth_signTransaction` is asked, with every field of the transaction the Shop built, so Magic chooses no nonce, fee
-// or RPC and sends nothing: the Shop checks the signed bytes and broadcasts them itself (`sender.ts`). Before each
-// signature the client must still be logged in as the account, on the chain it was made for. A client that this page
+// A step asks only `eth_signTransaction`, with every field of the transaction the Shop built, so Magic chooses no nonce,
+// fee or RPC and sends nothing: the Shop checks the signed bytes and broadcasts them itself (`sender.ts`). An offer asks
+// only `eth_signTypedData_v4`, for the order its offer signer built and checks (`magicSignTypedData`). Before each
+// signature, a step's or an offer's, the client must still be logged in as the account, on the chain it was made for. A client that this page
 // forgot (another account signed in, a sign-out) answers nothing more: what it signs late is dropped.
 import type { Hex } from "viem";
 
