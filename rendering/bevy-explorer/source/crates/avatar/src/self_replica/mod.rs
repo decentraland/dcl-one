@@ -106,6 +106,10 @@ const STATUS_FIELDS: &[(&str, &str)] = &[
         "ghost.play.extrapolating",
     ),
     ("Ghost correction offset (m)", "ghost.play.correction"),
+    (
+        "Ghost turned off its heading to its course (rad)",
+        "ghost.play.courseTurn",
+    ),
     ("Ghost pose snaps", "counts.snaps"),
     ("Ghost playhead jumps", "counts.jumps"),
     ("Ghost playhead steps back", "counts.stepsBack"),

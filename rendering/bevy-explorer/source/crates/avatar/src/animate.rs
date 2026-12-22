@@ -1058,6 +1058,18 @@ pub(crate) fn gait_clip(gait: MoveKind) -> Option<(&'static EmoteUrn, f32)> {
     }
 }
 
+/// The speed the clip of a moving gait is played for, m/s: how fast `velocity` goes the way the
+/// body faces across the ground, below zero backwards. A remote avatar turned to its course by a
+/// large correction (`faces_course`) runs forward whichever way its path goes meanwhile, so its
+/// clip is played forward at the path's speed.
+pub(crate) fn clip_pace(velocity: Vec3, forward: Vec3, faces_course: bool) -> f32 {
+    if faces_course {
+        velocity.xz().length()
+    } else {
+        velocity.xz().dot(forward.xz())
+    }
+}
+
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
 pub fn animate(
@@ -1356,8 +1368,13 @@ pub fn animate(
                     dynamic_state.move_kind,
                 )
             } else {
-                let directional_velocity_len =
-                    (damped_velocity * (Vec3::X + Vec3::Z)).dot(gt.forward().as_vec3());
+                #[cfg(feature = "explorer")]
+                let faces_course = remote_gaits
+                    .get(avatar_ent)
+                    .is_ok_and(|gait| gait.faces_course);
+                #[cfg(not(feature = "explorer"))]
+                let faces_course = false;
+                let pace = clip_pace(damped_velocity, gt.forward().as_vec3(), faces_course);
                 // A remote avatar shows the gait its sender sends; every other avatar, and a
                 // remote one without a sent gait, the gait of its speed.
                 #[cfg(feature = "explorer")]
@@ -1369,7 +1386,7 @@ pub fn animate(
                 #[cfg(not(feature = "explorer"))]
                 let gait = fallback_gait(damped_velocity_len);
                 let (urn, speed) = match gait_clip(gait) {
-                    Some((urn, clip_speed)) => (urn, directional_velocity_len / clip_speed),
+                    Some((urn, clip_speed)) => (urn, pace / clip_speed),
                     None => (&*URN_IDLE, 1.0),
                 };
                 (

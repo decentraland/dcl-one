@@ -382,13 +382,18 @@ struct PulseClock {
 /// ([`Locomotion::movement_blend`]). `None` where the state carries none: the animation then
 /// reads the gait from the drawn speed.
 #[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
-pub struct RemoteGait(pub(crate) Option<f32>);
+pub struct RemoteGait {
+    pub(crate) blend: Option<f32>,
+    /// A large correction closes with the avatar facing the way it is drawn moving
+    /// ([`RenderedPose::faces_course`]).
+    pub(crate) faces_course: bool,
+}
 
 impl RemoteGait {
     /// The gait the sender shows, as its blend defines it: 0 idle, up to 1 walk, up to 2 jog,
     /// up to 3 run.
     pub(crate) fn move_kind(self) -> Option<MoveKind> {
-        let blend = self.0?;
+        let blend = self.blend?;
         Some(if blend <= BLEND_IDLE {
             MoveKind::Idle
         } else if blend <= 1.0 + BLEND_HALF_STEP {
@@ -1181,7 +1186,10 @@ fn write_remote_poses(
         // movement played, not the corrections.
         dynamic_state.velocity = pose.velocity;
         apply_locomotion(&mut dynamic_state, &locomotion);
-        gait.0 = locomotion.movement_blend;
+        *gait = RemoteGait {
+            blend: locomotion.movement_blend,
+            faces_course: pose.faces_course,
+        };
 
         // The animation updates the playhead has reached land now, the lean with them.
         if let (Some(pending), Some(step)) = (maybe_pending.as_deref_mut(), timeline.step) {
@@ -2637,7 +2645,7 @@ mod tests {
             }
             previous = Some(x);
             let gait = *app.world().get::<RemoteGait>(avatar).unwrap();
-            assert!(gait.0.is_some(), "no sent gait at {:.3} s", t - start);
+            assert!(gait.blend.is_some(), "no sent gait at {:.3} s", t - start);
             assert_ne!(
                 gait.move_kind(),
                 Some(MoveKind::Idle),
@@ -3088,8 +3096,60 @@ mod tests {
             (Some(3.0), Some(MoveKind::Run)),
             (None, None),
         ] {
-            assert_eq!(RemoteGait(blend).move_kind(), gait, "{blend:?}");
+            let sent = RemoteGait {
+                blend,
+                ..Default::default()
+            };
+            assert_eq!(sent.move_kind(), gait, "{blend:?}");
         }
+    }
+
+    /// A sender jogs east at 8 m/s and is next heard of 30 m on, walking back west: its avatar
+    /// runs east to it, facing east, while its path already goes west. The legs run forward all
+    /// the way, not backwards at the path's pace.
+    #[test]
+    fn the_legs_run_forward_while_a_catch_up_goes_against_the_path() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let s0 = SERVER_AHEAD + 0.5;
+        let states = (0..40)
+            .map(|k| {
+                let s = s0 + 0.1 * k as f64;
+                let (x, speed) = if k <= 20 {
+                    (0.8 * k as f32, 8.0)
+                } else {
+                    (46.0 - 0.15 * (k - 21) as f32, -1.5)
+                };
+                let mut ev = event(avatar, s, x, speed);
+                let facing = Quat::from_rotation_y(-speed.signum() * std::f32::consts::FRAC_PI_2);
+                ev.rotation = DclQuat::from_bevy_quat(facing);
+                let received = s - SERVER_AHEAD + 0.020 + jitter(k);
+                pulse(&app, ev, PulseSampleKind::Delta, 0, received)
+            })
+            .collect();
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        let mut against = 0;
+        let mut x = rendered_x(&app, avatar);
+        while t_play(&app, avatar) < s0 + 3.5 {
+            frame(&mut app, &mut feed);
+            let moved = rendered_x(&app, avatar) - x;
+            x += moved;
+            let forward = app.world().get::<Transform>(avatar).unwrap().forward();
+            let velocity = app
+                .world()
+                .get::<AvatarDynamicState>(avatar)
+                .unwrap()
+                .velocity;
+            let gait = app.world().get::<RemoteGait>(avatar).unwrap();
+            let pace =
+                |faces_course| crate::animate::clip_pace(velocity, forward.as_vec3(), faces_course);
+            // drawn running the way it faces, on a path that goes the other way
+            if moved * forward.x > 0.02 && pace(false) < -0.5 {
+                against += 1;
+                assert!(pace(gait.faces_course) > 0.5, "{gait:?}, {velocity}");
+            }
+        }
+        assert!(against >= 5, "{against} frames against the path");
     }
 
     #[test]

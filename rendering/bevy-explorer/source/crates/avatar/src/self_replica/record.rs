@@ -168,9 +168,12 @@ fn point_kind(point: &Point) -> Option<&'static str> {
         Announced::DoubleJump => Some(move_kind_name(MoveKind::DoubleJump)),
         Announced::Glide => Some(move_kind_name(MoveKind::Glide)),
         Announced::None if !point.grounded => Some(move_kind_name(MoveKind::Falling)),
-        Announced::None => RemoteGait(point.movement_blend)
-            .move_kind()
-            .map(move_kind_name),
+        Announced::None => RemoteGait {
+            blend: point.movement_blend,
+            ..Default::default()
+        }
+        .move_kind()
+        .map(move_kind_name),
     }
 }
 

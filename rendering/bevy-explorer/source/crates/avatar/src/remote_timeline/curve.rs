@@ -75,18 +75,12 @@ const CAPPED_STEPS_PER_SEC: f64 = 480.0;
 const SETTLE_MAX_SECS: f64 = 0.5;
 /// An offset below this is dropped, m.
 const OFFSET_NEGLIGIBLE: f64 = 1e-6;
-/// The avatar turns to face its course only while its offset across the ground is longer than this
-/// many seconds of the sender's speed, or of [`CLOSING_FLOOR`] for a slower one, which makes it 1 m
-/// at least ([`PoseSampler::turn_to_course`]). It is the furthest a run-on alone leaves the avatar
-/// past a stop, which it then closes backwards: no reason to turn round.
-const COURSE_OFFSET_SECS: f64 = EXTRAPOLATE_REACH_SECS;
 /// Drawn slower than this across the ground, m/s, the avatar has no course to face: a slow walk's
 /// pace, below which the path and an offset closing against it nearly cancel out.
 const COURSE_SPEED_MIN: f64 = 1.0;
 /// How fast the avatar turns to its course and back, rad/s: a quarter turn in 83 ms, five frames at
 /// 60 a second, and an about-turn in twice that. People turn sharply, and until the avatar faces its
-/// course it slides along it sideways. A steady pace has no slow end to slide through, as an easing
-/// one has, and shows no turn whole in one frame.
+/// course it slides along it sideways.
 const COURSE_TURN_RATE: f64 = 3.0 * std::f64::consts::TAU;
 /// Fritsch–Carlson: a cubic segment is monotone when its end slopes, as multiples of the
 /// chord's, lie within this radius.
@@ -783,6 +777,9 @@ pub(crate) struct RenderedPose {
     /// How far a large correction turns the avatar off its heading toward the way it is drawn
     /// moving, radians in `[−π, π)`: zero but for such a correction.
     pub(crate) course_turn: f32,
+    /// A large correction closes with the avatar facing its course, or the avatar still turns back
+    /// from it.
+    pub(crate) faces_course: bool,
     pub(crate) extrapolating: bool,
 }
 
@@ -1063,7 +1060,7 @@ impl PoseSampler {
             .replace(drawn)
             .map_or(Vec3::ZERO, |last| horizontal(drawn - last));
         let heading = now.yaw + self.heading.offset.x as f32;
-        self.turn_to_course(&speeds, moved, heading, dt_real);
+        let faces_course = self.turn_to_course(&speeds, moved, heading, dt_real);
         let yaw_offset = wrap_angle((self.heading.offset.x + self.course_turn) as f32);
         Some(RenderedPose {
             position: now.position + offset,
@@ -1072,6 +1069,7 @@ impl PoseSampler {
             offset,
             yaw_offset,
             course_turn: self.course_turn as f32,
+            faces_course,
             extrapolating: now.extrapolating,
         })
     }
@@ -1080,11 +1078,24 @@ impl PoseSampler {
     /// moving this frame, `moved` across the ground, while a large correction closes; otherwise
     /// back to `heading`, the path's and its correction's. Run over at up to the sender's own pace
     /// with the heading as sent, such a correction reads as a walk sideways or backwards that the
-    /// sender never made. Large is an offset past [`COURSE_OFFSET_SECS`]: with less, as in all
+    /// sender never made.
+    ///
+    /// Large is longer than the run-on's reach at the sender's speed, or at the closing floor for
+    /// a slower one: 1 m at least as shipped. That is the furthest a run-on alone leaves the avatar
+    /// past a stop, which it then closes backwards: no reason to turn round. With less, as in all
     /// play on a clean link, a sender that strafes, backs up or faces its camera is drawn at the
-    /// heading it sent.
-    fn turn_to_course(&mut self, speeds: &SenderSpeeds, moved: Vec3, heading: f32, dt: f64) {
-        let large = COURSE_OFFSET_SECS * f64::from(speeds.across).max(CLOSING_FLOOR);
+    /// heading it sent, so a reach set shorter than [`EXTRAPOLATE_REACH_SECS`] counts as that.
+    ///
+    /// Returns [`RenderedPose::faces_course`].
+    fn turn_to_course(
+        &mut self,
+        speeds: &SenderSpeeds,
+        moved: Vec3,
+        heading: f32,
+        dt: f64,
+    ) -> bool {
+        let large = self.shaping.reach.max(EXTRAPOLATE_REACH_SECS)
+            * f64::from(speeds.across).max(self.shaping.closing_floor);
         let catching_up = self.across.offset.length() > large
             && f64::from(moved.length()) > COURSE_SPEED_MIN * dt;
         let target = if catching_up {
@@ -1095,6 +1106,7 @@ impl PoseSampler {
         let step = COURSE_TURN_RATE * dt;
         let left = wrap_angle_f64(target - self.course_turn).clamp(-step, step);
         self.course_turn = wrap_angle_f64(self.course_turn + left);
+        catching_up || self.course_turn != 0.0
     }
 
     /// Adds a correction: the old path drawn `jump` away from the new one, moving `change` faster,
@@ -3291,8 +3303,18 @@ mod tests {
         samples: &[(f64, Pose)],
         camera: impl Fn(Vec3) -> bool,
     ) -> (Vec<(f64, RenderedPose)>, PoseSampler, usize) {
+        play_jump_shaped(samples, Shaping::default(), camera)
+    }
+
+    /// [`play_jump`] drawn and corrected as `shaping` says.
+    fn play_jump_shaped(
+        samples: &[(f64, Pose)],
+        shaping: Shaping,
+        camera: impl Fn(Vec3) -> bool,
+    ) -> (Vec<(f64, RenderedPose)>, PoseSampler, usize) {
         let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
+        sampler.tune(shaping);
         let mut pending = samples.iter().peekable();
         let asked = std::cell::Cell::new(0);
         let dt: f64 = 1.0 / 60.0;
@@ -3653,7 +3675,8 @@ mod tests {
     #[test]
     fn a_stop_a_run_on_went_past_does_not_turn_the_avatar_round() {
         // A run north at 8 m/s that stops at 1.0 s, its states lost from 1.0 s to 1.4 s: the
-        // avatar runs on past the stop and closes that backwards, facing north.
+        // avatar runs on past the stop and closes that backwards, facing north. Set to run on for
+        // 1 s it goes further past it, and still faces north.
         let samples: Vec<_> = (0..=100)
             .map(|k| {
                 let s = 0.1 * f64::from(k);
@@ -3663,9 +3686,18 @@ mod tests {
             })
             .filter(|(s, _)| !(0.95..1.45).contains(s))
             .collect();
-        let (frames, _, _) = play_jump(&samples, in_view);
-        assert!(frames.iter().any(|(_, pose)| pose.offset.z < -0.5));
-        assert!(frames.iter().all(|(_, pose)| pose.yaw == 0.0));
+        for (reach, past) in [(EXTRAPOLATE_REACH_SECS, -0.5), (1.0, -1.7)] {
+            let shaping = Shaping {
+                reach,
+                ..Shaping::default()
+            };
+            let (frames, _, _) = play_jump_shaped(&samples, shaping, in_view);
+            assert!(
+                frames.iter().any(|(_, pose)| pose.offset.z < past),
+                "{reach}"
+            );
+            assert!(frames.iter().all(|(_, pose)| pose.yaw == 0.0), "{reach}");
+        }
     }
 
     #[test]
