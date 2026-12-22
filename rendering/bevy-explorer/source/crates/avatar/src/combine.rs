@@ -18,6 +18,7 @@ use bevy::{
         storage::ShaderStorageBuffer,
     },
 };
+use common::sync::MutexExt;
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::OnceLock};
 #[derive(Default)]
@@ -280,7 +281,7 @@ impl Packing {
             .make_contiguous()
             .sort_unstable_by_key(|tile| tile.page);
         let dst = textures.iter().map(Handle::id).collect();
-        *COPIES.lock().unwrap() = Some(Copies { dst, tiles });
+        *COPIES.lock_ignore_poison() = Some(Copies { dst, tiles });
         let cells =
             world
                 .resource_mut::<Assets<ShaderStorageBuffer>>()
@@ -361,8 +362,7 @@ fn ms(t: Instant) -> f64 {
 static STATUS: Mutex<Option<Value>> = Mutex::new(None);
 pub(super) fn report() -> Value {
     STATUS
-        .lock()
-        .unwrap()
+        .lock_ignore_poison()
         .clone()
         .unwrap_or_else(|| json!({"phase":"idle","merged":0,"skipped":0,"charged":0,"elapsed":0}))
 }
@@ -441,7 +441,7 @@ fn copy_tiles(
     queue: Res<RenderQueue>,
 ) {
     let start = Instant::now();
-    if let Ok(mut list) = PREP.try_lock() {
+    if let Some(mut list) = PREP.try_lock_ignore_poison() {
         while let Some((seq, ids)) = list.front() {
             if !ids.iter().all(|id| meshes.get(*id).is_some()) {
                 break;
@@ -453,7 +453,7 @@ fn copy_tiles(
     if FINISHED.load(Acquire) != 0 {
         return;
     }
-    let Ok(mut guard) = COPIES.try_lock() else {
+    let Some(mut guard) = COPIES.try_lock_ignore_poison() else {
         return;
     };
     let Some(items) = guard.as_mut() else {
@@ -695,7 +695,7 @@ struct State {
 }
 pub(super) fn apply(w: &mut World, budget_mib: usize) {
     let start = Instant::now();
-    if w.contains_resource::<State>() || STATUS.lock().unwrap().is_some() {
+    if w.contains_resource::<State>() || STATUS.lock_ignore_poison().is_some() {
         warn!("Reload the preview before starting a second merge");
         return;
     }
@@ -718,7 +718,7 @@ pub(super) fn apply(w: &mut World, budget_mib: usize) {
         || roots.iter().any(|(i, _)| *i >= 1000)
         || !(1..=1024).contains(&budget_mib)
     {
-        *STATUS.lock().unwrap() = Some(
+        *STATUS.lock_ignore_poison() = Some(
             json!({"phase":"error","error":"Expected a fresh crowd of 1–1000 and a budget of 1–1024 MiB"}),
         );
         return;
@@ -871,7 +871,7 @@ impl State {
                 self.assets.push((mh, ib));
             }
             self.seq += 1;
-            PREP.lock().unwrap().push_back((self.seq, ids));
+            PREP.lock_ignore_poison().push_back((self.seq, ids));
             self.waiting.push_back(Batch {
                 seq: self.seq,
                 swaps: output.swaps,
@@ -1015,8 +1015,8 @@ fn tick(w: &mut World) {
         });
         if done {
             if phase.is_err() {
-                *COPIES.lock().unwrap() = None;
-                PREP.lock().unwrap().clear();
+                *COPIES.lock_ignore_poison() = None;
+                PREP.lock_ignore_poison().clear();
             }
             let mut times = s.times.clone();
             times.sort_by(f64::total_cmp);
@@ -1035,7 +1035,7 @@ fn tick(w: &mut World) {
                 "copyMax": COPY_MAX_US.load(Relaxed) as f64 / 1000.
             });
         }
-        *STATUS.lock().unwrap() = Some(data);
+        *STATUS.lock_ignore_poison() = Some(data);
     }
     if !done {
         w.insert_resource(s);

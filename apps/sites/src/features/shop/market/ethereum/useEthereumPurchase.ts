@@ -12,11 +12,11 @@ import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { getIdentity, subscribe as subscribeIdentity } from "@/data/lib/auth/session";
 import { landChainId } from "@/data/lib/shop/land-chain";
-import { useEthereumByEmail } from "./capability";
+import { useEthereumByEmail, type EthereumWallet } from "./capability";
 import { oneAtATime, webSendLock } from "./lock";
 import { EthereumPurchaseStore, IDLE, type Done, type PurchaseDeps, type Review } from "./purchase";
 import { pageRecords } from "./records";
-import { forgetWalletsExcept } from "./thirdweb";
+import { forgetWalletsExcept } from "./wallets";
 import { useEthereumUsd } from "./usd";
 import { purchaseKey, type EthereumPurchase } from "./venue";
 
@@ -27,10 +27,14 @@ export type EthereumPurchaseView = {
   review: Review | null;
   usd: ShopEthereumUsd;
   confirm(): Promise<boolean>;
+  /** `confirm`, held to the wallet the account had when it pressed (`EthereumPurchaseStore.confirmWith`). */
+  confirmWith(wallet: EthereumWallet | null): Promise<boolean>;
   send: ShopEthereumSendState | null;
   /** For an offer's approval and a cancel: nothing is left to send. `send` is null meanwhile. */
   done: Done | null;
   confirmFee(): Promise<boolean>;
+  /** `confirmFee`, held to the wallet the account had when it pressed. */
+  confirmFeeWith(wallet: EthereumWallet | null): Promise<boolean>;
   /**
    * While the purchase is `unconfirmed`, and only once the network turns out not to know it: makes a new review, whose
    * purchase takes the place of that one (at most one of the two can go through). Null otherwise, and for a purchase known
@@ -143,9 +147,11 @@ export function useEthereumPurchase(purchase: EthereumPurchase | null, env?: Eth
     review: view.review,
     usd,
     confirm: store ? store.confirm : nothing,
+    confirmWith: store ? store.confirmWith : nothing,
     send: view.send,
     done: view.done,
     confirmFee: store ? store.confirmFee : nothing,
+    confirmFeeWith: store ? store.confirmFeeWith : nothing,
     tryAgain: store && view.replaceable && purchase?.kind !== "kept" ? () => void store.refresh() : null,
     lost: view.replaceable,
     dismiss: store && view.replaceable ? store.dismiss : null,

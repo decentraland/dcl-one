@@ -3525,14 +3525,18 @@
         "flow": {
           "kind": "enum-string",
           "values": [
+            "claim_land",
             "creator_discount",
             "end_sale",
             "import_listings",
             "issue_copies",
             "list_delete",
+            "list_land_rental",
             "list_save",
             "make_offer",
             "put_on_sale",
+            "remove_land_rental",
+            "rent_land",
             "save_to_list",
             "store_settings"
           ],
@@ -3787,6 +3791,7 @@
             "ethereumPurchase",
             "listing",
             "name",
+            "operatorGrant",
             "purchase",
             "transfer",
             "unknown"
@@ -3830,6 +3835,7 @@
         "typed_kind": {
           "kind": "enum-string",
           "values": [
+            "grant",
             "legacy",
             "purchase",
             "send",

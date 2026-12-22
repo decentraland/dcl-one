@@ -3,6 +3,7 @@
 import "@/features/shop/test-setup";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import { resetShopQueries } from "@shop/discovery/queryCache";
 import { landNetwork } from "@shop/land/contracts";
@@ -11,7 +12,7 @@ import { decodeFunctionData } from "viem";
 import { ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/market/lib/intentReports";
 import { reviewAttempt } from "@shop/model/review";
-import { createManaListing } from "@/features/shop/market/lib/trades";
+import { createManaListing, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { nftRow } from "@/features/shop/market/fixtures";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
@@ -28,6 +29,11 @@ let approved: () => boolean;
 /** What the browser wallet was asked to sign that isn't what was confirmed: it is asked anyway, so this is how it shows. */
 let mismatches: IntentMismatchReport[];
 
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => {
   resetShopQueries();
   posted = [];

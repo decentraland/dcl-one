@@ -640,6 +640,7 @@ async fn wait_for_storage(node: &Node, available: bool) {
                 && code == expected
             {
                 assert_eq!(report["details"]["storage"]["required"], true);
+                assert_eq!(ready.headers()["x-catalyst-core-ready"], "1");
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -647,6 +648,14 @@ async fn wait_for_storage(node: &Node, available: bool) {
     })
     .await
     .expect("storage readiness did not converge");
+    assert_eq!(
+        http.get(format!("{}/health/storage", node.url))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        expected
+    );
     assert_eq!(
         http.get(format!("{}/health/live", node.url))
             .send()
@@ -679,7 +688,15 @@ async fn running_replicas_withdraw_and_recover_when_each_required_tree_returns()
 
         for node in [&a, &b] {
             let response = upload_once(&node.url, &wallet, &second).await;
-            assert!(response.status().is_server_error(), "{}", response.status());
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let gc = client()
+                .post(format!("{}/worlds-content-server/gc", node.url))
+                .bearer_auth(ADMIN_TOKEN)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(gc.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(gc.headers().contains_key("retry-after"));
             assert!(!path.try_exists().unwrap());
         }
         let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM camera_reel.images")
@@ -710,6 +727,7 @@ async fn losing_one_mount_path_withdraws_only_its_replica() {
     std::os::unix::fs::symlink(&views.a.0, &alias).unwrap();
     let mut a = start_guarded(&db, &root, "a", &alias).await;
     let mut b = start_guarded(&db, &root, "b", &views.b).await;
+    tokio::join!(wait_for_storage(&a, true), wait_for_storage(&b, true));
     let wallet = PrivateKeySigner::random();
     let first = png(44, 24, 9);
     let receipt = upload(&a.url, &wallet, &first).await;
@@ -720,7 +738,7 @@ async fn losing_one_mount_path_withdraws_only_its_replica() {
 
     let second = png(45, 26, 11);
     let refused = upload_once(&a.url, &wallet, &second).await;
-    assert!(refused.status().is_server_error());
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(!alias.try_exists().unwrap());
     let next = upload(&b.url, &wallet, &second).await;
     wait_for_storage(&b, true).await;

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { CHAIN } from "../../model/chain";
 import { deployedOffChainMarketplaces, latestOffChainMarketplace, manaToken } from "./contracts";
-import { boundKind, checkSigningIntent, IntentMismatchError, type BidIntent, type ListingIntent, type TransferIntent } from "./signingIntent";
+import { boundKind, checkSigningIntent, IntentMismatchError, type BidIntent, type ListingIntent, type OperatorGrantIntent, type TransferIntent } from "./signingIntent";
 
 const ACCOUNT = "0x00000000000000000000000000000000000000a1";
 const ATTACKER = "0x00000000000000000000000000000000000000ee";
@@ -268,11 +268,11 @@ describe("a bid", () => {
 describe("a transfer", () => {
   const ERC721 = parseAbi([
     "function transferFrom(address from, address to, uint256 tokenId)",
-    "function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)",
+    "function safeTransferFrom(address from, address to, uint256 tokenId)",
   ]);
-  const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, to: FRIEND };
-  const call = (from = ACCOUNT, recipient = FRIEND, tokenId = 42n) =>
-    encodeFunctionData({ abi: ERC721, functionName: "transferFrom", args: [from as `0x${string}`, recipient as `0x${string}`, tokenId] });
+  const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, to: FRIEND, call: "safeTransferFrom" };
+  const call = (from = ACCOUNT, recipient = FRIEND, tokenId = 42n, functionName: TransferIntent["call"] = "safeTransferFrom") =>
+    encodeFunctionData({ abi: ERC721, functionName, args: [from as `0x${string}`, recipient as `0x${string}`, tokenId] });
   const metaTx = (data: string, opts: { field?: string; contract?: string; from?: string; salt?: string } = {}) => ({
     types: {
       EIP712Domain: TYPES.EIP712Domain,
@@ -301,16 +301,18 @@ describe("a transfer", () => {
     refused(transfer, metaTx(call(), { salt: `0x${CHAIN.AMOY.toString(16).padStart(64, "0")}` }));
   });
 
-  it("refuses safeTransferFrom, trailing bytes and a second call field", () => {
-    const safe = encodeFunctionData({ abi: ERC721, functionName: "safeTransferFrom", args: [ACCOUNT, FRIEND, 42n, "0x"] });
-    refused(transfer, metaTx(safe));
-    // The three-argument overload is as long as transferFrom, and still not what the flows send.
-    const safe3 = encodeFunctionData({
-      abi: parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId)"]),
-      functionName: "safeTransferFrom",
-      args: [ACCOUNT, FRIEND, 42n],
-    });
-    refused(transfer, metaTx(safe3));
+  it("signs the confirmed call and not the other one, which is as long and names the same", () => {
+    const plain: TransferIntent = { ...transfer, call: "transferFrom" };
+    const plainCall = call(ACCOUNT, FRIEND, 42n, "transferFrom");
+    expect(plainCall).toHaveLength(call().length);
+    refused(transfer, metaTx(plainCall));
+    ok(plain, metaTx(plainCall));
+    refused(plain, metaTx(call()));
+  });
+
+  it("refuses data beside the call, trailing bytes and a second call field", () => {
+    const WITH_DATA = parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)"]);
+    for (const data of ["0x", "0x01"] as const) refused(transfer, metaTx(encodeFunctionData({ abi: WITH_DATA, functionName: "safeTransferFrom", args: [ACCOUNT, FRIEND, 42n, data] })));
     refused(transfer, metaTx(`${call()}00`));
     // Both call fields, the confirmed call in either: the other one could be the one signed.
     for (const [confirmedIn, otherIn] of [
@@ -360,7 +362,7 @@ describe("an older venue's order, bid or purchase", () => {
 
   it("is bound, in either call field, and no intent signs it", () => {
     expect(calls.map((call) => call.slice(0, 10))).toEqual(["0x6f652e1a", "0xa1ba444d", "0x81281be8", "0xac063725", "0xae7b0333", "0x9b214f77"]);
-    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, to: FRIEND };
+    const transfer: TransferIntent = { kind: "transfer", account: ACCOUNT, chainId: CHAIN_ID, contract: COLLECTION, tokenId: 42n, to: FRIEND, call: "safeTransferFrom" };
     for (const call of calls) {
       for (const field of ["functionData", "functionSignature"]) {
         const typed = { primaryType: "MetaTransaction", message: { [field]: call } };
@@ -402,5 +404,89 @@ describe("boundKind", () => {
     expect(boundKind({ primaryType: "MetaTransaction", message: { functionData: approve } })).toBeNull();
     expect(boundKind({ primaryType: "Coupon", message: {} })).toBeNull();
     expect(boundKind(null)).toBeNull();
+  });
+});
+
+describe("an operator grant", () => {
+  const GRANTS = parseAbi(["function setApprovalForAll(address operator, bool approved)"]);
+  const grant: OperatorGrantIntent = { kind: "operatorGrant", account: ACCOUNT, chainId: CHAIN_ID, registry: COLLECTION, operator: MARKET.address };
+  const call = (operator: string = MARKET.address, approved = true) => encodeFunctionData({ abi: GRANTS, functionName: "setApprovalForAll", args: [operator as `0x${string}`, approved] });
+  /** The grant's meta-transaction as the Shop's sender hands it to the wallet: through JSON, with its domain declared. */
+  const granted = (
+    data: string = call(),
+    o: { domain?: Partial<Json>; from?: string; field?: string; nonce?: unknown; types?: Json; extra?: Json } = {},
+  ): Json => {
+    const field = o.field ?? "functionSignature";
+    return JSON.parse(
+      JSON.stringify({
+        types: o.types ?? {
+          EIP712Domain: TYPES.EIP712Domain,
+          MetaTransaction: [
+            { name: "nonce", type: "uint256" },
+            { name: "from", type: "address" },
+            { name: field, type: "bytes" },
+          ],
+        },
+        domain: { name: "Decentraland Collection", version: "2", verifyingContract: COLLECTION, salt: SALT, ...o.domain },
+        primaryType: "MetaTransaction",
+        message: { nonce: o.nonce ?? "3", from: o.from ?? ACCOUNT, [field]: data, ...o.extra },
+      }),
+    );
+  };
+
+  it("is signed only for the confirmed collection, to the confirmed marketplace, by the account", () => {
+    ok(grant, granted());
+    // A nonce written as a number, the account in any case.
+    ok(grant, granted(call(), { nonce: 3, from: ACCOUNT.toUpperCase().replace("0X", "0x") }));
+    // An offer signed on an older marketplace is accepted there, so that one is granted when the screen confirmed it.
+    const older = deployedOffChainMarketplaces(CHAIN_ID).find((m) => m.address !== MARKET.address)!;
+    ok({ ...grant, operator: older.address }, granted(call(older.address)));
+  });
+
+  it("is refused for anything else", () => {
+    const older = deployedOffChainMarketplaces(CHAIN_ID).find((m) => m.address !== MARKET.address)!;
+    expect(reason(grant, granted(call(ATTACKER)))).toBe("call");
+    expect(reason(grant, granted(call(older.address)))).toBe("call");
+    expect(reason(grant, granted(call(MARKET.address, false)))).toBe("kind");
+    expect(reason(grant, granted(`${call()}00`))).toBe("call");
+    expect(reason(grant, granted(call(), { from: ATTACKER }))).toBe("from");
+    expect(reason(grant, granted(call(), { domain: { verifyingContract: ATTACKER } }))).toBe("domain");
+    expect(reason(grant, granted(call(), { domain: { name: "Decentraland Collection V3" } }))).toBe("domain");
+    expect(reason(grant, granted(call(), { domain: { version: "1" } }))).toBe("domain");
+    expect(reason(grant, granted(call(), { domain: { salt: `0x${CHAIN.AMOY.toString(16).padStart(64, "0")}` } }))).toBe("domain");
+    expect(reason(grant, granted(call(), { domain: { chainId: CHAIN_ID } }))).toBe("domain");
+    // The marketplace signs its own meta-transactions under `functionData`; a collection's are `functionSignature`.
+    expect(reason(grant, granted(call(), { field: "functionData" }))).toBe("types");
+    expect(reason(grant, granted(call(), { extra: { functionData: call() } }))).toBe("message");
+    expect(reason(grant, granted(call(), { nonce: "-1" }))).toBe("message");
+    expect(reason(grant, granted(call(), { nonce: (2n ** 256n).toString() }))).toBe("message");
+    expect(reason(grant, granted(call(), { nonce: (2n ** 256n - 1n).toString() }))).toBeNull();
+    const { EIP712Domain: _declared, ...undeclared } = granted().types;
+    expect(reason(grant, granted(call(), { types: undeclared }))).toBe("types");
+    const types = granted().types;
+    expect(reason(grant, granted(call(), { types: { ...types, Other: [{ name: "a", type: "uint256" }] } }))).toBe("types");
+    expect(reason(grant, granted(call(), { types: { ...types, EIP712Domain: types.EIP712Domain.slice(0, 3) } }))).toBe("types");
+    expect(reason(grant, listed())).toBe("kind");
+  });
+
+  it("is refused when the intent itself names no marketplace of the chain, a chain off Polygon or no collection", () => {
+    expect(reason({ ...grant, operator: ATTACKER }, granted(call(ATTACKER)))).toBe("intent");
+    expect(reason({ ...grant, operator: deployedOffChainMarketplaces(CHAIN.ETHEREUM)[0]!.address }, granted())).toBe("intent");
+    expect(reason({ ...grant, chainId: CHAIN.ETHEREUM }, granted())).toBe("intent");
+    expect(reason({ ...grant, registry: "not-an-address" }, granted())).toBe("intent");
+  });
+
+  it("is bound whatever its call says, but for an exact revocation", () => {
+    for (const field of ["functionSignature", "functionData"]) {
+      expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: call() } })).toBe("grant");
+      expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: call(ATTACKER, false) } })).toBeNull();
+      // Trailing bytes, a dirty address word or a boolean word that isn't false are not a revocation.
+      expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: `${call(ATTACKER, false)}00` } })).toBe("grant");
+      expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: `0xa22cb465${"ff".repeat(12)}${ATTACKER.slice(2)}${"0".repeat(64)}` } })).toBe("grant");
+      expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: `0xa22cb465${"0".repeat(24)}${ATTACKER.slice(2)}${"0".repeat(63)}2` } })).toBe("grant");
+      expect(boundKind({ primaryType: "MetaTransaction", message: { [field]: "0xa22cb465" } })).toBe("grant");
+    }
+    // A revocation under one field doesn't hide a grant under the other.
+    expect(boundKind({ primaryType: "MetaTransaction", message: { functionSignature: call(ATTACKER, false), functionData: call() } })).toBe("grant");
   });
 });
