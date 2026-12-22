@@ -25,6 +25,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Sign authorized LAND scene deployments in a separate process.
+    Linker(Box<catalyst::linker::Options>),
     /// Verify the schema, attach the workers and serve HTTP.
     Serve(Box<Config>),
     /// Run chain indexes and marketplace mirrors with a private metrics listener.
@@ -777,6 +779,7 @@ fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()>
 )]
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
+        Command::Linker(options) => catalyst::linker::run(*options).await,
         Command::Serve(config) => catalyst::serve::serve(*config).await,
         Command::Index(config) => catalyst::index::run(*config).await,
         Command::ProfileImages(config) => catalyst::profile_images::run(*config).await,
