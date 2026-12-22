@@ -8,7 +8,7 @@
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 
 import { Alert, Button, Checkbox, EmptyState, InputWebCreatorTools, ManaAmount as SharedManaAmount, Modal } from "@dcl/one-ui";
@@ -37,7 +37,7 @@ import {
   type ImportItem,
   type ImportPhase,
 } from "../lib/import";
-import { cancellationMayBeSent, cancellationNotSent, cancellationPending, forgetSettled, oldListingDown, seenDown, settleMoving, useMovingListings, type MovingListing } from "../lib/movingListings";
+import { cancellationMayBeSent, cancellationNotSent, cancellationPending, forgetSettled, oldListingDown, seenDown, settleMoving, useMovingListings, watchDown, type MovingListing } from "../lib/movingListings";
 import { reportShopFailure } from "../../market/lib/failureReport";
 import styles from "./SellerForms.module.css";
 
@@ -63,9 +63,9 @@ type PreparedRow = { kind: "reading" } | { kind: "ready"; trade: Trade } | { kin
 
 const UNREAD_ROW = "We couldn't check this listing.";
 /** An email account's row whose old listing's cancellation may have gone out, in this dialog or an earlier one. */
-const UNSURE_ROW = "We couldn't confirm whether its old listing was removed, so it can't be listed here yet.";
+const UNSURE_ROW = "We couldn't confirm whether its old listing was removed. If it's still for sale, remove it from sale in Create, then put it on sale in My Store.";
 /** A row whose old listing came down in another attempt (another tab's, or one this dialog doesn't know): nothing is sent for it. */
-const DOWN_ELSEWHERE_ROW = "Its old listing was already removed, so it can't be listed here.";
+const DOWN_ELSEWHERE_ROW = "Its old listing was already removed. If it isn't in the Shop yet, put it on sale in My Store.";
 
 /**
  * An email account's old listings, each read and matched to its row as the dialog opens, before anything is confirmed:
@@ -142,7 +142,20 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const pending = useMemo(() => new Set(inApp ? moving.filter((m) => m.state === "sent").map((m) => m.id) : []), [inApp, moving]);
   // Old listings seen to come down by an attempt this dialog didn't make: the launcher no longer offers them, and an open
   // dialog neither cancels nor lists them. Only this dialog's own failed relists (`removed`) list again, with no cancellation.
-  const down = useMemo(() => new Set(moving.filter((m) => m.state === "removed").map((m) => m.id)), [moving]);
+  // Remembered for the dialog's life, as seen here or in another tab: a cleanup of those records (`forgetSettled`, in any
+  // tab) never makes one actionable again. The run reads the ref at each row's turn; the view, its copy.
+  const observedDown = useRef(new Set<string>());
+  const [observed, setObserved] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    if (!account) return;
+    return watchDown(account, (ids) => {
+      const fresh = ids.filter((id) => !observedDown.current.has(id));
+      if (fresh.length === 0) return;
+      for (const id of fresh) observedDown.current.add(id);
+      setObserved(new Set(observedDown.current));
+    });
+  }, [account]);
+  const down = useMemo(() => new Set([...observed, ...moving.filter((m) => m.state === "removed").map((m) => m.id)]), [observed, moving]);
   const downElsewhere = (c: ImportItem) => down.has(c.oldTradeId) && !removed[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done" && outcomes[c.oldTradeId]?.state !== "working";
   const held = (c: ImportItem) => !!unsure[c.oldTradeId] || pending.has(c.oldTradeId) || downElsewhere(c);
   const [again, setAgain] = useState(0);
@@ -200,7 +213,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message: UNSURE_ROW } }));
         continue;
       }
-      if (!removed[item.oldTradeId] && seenDown(account, item.oldTradeId)) {
+      if (!removed[item.oldTradeId] && (observedDown.current.has(item.oldTradeId) || seenDown(account, item.oldTradeId))) {
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message: DOWN_ELSEWHERE_ROW } }));
         continue;
       }

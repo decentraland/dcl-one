@@ -19,7 +19,7 @@ import type { Trade } from "@/features/shop/market/lib/trades";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
 import { setThirdwebSession } from "@/data/lib/auth/thirdweb";
-import { cancellationMayBeSent, movingListings, oldListingDown, type OldListing } from "@/features/shop/seller/lib/movingListings";
+import { cancellationMayBeSent, forgetSettled, movingListings, oldListingDown, type OldListing } from "@/features/shop/seller/lib/movingListings";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { StoryShell, testIdentity } from "./market-test-harness";
 
@@ -602,7 +602,8 @@ describe("the listing import keeps its outcome until the creator closes it", () 
     });
 
     describe("and a row whose cancellation may have gone out", () => {
-      const UNSURE_ROW = "We couldn't confirm whether its old listing was removed, so it can't be listed here yet.";
+      const UNSURE_ROW = "We couldn't confirm whether its old listing was removed. If it's still for sale, remove it from sale in Create, then put it on sale in My Store.";
+      const DOWN = "Its old listing was already removed. If it isn't in the Shop yet, put it on sale in My Store.";
       const jacket = { id: "o1", name: "Neon Jacket", contractAddress: BOOK.collection, itemId: "1" };
       const reopen = async () => {
         fireEvent.click(await screen.findByRole("button", { name: "Review and list" }));
@@ -664,7 +665,6 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       });
 
       it("neither cancels nor lists a row whose old listing another tab took down while the dialog is open", async () => {
-        const DOWN = "Its old listing was already removed, so it can't be listed here.";
         importable([listing("o1", "Neon Jacket"), listing("o2", "Neon Boots")]);
         vi.mocked(importListing).mockResolvedValue(undefined as never);
         const account = fakeWallet().address;
@@ -686,7 +686,6 @@ describe("the listing import keeps its outcome until the creator closes it", () 
       });
 
       it("skips a row at its turn when another tab took its old listing down while an earlier row was moving", async () => {
-        const DOWN = "Its old listing was already removed, so it can't be listed here.";
         importable([listing("o1", "Neon Jacket"), listing("o2", "Neon Boots")]);
         const account = fakeWallet().address;
         vi.mocked(importListing).mockImplementation(async (item) => {
@@ -698,6 +697,48 @@ describe("the listing import keeps its outcome until the creator closes it", () 
         fireEvent.click(listButton(dialog, 2));
         expect(await within(dialog).findByText(DOWN)).toBeInTheDocument();
         expect(vi.mocked(importListing).mock.calls.map(([item]) => item.oldTradeId)).toEqual(["o1"]);
+      });
+
+      it("keeps holding a row another tab moved once the list read after the run lets that tab's record go", async () => {
+        const list = importableHeld([listing("o1", "Neon Jacket"), listing("o2", "Neon Boots")], []);
+        vi.mocked(importListing).mockResolvedValue(undefined as never);
+        const account = fakeWallet().address;
+        const dialog = await mount("web2");
+        await waitFor(() => expect(listButton(dialog, 2)).toBeEnabled());
+        // Another tab moved the first row a moment ago: told, and seen down before the list is read again.
+        const now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now - 5_000);
+        act(() => oldListingDown(account, jacket, true));
+        clock.mockRestore();
+        expect(await within(dialog).findByText(DOWN)).toBeInTheDocument();
+        fireEvent.click(listButton(dialog, 1));
+        await waitFor(() => expect(list.reads()).toBe(2));
+        await list.release(1);
+        expect(await screen.findByTestId("shop-import-empty")).toBeInTheDocument();
+        // The list no longer holds it, so its record went: the dialog remembers what it saw.
+        await waitFor(() => expect(movingListings(account).some((m) => m.id === "o1")).toBe(false));
+        expect(within(dialog).getByText(DOWN)).toBeInTheDocument();
+        expect(within(dialog).getByRole("checkbox", { name: "Include Neon Jacket" })).toBeDisabled();
+        expect(within(dialog).queryByRole("button", { name: "List 1 item" })).toBeNull();
+        expect(vi.mocked(importListing).mock.calls.map(([item, , opts]) => [item.oldTradeId, opts.cancelOld])).toEqual([["o2", true]]);
+      });
+
+      it("skips a row at its turn that another tab moved and let go of while earlier rows were moving", async () => {
+        importable([listing("o1", "Neon Jacket"), listing("o2", "Neon Boots"), listing("o3", "Neon Visor")]);
+        const account = fakeWallet().address;
+        const visor = { ...jacket, id: "o3", name: "Neon Visor" };
+        vi.mocked(importListing).mockImplementation(async (item) => {
+          if (item.oldTradeId === "o1") oldListingDown(account, visor, true);
+          // Its record is let go before its turn, as a cleanup in another tab would.
+          if (item.oldTradeId === "o2") forgetSettled(account, [], Date.now() + 1_000);
+          return undefined as never;
+        });
+        const dialog = await mount("web2");
+        await waitFor(() => expect(listButton(dialog, 3)).toBeEnabled());
+        fireEvent.click(listButton(dialog, 3));
+        expect(await within(dialog).findByText(DOWN)).toBeInTheDocument();
+        expect(movingListings(account).some((m) => m.id === "o3")).toBe(false);
+        expect(vi.mocked(importListing).mock.calls.map(([item]) => item.oldTradeId)).toEqual(["o1", "o2"]);
       });
 
       it("lists a new listing of the same item, which is another old listing", async () => {

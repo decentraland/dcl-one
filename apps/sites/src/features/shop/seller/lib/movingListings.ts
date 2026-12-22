@@ -168,6 +168,17 @@ function subscribe(l: () => void): () => void {
   };
 }
 
+/**
+ * Calls `onDown` with the old listings seen to come down, now and on every change this page or another tab makes, until
+ * the returned function is called: a dialog remembers what it saw, so a later cleanup of those records doesn't make one
+ * actionable again.
+ */
+export function watchDown(account: string, onDown: (ids: readonly string[]) => void): () => void {
+  const read = () => onDown(movingListings(account).filter((m) => m.state === "removed").map((m) => m.id));
+  read();
+  return subscribe(read);
+}
+
 export function useMovingListings(account: string | null): readonly MovingListing[] {
   return useSyncExternalStore(
     subscribe,
