@@ -840,17 +840,29 @@ The HUD and input:
   engine answers it; one it never answers needs a page reload.
 - `/press_key <code> [--state down|up]`, with the key named as `KeyboardEvent.code` names it, and
   `/click_at <x> <y> [--button left|right|middle] [--normalized]`: logical pixels from the top
-  left, or 0 to 1 of the window with `--normalized`. It replies JSON: `x` and `y` in pixels,
+  left, or 0 to 1 of the window with `--normalized`; a coordinate that is no finite number is
+  refused. It replies JSON: `x` and `y` in pixels,
   `normalized`, `button`, `screen` and, on the web, `input` (`trusted` or `synthetic`).
 - `/drag_at <x1> <y1> <x2> <y2> [--button left|right|middle] [--normalized] [--frames N]`: press
   at the first position, move to the second over `N` frames (one move a frame, 20 by default, 1
-  to 600) and release there, in the same coordinates as `/click_at`. Each move is mouse motion,
-  as a moving mouse's is, so the HUD, scene UI (press on one element, release on another) and an
-  entity's `PetDrag` get a person's drag. The release is queued with the press natively, and sent
-  in a `finally` on the web, so it is always played once the press has been; on the web a failed
-  move releases where the last delivered move left the pointer, and the command fails. It replies
-  once the release has been played, JSON: `from` and `to` (`x`, `y` in pixels), `normalized`
-  (`from`, `to`), `frames`, `button`, `screen` and, on the web, `input`. A drag that starts over
+  to 600) and release there, in the same coordinates as `/click_at`. Both positions must be
+  inside the window: one outside it is refused, since nothing there would take the release. Each
+  move is mouse motion, as a moving mouse's is, so the HUD, scene UI (press on one element,
+  release on another) and an entity's `PetDrag` get a person's drag. The release is queued with
+  the press natively, and always sent on the web, so it is played once the press has been. On the
+  web a failed move, or a page that draws no frame for a second (a hidden tab draws none),
+  releases where the last delivered move left the pointer, and the command fails with the first
+  error. The drag holds the mouse until it has replied: meanwhile `/drag_at`, `/click_at`,
+  `/hud_click` and `/hud_fill` fail with `{"refused": "a drag is in progress (drag_at); retry
+  when it completes", "cause": {"holder": "drag_at"}}`; `/press_key` is never refused. Natively
+  the gate takes in the pointer commands too: `/hover_entity` and `/click_entity` are refused the
+  same way during a drag, and `/drag_at` is refused, naming `hover_entity`, `click_entity` or
+  `click_entity --event down` as the holder, while one of them runs or holds a press. On the web
+  the page runs the drag and the engine the pointer commands, and neither refuses the other. It
+  replies once the release has been played, JSON: `from` and `to` (`x`, `y` in pixels), `normalized`
+  (`from`, `to`), `frames`, `button`, `screen` and, on the web, `input`. Without a DevTools
+  client the web's `synthetic` drag is the pointer and mouse events alone: the press moves no
+  focus and no `click` follows a release on the pressed element. A drag that starts over
   the world is the left-drag camera's gesture too: with that setting on it turns the camera, as a
   person's drag does, unless the pan refuses the press (`/left_drag_state` reads the setting, the
   phase and the last refusal); the reply does not say whether the camera turned.
@@ -922,7 +934,7 @@ locate the control and call the hook with one JSON string, `{"id", "op", ...}`:
 | `op` | fields |
 | --- | --- |
 | `click` | `x`, `y` (CSS pixels in the calling frame's viewport), `button`: `left`, `right` or `middle` |
-| `mouse` | `type`: `down` (move there, then press), `move` (move there with the button held) or `up` (release there); `x`, `y` and `button` as for `click`. `/drag_at` sends a `down`, a `move` each animation frame and an `up` |
+| `mouse` | `type`: `down` (move there, then press), `move` (move there with the button held) or `up` (release there); `x`, `y` and `button` as for `click`. `/drag_at` sends a `down`, a `move` each animation frame and an `up`, and the page sends no `click` between that `down` and `up` |
 | `key` | `code`, `key`, `keyCode` (Windows virtual key code), `text` (optional), `location` (0, 1 left, 2 right), `state` (optional, `down` or `up`; absent presses and releases) |
 | `insertText` | `text` |
 

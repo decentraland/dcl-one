@@ -1403,15 +1403,20 @@ export class Explorer {
   }
 
   /** A click at window pixels (as `/entity_screen_position` and `/hud_read` report them), or, with
-   *  `normalized`, at 0 to 1 of the window from the top left. */
+   *  `normalized`, at 0 to 1 of the window from the top left. Rejects with `{"refused", "cause"}`
+   *  as the error's output while a drag holds the mouse (`cause.holder` `drag_at`). */
   async clickAt(x: number, y: number, button: MouseButton = 'left', options: { normalized?: boolean } = {}): Promise<ClickAtReply> {
     const flags = `${button === 'left' ? '' : ` --button ${button}`}${options.normalized ? ' --normalized' : ''}`
     return this.json<ClickAtReply>(`/click_at ${x} ${y}${flags}`)
   }
 
   /** A drag: press at (x1, y1), move to (x2, y2) over `frames` frames (20 by default) and
-   *  release there, in window pixels or, with `normalized`, 0 to 1 of the window. The release is
-   *  always played once the press has been. */
+   *  release there, in window pixels or, with `normalized`, 0 to 1 of the window, both inside it.
+   *  The release is always played once the press has been. The drag holds the mouse until it
+   *  resolves: `dragAt`, `clickAt` and the HUD's `click` and `fill` reject meanwhile with
+   *  `{"refused", "cause"}` as the error's output (`cause.holder` `drag_at`), and natively so do
+   *  `hoverEntity` and `clickEntity`, which refuse a drag in turn while they run or hold a press
+   *  (`cause.holder` `hover_entity`, `click_entity` or `click_entity --event down`). */
   async dragAt(
     x1: number,
     y1: number,
@@ -1611,7 +1616,8 @@ export class Hud {
   }
 
   /** A real click on the control's centre, once a click would land there (`actionable`). Fails
-   *  on a synthetic (DOM-event) click unless the explorer allows it. */
+   *  on a synthetic (DOM-event) click unless the explorer allows it, and while a drag holds the
+   *  mouse (`Explorer.dragAt`). */
   async click(selector: Selector): Promise<HudInput> {
     await this.waitActionable(selector)
     const result = await this.#explorer.json<HudInput>(`/hud_click ${selectorArg(selector)}`)
@@ -1621,7 +1627,8 @@ export class Hud {
 
   /** Replace a field's text, once a click would land on it; the reply holds the field as the
    *  typing left it. A real fill leaves the field focused: it returns once the engine has handed
-   *  the field the keyboard, so the next key is the field's. */
+   *  the field the keyboard, so the next key is the field's. Fails while a drag holds the mouse
+   *  (`Explorer.dragAt`). */
   async fill(selector: Selector, text: string): Promise<HudInput> {
     await this.waitActionable(selector)
     const result = await this.#explorer.json<HudInput>(`/hud_fill ${JSON.stringify({ ...toSelectorObject(selector), text })}`)

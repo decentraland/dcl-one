@@ -478,6 +478,21 @@ function requestTrustedInput(request: TrustedInputRequest): Promise<void> {
 
 // --- the web's input: trusted from a test runner, else DOM events as close to a user's as a page can make them ---
 
+// The command holding the mouse: a /drag_at, from before its press until its release has been
+// sent. Page commands run concurrently, so a click sent meanwhile would release the drag's button
+// where it clicked and leave the later moves without one.
+let mouseHolder: string | null = null
+
+/** Throws the refusal a mouse command gets while a drag holds the mouse: gates, not queues
+ *  (docs/adr/2026-11-17-console-command-conventions.md, rule 3). Worded as the engine words it
+ *  natively (`console::reply::refusal`, and `InputScript::drag_refusal` in src/automation.rs). */
+function refuseWhileMouseHeld(): void {
+  if (mouseHolder == null) return
+  throw new Error(
+    JSON.stringify({ refused: `a drag is in progress (${mouseHolder}); retry when it completes`, cause: { holder: mouseHolder } })
+  )
+}
+
 function clickable(selector: Selector): { el: Element; control: Control } {
   const picked = pick(selector, true)
   if (!('el' in picked)) throw new Error(picked.error ?? 'no HUD control matches')
@@ -530,6 +545,7 @@ function dispatchClick(target: Element, x: number, y: number, which: MouseButton
 }
 
 export async function clickControl(selector: Selector): Promise<Control & { input: InputKind }> {
+  refuseWhileMouseHeld()
   const { el, control } = clickable(selector)
   const { x, y } = centreOf(control)
   if (trustedInputAvailable()) {
@@ -571,6 +587,7 @@ function selectContents(el: Element): void {
 }
 
 export async function fillControl(selector: Selector, text: string): Promise<Control & { input: InputKind }> {
+  refuseWhileMouseHeld()
   const { el, control } = clickable(selector)
   // before the click, which would toggle a checkbox it then refuses to fill
   const problem = fillProblem(el)
@@ -681,6 +698,7 @@ export async function pressKey(code: string, state?: 'down' | 'up'): Promise<Inp
 }
 
 export async function clickAt(x: number, y: number, button: MouseButtonName = 'left'): Promise<InputKind> {
+  refuseWhileMouseHeld()
   // a trusted click lands on whatever is there, as a user's does (the world's canvas, say): no check
   if (trustedInputAvailable()) {
     await requestTrustedInput({ op: 'click', x, y, button })
@@ -694,15 +712,33 @@ export async function clickAt(x: number, y: number, button: MouseButtonName = 'l
 
 type Point = { x: number; y: number }
 
-/** Resolves on the page's next animation frame, so each move of a drag lands in a frame of its own. */
-function nextFrame(): Promise<void> {
+/** How long a drag waits for the page's next animation frame. A hidden tab draws none, and the
+ *  drag must still release and reply. */
+export const DRAG_FRAME_TIMEOUT_MS = 1_000
+
+/** Resolves `true` on the page's next animation frame, so each move of a drag lands in a frame of
+ *  its own, and `false` when none came within DRAG_FRAME_TIMEOUT_MS. */
+function nextFrame(): Promise<boolean> {
   return new Promise((resolve) => {
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve())
-    else setTimeout(resolve, 16)
+    if (typeof requestAnimationFrame !== 'function') {
+      setTimeout(() => resolve(true), 16)
+      return
+    }
+    let frame = 0
+    const timer = setTimeout(() => {
+      cancelAnimationFrame(frame)
+      resolve(false)
+    }, DRAG_FRAME_TIMEOUT_MS)
+    frame = requestAnimationFrame(() => {
+      clearTimeout(timer)
+      resolve(true)
+    })
   })
 }
 
-// One mouse event of a drag, dispatched on what is under the point, as the browser would send it.
+// One mouse event of a drag, dispatched on what is under the point: the pointer and mouse events
+// only. Unlike `dispatchClick`, the press moves no focus, and a release on the element that took
+// the press sends no `click`.
 function dispatchMouse(type: 'down' | 'move' | 'up', at: Point, which: MouseButtonName): void {
   const target = document.elementFromPoint(at.x, at.y)
   if (target == null) throw new Error(`nothing at (${at.x}, ${at.y})`)
@@ -718,27 +754,46 @@ function dispatchMouse(type: 'down' | 'move' | 'up', at: Point, which: MouseButt
 
 /**
  * Press at `from`, move to `to` over `frames` animation frames, one move a frame, and release.
- * The release is always sent once the press has been asked for, even when a move fails: where the
- * last delivered move left the pointer. The command then fails with the move's error.
+ * It holds the mouse meanwhile: `/drag_at`, `/click_at`, `/hud_click` and `/hud_fill` are refused
+ * until the release has been sent. The release is always sent once the press has been asked for,
+ * where the last delivered move left the pointer, also when a move fails or the page stops
+ * drawing frames (a hidden tab). The command then fails with the first error, whatever the
+ * release answers.
  */
 export async function dragAt(from: Point, to: Point, frames: number, button: MouseButtonName = 'left'): Promise<InputKind> {
+  refuseWhileMouseHeld()
+  mouseHolder = 'drag_at'
   const trusted = trustedInputAvailable()
-  const send = (type: 'down' | 'move' | 'up', at: Point): Promise<void> =>
-    trusted ? requestTrustedInput({ op: 'mouse', type, x: at.x, y: at.y, button }) : Promise.resolve(dispatchMouse(type, at, button))
+  const send = async (type: 'down' | 'move' | 'up', at: Point): Promise<void> =>
+    trusted ? requestTrustedInput({ op: 'mouse', type, x: at.x, y: at.y, button }) : dispatchMouse(type, at, button)
   let at = from
+  let failure: { error: unknown } | null = null
   try {
     await send('down', from)
     for (let frame = 1; frame <= frames; frame++) {
-      await nextFrame()
+      if (!(await nextFrame())) {
+        throw new Error(
+          `the page drew no frame within ${DRAG_FRAME_TIMEOUT_MS} ms (a hidden tab draws none): released after ${frame - 1} of ${frames} moves`
+        )
+      }
       const t = frame / frames
       const next = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t }
       await send('move', next)
       at = next
     }
-  } finally {
+    // the release in a frame of its own, when one comes
     await nextFrame()
-    await send('up', at)
+  } catch (error) {
+    failure = { error }
   }
+  try {
+    await send('up', at)
+  } catch (error) {
+    failure ??= { error }
+  } finally {
+    mouseHolder = null
+  }
+  if (failure != null) throw failure.error
   return trusted ? 'trusted' : 'synthetic'
 }
 
@@ -984,6 +1039,36 @@ function pagePoint(given: Point, normalized: boolean, screen: PageScreen): Point
   }
 }
 
+/** A drag's end, refused outside the page: nothing is there to take the press or the release. */
+function insidePage(point: Point, screen: PageScreen): Point {
+  if (!(point.x >= 0 && point.y >= 0 && point.x < screen.width && point.y < screen.height)) {
+    throw new Error(`(${point.x}, ${point.y}) is outside the page (${screen.width} by ${screen.height}): a drag presses and releases inside it`)
+  }
+  return point
+}
+
+/** The flags after a mouse command's coordinates, from `words[from]` on: `--button` (left when
+ *  not given), `--normalized` and, for a drag, `--frames`. Refuses any other word, with `usage`. */
+function mouseFlags(words: string[], from: number, usage: string, takesFrames: boolean): { button: MouseButtonName; normalized: boolean; frames: number } {
+  let button: string | undefined
+  let normalized = false
+  let frames = DEFAULT_DRAG_FRAMES
+  for (let i = from; i < words.length; i++) {
+    if (words[i] === '--button') {
+      button = words[++i]
+      if (button === undefined) throw new Error('--button needs a value: left, right or middle')
+    } else if (words[i] === '--normalized') normalized = true
+    else if (takesFrames && words[i] === '--frames') {
+      frames = Number(words[++i])
+      if (!Number.isInteger(frames) || frames < 1 || frames > MAX_DRAG_FRAMES) throw new Error(`frames must be 1 to ${MAX_DRAG_FRAMES}`)
+    } else throw new Error(`unexpected \`${words[i]}\`: ${usage}`)
+  }
+  if (button != null && button !== 'left' && button !== 'right' && button !== 'middle') {
+    throw new Error(`unknown button \`${button}\`: use left, right or middle`)
+  }
+  return { button: button ?? 'left', normalized, frames }
+}
+
 const SELECTOR_ARG: PageCommandArg = { name: 'json', kind: 'json', optional: false, help: 'the accessible name, or a JSON selector' }
 
 // The same commands and help as the engine registers natively (src/automation.rs,
@@ -1008,12 +1093,12 @@ export const PAGE_COMMANDS: Record<string, PageCommand> = {
   },
   '/hud_click': {
     args: [SELECTOR_ARG],
-    help: 'Click the HUD control a selector names, at its centre, if it is actionable: visible, enabled, not covered, no longer moving and no pointer lock taking the click. The selector is as /hud_read takes it. The reply\'s "input" is "trusted" for a real click, delivered by the test runner driving the browser, and "synthetic" for DOM events',
+    help: 'Click the HUD control a selector names, at its centre, if it is actionable: visible, enabled, not covered, no longer moving and no pointer lock taking the click. The selector is as /hud_read takes it. Refused while a /drag_at holds the mouse. The reply\'s "input" is "trusted" for a real click, delivered by the test runner driving the browser, and "synthetic" for DOM events',
     run: async (rest) => JSON.stringify(await clickControl(parseSelector(rest)))
   },
   '/hud_fill': {
     args: [{ name: 'json', kind: 'json', optional: false, help: 'a JSON selector with the text to type' }],
-    help: 'Type into the HUD field a selector names: click it and replace its text. JSON {"name", "role", "index", "exact", "text"}. The reply\'s "input" is "trusted" for real input from the test runner driving the browser, "synthetic" for DOM events',
+    help: 'Type into the HUD field a selector names: click it and replace its text. JSON {"name", "role", "index", "exact", "text"}. Refused while a /drag_at holds the mouse. The reply\'s "input" is "trusted" for real input from the test runner driving the browser, "synthetic" for DOM events',
     run: async (rest) => {
       const selector = parseSelector(rest)
       if (typeof selector.text !== 'string') throw new Error('expected JSON {"name": ..., "text": ...}')
@@ -1036,28 +1121,16 @@ export const PAGE_COMMANDS: Record<string, PageCommand> = {
       { name: 'x', kind: 'string', optional: false },
       { name: 'y', kind: 'string', optional: false }
     ],
-    help: 'Click at a page position, in CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left), as the mouse would: the HUD gets it where it is, the world elsewhere. --button is left (the default), right or middle. Replies JSON {"x", "y"} in pixels, "normalized" {"x", "y"}, "button", the page\'s "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser clicked, "synthetic" for DOM events',
+    help: 'Click at a page position, in CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left), as the mouse would: the HUD gets it where it is, the world elsewhere. Refused while a /drag_at holds the mouse. --button is left (the default), right or middle. Replies JSON {"x", "y"} in pixels, "normalized" {"x", "y"}, "button", the page\'s "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser clicked, "synthetic" for DOM events',
     run: async (rest) => {
       const words = rest.trim().split(/\s+/)
-      const [xText, yText] = words
-      let button: string | undefined
-      let normalized = false
-      for (let i = 2; i < words.length; i++) {
-        if (words[i] === '--button') {
-          button = words[++i]
-          if (button === undefined) throw new Error('--button needs a value: left, right or middle')
-        } else if (words[i] === '--normalized') normalized = true
-        else throw new Error(`unexpected \`${words[i]}\`: /click_at <x> <y> [--button b] [--normalized]`)
-      }
-      const given = { x: Number(xText), y: Number(yText) }
+      const { button, normalized } = mouseFlags(words, 2, '/click_at <x> <y> [--button b] [--normalized]', false)
+      const given = { x: Number(words[0]), y: Number(words[1]) }
       if (!Number.isFinite(given.x) || !Number.isFinite(given.y)) throw new Error('expected /click_at <x> <y>')
-      if (button != null && button !== 'left' && button !== 'right' && button !== 'middle') {
-        throw new Error(`unknown button \`${button}\`: use left, right or middle`)
-      }
       const screen = { width: window.innerWidth, height: window.innerHeight, scale: window.devicePixelRatio }
       const { x, y } = pagePoint(given, normalized, screen)
       const input = await clickAt(x, y, button)
-      return JSON.stringify(clickAtReply(x, y, button ?? 'left', screen, input))
+      return JSON.stringify(clickAtReply(x, y, button, screen, input))
     }
   },
   '/drag_at': {
@@ -1067,32 +1140,17 @@ export const PAGE_COMMANDS: Record<string, PageCommand> = {
       { name: 'x2', kind: 'string', optional: false },
       { name: 'y2', kind: 'string', optional: false }
     ],
-    help: `Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames (one move an animation frame, ${DEFAULT_DRAG_FRAMES} by default, 1 to ${MAX_DRAG_FRAMES}) and release there. Positions are CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left). The HUD, scene UI, an entity's PetDrag and the left-drag camera (when its setting is on) get it as a person's drag. The release is always sent once the press has been. --button is left (the default), right or middle. Replies JSON "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button", the page's "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser dragged, "synthetic" for DOM events`,
+    help: `Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames (one move an animation frame, ${DEFAULT_DRAG_FRAMES} by default, 1 to ${MAX_DRAG_FRAMES}) and release there. Positions are CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left), both inside the page. The HUD, scene UI, an entity's PetDrag and the left-drag camera (when its setting is on) get it as a person's drag. The release is always sent once the press has been, also when a move fails or the page draws no frame for a second (a hidden tab); the command then fails with the first error. The drag holds the mouse: until it has replied, /drag_at, /click_at, /hud_click and /hud_fill are refused with {"refused", "cause": {"holder": "drag_at"}}. --button is left (the default), right or middle. Replies JSON "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button", the page's "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser dragged, "synthetic" for DOM events (the pointer and mouse events alone: no focus change and no click)`,
     run: async (rest) => {
       const words = rest.trim().split(/\s+/)
       const usage = '/drag_at <x1> <y1> <x2> <y2> [--button b] [--normalized] [--frames n]'
       const numbers = words.slice(0, 4).map(Number)
       if (words.length < 4 || !numbers.every(Number.isFinite)) throw new Error(`expected ${usage}`)
-      let button: string | undefined
-      let normalized = false
-      let frames = DEFAULT_DRAG_FRAMES
-      for (let i = 4; i < words.length; i++) {
-        if (words[i] === '--button') {
-          button = words[++i]
-          if (button === undefined) throw new Error('--button needs a value: left, right or middle')
-        } else if (words[i] === '--normalized') normalized = true
-        else if (words[i] === '--frames') {
-          frames = Number(words[++i])
-          if (!Number.isInteger(frames) || frames < 1 || frames > MAX_DRAG_FRAMES) throw new Error(`frames must be 1 to ${MAX_DRAG_FRAMES}`)
-        } else throw new Error(`unexpected \`${words[i]}\`: ${usage}`)
-      }
-      if (button != null && button !== 'left' && button !== 'right' && button !== 'middle') {
-        throw new Error(`unknown button \`${button}\`: use left, right or middle`)
-      }
+      const { button, normalized, frames } = mouseFlags(words, 4, usage, true)
       const screen = { width: window.innerWidth, height: window.innerHeight, scale: window.devicePixelRatio }
       const [x1, y1, x2, y2] = numbers as [number, number, number, number]
-      const from = pagePoint({ x: x1, y: y1 }, normalized, screen)
-      const to = pagePoint({ x: x2, y: y2 }, normalized, screen)
+      const from = insidePage(pagePoint({ x: x1, y: y1 }, normalized, screen), screen)
+      const to = insidePage(pagePoint({ x: x2, y: y2 }, normalized, screen), screen)
       const input = await dragAt(from, to, frames, button)
       const pixels = (p: Point) => ({ x: round(p.x, 2), y: round(p.y, 2) })
       const share = (p: Point) => ({ x: round(p.x / screen.width, 4), y: round(p.y / screen.height, 4) })
@@ -1101,7 +1159,7 @@ export const PAGE_COMMANDS: Record<string, PageCommand> = {
         to: pixels(to),
         normalized: { from: share(from), to: share(to) },
         frames,
-        button: button ?? 'left',
+        button,
         screen: screenJson(screen),
         input
       })

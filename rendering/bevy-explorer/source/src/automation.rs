@@ -128,6 +128,8 @@ pub(crate) mod input {
         steps: VecDeque<Step>,
         queued: u64,
         played: u64,
+        /// the number of the latest `/drag_at`'s last step, its reply
+        drag_end: u64,
     }
 
     impl InputScript {
@@ -142,6 +144,34 @@ pub(crate) mod input {
         /// How many steps have been played (each in the `PreUpdate` of its frame).
         pub(crate) fn played(&self) -> u64 {
             self.played
+        }
+
+        /// Queue a drag's steps and then its reply. The drag holds the mouse until the reply has
+        /// been played ([`Self::drag_refusal`]).
+        pub(crate) fn push_drag(
+            &mut self,
+            steps: Vec<Step>,
+            reply: RpcResultSender<Result<String, String>>,
+            message: String,
+        ) {
+            for step in steps {
+                self.push(step);
+            }
+            self.drag_end = self.push(Step::Done(reply, message));
+        }
+
+        /// The refusal a mouse or pointer command gets while a `/drag_at` holds the mouse: gates,
+        /// not queues (docs/adr/2026-11-17-console-command-conventions.md, rule 3). It lasts
+        /// until the drag's reply has been played, a frame after its release, so the HUD and the
+        /// pointer pipeline have had the release by then. A click sent meanwhile would end the
+        /// drag in the HUD, and an aim would keep the release from it.
+        pub(crate) fn drag_refusal(&self) -> Option<String> {
+            (self.played < self.drag_end).then(|| {
+                reply::refusal(
+                    "a drag is in progress (drag_at); retry when it completes",
+                    Some(serde_json::json!({ "holder": "drag_at" })),
+                )
+            })
         }
 
         fn pop(&mut self) -> Option<Step> {
@@ -312,9 +342,9 @@ pub(crate) mod input {
 
     /// Click at a window position, in logical pixels from the top left (or, with --normalized,
     /// 0 to 1 of the window from the top left), as the mouse would: the HUD gets it where it is
-    /// opaque, the world elsewhere. Moves the system cursor there. Replies JSON {"x", "y"} in
-    /// pixels, "normalized" {"x", "y"}, "button" and the window's "screen" {"width", "height",
-    /// "scale"}
+    /// opaque, the world elsewhere. Moves the system cursor there. Refused while a /drag_at holds
+    /// the mouse. Replies JSON {"x", "y"} in pixels, "normalized" {"x", "y"}, "button" and the
+    /// window's "screen" {"width", "height", "scale"}
     #[derive(clap::Parser, ConsoleCommand)]
     #[command(name = "/click_at")]
     pub struct ClickAtCommand {
@@ -337,6 +367,10 @@ pub(crate) mod input {
         let Some(Ok(command)) = input.take() else {
             return;
         };
+        if let Some(refusal) = script.drag_refusal() {
+            input.reply_failed(refusal);
+            return;
+        }
         let Some(screen) = Screen::primary(&windows) else {
             input.reply_failed("no primary window");
             return;
@@ -391,12 +425,36 @@ pub(crate) mod input {
     }
 
     /// A window position in logical pixels, from pixels or, with `normalized`, 0 to 1 of the
-    /// window from the top left.
-    fn window_point(x: f32, y: f32, normalized: bool, screen: &Screen) -> Result<Vec2, String> {
+    /// window from the top left. Refuses a coordinate that is no finite number: clap's `f32`
+    /// takes `nan` and `inf`, and a drag would report them as mouse motion.
+    pub(crate) fn window_point(
+        x: f32,
+        y: f32,
+        normalized: bool,
+        screen: &Screen,
+    ) -> Result<Vec2, String> {
+        if !(x.is_finite() && y.is_finite()) {
+            return Err("the coordinates must be finite numbers".to_owned());
+        }
         if normalized {
             reply::normalized_point(x, y).map(|point| screen.to_pixels(point))
         } else {
             Ok(Vec2::new(x, y))
+        }
+    }
+
+    /// A drag's end, refused outside the window: past its edge the window has no cursor, so the
+    /// HUD would get no release there.
+    fn inside_window(point: Vec2, screen: &Screen) -> Result<Vec2, String> {
+        let inside =
+            point.x >= 0.0 && point.y >= 0.0 && point.x < screen.width && point.y < screen.height;
+        if inside {
+            Ok(point)
+        } else {
+            Err(format!(
+                "({}, {}) is outside the window ({} by {}): a drag presses and releases inside it",
+                point.x, point.y, screen.width, screen.height
+            ))
         }
     }
 
@@ -436,12 +494,15 @@ pub(crate) mod input {
 
     /// Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames, one move a frame, and
     /// release there. Positions are logical pixels from the top left (or, with --normalized, 0 to
-    /// 1 of the window from the top left). Each move sets the system cursor and is reported as
-    /// mouse motion, as a moving mouse is, so the HUD, scene UI, an entity's PetDrag and the
-    /// left-drag camera (when its setting is on) get it as a person's drag. The release is queued
-    /// with the press, so it is always played. Replies, once the release has been played, JSON
-    /// "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button" and
-    /// the window's "screen" {"width", "height", "scale"}
+    /// 1 of the window from the top left), both inside the window. Each move sets the system
+    /// cursor and is reported as mouse motion, as a moving mouse is, so the HUD, scene UI, an
+    /// entity's PetDrag and the left-drag camera (when its setting is on) get it as a person's
+    /// drag. The release is queued with the press, so it is always played. The drag holds the
+    /// mouse: until it has replied, /drag_at, /click_at, /hud_click, /hud_fill, /hover_entity and
+    /// /click_entity are refused with {"refused", "cause": {"holder": "drag_at"}}, and it is
+    /// refused itself while /hover_entity or /click_entity runs or holds a press. Replies, once
+    /// the release has been played, JSON "from" and "to" {"x", "y"} in pixels, "normalized"
+    /// {"from", "to"}, "frames", "button" and the window's "screen" {"width", "height", "scale"}
     #[derive(clap::Parser, ConsoleCommand)]
     #[command(name = "/drag_at")]
     pub struct DragAtCommand {
@@ -464,37 +525,53 @@ pub(crate) mod input {
         mut input: ConsoleCommand<DragAtCommand>,
         windows: Query<&Window, With<PrimaryWindow>>,
         mut script: ResMut<InputScript>,
+        pointer_job: Res<pointer::PointerJob>,
         mut pending: ResMut<PendingConsoleResponses>,
     ) {
         let Some(Ok(command)) = input.take() else {
             return;
         };
+        if let Some(refusal) = script.drag_refusal().or_else(|| pointer_job.drag_refusal()) {
+            input.reply_failed(refusal);
+            return;
+        }
         let Some(screen) = Screen::primary(&windows) else {
             input.reply_failed("no primary window");
             return;
         };
-        let checked = drag_frames(command.frames).and_then(|frames| {
-            let button = mouse_button(command.button.as_deref())?;
-            let from = window_point(command.x1, command.y1, command.normalized, &screen)?;
-            let to = window_point(command.x2, command.y2, command.normalized, &screen)?;
-            Ok((frames, button, from, to))
-        });
-        let (frames, button, from, to) = match checked {
-            Ok(checked) => checked,
+        let (frames, button, from, to) = match drag_request(&command, &screen) {
+            Ok(request) => request,
             Err(e) => {
                 input.reply_failed(e);
                 return;
             }
         };
-        for step in drag_steps(from, to, frames, button) {
-            script.push(step);
-        }
         let (reply, rx) = RpcResultSender::channel();
-        script.push(Step::Done(
+        script.push_drag(
+            drag_steps(from, to, frames, button),
             reply,
             drag_at_reply(from, to, frames, button, &screen).to_string(),
-        ));
+        );
         pending.push_receiver(rx, |result| result, input.take_responder());
+    }
+
+    /// What a `/drag_at` asks for, checked: the frames, the button, and both ends, in the window.
+    pub(crate) fn drag_request(
+        command: &DragAtCommand,
+        screen: &Screen,
+    ) -> Result<(u32, MouseButton, Vec2, Vec2), String> {
+        let frames = drag_frames(command.frames)?;
+        let button = mouse_button(command.button.as_deref())?;
+        let end = |x, y| {
+            window_point(x, y, command.normalized, screen)
+                .and_then(|point| inside_window(point, screen))
+        };
+        Ok((
+            frames,
+            button,
+            end(command.x1, command.y1)?,
+            end(command.x2, command.y2)?,
+        ))
     }
 
     /// The refusal for `--frames` out of 1 to [`MAX_DRAG_FRAMES`].
@@ -939,6 +1016,147 @@ mod tests {
             Err("frames must be 1 to 600".to_owned())
         );
         assert!(input::drag_frames(601).is_err());
+    }
+
+    #[test]
+    fn coordinates_that_are_no_finite_number_are_refused() {
+        let screen = console::reply::Screen {
+            width: 1280.0,
+            height: 720.0,
+            scale: 1.0,
+        };
+        let refusal = Err("the coordinates must be finite numbers".to_owned());
+        for (x, y) in [
+            (f32::NAN, 100.0),
+            (100.0, f32::INFINITY),
+            (f32::NEG_INFINITY, 0.5),
+        ] {
+            for normalized in [false, true] {
+                assert_eq!(input::window_point(x, y, normalized, &screen), refusal);
+            }
+        }
+        // a click may still land past the window's edge, as before
+        assert_eq!(
+            input::window_point(1400.0, 50.0, false, &screen),
+            Ok(Vec2::new(1400.0, 50.0))
+        );
+    }
+
+    #[test]
+    fn a_drag_refuses_ends_that_are_not_finite_or_outside_the_window() {
+        use clap::Parser;
+        let screen = console::reply::Screen {
+            width: 1280.0,
+            height: 720.0,
+            scale: 1.0,
+        };
+        let request = |args: &[&str]| {
+            let line = ["/drag_at"].into_iter().chain(args.iter().copied());
+            let command = input::DragAtCommand::try_parse_from(line).unwrap();
+            input::drag_request(&command, &screen)
+        };
+        let not_finite = Err("the coordinates must be finite numbers".to_owned());
+        assert_eq!(
+            request(&["100", "100", "nan", "100", "--button", "right"]),
+            not_finite
+        );
+        assert_eq!(request(&["inf", "100", "200", "100"]), not_finite);
+        assert_eq!(
+            request(&["640", "360", "1400", "360"]),
+            Err(
+                "(1400, 360) is outside the window (1280 by 720): a drag presses and releases inside it"
+                    .to_owned()
+            )
+        );
+        assert!(request(&["640", "720", "700", "360"]).is_err());
+        assert!(request(&["1280", "0", "700", "360"]).is_err());
+        // the last pixel is inside, and a normalized 1 is the last pixel
+        assert_eq!(
+            request(&["0", "0", "1279", "719", "--frames", "2"]),
+            Ok((2, MouseButton::Left, Vec2::ZERO, Vec2::new(1279.0, 719.0)))
+        );
+        assert_eq!(
+            request(&["0", "0", "1", "1", "--normalized"]).map(|(.., to)| to),
+            Ok(Vec2::new(1279.0, 719.0))
+        );
+    }
+
+    #[test]
+    fn a_played_drag_moves_the_cursor_reports_the_motion_and_holds_the_mouse_until_its_reply() {
+        use bevy::input::{
+            keyboard::KeyboardInput,
+            mouse::{MouseButtonInput, MouseMotion},
+            ButtonState,
+        };
+        use bevy::window::PrimaryWindow;
+        use input::InputScript;
+
+        let mut app = App::new();
+        app.add_event::<KeyboardInput>()
+            .add_event::<MouseButtonInput>()
+            .add_event::<MouseMotion>()
+            .init_resource::<InputScript>()
+            .add_systems(PreUpdate, input::play_input_script);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let cursor = |app: &App| app.world().get::<Window>(window).unwrap().cursor_position();
+        // what the frame just played wrote
+        let motion = |app: &App| -> Vec<Vec2> {
+            app.world()
+                .resource::<Events<MouseMotion>>()
+                .iter_current_update_events()
+                .map(|motion| motion.delta)
+                .collect()
+        };
+        let buttons = |app: &App| -> Vec<(MouseButton, ButtonState)> {
+            app.world()
+                .resource::<Events<MouseButtonInput>>()
+                .iter_current_update_events()
+                .map(|input| (input.button, input.state))
+                .collect()
+        };
+        let refused = |app: &App| app.world().resource::<InputScript>().drag_refusal();
+
+        assert_eq!(refused(&app), None);
+        let (from, to) = (Vec2::new(100.0, 200.0), Vec2::new(140.0, 200.0));
+        let (reply, mut rx) = common::rpc::RpcResultSender::channel();
+        app.world_mut().resource_mut::<InputScript>().push_drag(
+            input::drag_steps(from, to, 2, MouseButton::Left),
+            reply,
+            "dragged".to_owned(),
+        );
+        let refusal: serde_json::Value =
+            serde_json::from_str(&refused(&app).expect("a queued drag holds the mouse")).unwrap();
+        assert_eq!(
+            refusal["refused"],
+            "a drag is in progress (drag_at); retry when it completes"
+        );
+        assert_eq!(refusal["cause"]["holder"], "drag_at");
+
+        // the cursor jumps to the start with no motion, then the press
+        app.update();
+        assert_eq!(cursor(&app), Some(from));
+        assert!(motion(&app).is_empty());
+        app.update();
+        assert_eq!(buttons(&app), [(MouseButton::Left, ButtonState::Pressed)]);
+        // each move sets the cursor and reports the way there as mouse motion
+        app.update();
+        assert_eq!(cursor(&app), Some(Vec2::new(120.0, 200.0)));
+        assert_eq!(motion(&app), [Vec2::new(20.0, 0.0)]);
+        assert!(buttons(&app).is_empty());
+        app.update();
+        assert_eq!(cursor(&app), Some(to));
+        assert_eq!(motion(&app), [Vec2::new(20.0, 0.0)]);
+        // the release; the drag holds the mouse until its reply plays, a frame later
+        app.update();
+        assert_eq!(buttons(&app), [(MouseButton::Left, ButtonState::Released)]);
+        assert!(refused(&app).is_some());
+        assert!(rx.try_recv().is_err());
+        app.update();
+        assert_eq!(refused(&app), None);
+        assert_eq!(rx.try_recv().ok(), Some(Ok("dragged".to_owned())));
     }
 
     #[test]

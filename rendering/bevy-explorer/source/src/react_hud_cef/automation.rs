@@ -337,7 +337,8 @@ fn hud_wait_cmd(
 // --- /hud_click ---
 
 /// Click the HUD control a selector names, with a real mouse click at its centre, if it is
-/// visible, enabled and not covered. The selector is as /hud_read takes it
+/// visible, enabled and not covered. The selector is as /hud_read takes it. Refused while a
+/// /drag_at holds the mouse
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/hud_click")]
 struct HudClickCommand {
@@ -349,6 +350,7 @@ struct HudClickCommand {
 fn hud_click_cmd(
     mut input: ConsoleCommand<HudClickCommand>,
     hud: Option<Res<ReactHudCef>>,
+    script: Option<Res<InputScript>>,
     mut calls: ResMut<HudCalls>,
     mut pending: ResMut<PendingConsoleResponses>,
     time: Res<Time>,
@@ -357,6 +359,10 @@ fn hud_click_cmd(
     let Some(Ok(command)) = input.take() else {
         return;
     };
+    // the click would end the drag in the page
+    if let Some(refusal) = script.and_then(|script| script.drag_refusal()) {
+        return input.reply_failed(refusal);
+    }
     let page = match page(&hud) {
         Ok(page) => page,
         Err(e) => return input.reply_failed(e),
@@ -375,7 +381,8 @@ fn hud_click_cmd(
 // --- /hud_fill ---
 
 /// Type into the HUD field a selector names: click it, select its text and replace it, as typing
-/// would. JSON `{"name", "role", "index", "exact", "text"}`
+/// would. JSON `{"name", "role", "index", "exact", "text"}`. Refused while a /drag_at holds the
+/// mouse
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/hud_fill")]
 struct HudFillCommand {
@@ -387,6 +394,7 @@ struct HudFillCommand {
 fn hud_fill_cmd(
     mut input: ConsoleCommand<HudFillCommand>,
     hud: Option<Res<ReactHudCef>>,
+    script: Option<Res<InputScript>>,
     mut calls: ResMut<HudCalls>,
     mut pending: ResMut<PendingConsoleResponses>,
     time: Res<Time>,
@@ -395,6 +403,9 @@ fn hud_fill_cmd(
     let Some(Ok(command)) = input.take() else {
         return;
     };
+    if let Some(refusal) = script.and_then(|script| script.drag_refusal()) {
+        return input.reply_failed(refusal);
+    }
     let selector = selector_from(&command.json);
     let Some(text) = selector
         .get("text")

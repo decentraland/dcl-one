@@ -378,9 +378,10 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/click_at <x> <y> [--button left|right|middle] [--normalized]` (logical pixels, or 0 to 1 of the
   window with `--normalized`; replies JSON `x`, `y`, `normalized`, `button`, `screen`) and
   `/drag_at <x1> <y1> <x2> <y2> [--button ...] [--normalized] [--frames N]` (press, move over `N`
-  frames, release, which is always played; replies JSON `from`, `to`, `normalized`, `frames`,
-  `button`, `screen`; over the world it is also the left-drag camera's gesture,
-  `docs/guidelines/running.md`). Natively these and the HUD commands go through
+  frames, release, which is always played; both positions inside the window; replies JSON `from`,
+  `to`, `normalized`, `frames`, `button`, `screen`; it holds the mouse until it has replied, so
+  the other mouse commands fail meanwhile with `{"refused", "cause": {"holder": "drag_at"}}`; over
+  the world it is also the left-drag camera's gesture, `docs/guidelines/running.md`). Natively these and the HUD commands go through
   CEF and the window's own input, always real. On the web the page needs a DevTools client to make
   them real (below); without one they fall back to DOM events and say `"input": "synthetic"`.
 - Portables and smart wearables: `/portables`, `/stop_portable <hash>`, `/smart_wearables`,

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  DRAG_FRAME_TIMEOUT_MS,
   LOGIN_COMMANDS,
   PAGE_COMMANDS,
   TRUSTED_INPUT_TIMEOUT_MS,
@@ -971,6 +972,118 @@ describe('trusted input from a test runner', () => {
       await expect(run('1 2 3 4 --wait')).rejects.toThrow('unexpected `--wait`')
       await expect(run('0.5 0.5 2 0.5 --normalized')).rejects.toThrow('normalized coordinates run from 0 to 1')
       expect(sent).toEqual([])
+    })
+
+    it('refuses an end outside the page, asking for nothing', async () => {
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true })
+      Object.defineProperty(window, 'innerHeight', { value: 720, configurable: true })
+      const run = PAGE_COMMANDS['/drag_at'].run
+      await expect(run('640 360 1400 360')).rejects.toThrow('(1400, 360) is outside the page (1280 by 720)')
+      await expect(run('-1 360 640 360')).rejects.toThrow('(-1, 360) is outside the page')
+      await expect(run('640 360 640 720')).rejects.toThrow('(640, 720) is outside the page')
+      expect(sent).toEqual([])
+      // the last pixel is inside
+      expect(JSON.parse(await run('0 0 1279 719 --frames 1'))).toMatchObject({ to: { x: 1279, y: 719 } })
+    })
+
+    describe('holding the mouse', () => {
+      const refusal = JSON.stringify({ refused: 'a drag is in progress (drag_at); retry when it completes', cause: { holder: 'drag_at' } })
+      // the page's frames, drawn by hand: a drag waits for one before each move and before the release
+      let frames: FrameRequestCallback[]
+      // the runner's answers and what the drag does next are microtasks
+      const settle = async (): Promise<void> => {
+        for (let turn = 0; turn < 10; turn++) await Promise.resolve()
+      }
+      const drawFrame = async (): Promise<void> => {
+        await settle()
+        for (const frame of frames.splice(0)) frame(0)
+        await settle()
+      }
+      beforeEach(() => {
+        frames = []
+        vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+        vi.stubGlobal('cancelAnimationFrame', () => undefined)
+      })
+      afterEach(() => {
+        vi.unstubAllGlobals()
+      })
+
+      it('refuses the other mouse commands, and a second drag, until its release has been sent', async () => {
+        placeButton()
+        place(render('<input aria-label="Search">').firstElementChild!, 10, 80, 200, 30)
+        const drag = command('/drag_at', '0 0 40 0 --frames 4')
+        await drawFrame()
+        expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:10'])
+
+        await expect(command('/click_at', '500 500')).rejects.toThrow(refusal)
+        await expect(command('/drag_at', '100 100 200 100')).rejects.toThrow(refusal)
+        await expect(command('/hud_click', 'Backpack')).rejects.toThrow(refusal)
+        await expect(command('/hud_fill', '{"name":"Search","text":"x"}')).rejects.toThrow(refusal)
+        // a key is no mouse input
+        expect(await command('/press_key', 'KeyB')).toBe('pressed KeyB')
+
+        for (let frame = 0; frame < 4; frame++) await drawFrame()
+        expect(JSON.parse(await drag)).toMatchObject({ to: { x: 40, y: 0 }, frames: 4 })
+        // nothing but the drag reached the mouse, and its moves kept their button to the release
+        expect(sent.filter((request) => request.op !== 'key').map((request) => `${request.type}:${request.x}`)).toEqual([
+          'down:0',
+          'move:10',
+          'move:20',
+          'move:30',
+          'move:40',
+          'up:40'
+        ])
+        // released: the mouse is free again
+        expect(JSON.parse(await command('/click_at', '500 500'))).toMatchObject({ x: 500, y: 500 })
+      })
+
+      it('frees the mouse when the drag fails', async () => {
+        answer = (request) => (request.type === 'move' ? 'Input.dispatchMouseEvent failed' : null)
+        const drag = command('/drag_at', '0 0 40 0 --frames 4').catch((e: Error) => e.message)
+        await drawFrame()
+        expect(await drag).toBe('Input.dispatchMouseEvent failed')
+        expect(JSON.parse(await command('/click_at', '5 5'))).toMatchObject({ x: 5, y: 5 })
+      })
+
+      it('releases and fails when the page stops drawing frames mid-drag', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        let outcome = 'pending'
+        void command('/drag_at', '0 0 40 0 --frames 4').then(
+          () => (outcome = 'answered'),
+          (e: Error) => (outcome = e.message)
+        )
+        await drawFrame()
+        await drawFrame()
+        // the tab is hidden: no frame comes
+        await vi.advanceTimersByTimeAsync(DRAG_FRAME_TIMEOUT_MS - 1)
+        expect(outcome).toBe('pending')
+        expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:10', 'move:20'])
+        await vi.advanceTimersByTimeAsync(1)
+        expect(DRAG_FRAME_TIMEOUT_MS).toBe(1_000)
+        expect(outcome).toBe('the page drew no frame within 1000 ms (a hidden tab draws none): released after 2 of 4 moves')
+        expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:10', 'move:20', 'up:20'])
+        // and the mouse is free
+        expect(JSON.parse(await command('/click_at', '5 5'))).toMatchObject({ x: 5, y: 5 })
+      })
+
+      it('still releases when no frame comes before the release', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const drag = command('/drag_at', '0 0 40 0 --frames 1')
+        await drawFrame()
+        expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:40'])
+        await vi.advanceTimersByTimeAsync(DRAG_FRAME_TIMEOUT_MS)
+        expect(JSON.parse(await drag)).toMatchObject({ to: { x: 40, y: 0 } })
+        expect(sent.at(-1)).toMatchObject({ type: 'up', x: 40 })
+      })
+    })
+
+    it("fails with the move's error when the release fails too", async () => {
+      answer = (request) => (request.type === 'move' ? 'the move failed' : request.type === 'up' ? 'the release failed' : null)
+      await expect(PAGE_COMMANDS['/drag_at'].run('0 0 40 0 --frames 4')).rejects.toThrow('the move failed')
+      expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:10', 'up:0'])
+      // the release's own error when nothing failed before it
+      answer = (request) => (request.type === 'up' ? 'the release failed' : null)
+      await expect(PAGE_COMMANDS['/drag_at'].run('0 0 40 0 --frames 1')).rejects.toThrow('the release failed')
     })
   })
 

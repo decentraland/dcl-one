@@ -15290,7 +15290,7 @@
     },
     {
       "path": "library/explorer-core/lib/hudAutomation.ts",
-      "sha256": "7dffafd3d3c6d38fc33dbe1389aa283b6db270a0dda46715c4d001c453e60702"
+      "sha256": "b36803ec497436b65dfb43ce17e7435aec89ac0d4775ba3fa47c51ffb64e2f73"
     },
     {
       "path": "library/explorer-core/lib/hudLogRing.ts",
@@ -15526,7 +15526,7 @@
     },
     {
       "path": "library/explorer-core/test/hudAutomation.test.ts",
-      "sha256": "6a9d11ebc21c8a2086d033a18d22d169f29d9abaee37f6ff58e1f845f9a40e8e"
+      "sha256": "54475643464375101c428cd5573535a29b3c0586497604dc24c2ee0404dfe994"
     },
     {
       "path": "library/explorer-core/test/hudLogRing.test.ts",
