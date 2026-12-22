@@ -416,7 +416,7 @@ pub async fn mirrors(_session: AdminSession, State(state): State<SharedState>) -
     let outcome: Result<Response, sqlx::Error> = async {
         Ok(AdminEnvelope::success(json!({
             "explore": rows_json(pool, "SELECT to_jsonb(t) FROM explore.mirror_state t ORDER BY mirror").await?,
-            "explorerApi": rows_json(pool, "SELECT to_jsonb(t) FROM explore_api.mirror_passes t ORDER BY mirror").await?,
+            "explorerApi": crate::explore::api::mirror::admin_rows(pool).await?,
             "worlds": rows_json(pool, "SELECT to_jsonb(t) FROM worlds.mirror_passes t ORDER BY mirror").await?,
             "marketplace": rows_json(pool, "SELECT to_jsonb(t) FROM shop.mirror_state t ORDER BY mirror, network").await?,
             "landAuthz": rows_json(pool, "SELECT to_jsonb(t) FROM land_authz.index_cursor t ORDER BY network").await?,

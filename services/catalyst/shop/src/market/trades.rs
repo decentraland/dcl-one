@@ -334,6 +334,11 @@ pub async fn insert_trade(
     }
 
     tx.commit().await?;
+    super::land_listing::hint_map_trade(
+        pool,
+        i64::from(head.chain_id),
+        assets.iter().map(|a| a.contract_address.as_str()),
+    );
     Ok(true)
 }
 
