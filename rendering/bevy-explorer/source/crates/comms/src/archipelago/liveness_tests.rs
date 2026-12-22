@@ -1,0 +1,193 @@
+//! The archipelago socket when its server stops answering without closing it.
+
+use std::{
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+};
+
+use tungstenite::{
+    handshake::server::{Request, Response},
+    WebSocket,
+};
+
+use super::*;
+use dcl_component::proto_components::kernel::comms::v3::{IslandChangedMessage, WelcomeMessage};
+
+const FAST: Liveness = Liveness {
+    handshake: Duration::from_secs(2),
+    ping_interval: Duration::from_millis(100),
+    silence: Duration::from_secs(1),
+};
+/// Several times `FAST.silence`.
+const A_WHILE: Duration = Duration::from_secs(3);
+/// For what must happen: far more than it takes.
+const PLENTY: Duration = Duration::from_secs(20);
+
+/// A server that hands its one client to `serve`. The socket closes when `serve` returns.
+fn server(serve: impl FnOnce(TcpStream) + Send + 'static) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("ws://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || serve(listener.accept().unwrap().0));
+    address
+}
+
+#[allow(clippy::result_large_err)] // tungstenite's callback fixes the error type
+fn upgrade(stream: TcpStream) -> WebSocket<TcpStream> {
+    tungstenite::accept_hdr(stream, |_: &Request, mut response: Response| {
+        response.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_static("archipelago"),
+        );
+        Ok(response)
+    })
+    .unwrap()
+}
+
+fn send(socket: &mut WebSocket<TcpStream>, message: server_packet::Message) {
+    let packet = ServerPacket {
+        request_sequence: 0,
+        message: Some(message),
+    };
+    socket.send(packet.encode_to_vec().into()).unwrap();
+}
+
+fn admit(stream: TcpStream) -> WebSocket<TcpStream> {
+    let mut socket = upgrade(stream);
+    socket.read().unwrap();
+    send(
+        &mut socket,
+        server_packet::Message::ChallengeResponse(ChallengeResponseMessage {
+            challenge_to_sign: "dcl-test".to_owned(),
+            already_connected: false,
+        }),
+    );
+    socket.read().unwrap();
+    send(
+        &mut socket,
+        server_packet::Message::Welcome(WelcomeMessage {
+            peer_id: String::new(),
+        }),
+    );
+    socket
+}
+
+fn wallet() -> Wallet {
+    let root = wallet::local_guest::new_root_key();
+    let now = chrono::Utc::now().timestamp_millis();
+    let (ephemeral, delegates) = wallet::local_guest::sign_identity(&root, now).unwrap();
+    let mut wallet = Wallet::default();
+    wallet.finalize(root.address(), ephemeral, delegates, false);
+    wallet
+}
+
+/// Runs the client, sending its position all along: why it ended, if it did within `limit`, and
+/// the island it was given.
+fn connect(address: String, limit: Duration) -> (Option<anyhow::Error>, Option<StartIsland>) {
+    let (positions, receiver) = tokio::sync::mpsc::channel(1);
+    std::thread::spawn(move || {
+        let position = rfc4::Packet {
+            message: Some(rfc4::packet::Message::Position(rfc4::Position::default())),
+            protocol_version: 100,
+        };
+        while positions
+            .blocking_send(NetworkMessage::unreliable(&position))
+            .is_ok()
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let (islands, mut assigned) = tokio::sync::mpsc::channel(10);
+    let client = archipelago_handler(
+        Entity::PLACEHOLDER,
+        0,
+        address,
+        wallet(),
+        receiver,
+        islands,
+        ConnectionHealth::default(),
+        FAST,
+    );
+    let ended = bevy::tasks::block_on(platform::http::within(limit, client));
+    (ended.map(|(_, error)| error), assigned.try_recv().ok())
+}
+
+/// The client gave up on a silent server, and comes back at a time of its own.
+fn assert_gave_up(error: Option<anyhow::Error>) {
+    let error = error.expect("the client keeps a dead socket");
+    let error = error.downcast_ref::<AdmissionError>().unwrap();
+    assert_eq!(error.kind, FailureKind::Transient);
+    assert!((1.0..=5.0).contains(&error.retry_after.unwrap()));
+}
+
+#[test]
+fn a_server_that_vanishes_is_given_up() {
+    let address = server(|stream| {
+        let mut socket = admit(stream);
+        let mut pings = 0;
+        while pings < 2 {
+            pings += u32::from(socket.read().unwrap().is_ping());
+            socket.flush().unwrap();
+        }
+        std::thread::sleep(PLENTY * 2);
+    });
+    assert_gave_up(connect(address, PLENTY).0);
+}
+
+#[test]
+fn a_server_that_only_answers_pings_is_kept() {
+    let (sender, pings) = mpsc::channel();
+    let address = server(move |stream| {
+        let mut socket = admit(stream);
+        while let Ok(frame) = socket.read() {
+            if frame.is_ping() {
+                sender.send(()).unwrap();
+            }
+            let _ = socket.flush();
+        }
+    });
+    assert!(connect(address, A_WHILE).0.is_none());
+    assert!(pings.try_iter().count() > 3);
+}
+
+#[test]
+fn a_server_that_answers_no_pings_is_kept() {
+    let address = server(|stream| {
+        let _socket = admit(stream);
+        std::thread::sleep(PLENTY);
+    });
+    assert!(connect(address, A_WHILE).0.is_none());
+}
+
+#[test]
+fn a_ping_from_the_server_keeps_the_socket() {
+    let address = server(|stream| {
+        let mut socket = admit(stream);
+        socket.send(tungstenite::Message::Ping(Vec::new())).unwrap();
+        send(
+            &mut socket,
+            server_packet::Message::IslandChanged(IslandChangedMessage {
+                island_id: "island".to_owned(),
+                ..Default::default()
+            }),
+        );
+        std::thread::sleep(PLENTY);
+    });
+    let (ended, island) = connect(address, A_WHILE);
+    assert!(ended.is_none(), "{ended:?}");
+    assert_eq!(island.unwrap().name, "island");
+}
+
+#[test]
+fn a_server_silent_in_the_handshake_is_given_up() {
+    for upgraded in [false, true] {
+        let address = server(move |stream| {
+            let _socket = if upgraded {
+                Ok(upgrade(stream))
+            } else {
+                Err(stream)
+            };
+            std::thread::sleep(PLENTY * 2);
+        });
+        assert_gave_up(connect(address, PLENTY).0);
+    }
+}

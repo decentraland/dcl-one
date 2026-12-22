@@ -83,6 +83,11 @@ impl WebSocketSplitSink {
 
         self.sink.send(message).await.map_err(|e| anyhow!(e))
     }
+
+    /// Does nothing: a browser sends no pings for a page and shows it no pongs.
+    pub async fn ping(&mut self) -> Result<(), anyhow::Error> {
+        Ok(())
+    }
 }
 
 pub struct WebSocketSplitStream {

@@ -50,6 +50,11 @@ impl WebSocketSplitSink {
     pub async fn send(&mut self, item: tungstenite::Message) -> Result<(), anyhow::Error> {
         self.inner.send(item).await.map_err(|e| anyhow::anyhow!(e))
     }
+
+    /// Asks the server for a pong, which the read half then yields.
+    pub async fn ping(&mut self) -> Result<(), anyhow::Error> {
+        self.send(tungstenite::Message::Ping(Vec::new())).await
+    }
 }
 
 pub struct WebSocketSplitStream {
