@@ -262,10 +262,10 @@ fn number(key: &str, value: &str, range: RangeInclusive<f64>) -> Result<f64, Str
 /// 1000, 200: how long past the newest state the path runs on), `snap-m` (1 to 1000, 100: a
 /// correction past it snaps in view), `offscreen-snap` (off: a correction past 4 m out of view
 /// closes as one in view), `closing-share` (0.1 to 3, 0.7: a correction closes at most this share
-/// of its path's speed), `catch-up` (1 to 3, 1.3: the avatar is drawn no faster than this many
-/// times its path's speed, whatever `closing-share` is; at 1 an avatar behind a moving sender stays
-/// behind) and `closing-floor` (0.5 to 50, 5: m/s, both caps on a path that stands). Switches take
-/// `on` or `off`
+/// of its path's speed), `catch-up` (1 to 3, 1.3: the avatar is drawn no faster across the ground
+/// than this many times its path's speed there, whatever `closing-share` is; at 1 an avatar behind
+/// a moving sender stays behind) and `closing-floor` (0.5 to 50, 5: m/s, both caps on a path that
+/// stands). Switches take `on` or `off`
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/remote_playback")]
 struct RemotePlaybackCommand {
@@ -491,7 +491,7 @@ const INPUTS: &[DebugInput<'static>] = &[
         },
     },
     DebugInput {
-        label: "Catch-up: drawn no faster than this times the path's speed",
+        label: "Catch-up: drawn no faster across the ground than this times the path's speed",
         field: "catchUp",
         command: "/remote_playback catch-up {value}",
         kind: DebugInputKind::Number {

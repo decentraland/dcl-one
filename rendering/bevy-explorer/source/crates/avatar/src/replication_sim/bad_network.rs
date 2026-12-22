@@ -219,15 +219,14 @@ macro_rules! bad_network_cells {
 // A start after a gap (jog, zigzag and jump under N7, N8 and N10) runs the travel the gap hid no
 // faster than 1.7 times the sender's speed by its packets, the gap's chord over its length at
 // least, and starts no earlier than the gap began (`buffer::start_secs`). Path and correction
-// together are drawn no faster than 1.3 times the path's speed (`curve::path_speed`). A cell lists
-// `CatchUp` where that speed is above the source's own across the ground:
-// - under N7 and N10, whose queue on the sender's hop packs states close: the model's server
-//   stamps a state with its arrival, so their chords read faster than the sender went
-// - in a jump, because the path's speed counts its height
-// The Pulse server stamps a state with the sender's time, which takes up to 250 ms of the queue
-// back out. An avatar placed by a late teleport that the playhead then jumps past (N8, N10) runs to
-// the path instead of snapping there (`curve::crosses_teleport`). An avatar in the air through an
-// outage (`jump_n9`) stays where its run-on ends until states come again.
+// together are drawn no faster across the ground than 1.3 times the path's speed there
+// (`curve::PathSpeeds`). The cells under N7 and N10 list `CatchUp` because the queue on the
+// sender's hop packs states close: the model's server stamps a state with its arrival, so the
+// chords read faster than the sender went. The Pulse server stamps a state with the sender's time,
+// which takes up to 250 ms of the queue back out. An avatar placed by a late teleport that the
+// playhead then jumps past (N8, N10) runs to the path instead of snapping there
+// (`curve::crosses_teleport`). An avatar in the air through an outage (`jump_n9`) stays where its
+// run-on ends until states come again.
 bad_network_cells! {
     jog_n7: Scenario::jog_start_stop(false), Net::N7 => [CatchUp(1.59)];
     jog_n8: Scenario::jog_start_stop(false), Net::N8 => [];
@@ -239,7 +238,7 @@ bad_network_cells! {
     zigzag_n10: Scenario::zigzag(), Net::N10 => [CatchUp(1.10)];
 
     jump_n7: Scenario::jump_running(false), Net::N7 => [CatchUp(1.71)];
-    jump_n8: Scenario::jump_running(false), Net::N8 => [CatchUp(1.23)];
+    jump_n8: Scenario::jump_running(false), Net::N8 => [];
     jump_n9: Scenario::jump_running(false), Net::N9 => [Hang(2.77)];
     jump_n10: Scenario::jump_running(false), Net::N10 => [CatchUp(1.26)];
     jump_weak_sender: Scenario::jump_running(false), Net::WEAK_SENDER => [];
