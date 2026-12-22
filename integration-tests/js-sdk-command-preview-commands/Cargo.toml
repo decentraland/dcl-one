@@ -1,0 +1,27 @@
+[package]
+name = "js-sdk-command-preview-commands"
+edition = "2024"
+version = "0.1.0"
+
+[dependencies]
+dcl_component = { path = "../../rendering/bevy-explorer/source/crates/dcl_component" }
+platform = { path = "../../rendering/bevy-explorer/source/crates/platform" }
+
+bevy = "0.16.1"
+tokio = { version = "1.54.1", features = ["process"] }
+prost = "0.11"
+
+log = "0.4"
+env_logger = "0.11"
+anyhow = "1.0"
+
+[patch.crates-io]
+bevy = { git = "https://github.com/decentraland/dcl-one", rev = "95e17c19f3ebb40a7185fc0873e03a977b1641b7" }
+bevy_ecs = { git = "https://github.com/decentraland/dcl-one", rev = "95e17c19f3ebb40a7185fc0873e03a977b1641b7" }
+bevy_math = { git = "https://github.com/decentraland/dcl-one", rev = "95e17c19f3ebb40a7185fc0873e03a977b1641b7" }
+bevy_color = { git = "https://github.com/decentraland/dcl-one", rev = "95e17c19f3ebb40a7185fc0873e03a977b1641b7" }
+bevy_transform = { git = "https://github.com/decentraland/dcl-one", rev = "95e17c19f3ebb40a7185fc0873e03a977b1641b7" }
+bevy_platform = { git = "https://github.com/decentraland/dcl-one", rev = "95e17c19f3ebb40a7185fc0873e03a977b1641b7" }
+
+gltf = { git = "https://github.com/gltf-rs/gltf", rev = "50d65229" }
+gltf-json = { git = "https://github.com/gltf-rs/gltf", rev = "50d65229" }
