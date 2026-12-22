@@ -1,7 +1,8 @@
+use crate::pulse::hardening::DisconnectReason;
 use crate::pulse::transport::Packet;
-use crate::pulse::transport::host::{Event, Host};
+use crate::pulse::transport::host::{Event, Host, HostTraffic};
 use crate::pulse::transport::silence::RelaySilence;
-use crate::pulse::transport::webtransport::WtHost;
+use crate::pulse::transport::webtransport::{WtHost, WtMetrics};
 
 use std::time::Instant;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -40,6 +41,16 @@ impl Transports {
         }
     }
 
+    /// The WebTransport host's cumulative drop counters, when one is configured.
+    pub(crate) fn wt_metrics(&self) -> Option<&WtMetrics> {
+        self.wt.as_ref().map(WtHost::counters)
+    }
+
+    /// What the ENet host sent and failed to send since the last call.
+    pub(crate) fn take_enet_traffic(&mut self) -> HostTraffic {
+        self.enet.take_traffic()
+    }
+
     pub(crate) fn owns_wt(&self, peer: u32) -> bool {
         self.wt.is_some() && peer >= self.enet_capacity
     }
@@ -73,12 +84,11 @@ impl Transports {
         }
     }
 
-    pub async fn send(&mut self, peer: u32, packet: Packet) -> std::io::Result<()> {
+    /// Queues `packet` for `peer`; the result is whether the transport took it (see
+    /// [`Host::send`] for ENet; for WebTransport, whether its thread accepted it).
+    pub async fn send(&mut self, peer: u32, packet: Packet) -> std::io::Result<bool> {
         if self.owns_wt(peer) {
-            if let Some(wt) = &self.wt {
-                wt.send(peer, packet);
-            }
-            Ok(())
+            Ok(self.wt.as_ref().is_some_and(|wt| wt.send(peer, packet)))
         } else {
             self.enet.send(enet_peer(peer), packet).await
         }
@@ -139,33 +149,39 @@ impl Transports {
         self.enet.disconnect_connected(reason);
     }
 
-    pub async fn disconnect(&mut self, peer: u32, reason: u32) -> std::io::Result<()> {
+    pub async fn disconnect(&mut self, peer: u32, reason: DisconnectReason) -> std::io::Result<()> {
         self.silence.forget(peer);
         if self.owns_wt(peer) {
             if let Some(wt) = &self.wt {
-                wt.disconnect(peer, reason);
+                wt.disconnect(peer, reason.code());
             }
             Ok(())
         } else {
-            self.enet.disconnect(enet_peer(peer), reason).await
+            self.enet.disconnect(enet_peer(peer), reason.code()).await
         }
     }
 
-    pub(crate) fn refuse_webtransport_connection(&self, connection: u64, reason: u32) {
+    pub(crate) fn refuse_webtransport_connection(&self, connection: u64, reason: DisconnectReason) {
         if let Some(wt) = &self.wt {
-            wt.refuse_connection(connection, reason);
+            wt.refuse_connection(connection, reason.code());
         }
     }
 
-    pub async fn disconnect_now(&mut self, peer: u32, reason: u32) -> std::io::Result<()> {
+    pub async fn disconnect_now(
+        &mut self,
+        peer: u32,
+        reason: DisconnectReason,
+    ) -> std::io::Result<()> {
         self.silence.forget(peer);
         if self.owns_wt(peer) {
             if let Some(wt) = &self.wt {
-                wt.disconnect(peer, reason);
+                wt.disconnect(peer, reason.code());
             }
             Ok(())
         } else {
-            self.enet.disconnect_now(enet_peer(peer), reason).await
+            self.enet
+                .disconnect_now(enet_peer(peer), reason.code())
+                .await
         }
     }
 }
@@ -281,7 +297,10 @@ mod tests {
                 transports.silent_relay_peers(heard + RELAY_SILENCE),
                 vec![talking]
             );
-            transports.disconnect_now(talking, 3).await.unwrap();
+            transports
+                .disconnect_now(talking, DisconnectReason::AuthFailed)
+                .await
+                .unwrap();
             assert_eq!(
                 transports.silent_relay_peers(heard + RELAY_SILENCE),
                 Vec::<u32>::new()

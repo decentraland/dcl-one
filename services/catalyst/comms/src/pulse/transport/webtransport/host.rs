@@ -10,7 +10,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::pulse::transport::webtransport::quic::{
     Event as QuicEvent, Host as QuicHost, HostConfig as QuicConfig,
-    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT,
+    IDLE_TIMEOUT as QUIC_IDLE_TIMEOUT, SendOutcome, StreamCounters,
 };
 
 use crate::pulse::hardening::DisconnectReason;
@@ -25,12 +25,75 @@ use crate::pulse::transport::webtransport::framing::{
 };
 use crate::pulse::transport::{Event, Packet};
 
-#[derive(Debug, Default)]
+/// Cumulative counters of the WebTransport host, never reset: tests and the server each keep
+/// their own last reading. The drain samples are the exception, consumed by their one reader.
+#[derive(Debug)]
 pub struct WtMetrics {
     pub datagrams_dropped_stale: AtomicU64,
     pub datagrams_dropped_oversize: AtomicU64,
     pub messages_dropped_oversize: AtomicU64,
     pub peers_refused_full: AtomicU64,
+    /// Payload bytes of packets handed to a session: datagrams when sent, reliable frames when
+    /// their write to the stream completes.
+    pub sent_bytes: Arc<AtomicU64>,
+    /// Packets handed to a session, counted at the same point as `sent_bytes`.
+    pub sent_packets: Arc<AtomicU64>,
+    /// Sends a session refused.
+    pub send_failures_rejected: AtomicU64,
+    /// Sends for a peer that has no session.
+    pub send_failures_unknown_peer: AtomicU64,
+    /// Sends after the WebTransport thread had stopped.
+    pub send_failures_host_stopped: AtomicU64,
+    /// Reliable frames that were queued but not written: the one whose write failed and every one
+    /// queued behind it. They count as rejected sends.
+    pub stream_write_failures: Arc<AtomicU64>,
+    /// Microseconds each pass that drained the command queue took, kept until the server takes
+    /// them.
+    pub drain_samples: Mutex<Vec<u32>>,
+}
+
+impl Default for WtMetrics {
+    fn default() -> Self {
+        Self {
+            datagrams_dropped_stale: AtomicU64::default(),
+            datagrams_dropped_oversize: AtomicU64::default(),
+            messages_dropped_oversize: AtomicU64::default(),
+            peers_refused_full: AtomicU64::default(),
+            sent_bytes: Arc::default(),
+            sent_packets: Arc::default(),
+            send_failures_rejected: AtomicU64::default(),
+            send_failures_unknown_peer: AtomicU64::default(),
+            send_failures_host_stopped: AtomicU64::default(),
+            stream_write_failures: Arc::default(),
+            drain_samples: Mutex::new(Vec::with_capacity(Self::DRAIN_SAMPLES)),
+        }
+    }
+}
+
+impl WtMetrics {
+    /// Drain samples held between the server's reads.
+    pub const DRAIN_SAMPLES: usize = 4096;
+
+    /// Counts one sent packet of `bytes` payload.
+    fn sent(&self, bytes: usize) {
+        self.sent_bytes
+            .fetch_add(crate::casts::usize_u64(bytes), Ordering::Relaxed);
+        self.sent_packets.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Keeps a drain pass's duration for the server to record; a full buffer drops it.
+    pub(crate) fn record_drain(&self, micros: u32) {
+        let mut samples = self.drain_samples.lock();
+        if samples.len() < Self::DRAIN_SAMPLES {
+            samples.push(micros);
+        }
+    }
+
+    /// Moves the samples into `into` (which must be empty) and leaves the buffer empty with its
+    /// capacity, so neither side allocates.
+    pub(crate) fn take_drain_samples(&self, into: &mut Vec<u32>) {
+        std::mem::swap(&mut *self.drain_samples.lock(), into);
+    }
 }
 
 enum Outbound {
@@ -103,18 +166,23 @@ impl WtHost {
             );
         }
 
+        let metrics = Arc::new(WtMetrics::default());
         let quic = QuicHost::new(QuicConfig {
             bind_addr: config.bind_addr,
             cert_pem: config.cert_pem.clone(),
             key_pem: config.key_pem.clone(),
             idle_timeout: QUIC_IDLE_TIMEOUT,
+            stream_counters: StreamCounters {
+                sent_bytes: metrics.sent_bytes.clone(),
+                sent_packets: metrics.sent_packets.clone(),
+                failures: metrics.stream_write_failures.clone(),
+            },
         })
         .map_err(|e| anyhow::anyhow!("webtransport host bind: {e}"))?;
         let local_addr = quic.local_addr();
 
         let (events_tx, events_rx) = unbounded_channel::<Event>();
         let (outbound_tx, outbound_rx) = std::sync::mpsc::channel::<Outbound>();
-        let metrics = Arc::new(WtMetrics::default());
         let thread_metrics = metrics.clone();
         let application = Arc::new(ApplicationSenders {
             global: ApplicationBudget::global(),
@@ -150,8 +218,19 @@ impl WtHost {
         ))
     }
 
-    pub fn send(&self, peer: u32, packet: Packet) {
-        let _ = self.outbound_tx.send(Outbound::Send { peer, packet });
+    /// Hands `packet` to the WebTransport thread; `false` when the thread had stopped.
+    pub fn send(&self, peer: u32, packet: Packet) -> bool {
+        if self
+            .outbound_tx
+            .send(Outbound::Send { peer, packet })
+            .is_err()
+        {
+            self.metrics
+                .send_failures_host_stopped
+                .fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        true
     }
 
     pub fn send_application(&self, peer: u32, packet: Packet) -> std::io::Result<()> {
@@ -220,6 +299,10 @@ impl WtHost {
     pub fn metrics(&self) -> Arc<WtMetrics> {
         self.metrics.clone()
     }
+
+    pub(in crate::pulse::transport) fn counters(&self) -> &WtMetrics {
+        &self.metrics
+    }
 }
 
 struct WtSession {
@@ -248,7 +331,9 @@ fn run_loop(
     let timeout = Duration::from_millis(config.service_timeout_ms);
 
     loop {
+        let mut drain_started = None;
         while let Ok(cmd) = outbound_rx.try_recv() {
+            drain_started.get_or_insert_with(std::time::Instant::now);
             match cmd {
                 Outbound::Application {
                     peer,
@@ -257,6 +342,9 @@ fn run_loop(
                     permit,
                 } => {
                     if sessions.quic_by_peer.get(&peer) != Some(&connection) {
+                        metrics
+                            .send_failures_unknown_peer
+                            .fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
                     if packet.channel == CHANNEL_RELIABLE {
@@ -264,11 +352,15 @@ fn run_loop(
                             bytes: stream_frame(&packet.data).into(),
                             _permit: permit,
                         });
-                        if !quic.send_stream_bytes(connection, bytes) {
+                        // Counted as sent by the stream writer once the write completes.
+                        let outcome = quic.send_stream_bytes(connection, bytes);
+                        if outcome == SendOutcome::Refused {
                             quic.disconnect(connection, DisconnectReason::Graceful.code());
                         }
+                        count_queued(&metrics, outcome);
                     } else {
-                        quic.send_datagram(connection, &packet.data);
+                        let outcome = quic.send_datagram(connection, &packet.data);
+                        count_send(&metrics, outcome, packet.data.len());
                     }
                 }
                 Outbound::Disconnect { peer, reason } => {
@@ -281,6 +373,9 @@ fn run_loop(
                 }
                 Outbound::Send { peer, packet } => {
                     let Some(&qid) = sessions.quic_by_peer.get(&peer) else {
+                        metrics
+                            .send_failures_unknown_peer
+                            .fetch_add(1, Ordering::Relaxed);
                         continue;
                     };
                     if packet.channel == CHANNEL_RELIABLE {
@@ -295,7 +390,9 @@ fn run_loop(
                                 "webtransport: reliable message exceeds max_message_bytes -- dropped"
                             );
                         } else {
-                            quic.send_stream(qid, &stream_frame(&packet.data));
+                            // Counted as sent by the stream writer once the write completes.
+                            let outcome = quic.send_stream(qid, &stream_frame(&packet.data));
+                            count_queued(&metrics, outcome);
                         }
                     } else if packet.data.len() > config.max_datagram_bytes {
                         metrics
@@ -308,10 +405,14 @@ fn run_loop(
                             "webtransport: unreliable message exceeds datagram cap -- dropped"
                         );
                     } else {
-                        quic.send_datagram(qid, &packet.data);
+                        let outcome = quic.send_datagram(qid, &packet.data);
+                        count_send(&metrics, outcome, packet.data.len());
                     }
                 }
             }
+        }
+        if let Some(started) = drain_started {
+            metrics.record_drain(crate::casts::micros_u32(started.elapsed()));
         }
 
         let Some(event) = quic.service(timeout) else {
@@ -349,6 +450,35 @@ fn run_loop(
         if forwarded.is_err() {
             shutdown_graceful(&quic, &sessions.by_quic);
             return;
+        }
+    }
+}
+
+/// Counts a datagram handed to a session, or the failure of one. A peer with no session is
+/// `unknown_peer`, as when the thread has already released it; a session that refuses is
+/// `rejected`.
+fn count_send(metrics: &WtMetrics, outcome: SendOutcome, payload_bytes: usize) {
+    if outcome == SendOutcome::Sent {
+        metrics.sent(payload_bytes);
+    } else {
+        count_queued(metrics, outcome);
+    }
+}
+
+/// Counts the failure of a send, if any. A reliable frame that was queued is counted as sent by
+/// the stream writer once its write completes, so `Sent` counts nothing here.
+fn count_queued(metrics: &WtMetrics, outcome: SendOutcome) {
+    match outcome {
+        SendOutcome::Sent => {}
+        SendOutcome::NoPeer => {
+            metrics
+                .send_failures_unknown_peer
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        SendOutcome::Refused => {
+            metrics
+                .send_failures_rejected
+                .fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -537,4 +667,69 @@ fn parse_ip(remote_addr: &str) -> String {
         .parse::<SocketAddr>()
         .map(|a| a.ip().to_string())
         .unwrap_or_else(|_| remote_addr.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_send_to_a_peer_with_no_session_is_counted_as_unknown_peer() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let quic = QuicHost::new(QuicConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            cert_pem: cert.cert.pem(),
+            key_pem: cert.signing_key.serialize_pem(),
+            idle_timeout: QUIC_IDLE_TIMEOUT,
+            stream_counters: StreamCounters::default(),
+        })
+        .unwrap();
+        let metrics = WtMetrics::default();
+
+        count_send(&metrics, quic.send_datagram(5, b"datagram"), 8);
+        count_queued(&metrics, quic.send_stream(5, b"frame"));
+        count_queued(
+            &metrics,
+            quic.send_stream_bytes(5, bytes::Bytes::from_static(b"frame")),
+        );
+
+        assert_eq!(
+            metrics.send_failures_unknown_peer.load(Ordering::Relaxed),
+            3
+        );
+        assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 0);
+        assert_eq!(metrics.sent_packets.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_missing_peer_is_unknown_and_a_refusal_is_rejected() {
+        let metrics = WtMetrics::default();
+
+        count_send(&metrics, SendOutcome::Sent, 10);
+        assert_eq!(metrics.sent_packets.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.sent_bytes.load(Ordering::Relaxed), 10);
+        count_queued(&metrics, SendOutcome::Sent);
+        assert_eq!(
+            metrics.send_failures_unknown_peer.load(Ordering::Relaxed),
+            0
+        );
+        assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 0);
+
+        count_send(&metrics, SendOutcome::NoPeer, 10);
+        count_queued(&metrics, SendOutcome::NoPeer);
+        assert_eq!(
+            metrics.send_failures_unknown_peer.load(Ordering::Relaxed),
+            2
+        );
+        assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 0);
+
+        count_send(&metrics, SendOutcome::Refused, 10);
+        count_queued(&metrics, SendOutcome::Refused);
+        assert_eq!(metrics.send_failures_rejected.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            metrics.send_failures_unknown_peer.load(Ordering::Relaxed),
+            2
+        );
+        assert_eq!(metrics.sent_packets.load(Ordering::Relaxed), 1);
+    }
 }

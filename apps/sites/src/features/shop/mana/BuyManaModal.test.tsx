@@ -427,23 +427,54 @@ describe("BuyManaModal", () => {
     });
 
     it("follows an order the buyer paid when the widget closes before reporting the payment", async () => {
-      const { client } = opened({ orders: [{ status: 200, body: nodeOrder({ id: "o-12", status: "PROCESSING" }) }] });
+      const { client, sent } = opened({
+        orders: [
+          { status: 200, body: nodeOrder({ id: "o-12", status: "PROCESSING", transactionHash: HASH, network: "polygon" }) },
+          { status: 200, body: nodeOrder({ id: "o-12", status: "PROCESSING" }) },
+        ],
+      });
       clients.signed = client;
       show();
       await openWidget();
       widgetSays("TRANSAK_ORDER_CREATED", { id: "o-12", status: "AWAITING_PAYMENT_FROM_USER" });
       widgetSays("TRANSAK_WIDGET_CLOSE");
       expect(await screen.findByRole("heading", { name: "Your MANA is on its way!" })).toBeInTheDocument();
+      await waitFor(() => expect(reads(sent, "o-12").length).toBeGreaterThan(1));
+      expect(screen.getByRole("link", { name: "View transaction details" }).getAttribute("href")).toContain(`polygonscan.com/tx/${HASH}`);
     });
 
-    it("shows the delivery when the read on close finds the order already completed", async () => {
-      const { client } = opened({ orders: [{ status: 200, body: nodeOrder({ id: "o-13", status: "COMPLETED", transactionHash: HASH, cryptoAmount: 40 }) }] });
+    it.each([404, 503])("keeps a completed close read even if another read would return %i", async (status) => {
+      const { client, sent } = opened({
+        orders: [
+          { status: 200, body: nodeOrder({ id: "o-13", status: "COMPLETED", transactionHash: HASH, cryptoAmount: 40, network: "polygon" }) },
+          { status, body: { error: "Order unavailable" } },
+        ],
+      });
+      clients.signed = client;
+      const { invalidate } = show({ network: "ethereum" });
+      await openWidget();
+      widgetSays("TRANSAK_ORDER_CREATED", { id: "o-13", status: "AWAITING_PAYMENT_FROM_USER" });
+      widgetSays("TRANSAK_WIDGET_CLOSE");
+      expect(await screen.findByRole("heading", { name: "You're all set!" })).toBeInTheDocument();
+      expect(screen.getByText("+40")).toBeInTheDocument();
+      expect(reads(sent, "o-13")).toHaveLength(1);
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["private", ACCOUNT, "account", "mana-balance", "polygon"] });
+    });
+
+    it.each([
+      ["FAILED", "The payment didn't go through"],
+      ["CANCELLED", "The purchase was cancelled"],
+      ["REFUNDED", "The payment was refunded"],
+    ])("shows %s from the close read without following the order", async (status, title) => {
+      const { client, sent } = opened({ orders: [{ status: 200, body: nodeOrder({ id: "o-13", status, errorMessage: "Order ended" }) }] });
       clients.signed = client;
       show();
       await openWidget();
       widgetSays("TRANSAK_ORDER_CREATED", { id: "o-13", status: "AWAITING_PAYMENT_FROM_USER" });
       widgetSays("TRANSAK_WIDGET_CLOSE");
-      expect(await screen.findByRole("heading", { name: "You're all set!" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
+      expect(screen.getByText("Order ended")).toBeInTheDocument();
+      expect(reads(sent, "o-13")).toHaveLength(1);
     });
 
     it.each([
