@@ -180,6 +180,15 @@ describe("the Ethereum purchase sender", () => {
       await send({ maxFeePerGas: 22_500_000_000n, maxPriorityFeePerGas: 1_125_000_002n });
       expect(signer.signed).toEqual([expect.objectContaining({ nonce: 4 })]);
     });
+
+    it("should still let another send of the account take that nonce when the lost tries can't be outbid", async () => {
+      // An eighth more than this tip is past the most a transfer may offer.
+      const lost = record(give(`0x${"e5".repeat(20)}`), { step: "buy", nonce: 4, sentAt: NOW - LOST_AFTER_MS, feePerGas: "30000000000", tipPerGas: "5500000000" });
+      records.write(signer.address, [lost]);
+      const intent = intentFor(signer.address, nameVenue, NAME_PRICE_WEI);
+      await sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
+      expect(signer.signed).toEqual([expect.objectContaining({ nonce: 4, maxPriorityFeePerGas: 1_000_000_000n })]);
+    });
   });
 
   describe("when an earlier transfer of the token to somebody else may still be mined above a step the network lost", () => {

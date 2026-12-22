@@ -142,7 +142,7 @@ export function intentPurchaseKey({ chainId, venue }: Pick<EthereumPurchaseInten
   }
 }
 
-const TRANSFER_CAUSES: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["moved", "cannot-receive", "estate-empty", "estate-changed", "record-moved"]);
+const TRANSFER_CAUSES: ReadonlySet<ShopEthereumRefusal> = new Set<ShopEthereumRefusal>(["moved", "cannot-receive", "too-many-tries", "estate-empty", "estate-changed", "record-moved"]);
 
 /** A cause fits its step: a listing's for a purchase, the NAME's for a registration, an acceptance for a cancel, its own for a transfer. */
 export function pairedCause(cause: ShopEthereumRefusal | null, venue: EthereumVenue): ShopEthereumRefusal | null {

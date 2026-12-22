@@ -175,6 +175,22 @@ describe('ShopEthereumSend for a transfer', () => {
     expect(screen.getByRole('status')).toHaveTextContent(text)
   })
 
+  it('should say that its earlier tries may still go through, and what that leaves, with no new try', () => {
+    render(
+      <ShopEthereumSend
+        purpose="transfer"
+        stillOut={[ANA, `0x${'b8'.repeat(20)}`]}
+        state={{ kind: 'failed', reason: 'rejected', cause: 'too-many-tries', steps: [] }}
+        onClose={noop}
+      />
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'You already tried to send this several times and one of those tries may still go through, so nothing was sent. Nothing was charged. If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through.'
+    )
+    expect(screen.getByRole('status')).not.toHaveTextContent(/can still go through/)
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
   it.each([
     ['refused', { cause: 'moved' }],
     ['dropped', { reason: 'dropped', steps: [{ step: 'transfer', state: 'waiting' }] }]
@@ -288,6 +304,14 @@ describe('ShopEthereumSend for a transfer', () => {
       halfway({ cause: 'record-moved', steps: [given, { step: 'transfer', state: 'waiting' }] }, stillHeld)
       expect(screen.getByRole('status')).toHaveTextContent(text)
       expect(screen.getByRole('status')).not.toHaveTextContent(/already decides/)
+    })
+
+    it('should say whose it is, with no new try, when its own step met too many lost tries', () => {
+      halfway({ cause: 'too-many-tries', steps: [given, { step: 'transfer', state: 'waiting' }] }, true)
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'You already tried to send this several times and one of those tries may still go through, so the transfer wasn\'t sent. If one does, it goes to the address you chose then. If not, you can send it again once another transaction from your account goes through. The NAME is still yours, but the other account already decides where it points.'
+      )
+      expect(screen.getByRole('status')).not.toHaveTextContent(/Trying again/)
     })
 
     it('should not say it was handed over when it was already the other account\'s at the review', () => {

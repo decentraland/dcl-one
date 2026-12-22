@@ -467,6 +467,138 @@ describe("a transfer on Ethereum", () => {
     });
   });
 
+  describe("when its fee is read again at the send", () => {
+    const GWEI = 1_000_000_000n;
+    const estimates = () => chain.asked.filter((m) => m === "eth_estimateGas").length;
+    /** A transfer of this token to somebody else, sent from another tab at nonce 4, which the network lost. */
+    const lostElsewhere = (tip: bigint, fee = 21n * GWEI, to = BETO) =>
+      records.write(account, [
+        ...records.read(account),
+        { purchase: purchaseKey(transfer(to), TEST_CHAIN), step: "buy", attempt: `elsewhere-${to}`, hash: keccak256(`0x${to.slice(2)}${tip.toString(16)}`), nonce: 4, maxFee: "1", sentAt: clock - LOST_AFTER_MS, feePerGas: fee.toString(), tipPerGas: tip.toString() },
+      ]);
+
+    it("should estimate nothing more for a send that isn't refused", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      const before = estimates();
+      expect(await s.confirm()).toBe(true);
+      // The sender's own, and no other.
+      expect(estimates() - before).toBe(1);
+    });
+
+    it("should offer the new gas when the recipient takes more at the send, within what a transfer may take", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      chain.estimate = () => 300_000n;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "transfer", state: "waiting" }], fee: { max: 360_000n * 21n * GWEI } });
+      expect(signer.signed).toEqual([]);
+      expect(await s.confirmFee()).toBe(true);
+      expect(parseTransaction(raws.at(-1)!).gas).toBe(360_000n);
+      expect(owner).toBe(ANA);
+    });
+
+    it("should say that the address can't receive it when it takes more than a transfer may at the send", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      chain.estimate = () => 600_000n;
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "cannot-receive" });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it("should offer the new gas when a NAME's record step takes more at the send", async () => {
+      const name = transfer(ANA, { contractAddress: REGISTRAR, tokenId: "9", item: { name: "pepin.dcl.eth", kind: "NAME" } });
+      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? 44_000n : 130_000n);
+      const s = store(name);
+      await s.refresh();
+      chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? 100_000n : 130_000n);
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "record", state: "waiting" }, { step: "transfer", state: "waiting" }] });
+      expect(signer.signed).toEqual([]);
+      expect(await s.confirmFee()).toBe(true);
+      expect(parseTransaction(raws[0]!).gas).toBe(120_000n);
+      expect([controller, owner]).toEqual([ANA, ANA]);
+    });
+
+    it("should offer more than a transfer lost since the review, at its nonce", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      lostElsewhere(2n * GWEI);
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      expect(signer.signed).toEqual([]);
+      expect(await s.confirmFee()).toBe(true);
+      expect(parseTransaction(raws.at(-1)!)).toMatchObject({ nonce: 4, maxPriorityFeePerGas: 2_250_000_000n, maxFeePerGas: 23_625_000_000n });
+    });
+
+    it("should say that there are too many lost tries to outbid, at the review or once they are there", async () => {
+      lostElsewhere(5_500_000_000n);
+      const early = store(transfer(ANA));
+      await early.refresh();
+      expect(early.snapshot()).toMatchObject({ review: null, send: { kind: "failed", reason: "rejected", cause: "too-many-tries", steps: [] } });
+      records.write(account, []);
+      const s = store(transfer(ANA));
+      await s.refresh();
+      expect(s.snapshot().review).not.toBeNull();
+      lostElsewhere(5_500_000_000n, 21n * GWEI, SOMEBODY);
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "too-many-tries" });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it.each([
+      // Its tip past the confirmed one, its most per gas within it.
+      ["the tip", 2n * GWEI, 10n * GWEI, { maxPriorityFeePerGas: 2_250_000_000n, maxFeePerGas: 22_250_000_000n }],
+      // Its most per gas past the confirmed one, its tip within it.
+      ["the most per gas", GWEI / 2n, 25n * GWEI, { maxPriorityFeePerGas: GWEI, maxFeePerGas: 28_125_000_000n }],
+    ])("should offer more when only %s of a transfer lost since the review is past what was confirmed", async (_, tip, fee, signed) => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      lostElsewhere(tip, fee);
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      expect(signer.signed).toEqual([]);
+      expect(await s.confirmFee()).toBe(true);
+      expect(parseTransaction(raws.at(-1)!)).toMatchObject({ nonce: 4, ...signed });
+    });
+
+    it("should say that there are too many lost tries when a NAME's record step is next", async () => {
+      const name = (to: string) => transfer(to, { contractAddress: REGISTRAR, tokenId: "9", item: { name: "pepin.dcl.eth", kind: "NAME" } });
+      const s = store(name(ANA));
+      await s.refresh();
+      expect(s.snapshot().review?.steps).toEqual(["record", "transfer"]);
+      records.write(account, [
+        { purchase: purchaseKey(name(BETO), TEST_CHAIN), step: "approve", attempt: "elsewhere", hash: `0x${"e7".repeat(32)}`, nonce: 4, maxFee: "1", sentAt: clock - LOST_AFTER_MS, feePerGas: (21n * GWEI).toString(), tipPerGas: "5500000000" },
+      ]);
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "rejected", cause: "too-many-tries", steps: [{ step: "record", state: "waiting" }, { step: "transfer", state: "waiting" }] });
+      expect(signer.signed).toEqual([]);
+    });
+
+    it.each([
+      [500_000n, null],
+      [500_001n, "cannot-receive"],
+    ] as const)("should review a recipient estimated at %s gas only within what a transfer may take", async (estimate, cause) => {
+      chain.estimate = () => estimate;
+      const s = store(transfer(ANA));
+      await s.refresh();
+      if (cause) expect(s.snapshot()).toMatchObject({ review: null, send: { cause } });
+      else expect(s.snapshot().review?.fee.max).toBe(500_000n * 21n * GWEI);
+    });
+
+    it("should still offer the tip a transfer may at most take", async () => {
+      const s = store(transfer(ANA));
+      await s.refresh();
+      // An eighth more than this is six gwei exactly.
+      lostElsewhere(5_333_333_333n);
+      expect(await s.confirm()).toBe(false);
+      expect(s.snapshot().send).toMatchObject({ kind: "fee-moved" });
+      expect(await s.confirmFee()).toBe(true);
+      expect(parseTransaction(raws.at(-1)!).maxPriorityFeePerGas).toBe(6n * GWEI);
+    });
+  });
+
   describe("when the network lost it and it is sent to somebody else", () => {
     it("should name who it was for, and take its place with an eighth more on both fees", async () => {
       const lost = parseTransaction(await lose(ANA));

@@ -404,6 +404,12 @@ describe("an email account's Ethereum purchase", () => {
       expect(signer.signed).toEqual([]);
     });
 
+    it("should ask once its call takes more gas at the send than was confirmed", async () => {
+      // Reviewed at 200,000 gas, and 240,000 with its margin.
+      expect(await bought(() => (chain.estimate = () => 300_000n))).toBe("fee-moved");
+      expect(signer.signed).toEqual([]);
+    });
+
     it("should send with the confirmed tip when only the suggested one rises", async () => {
       expect(await bought(() => (chain.tip = 2_900_000_000n))).toBe("complete");
       expect(signer.signed[0]).toMatchObject({ maxFeePerGas: MOST, maxPriorityFeePerGas: 1_000_000_000n });

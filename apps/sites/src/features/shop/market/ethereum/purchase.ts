@@ -12,6 +12,7 @@ import { confirmIntent, intentProvider, type ConfirmedIntent, type RequestProvid
 import {
   checkEthereumPurchaseIntent,
   hasCall,
+  MAX_TRANSFER_PRIORITY_FEE_PER_GAS,
   sendRequestParams,
   stepsOf,
   venueContract,
@@ -63,6 +64,16 @@ const RECEIPT_POLL_MS = 3_000;
 const LOST_CHECK_MS = 30_000;
 
 const withMargin = (gas: bigint) => (gas * GAS_MARGIN_PCT + 99n) / 100n;
+
+/**
+ * A transfer's own step's gas, from its estimate, as the review and a send refused for its gas both take it: with its
+ * margin, up to what a transfer may take. Null past that: only a contract that gets the token takes so much, and what it
+ * would do with it isn't known.
+ */
+const transferGas = (estimate: bigint): bigint | null => (estimate > TRANSFER_GAS_CEILING ? null : minOf(withMargin(estimate), TRANSFER_GAS_CEILING));
+
+/** A tip a transfer may not offer (`checkSendIntent`): past it, the lost tries it would take the place of can't be outbid. */
+const pastTransferTip = (venue: EthereumVenue, terms: FeeTerms) => venue.kind === "transfer" && terms.maxPriorityFeePerGas > MAX_TRANSFER_PRIORITY_FEE_PER_GAS;
 
 /**
  * The most the base fee can be two blocks from now: it rises by an eighth a block at most. A fee quoted before the lock,
@@ -589,6 +600,7 @@ export class EthereumPurchaseStore {
     if (covered && !hasCall(venue)) return nothing;
     // Only what has something to send needs the fee.
     if (terms === null) return unread;
+    if (pastTransferTip(venue, terms)) return { kind: "ended", cause: "too-many-tries", funds: noFee };
     const approve = covered ? null : { token: mana, spender, amount: needed, reset: allowance > 0n };
     const draft = { kind: "ethereumPurchase" as const, account, chainId, venue, approve, fee: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n, gas: { approve: null, buy: 1n } }, clock: null };
     let approveEstimate: bigint | null = null;
@@ -609,9 +621,9 @@ export class EthereumPurchaseStore {
     const approveGas = approveEstimate === null ? null : approve?.reset ? maxOf(withMargin(approveEstimate), APPROVE_GAS_CEILING) : withMargin(approveEstimate);
     const gas = { approve: approveGas, buy: approve ? buyEstimate : withMargin(buyEstimate) };
     if (venue.kind === "transfer") {
-      // Only a contract that gets it takes that much: what it would do with it isn't known.
-      if (buyEstimate > TRANSFER_GAS_CEILING) return { kind: "ended", cause: "cannot-receive", funds: noFee };
-      gas.buy = minOf(gas.buy, TRANSFER_GAS_CEILING);
+      const buy = transferGas(buyEstimate);
+      if (buy === null) return { kind: "ended", cause: "cannot-receive", funds: noFee };
+      gas.buy = buy;
     }
     const approves = approveGas === null ? 0n : approve?.reset ? 2n : 1n;
     const max = ((gas.approve ?? 0n) * approves + gas.buy) * terms.maxFeePerGas;
@@ -707,7 +719,12 @@ export class EthereumPurchaseStore {
       } catch (e) {
         // A step of this purchase is on its way from before, or from another tab. This one sent nothing.
         if (e instanceof SendRefusedError && e.reason === "pending") return this.leaveToRecords(mine, () => this.fail("rejected", null));
-        if (e instanceof SendRefusedError && e.reason === "fee") return this.moved(intent, await this.replan(intent, plan, step));
+        if (e instanceof SendRefusedError && e.reason === "fee") {
+          // Read again, this step's gas too: what was refused may be what it takes now, or the tip it has to offer.
+          const again = await this.stepTransaction(intent, plan, step, true);
+          if (again.kind === "failed") return this.refused(again.cause);
+          return this.moved(intent, again.kind === "moved" ? again.plan : null);
+        }
         if (e instanceof SendRefusedError && e.reason === "storage") this.set({ historyBlocked: true });
         if (e instanceof SendRefusedError && e.reason === "behind") this.set({ waitsForAnother: { hash: e.another, earlierTransfer: e.earlierTransfer } });
         return this.refused(e instanceof SendRefusedError ? e.cause : null);
@@ -768,12 +785,16 @@ export class EthereumPurchaseStore {
 
   /**
    * The step's transaction at today's fee, never above what was confirmed, or `moved` when what was confirmed is no longer
-   * enough: its gas, or a fee that would leave it waiting within two blocks.
+   * enough: its gas, a fee that would leave it waiting within two blocks, or less than the lost tries it takes the place
+   * of offered (`feeFloor`). A step is estimated once the one before it landed; one taken at its confirmed gas is estimated
+   * `again` only after a send of it was refused for its fee. `failed`: it would fail, or it is a transfer whose lost tries
+   * can't be outbid (`too-many-tries`), which ends before any fee is offered for it.
    */
   private async stepTransaction(
     intent: EthereumPurchaseIntent,
     plan: Plan,
     step: SendStep,
+    again = false,
   ): Promise<{ kind: "send"; request: Parameters<typeof sendRequestParams>[0] } | { kind: "moved"; plan: Plan } | { kind: "failed"; cause: ShopEthereumRefusal | null }> {
     const { chainId, account } = this.deps;
     let terms: FeeTerms;
@@ -782,11 +803,15 @@ export class EthereumPurchaseStore {
     const ceiling = step === "buy" ? intent.fee.gas.buy : intent.fee.gas.approve!;
     try {
       terms = await this.feeTerms();
-      if ((step === "buy" && intent.approve !== null) || (step === "approve" && intent.approve?.reset)) {
-        // The step before it has landed: this one can be estimated now, and must fit what was confirmed for it.
+      if (pastTransferTip(intent.venue, terms)) return { kind: "failed", cause: "too-many-tries" };
+      if (again || (step === "buy" && intent.approve !== null) || (step === "approve" && intent.approve?.reset)) {
+        // The step before it has landed, or this one was refused for its gas: it can be estimated now, and must fit what was confirmed for it.
         const block = await this.head();
         if (block === null) return { kind: "failed", cause: null };
-        gas = withMargin(await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to, data }, block), this.deps.sleep));
+        const estimate = await onceBlockIsThere(() => estimateGasAt(chainId, { from: account, to, data }, block), this.deps.sleep);
+        const fits = intent.venue.kind === "transfer" && step === "buy" ? transferGas(estimate) : withMargin(estimate);
+        if (fits === null) return { kind: "failed", cause: "cannot-receive" };
+        gas = fits;
       } else gas = ceiling;
     } catch (e) {
       const block = await this.head().catch(() => null);
@@ -795,18 +820,15 @@ export class EthereumPurchaseStore {
     }
     const { maxFeePerGas: most, maxPriorityFeePerGas: mostTip } = intent.fee;
     const tip = minOf(terms.maxPriorityFeePerGas, mostTip);
-    if (gas > ceiling || inTwoBlocks(terms.baseFeePerGas) + tip > most) {
+    // The lost tries it takes the place of: a node that still has one takes this only if it offers more than they did.
+    const floor = feeFloor(this.othersLost().map(({ record }) => record));
+    const belowFloor = floor !== null && (floor.maxPriorityFeePerGas > mostTip || floor.maxFeePerGas > most);
+    if (gas > ceiling || belowFloor || inTwoBlocks(terms.baseFeePerGas) + tip > most) {
       // The steps before it may have been paid since the review, and the new fee is held against what is left.
       const ethBalance = (await this.ethNow()) ?? plan.ethBalance;
       return { kind: "moved", plan: { ...plan, terms, ethBalance, gas: { approve: step === "buy" ? plan.gas.approve : maxOf(gas, plan.gas.approve ?? 0n), buy: step === "buy" ? gas : plan.gas.buy } } };
     }
     return { kind: "send", request: { chainId, from: account.toLowerCase(), to, data, value: 0n, gas, maxFeePerGas: minOf(terms.maxFeePerGas, most), maxPriorityFeePerGas: tip } };
-  }
-
-  /** The step's plan at today's fee when it no longer fits what was confirmed; null when it fits or can't be read. */
-  private async replan(intent: EthereumPurchaseIntent, plan: Plan, step: SendStep): Promise<Plan | null> {
-    const next = await this.stepTransaction(intent, plan, step);
-    return next.kind === "moved" ? next.plan : null;
   }
 
   /**
