@@ -278,6 +278,22 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_INDEX_INTERVAL_SECS", default_value_t = 5)]
     pub marketplace_index_interval_secs: u64,
 
+    /// Allow eligible projections to poll less often while both heads stall.
+    /// A solo Committee pass can extend the interval up to 15 seconds only
+    /// if its final hint says no further solo walk is needed.
+    /// This has no effect when MARKETPLACE_INDEX_INTERVAL_SECS is 15 or more,
+    /// including the mirror default of 30 seconds.
+    #[arg(long, env = "MARKETPLACE_INDEX_IDLE_BACKOFF", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_idle_backoff: bool,
+
+    /// Learn a narrower scan width from committed RPC prefixes within one pass.
+    #[arg(long, env = "MARKETPLACE_INDEX_ADAPTIVE_WINDOWS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_adaptive_windows: bool,
+
+    /// Share concurrent hash-pinned timestamp batches within a network supervisor.
+    #[arg(long, env = "MARKETPLACE_INDEX_SHARE_TIMESTAMPS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_share_timestamps: bool,
+
     /// Pause between two passes of the MANA executions tracker. A pass reads receipts only for
     /// the executions still open, so an idle one costs a database query and no RPC call.
     #[arg(
@@ -286,6 +302,16 @@ pub struct MarketplaceConfig {
         default_value_t = 5
     )]
     pub marketplace_executions_track_interval_secs: u64,
+
+    /// Upper bound for idle execution recovery. Zero keeps the fixed interval.
+    /// Set above the active interval to enable longer idle waits.
+    #[arg(
+        long,
+        env = "MARKETPLACE_EXECUTIONS_IDLE_SECS",
+        default_value_t = 0,
+        value_parser = clap::value_parser!(u64).range(0..=60)
+    )]
+    pub marketplace_executions_idle_secs: u64,
 
     /// eth_getLogs calls one network's pass may make; the catch-up backpressure.
     #[arg(
@@ -338,6 +364,15 @@ pub struct MarketplaceConfig {
     /// (the other logs, headers, heads) from the RPC.
     #[arg(long, env = "CHAIN_LOGS_SOURCE", default_value = "rpc", value_parser = ["rpc", "shadow", "portal"])]
     pub chain_logs_source: String,
+
+    /// Opaque deployment and source policy label for temporary RPC measurements.
+    /// Includes LAND and Shop. Leave both observation labels empty to disable collection.
+    #[arg(long, env = "CHAIN_RPC_OBSERVE_SCOPE", default_value = "")]
+    pub chain_rpc_observe_scope: String,
+
+    /// Unique opaque label for this index process during a measurement.
+    #[arg(long, env = "CHAIN_RPC_OBSERVE_REPLICA", default_value = "")]
+    pub chain_rpc_observe_replica: String,
 
     /// In portal mode, how long one window's coverage read and portal pages
     /// (limiter waits included) may take before it is read from the RPC
@@ -557,6 +592,12 @@ pub struct ShopConfig {
     #[arg(long, env = "CATALYRST_CREDITS_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_credits_admin_token: Option<String>,
 
+    /// Accept wallet flags only through the audited admin API. Enable on every
+    /// serving replica after all producers have stopped sending PostgreSQL
+    /// notifications. Any remaining writer with this disabled can take the lease.
+    #[arg(long, env = "CREDITS_WALLET_FLAGS_API_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_wallet_flags_api_only: bool,
+
     /// Wallets whose signed requests may read the credits reports (the
     /// cross-wallet credits list and its grant reasons), comma-separated: the
     /// old credits server's `READ_ONLY_ADMIN_ADDRESSES` and
@@ -761,23 +802,35 @@ pub struct ShopConfig {
     pub credits_name_route_rate_tolerance_bps: u32,
 
     /// A closed trial of on-chain credits: only CREDITS_TRIAL_BUYERS get new credit
-    /// authorizations, the MANA top-up routes refuse, and the node refuses to start with a card
+    /// authorizations (by default; CREDITS_TRIAL_ALL_BUYERS opens them), the MANA top-up routes refuse, and the node refuses to start with a card
     /// rail, a mock card, a relay fallback, an uncapped relay or no revoker. The relay's writes
     /// then open with OPS_WRITES_ENABLED, the credits switch, instead of DATA_WRITES_ENABLED.
     #[arg(long, env = "CREDITS_TRIAL_MODE", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_mode: bool,
 
-    /// The trial's buyers, comma-separated addresses (or `_FILE`): the root signer of a request's
-    /// auth chain must be one of them. Empty or unset under CREDITS_TRIAL_MODE: no new credit is
-    /// authorized.
+    /// Stop the photo goal scan after every Camera publisher (including repair) has
+    /// been upgraded to write receipts in a Credits trial. Keep false during rollout.
+    #[arg(long, env = "CREDITS_TRIAL_PHOTO_SCAN_DISABLED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_trial_photo_scan_disabled: bool,
+
+    /// The trial's buyers, comma-separated addresses (or `_FILE`): unless CREDITS_TRIAL_ALL_BUYERS,
+    /// the root signer of a request's auth chain must be one of them. Empty or unset under
+    /// CREDITS_TRIAL_MODE without that switch: no new credit is authorized.
     #[arg(long, env = "CREDITS_TRIAL_BUYERS", hide_env_values = true)]
     pub credits_trial_buyers: Option<String>,
 
     /// Under CREDITS_TRIAL_MODE, the relay pays gas for every wallet's meta-transactions instead
-    /// of CREDITS_TRIAL_BUYERS' alone. New credits still go to those buyers only, and the relay
-    /// keeps its own capped signer and the per-address daily quota. Ignored outside a trial.
+    /// of CREDITS_TRIAL_BUYERS' alone. It opens no authorization: new credits still go to those
+    /// buyers only unless CREDITS_TRIAL_ALL_BUYERS, and the relay keeps its own capped signer and
+    /// the per-address daily quota. Ignored outside a trial.
     #[arg(long, env = "CREDITS_TRIAL_RELAY_ALL_WALLETS", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_relay_all_wallets: bool,
+
+    /// Under CREDITS_TRIAL_MODE, every wallet gets new credit authorizations, not only
+    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. The rest of the trial
+    /// stays (no card rail, the revoker, the capped relay). Ignored outside a trial.
+    #[arg(long, env = "CREDITS_TRIAL_ALL_BUYERS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_trial_all_buyers: bool,
 
     /// The App Store app's bundle id; unset, the App Store purchase routes answer 503.
     #[arg(long, env = "APPLE_BUNDLE_ID")]
@@ -1035,6 +1088,10 @@ mod tests {
             !c.shop.credits_trial_relay_all_wallets,
             "a trial relays for its buyers alone unless told otherwise"
         );
+        assert!(
+            !c.shop.credits_trial_all_buyers,
+            "a trial authorizes its buyers alone unless told otherwise"
+        );
         assert!(c.economy.mana_usd_aggregator_address.is_none());
         assert_eq!(
             (
@@ -1051,6 +1108,9 @@ mod tests {
                 && !c.marketplace.marketplace_collections_index_enabled,
             "the chain indexes are opt-in"
         );
+        assert!(!c.marketplace.marketplace_index_idle_backoff);
+        assert!(!c.marketplace.marketplace_index_adaptive_windows);
+        assert!(!c.marketplace.marketplace_index_share_timestamps);
         assert!(
             c.marketplace.marketplace_committee_index_enabled,
             "the committee index is on unless turned off: the builder reads the curation committee from it alone"

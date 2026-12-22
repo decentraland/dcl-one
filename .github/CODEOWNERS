@@ -51,6 +51,8 @@
 /services/catalyst/storage/ @decentraland/apis
 /services/catalyst/price/ @decentraland/apis
 /services/catalyst/chain-index/ @decentraland/apis
+/tooling/index-proof/ @decentraland/apis
+/.github/workflows/index-verification.yml @decentraland/apis
 /services/catalyst/land-authz/ @decentraland/apis
 /services/catalyst/testing/ @decentraland/apis
 
@@ -130,6 +132,11 @@
 /.github/actions/creator-hub-*/ @decentraland/web-applications
 /tooling/creator-hub-ci.py @decentraland/web-applications
 /tooling/tests/test_creator_hub_ci.py @decentraland/web-applications
+
+# wearable-validator
+/library/wearable-validator/ @decentraland/web-applications
+/services/wearable-validator/ @decentraland/web-applications
+/.github/workflows/wearable-validator.yml @decentraland/web-applications
 
 # explorer-client
 /rendering/bevy-explorer/ @decentraland/client

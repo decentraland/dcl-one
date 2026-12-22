@@ -18,7 +18,9 @@ import { ItemThumb } from '../../components/ItemThumb/ItemThumb'
 import { Modal } from '../../components/Modal/Modal'
 import { ProfilePic } from '../../components/ProfilePic/ProfilePic'
 import type { RarityTagRarity } from '../../components/RarityTag/RarityTag'
+import { ShopEthereumFundsCheck, type ShopEthereumFundsCheckProps } from './ShopEthereumFundsCheck'
 import illustrationSuccess from './assets/modal/illustration-success.png'
+import { fitsManaAction, ShopManaAction } from './ShopManaAction'
 import { ShopManaMark } from './ShopManaMark'
 import styles from './ShopSendOffer.module.css'
 
@@ -30,6 +32,8 @@ export type ShopSendOfferItem = {
   rarity?: RarityTagRarity
   /** The item's creator, beside a 20px picture. */
   creator?: { name: string; picture?: string }
+  /** In the creator's place, for what has none: what it is, such as "Estate · 3 parcels". */
+  detail?: string
   /** The item's price when it has one, such as a Credits or MANA amount; none for a token that isn't for sale. */
   price?: ReactNode
   /** A MANA price in dollars, after it, such as "≈ $3.79". */
@@ -51,6 +55,12 @@ export type ShopSendOfferApproval = {
   chain: string
 }
 
+/**
+ * What an email account needs to send the offer on Ethereum from its own address: its MANA, and ETH for the approval's
+ * network fee. `covered`: the MANA is already authorized, so nothing is paid.
+ */
+export type ShopSendOfferEthereum = { kind: 'covered' } | ({ kind: 'pays' } & Omit<ShopEthereumFundsCheckProps, 'feeOnly'>)
+
 export type ShopSendOfferStep =
   | {
       /** The price and the expiration date, then Send offer. */
@@ -68,6 +78,10 @@ export type ShopSendOfferStep =
       minExpiresAt: string
       onExpiresAt: (value: string) => void
       expiresAtError?: string
+      /** Under the fields: how long the offer lasts and what ending it sooner takes. */
+      expiryNote?: string
+      /** An email account's offer on Ethereum: what it needs, under the fields. */
+      ethereum?: ShopSendOfferEthereum
       /** The write's progress or failure, or what the form still waits for, under the fields. */
       status?: ReactNode
       /** A write is running: the fields and the close button wait. */
@@ -105,9 +119,6 @@ export type ShopSendOfferProps = {
   notice?: ReactNode
   onClose: () => void
 }
-
-/** The longest amount that fits on the button, at the dialog's narrowest. */
-const BUTTON_AMOUNT = 8
 
 /** The offer dialog: `form` while the buyer sets it, `message` when they can't, `sent` once it is out. */
 export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSendOfferProps) {
@@ -147,7 +158,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
     onClose
   } as const
   // An amount too long for the button is never left out: an email account signs it without being asked again.
-  const spelledOut = step.kind === 'form' && step.amount && step.amount.length > BUTTON_AMOUNT ? { amount: step.amount, network: step.network } : null
+  const spelledOut = step.kind === 'form' && step.amount && !fitsManaAction(step.amount) ? { amount: step.amount, network: step.network } : null
   const terms = step.kind === 'form' && (step.approval || step.beyondBalance) ? { approval: step.approval, beyond: step.beyondBalance } : null
   const mark = step.kind === 'form' ? <ShopManaMark network={step.network} size={16} tip={false} /> : null
   const body = (
@@ -163,7 +174,9 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
                 name: item.creator.name,
                 avatar: <ProfilePic name={item.creator.name} src={item.creator.picture} alt="" size={20} />
               }
-            : undefined
+            : item.detail
+              ? { name: item.detail }
+              : undefined
         }
         price={
           item.price && item.priceInUsd ? (
@@ -207,6 +220,12 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
               onChange={(event) => step.onExpiresAt(event.target.value)}
             />
           </div>
+          {step.expiryNote ? <p className={styles.note}>{step.expiryNote}</p> : null}
+          {step.ethereum?.kind === 'covered' ? (
+            <p className={styles.note}>Your MANA is already authorized, so sending this offer costs no network fee.</p>
+          ) : step.ethereum ? (
+            <ShopEthereumFundsCheck {...step.ethereum} />
+          ) : null}
           {spelledOut ? (
             <p id={amountId} className={styles.amount}>
               You&apos;re offering <ShopManaMark network={spelledOut.network} size={16} tip={false} /> <strong>{spelledOut.amount} MANA</strong>
@@ -288,9 +307,7 @@ export function ShopSendOffer({ item, step, balance, notice, onClose }: ShopSend
           {busy ? (
             'Sending…'
           ) : step.amount && !spelledOut ? (
-            <span className={styles.offer}>
-              Offer <ShopManaMark network={step.network} size={18} tip={false} /> {step.amount} MANA
-            </span>
+            <ShopManaAction action="Offer" amount={step.amount} network={step.network} />
           ) : (
             'Send offer'
           )}

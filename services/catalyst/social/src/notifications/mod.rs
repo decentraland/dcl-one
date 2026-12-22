@@ -22,6 +22,7 @@ pub(crate) mod assets;
 pub mod common_email;
 pub mod community;
 pub mod delivery;
+mod disposable;
 pub mod email;
 pub mod errors;
 mod event_ended;
@@ -170,8 +171,10 @@ impl State {
         eip1654: Option<Arc<dyn Eip1654Validator>>,
     ) -> Self {
         Self {
-            store: NotificationsStore::new(pool).with_broadcast_horizon(settings.broadcast_horizon),
+            store: NotificationsStore::new(pool.clone())
+                .with_broadcast_horizon(settings.broadcast_horizon),
             email: email::EmailSender::new(settings.email.clone(), http.clone())
+                .with_domain_cache(pool)
                 .with_unsubscribe(settings.signing_key.as_deref(), &settings.service_base_url),
             settings,
             http,
@@ -204,6 +207,7 @@ impl State {
     /// Register the inbox email handler even without credentials so that the
     /// dispatcher can expire stale rows and prune completed deliveries.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        self.email.watch_domains(jobs);
         let state = self.clone();
         let max_age = self.settings.delivery_max_age;
         let configured = self.email.notifications_configured();
@@ -271,22 +275,17 @@ impl State {
                 }
             },
         );
-        if !self.email.spawn_disposable_refresh(jobs) {
-            tracing::info!(
-                "DISPOSABLE_EMAIL_DOMAINS_URL empty: no disposable-domain list is fetched"
-            );
-        }
         let store = self.store.clone();
         if self.settings.broadcast_horizon.is_some() {
-            jobs.spawn_periodic_leased(
+            jobs.register_delivery(
                 "notification-broadcast-retention",
                 PeriodicCfg::every(Duration::from_secs(3600)).with_jitter(Duration::from_secs(60)),
-                move |_ctx| {
+                move |ctx| {
                     let store = store.clone();
                     async move {
-                        let pruned = store
-                            .prune_broadcasts(crate::shared::now_utc(), 100)
-                            .await?;
+                        let pruned = ctx
+                            .interruptible(store.prune_broadcasts(crate::shared::now_utc(), 100))
+                            .await??;
                         if pruned > 0 {
                             tracing::info!(pruned, "expired broadcasts pruned");
                         }
@@ -373,6 +372,33 @@ pub fn router(state: SharedState) -> Router {
 #[cfg(test)]
 mod delivery_registration_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn broadcast_retention_is_a_timed_handler_only_with_a_horizon() {
+        for broadcast_horizon in [None, Some(Duration::from_secs(86400))] {
+            let state = Arc::new(State::new(
+                PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+                Settings {
+                    broadcast_horizon,
+                    ..Default::default()
+                },
+                Outbound::for_tests(),
+                None,
+            ));
+            let jobs = Jobs::new();
+            state.spawn_jobs(&jobs);
+            let name = "notification-broadcast-retention";
+            assert_eq!(
+                jobs.delivery_names().iter().any(|n| n == name),
+                broadcast_horizon.is_some()
+            );
+            jobs.start_notification_dispatcher();
+            let tasks = jobs.report();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].name, "notification-dispatch");
+            jobs.shutdown(Duration::from_secs(1)).await;
+        }
+    }
 
     #[tokio::test]
     async fn unconfigured_email_still_registers_the_inbox_handler_for_retention() {

@@ -11,6 +11,8 @@ import {
   BackpackUpperBody,
   GeneralSecondaryBarEmotes,
   type ShopCardCreator,
+  useProfileCopy,
+  type ProfileCopy,
 } from "@dcl/one-ui";
 
 
@@ -20,15 +22,12 @@ import type { CreationsCategory } from "@/data/lib/catalyst/marketplace/profile-
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { DEFAULT_CREATIONS_CATEGORY } from "@/data/lib/profile/queries";
 
-import { CollectibleLink, catalogueTotal, CreationCard, loadedRows, loadMore, unreadyState } from "./collectibles";
+import { CollectibleLink, catalogueTotal, CreationCard, listText, loadedRows, loadMore, unreadyState } from "./collectibles";
 import { useProfileCreations } from "./hooks";
-import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
 
 export type ProfileCreationsScreenProps = {
   profile: ProfileVM;
   own: boolean;
-  tabs: ProfileShellTab[];
-  onTab: (id: string) => void;
 };
 
 /** The Shop page listing everything a creator has published, the source's "View all". */
@@ -41,27 +40,27 @@ function displayName(profile: ProfileVM): string {
   return profile.name && profile.name !== profile.address ? profile.name : shortAddress(profile.address);
 }
 
-const CATEGORY_TABS: CategoryOption<CreationsCategory>[] = [
-  {
-    value: "wearable",
-    label: "Wearables",
-    icon: <BackpackUpperBody size={20} aria-hidden="true" />,
-  },
-  {
-    value: "emote",
-    label: "Emotes",
-    icon: <GeneralSecondaryBarEmotes size={20} aria-hidden="true" />,
-  },
-];
-
-function countLabel(shown: number, total: number): string {
-  const noun = (n: number) => (n === 1 ? "1 creation" : `${n} creations`);
-  return total > shown ? `Showing ${shown} of ${noun(total)}` : noun(shown);
+/** The category tabs, named in the site's language. */
+function categoryTabs(copy: ProfileCopy["screens"]): CategoryOption<CreationsCategory>[] {
+  return [
+    {
+      value: "wearable",
+      label: copy.wearables,
+      icon: <BackpackUpperBody size={20} aria-hidden="true" />,
+    },
+    {
+      value: "emote",
+      label: copy.emotes,
+      icon: <GeneralSecondaryBarEmotes size={20} aria-hidden="true" />,
+    },
+  ];
 }
 
 /** The profile's Creations tab: the wearables or emotes a member published, a page at a time. */
-export function ProfileCreationsScreen({ profile, own, tabs, onTab }: ProfileCreationsScreenProps) {
+export function ProfileCreationsScreen({ profile, own }: ProfileCreationsScreenProps) {
   const [category, setCategory] = useState<CreationsCategory>(DEFAULT_CREATIONS_CATEGORY);
+  const text = useProfileCopy();
+  const copy = text.screens;
   const query = useProfileCreations(profile.address, category);
   const rows = query.data ? loadedRows(query.data) : [];
   const focus = useFocusNewRows(rows.length, query.dataUpdatedAt + query.errorUpdatedAt);
@@ -71,10 +70,10 @@ export function ProfileCreationsScreen({ profile, own, tabs, onTab }: ProfileCre
     color: profile.nameColor,
   };
 
-  const { filters, panel } = useCategoryTabs("Creations shown", CATEGORY_TABS, category, setCategory);
+  const { filters, panel } = useCategoryTabs(copy.creationsShown, categoryTabs(copy), category, setCategory);
 
   const viewAll = (
-    <ViewAllLink href={creatorShopHref(profile.address)} label="View all" linkComponent={CollectibleLink} />
+    <ViewAllLink href={creatorShopHref(profile.address)} label={copy.viewAll} linkComponent={CollectibleLink} />
   );
 
   const state: CollectiblesState =
@@ -82,21 +81,23 @@ export function ProfileCreationsScreen({ profile, own, tabs, onTab }: ProfileCre
       query,
       rows,
       {
-        noun: "creations",
-        unavailable: "Creations are unavailable right now.",
-        unreadable: "These creations could not be read right now.",
+        noun: copy.creationsNoun,
+        unavailable: copy.creationsUnavailable,
+        unreadable: copy.creationsUnreadable,
+        showCount: false,
       },
       focus,
+      listText(text),
     ) ??
     (rows.length === 0 || !query.data
       ? {
           kind: "empty-note",
-          message: own ? "Items you create will appear here." : "This account has not created anything yet.",
+          message: own ? copy.ownCreationsEmpty : copy.memberCreationsEmpty,
         }
       : {
           kind: "list",
           // The source shows no count here; it is only announced.
-          count: countLabel(rows.length, catalogueTotal(query.data)),
+          count: copy.creationCount(rows.length, catalogueTotal(query.data)),
           showCount: false,
           children: rows.map((item) => (
             <CollectiblesItem key={item.id}>
@@ -104,12 +105,10 @@ export function ProfileCreationsScreen({ profile, own, tabs, onTab }: ProfileCre
             </CollectiblesItem>
           )),
           listRef: focus.listRef,
-          more: loadMore(query, "creations", () => focus.expectRowsFrom(rows.length)),
+          more: loadMore(query, copy.creationsNoun, () => focus.expectRowsFrom(rows.length)),
         });
 
   return (
-    <ProfileShell profile={profile} own={own} tabs={tabs} active="creations" onTab={onTab}>
-      <CollectiblesPanel filters={filters} aside={viewAll} panel={panel} state={state} panelRef={focus.panelRef} />
-    </ProfileShell>
+    <CollectiblesPanel filters={filters} aside={viewAll} panel={panel} state={state} panelRef={focus.panelRef} />
   );
 }

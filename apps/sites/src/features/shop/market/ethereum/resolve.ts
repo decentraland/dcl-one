@@ -9,6 +9,7 @@ import type { Hex } from "viem";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { headBlock, knowsTransaction, minedNonceAt, pendingNonce, receiptOf, type Receipt } from "./chain";
 import { onChain, unresolved, type SendRecord } from "./records";
+import { isCancel } from "./venue";
 
 /** How far below the head the mined count is read: a node that lags by fewer blocks still has the receipt. */
 export const DROPPED_DEPTH = 5n;
@@ -79,7 +80,7 @@ export async function standingOf(chainId: EthereumChainId, record: SendRecord, n
  * beside it. It may only take the place of its own lost step. `behind`: another purchase's step goes first. What this one
  * was reviewed on doesn't hold until that one ends: it may spend the allowance or the MANA this one counts on, and this one
  * would revert, its fee paid. Waiting costs nothing, as it couldn't be mined before that one anyway. `hash`: the step it
- * waits for.
+ * waits for. A cancel takes no MANA, so it goes behind anything, and nothing waits for one.
  */
 export async function nonceFor(
   chainId: EthereumChainId,
@@ -101,6 +102,6 @@ export async function nonceFor(
   while (known.some((r) => r.nonce === nonce)) nonce++;
   const beside = open.some((r, i) => r.purchase === purchase && (standings[i] !== "lost" || r.nonce !== nonce));
   if (beside) return { kind: "taken" };
-  const first = known.find((r) => r.nonce < nonce);
+  const first = isCancel(purchase) ? undefined : known.find((r) => r.nonce < nonce && !isCancel(r.purchase));
   return first ? { kind: "behind", hash: first.hash } : { kind: "free", nonce };
 }

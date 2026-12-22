@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
+import { resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
@@ -16,9 +18,10 @@ import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { SellerDiscountModal, salePrice } from "@/features/shop/seller/components/CreatorSales";
 import { IssueModal } from "@/features/shop/seller/components/IssueModal";
 import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListModal";
+import { oldListingDown, useMovingListings } from "@/features/shop/seller/lib/movingListings";
 import ImportListings, { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
-import { MyStoreView, StoreTiles } from "@/features/shop/seller/pages/MyStore";
-import { hashV1 } from "@/features/shop/seller/lib/entity";
+import { MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
+import { hashV1 } from "@/data/lib/catalyst/deployment";
 import { MarketSignIn, ShopSignInPanel } from "@/features/shop/seller/pages/SellerSignIn";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import type { PublishableItem } from "@shop/market/collections";
@@ -29,6 +32,12 @@ import type { StoreStats } from "@shop/market/storeStats";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { failureProperties, reportShopFailure } from "@/features/shop/market/lib/failureReport";
+
+vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/shop/market/lib/failureReport")>()),
+  reportShopFailure: vi.fn(async () => {}),
+}));
 
 const MY_STORE_FLAG = "dapps-shop-my-store";
 
@@ -91,6 +100,11 @@ const ITEMS = [
   { id: "i8", collection_id: "col-1", blockchain_item_id: "8", name: "Cyber Boots", rarity: "epic", total_supply: 10, is_published: true, is_approved: true },
 ];
 
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => {
   deployed = [];
   builderCalls = [];
@@ -491,15 +505,21 @@ describe("My store", () => {
     expect(items.find((i) => i.textContent?.includes("Neon Jacket"))).toHaveTextContent(/On sale for\s*25/);
     const boots = items.find((i) => i.textContent?.includes("Cyber Boots"))!;
     expect(boots).toHaveTextContent("Not listed");
+    // What an earlier import left unlisted: the one listed here is no longer told, the other still is.
+    const left = (itemId: string) => ({ id: `old-${itemId}`, name: `Item ${itemId}`, contractAddress: BOOK.collection, itemId });
+    for (const itemId of ["8", "9"]) oldListingDown(wallet.address, left(itemId));
+    onTestFinished(() => localStorage.clear());
     fireEvent.click(within(boots).getByTestId("store-item-list"));
     fireEvent.change(await screen.findByPlaceholderText("10"), { target: { value: "15" } });
     expect(screen.getByText(/\$1\.50/)).toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: "Put “Cyber Boots” on sale" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Publish “Cyber Boots”" })).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
     expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
-    expect(screen.getByRole("dialog", { name: "On sale" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "It’s on sale! 🎉" })).toBeInTheDocument();
     expect(posted[0]).toMatchObject({ type: "public_item_order", sent: [{ assetType: 4, itemId: "8" }], received: [{ assetType: 2, amount: "1500000000000000000", beneficiary: wallet.address }] });
     expect((posted[0] as { checks: { uses: number } }).checks.uses).toBe(990);
+    const { result } = renderHook(() => useMovingListings(wallet.address));
+    expect(result.current.map((m) => [m.id, m.told])).toEqual([["old-8", true], ["old-9", false]]);
   });
 
   it("the discounts tab says when the creator's discounts cannot be read, and the tab follows the URL", async () => {
@@ -759,6 +779,20 @@ describe("My store", () => {
       await waitFor(() => expect(paused).toBe(true));
       return { wallet, release };
     }
+
+    it("counts an End the creator declines as one end_sale failure, on the discount's chain", async () => {
+      vi.mocked(reportShopFailure).mockClear();
+      const wallet = fakeWallet();
+      const declined = Object.assign(new Error("User rejected the request."), { code: 4001 });
+      const request = wallet.request.bind(wallet);
+      wallet.request = (async (args: { method: string }) => (args.method === "eth_sendTransaction" ? Promise.reject(declined) : request(args as never))) as typeof wallet.request;
+      mountShop({ path: "/shop/my-store?tab=discounts", who: "web3", wallet, routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [runningSale(wallet.address)] } }) }]) });
+      fireEvent.click(await screen.findByTestId("creator-sale-end"));
+      fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
+      await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "end_sale", chainId: CHAIN.POLYGON, account: "web3" }));
+      expect(wallet.sent).toHaveLength(0);
+    });
 
     it("sends the cancellation while the creator stays on the confirmation", async () => {
       const { wallet, release } = await confirmWithAPausedWallet();
@@ -1027,9 +1061,24 @@ describe("Discounts, issuance and the listing import", () => {
     }
   });
 
+  it("recent sales name each buyer by their profile, and by their address without one", async () => {
+    const { setShopClient } = await import("@shop/api/document-client");
+    const { fakeShop } = await import("@/features/shop/market/testing");
+    const named = `0x${"ad".repeat(20)}`;
+    const unnamed = `0x${"be".repeat(20)}`;
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/sales$/, reply: () => ({ body: { data: [sale({ id: "s1", buyer: named }), sale({ id: "s2", buyer: unnamed })], total: 2 } }) }]).client);
+    onTestFinished(() => setShopClient(null));
+    const before = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).includes("/profiles") ? new Response(JSON.stringify([{ avatars: [{ ethAddress: named, userId: named, name: "Ada", hasClaimedName: true, avatar: {} }] }])) : before(url, init)) as typeof fetch;
+    await renderAlone(<SalesHistory address={BOOK.creator} />);
+    expect(await screen.findByRole("link", { name: "Ada" })).toHaveAttribute("href", `/shop/accounts/${named}`);
+    expect(screen.getByRole("link", { name: "0xbebe…bebe" })).toHaveAttribute("href", `/shop/accounts/${unnamed}`);
+  });
+
   it("putting an item on sale takes whole credits, says why a price is refused, and describes the price", async () => {
     await renderAlone(<PrimaryListModal item={publishable} onClose={() => {}} />);
-    const price = screen.getByLabelText("Price (Credits)");
+    const price = await screen.findByLabelText("Price");
     expect(price).toHaveAccessibleDescription(expect.stringContaining("Priced in whole Credits (1 Credit = $0.10)"));
     fireEvent.change(price, { target: { value: "2.5" } });
     expect(price).toBeInvalid();
@@ -1038,10 +1087,223 @@ describe("Discounts, issuance and the listing import", () => {
     fireEvent.change(price, { target: { value: "25" } });
     expect(price).toBeValid();
     expect(price).toHaveAccessibleDescription(expect.stringContaining("(1 Credit = $0.10): $2.50."));
-    expect(screen.getByRole("button", { name: "Put on sale" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Put on sale" })).toBeEnabled();
+    // The item as the Shop shows it, and a collection that already lets the Shop mint it: one confirmation.
+    expect(screen.getByRole("dialog", { name: "Publish “Cyber Boots”" })).toHaveTextContent("From your collection “Neon Nights” · 3 available");
+    expect(screen.getByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+  });
+
+  it("reads the collection again when its first read fails, and promises nothing meanwhile", async () => {
+    let fails = true;
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: {
+          abi: COLLECTION_V2_ABI,
+          answer: (fn) => {
+            if (fn !== "globalMinters") return 0n;
+            if (fails) throw new Error("rpc down");
+            return true;
+          },
+        },
+      },
+    });
+    await renderAlone(<PrimaryListModal item={publishable} onClose={() => {}} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t check whether this collection is ready to sell. Try again.");
+    expect(screen.queryByRole("button", { name: "Enable & put on sale" })).toBeNull();
+    expect(screen.queryByText(/First time selling/)).toBeNull();
+    fails = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeInTheDocument();
+  });
+
+  it("knows the collection is ready once its approval went through, even when the listing's signature is then declined", async () => {
+    restoreChain?.();
+    restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) =>
+        args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Enable & put on sale" }));
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeInTheDocument();
+  });
+
+  it("publishes nothing on Enter or a submit while the collection is unread, and only on a press once it is read", async () => {
+    let fails = true;
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: {
+          abi: COLLECTION_V2_ABI,
+          answer: (fn) => {
+            if (fn !== "globalMinters") return 0n;
+            if (fails) throw new Error("rpc down");
+            return false;
+          },
+        },
+      },
+    });
+    const wallet = fakeWallet();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t check whether this collection is ready to sell. Try again.");
+    // The chain answers again, with the approval missing, but the dialog hasn't read it yet.
+    fails = false;
+    const price = screen.getByLabelText("Price");
+    fireEvent.change(price, { target: { value: "15" } });
+    fireEvent.keyDown(price, { key: "Enter", code: "Enter" });
+    fireEvent.submit(price.closest("form")!);
+    await act(async () => {});
+    expect(wallet.signed).toHaveLength(0);
+    expect(wallet.sent).toHaveLength(0);
+    // Read again: a missing approval is shown, and asked for only on its own press.
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Enable & put on sale" })).toBeEnabled();
+    expect(wallet.signed).toHaveLength(0);
+  });
+
+  it("asks for no approval on a press that showed the collection ready, shows the approval instead, and asks for it only on its own press", async () => {
+    let ready = true;
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? ready : 0n) },
+        [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      },
+    });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const asked: string[] = [];
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) => {
+        if (args.method === "eth_signTypedData_v4") asked.push(String(JSON.parse(String(args.params?.[1])).primaryType));
+        return args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never);
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Price"), { target: { value: "15" } });
+    // The approval goes away between what the dialog showed and the press.
+    ready = false;
+    fireEvent.click(screen.getByRole("button", { name: "Put on sale" }));
+    expect(await screen.findByRole("button", { name: "Enable & put on sale" })).toBeEnabled();
+    expect(screen.getByText(/^First time selling from “Neon Nights”\? It needs a one-time approval/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(asked).toEqual([]);
+    expect(wallet.sent).toHaveLength(0);
+    // Its own press: the approval, then the listing.
+    fireEvent.click(screen.getByRole("button", { name: "Enable & put on sale" }));
+    await waitFor(() => expect(asked).toEqual(["MetaTransaction", "Trade"]));
+  });
+
+  it("asks for the listing alone when the collection is still ready at the press", async () => {
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? true : 0n) },
+        [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      },
+    });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const asked: string[] = [];
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) => {
+        if (args.method === "eth_signTypedData_v4") asked.push(String(JSON.parse(String(args.params?.[1])).primaryType));
+        return args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never);
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Put on sale" }));
+    await waitFor(() => expect(asked).toEqual(["Trade"]));
+  });
+
+  it("keeps the collection ready when a read that started before its approval answers after it", async () => {
+    restoreChain?.();
+    restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) =>
+        args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+    const enable = await screen.findByRole("button", { name: "Enable & put on sale" });
+    // A read of the collection that is still on its way when the approval goes through, and says "not yet".
+    const [query] = client.getQueryCache().findAll({ queryKey: ["marketplace-minter"] });
+    let answerOld: (ready: boolean) => void = () => {};
+    const old = client.fetchQuery({ queryKey: query!.queryKey, queryFn: () => new Promise<boolean>((resolve) => (answerOld = resolve)) }).catch(() => undefined);
+    fireEvent.click(enable);
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    answerOld(false);
+    await act(() => old);
+    // What the dialog reads: the approval, not the older answer.
+    expect(client.getQueryData(query!.queryKey)).toBe(true);
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeInTheDocument();
+  });
+
+  it("says the first listing of a collection takes a one-time approval, and names the button for it", async () => {
+    restoreChain?.();
+    restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });
+    await renderAlone(<PrimaryListModal item={publishable} onClose={() => {}} />);
+    expect(await screen.findByRole("button", { name: "Enable & put on sale" })).toBeInTheDocument();
+    expect(screen.getByText(/^First time selling from “Neon Nights”\? It needs a one-time approval, then you’ll confirm the listing/)).toBeInTheDocument();
   });
 
   it("previews a discount in whole credits and refuses to publish on a node without its coupons index", async () => {
+    vi.mocked(reportShopFailure).mockClear();
     const { setShopClient } = await import("@shop/api/document-client");
     const { fakeShop } = await import("@/features/shop/market/testing");
     setShopClient(fakeShop([{ method: "POST", path: /^\/v1\/coupons$/, reply: () => ({ status: 503, body: { error: "Service Unavailable", message: "x", source: "coupons" } }) }]).client);
@@ -1059,6 +1321,9 @@ describe("Discounts, issuance and the listing import", () => {
       fireEvent.click(screen.getByRole("button", { name: "Review" }));
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+      // Reported as the outage it was, not as an unknown failure.
+      await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "creator_discount", reason: "service_unavailable", error_code: "503" });
     } finally {
       setShopClient(null);
     }
@@ -1312,5 +1577,117 @@ describe("Discounts, issuance and the listing import", () => {
     expect(screen.getAllByTestId("shop-import-row")).toHaveLength(1);
     expect(screen.queryByTestId("shop-import-owned")).toBeNull();
     expect(screen.queryByRole("link", { name: "Change price" })).toBeNull();
+  });
+});
+
+describe("an email account's own store, signed in-app: everything there is gasless on Polygon", () => {
+  /** An email account's in-app wallet, with the page's real typed-data check; the factories confirm any collection. */
+  async function inApp() {
+    const { managedShopProvider } = await import("@/data/lib/auth/shop-wallet");
+    const { managedTypedDataCheck } = await import("@/data/lib/auth/managed-typed-data");
+    const wallet = fakeWallet();
+    const signed: string[] = [];
+    const factories = async () => `0x${"0".repeat(63)}1`;
+    const provider = managedShopProvider(
+      wallet.address,
+      async (typed) => {
+        signed.push(String((typed as { primaryType?: unknown }).primaryType));
+        return `0x${"1".repeat(130)}`;
+      },
+      managedTypedDataCheck(() => factories),
+    );
+    // Every method the page asks of it, a send included. Recorded on the same object: the in-app wallet's bound signer is
+    // registered for it, not for a wrapper.
+    const asked: string[] = [];
+    const request = provider.request.bind(provider);
+    provider.request = ((args: { method: string; params?: unknown }) => (asked.push(args.method), request(args as never))) as typeof provider.request;
+    return { wallet, provider, signed, asked };
+  }
+
+  async function renderInApp(node: React.ReactNode, wallet: ReturnType<typeof fakeWallet>, provider: unknown, routes: FakeRoute[]) {
+    const { setShopClient } = await import("@shop/api/document-client");
+    const { fakeShop } = await import("@/features/shop/market/testing");
+    const shop = fakeShop(routes, { signer: wallet.address });
+    setShopClient(shop.client);
+    onTestFinished(() => setShopClient(null));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web2" wallet={wallet} host={{ provider: () => provider as never }}>
+            {node}
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await act(async () => {});
+    return shop;
+  }
+
+  it("puts its own item on sale for credits, with no wallet to connect", async () => {
+    const { wallet, provider, signed } = await inApp();
+    const posted: unknown[] = [];
+    await renderInApp(<PrimaryListModal item={publishable} onClose={() => {}} />, wallet, provider, [
+      { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (posted.push(body), { status: 201, body: { ok: true, data: { ...(body as object), id: "p-1", contract: MARKET } } }) },
+    ]);
+    expect(screen.queryByTestId("shop-wallet-required")).toBeNull();
+    // As the Shop words it for an email account: nothing about a wallet, and listing is instant once the collection is ready.
+    expect(screen.getByLabelText("Price")).toHaveAccessibleDescription(expect.not.stringContaining("wallet"));
+    expect(await screen.findByText("This collection is ready — publishing is instant.")).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("10"), { target: { value: "15" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
+    expect(signed).toEqual(["Trade"]);
+    expect(posted[0]).toMatchObject({ signer: wallet.address.toLowerCase(), sent: [{ assetType: 4, itemId: "8" }], received: [{ beneficiary: wallet.address }] });
+  });
+
+  it("starts a discount, one signature and no transaction", async () => {
+    const { wallet, provider, signed, asked } = await inApp();
+    const shop = await renderInApp(
+      <SellerDiscountModal
+        collection={{ contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 10, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 10, state: "discounted", remainingSupply: 1 }] }}
+        onClose={() => {}}
+      />,
+      wallet,
+      provider,
+      [{ method: "POST", path: /^\/v1\/coupons$/, reply: ({ body }) => ({ status: 201, body: { ok: true, data: { ...(body as object), id: "c-1", status: "active" } } }) }],
+    );
+    expect(screen.queryByTestId("shop-wallet-required")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(shop.requests.some((r) => r.method === "POST" && r.url.pathname.endsWith("/v1/coupons"))).toBe(true));
+    expect(signed).toEqual(["Coupon"]);
+    expect(asked).not.toContain("eth_sendTransaction");
+  });
+
+  it("words its steps for the signer the host has: a browser wallet the session can't vouch for still confirms, though it only relays", async () => {
+    const { useRelaysOnly, useSignsInApp } = await import("@/features/shop/market/components/kit");
+    const hosted = (walletKind: "web3" | "managed") => ({ children }: { children: React.ReactNode }) => (
+      <StoryShell who="web2" host={{ walletKind, web3Usable: false, provider: () => fakeWallet() as never }}>
+        {children}
+      </StoryShell>
+    );
+    const read = () => ({ inApp: useSignsInApp(), relayOnly: useRelaysOnly() });
+    expect(renderHook(read, { wrapper: hosted("web3") }).result.current).toEqual({ inApp: false, relayOnly: true });
+    expect(renderHook(read, { wrapper: hosted("managed") }).result.current).toEqual({ inApp: true, relayOnly: true });
+  });
+
+  it("issues copies through the relay, never sending them itself", async () => {
+    const { wallet, provider, signed, asked } = await inApp();
+    // The relay's request, over the page's own answers.
+    const relayed: string[] = [];
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (new URL(String(url), "http://x").pathname.endsWith("/transactions")) relayed.push(String(init?.body));
+      return answer(url, init);
+    }) as typeof fetch;
+    await renderInApp(<IssueModal item={publishable} onClose={() => {}} />, wallet, provider, []);
+    expect(screen.queryByTestId("shop-wallet-required")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("0x…"), { target: { value: BOOK.reseller } });
+    fireEvent.click(screen.getByRole("button", { name: "Issue" }));
+    expect(await screen.findByTestId("shop-issue-done")).toHaveTextContent("Issued 1 copy of “Cyber Boots”.");
+    expect(signed).toEqual(["MetaTransaction"]);
+    expect(relayed).toHaveLength(1);
+    expect(asked).not.toContain("eth_sendTransaction");
   });
 });

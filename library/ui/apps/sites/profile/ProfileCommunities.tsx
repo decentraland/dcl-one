@@ -1,23 +1,13 @@
+import { Button, CommunityCard, CopyFeedback, EmptyState, JumpInCTA, Tag } from '../../../index'
 import {
-  Button,
-  CommunityCard,
-  CopyFeedback,
-  EmptyState,
-  JumpInCTA,
-  Spinner,
-  Tag
-} from '../../../index'
-import { GeneralCheck, GeneralCopy, NavbarCommunities } from '../../../foundations/icons'
+  GeneralCheck,
+  GeneralCopy,
+  MenusCommunity,
+  NavbarCommunities
+} from '../../../foundations/icons'
 
 import styles from './ProfileCommunities.module.css'
-
-const OWNER_EMPTY_TITLE = 'No communities yet'
-const MEMBER_EMPTY = 'This member has not joined any communities yet.'
-
-function countLabel(shown: number, total: number): string {
-  const noun = (n: number) => (n === 1 ? '1 community' : `${n} communities`)
-  return total > shown ? `Showing ${shown} of ${noun(total)}` : noun(shown)
-}
+import { useProfileCopy } from './profile-copy'
 
 type CommunityCardInfo = {
   id: string
@@ -32,18 +22,23 @@ type CommunityCardInfo = {
 }
 
 function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
-  const view = community.joined ? 'Joined' : 'View'
+  const text = useProfileCopy()
+  const view = community.joined ? text.joined : text.view
   return (
     <li>
       <CommunityCard
         name={community.name}
         href={community.href}
-        openLabel={`${view} ${community.name}`}
+        openLabel={
+          community.joined
+            ? text.joinedCommunity(community.name)
+            : text.viewCommunity(community.name)
+        }
         image={community.picture}
         imageFallback={<NavbarCommunities size={48} aria-hidden="true" />}
         privacy={community.privacy ?? null}
         membersLabel={community.members}
-        labels={{ public: 'Public', private: 'Private', view }}
+        labels={{ public: text.public, private: text.private, view }}
         coverBadge={
           community.role ? (
             <Tag variant="role" appearance="emphasized">
@@ -55,8 +50,8 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
         secondaryAction={
           <CopyFeedback
             value={community.copyHref}
-            successAnnouncement="Community link copied."
-            errorAnnouncement="Couldn't copy the community link."
+            successAnnouncement={text.communityLinkCopied}
+            errorAnnouncement={text.communityLinkCopyFailed}
           >
             {(copy, state) => (
               <Button
@@ -64,7 +59,7 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
                 size="md"
                 viewport="responsive"
                 iconOnly
-                aria-label={`Copy link to ${community.name}`}
+                aria-label={text.copyCommunityLink(community.name)}
                 onClick={copy}
               >
                 {state === 'copied' ? (
@@ -81,6 +76,9 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
   )
 }
 
+/** One desktop row of the five-column grid. */
+const LOADING_CARDS = 5
+
 export function ProfileCommunities({
   own,
   communities,
@@ -96,31 +94,34 @@ export function ProfileCommunities({
   retry: () => void
   exploreHref: string
 }) {
+  const text = useProfileCopy()
   const empty = !failed && communities?.length === 0
+  const loading = !failed && !communities
   return (
     <div className={styles.root}>
       {/* One live region, always mounted, so a screen reader hears how loading ended. */}
-      <p className={communities?.length ? styles.count : styles.status} role="status">
+      <p className={communities?.length || loading ? styles.count : styles.status} role="status">
         {failed ? (
-          'Communities are unavailable right now.'
+          text.communitiesUnavailable
         ) : !communities ? (
           <>
-            <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
-            <span className={styles.visuallyHidden}>Loading communities</span>
+            {/* The line the count takes once loaded, so the grid does not move when it arrives. */}
+            <span aria-hidden="true">{'\u00a0'}</span>
+            <span className={styles.visuallyHidden}>{text.loadingCommunities}</span>
           </>
         ) : communities.length > 0 ? (
-          countLabel(communities.length, total ?? communities.length)
+          text.communityCount(communities.length, total ?? communities.length)
         ) : own ? (
           // The empty message below shows this title; the region only announces it.
-          <span className={styles.visuallyHidden}>{OWNER_EMPTY_TITLE}</span>
+          <span className={styles.visuallyHidden}>{text.noCommunitiesTitle}</span>
         ) : (
-          <span className={styles.note}>{MEMBER_EMPTY}</span>
+          <span className={styles.note}>{text.memberNoCommunities}</span>
         )}
       </p>
       {failed ? (
         <div className={styles.errorAction}>
           <Button variant="secondary" size="md" onClick={retry}>
-            Try again
+            {text.tryAgain}
           </Button>
         </div>
       ) : null}
@@ -128,12 +129,21 @@ export function ProfileCommunities({
         <EmptyState
           size="lg"
           iconWash
-          icon={<NavbarCommunities size={48} />}
-          title={OWNER_EMPTY_TITLE}
+          icon={<MenusCommunity size={48} />}
+          title={text.noCommunitiesTitle}
           titleAnnouncedSeparately
-          subtitle="Jump into Decentraland and join the community that better aligns with you. You can also create your own!"
-          actions={<JumpInCTA href={exploreHref} size="lg" label="Explore communities" />}
+          subtitle={text.communitiesEmptySubtitle}
+          actions={<JumpInCTA href={exploreHref} size="lg" label={text.exploreCommunities} />}
         />
+      ) : null}
+      {loading ? (
+        <ul className={styles.grid} aria-hidden="true">
+          {Array.from({ length: LOADING_CARDS }, (_, index) => (
+            <li key={index}>
+              <CommunityCard loading />
+            </li>
+          ))}
+        </ul>
       ) : null}
       {communities?.length ? (
         <ul className={styles.grid}>

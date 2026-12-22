@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DateRangeDropdown, DateRangePicker, DateRangePickerMobile, formatDateRange } from './DateRangePicker'
@@ -127,7 +127,7 @@ describe('DateRangePicker', () => {
         <DateRangePicker
           value={{ start: '2026-10-06', end: '2026-10-14' }}
           locale="en-US"
-          min="2026-08-01"
+          min="2026-07-01"
           max="2026-10-26"
           onApply={apply}
           onCancel={vi.fn()}
@@ -158,6 +158,16 @@ describe('DateRangePicker', () => {
       expect(focused()).toBe(day)
     })
 
+    it.each([
+      ['ArrowLeft', { altKey: true }],
+      ['ArrowRight', { ctrlKey: true }],
+      ['PageUp', { metaKey: true }]
+    ] as const)('should leave modified %s to the browser', (key, modifiers) => {
+      const day = screen.getByRole('button', { name: 'Wednesday, October 14, 2026' })
+      expect(fireEvent.keyDown(day, { key, ...modifiers })).toBe(true)
+      expect(day).toHaveFocus()
+    })
+
     it('should show the month the focus moves into', async () => {
       await user.keyboard('{PageUp}{PageUp}')
       expect(focused()).toBe('Friday, August 14, 2026')
@@ -171,7 +181,7 @@ describe('DateRangePicker', () => {
       await user.keyboard('{Shift>}{PageDown}{/Shift}')
       expect(focused()).toBe('Monday, October 26, 2026')
       await user.keyboard('{Shift>}{PageUp}{PageUp}{/Shift}')
-      expect(focused()).toBe('Saturday, August 1, 2026')
+      expect(focused()).toBe('Wednesday, July 1, 2026')
     })
 
     it('should leave the focus on a month button pressed after a key that leads past the last day', async () => {
@@ -179,6 +189,10 @@ describe('DateRangePicker', () => {
       expect(focused()).toBe('Monday, October 26, 2026')
       await user.click(screen.getByRole('button', { name: 'Previous month' }))
       expect(focused()).toBe('Previous month')
+      const previous = screen.getByRole('button', { name: 'Previous month' })
+      await user.click(previous)
+      expect(previous).toBeDisabled()
+      expect(focused()).toBe('Monday, August 31, 2026')
     })
 
     it('should expose each month as a grid of weeks named by its month and described by its keys', () => {
@@ -187,7 +201,7 @@ describe('DateRangePicker', () => {
       expect(grids[0]).toHaveAccessibleName('September 2026')
       const october = grids[1]!
       expect(october).toHaveAccessibleName('October 2026')
-      expect(october).toHaveAccessibleDescription(/Arrow keys move between days/)
+      expect(october).toHaveAccessibleDescription(/Arrow keys move between days.*years with Shift/)
       const rows = within(october).getAllByRole('row')
       // October 2026 starts on a Thursday: a header row and five weeks.
       expect(rows).toHaveLength(6)
@@ -264,6 +278,7 @@ describe('DateRangePicker', () => {
       rerender(<DateRangePicker {...props} compact />)
       expect(screen.getAllByRole('grid')).toHaveLength(1)
       expect(cancel).toHaveFocus()
+      expect(screen.getByRole('grid')).toHaveAccessibleName('October 2026')
     })
 
     it('should give the focus to the active day when it widens while Custom has it', () => {
@@ -280,6 +295,29 @@ describe('DateRangePicker', () => {
       act(() => preset.focus())
       rerender(<DateRangePicker {...props} />)
       expect(preset).toHaveFocus()
+    })
+
+    it('should keep the focused preset on narrowing even after opening Custom', async () => {
+      const user = userEvent.setup()
+      const { rerender } = render(<DateRangePicker {...props} compact />)
+      await user.click(screen.getByRole('button', { name: 'Custom' }))
+      rerender(<DateRangePicker {...props} />)
+      const preset = screen.getByRole('button', { name: 'Last 7 days' })
+      act(() => preset.focus())
+      rerender(<DateRangePicker {...props} compact />)
+      expect(preset).toHaveFocus()
+      expect(screen.queryByRole('grid')).toBeNull()
+    })
+
+    it('should keep the focused day after paging away from the selected month and narrowing', async () => {
+      const user = userEvent.setup()
+      const { rerender } = render(<DateRangePicker {...props} />)
+      await user.click(screen.getByRole('button', { name: 'Previous month' }))
+      await user.tab()
+      expect(document.activeElement).toHaveAccessibleName('Wednesday, September 30, 2026')
+      rerender(<DateRangePicker {...props} compact />)
+      expect(document.activeElement).toHaveAccessibleName('Wednesday, September 30, 2026')
+      expect(screen.getAllByRole('grid')).toHaveLength(1)
     })
 
     it('should show the presets alone when the focus is not in the calendar', () => {
@@ -437,6 +475,24 @@ describe('DateRangePicker boundaries', () => {
     value: { start: '2026-10-07', end: '2026-10-15' },
     onCancel: vi.fn()
   }
+
+  it('keeps Home and End inside a week bounded on both sides', async () => {
+    const user = userEvent.setup()
+    render(<DateRangePicker {...props} min="2026-10-13" max="2026-10-16" value={{ start: '2026-10-13', end: '2026-10-15' }} onApply={vi.fn()} />)
+    act(() => screen.getByRole('button', { name: 'Thursday, October 15, 2026' }).focus())
+    await user.keyboard('{Home}')
+    expect(document.activeElement).toHaveAccessibleName('Tuesday, October 13, 2026')
+    await user.keyboard('{End}')
+    expect(document.activeElement).toHaveAccessibleName('Friday, October 16, 2026')
+  })
+
+  it('clamps Page Down to the last day of a shorter month', async () => {
+    const user = userEvent.setup()
+    render(<DateRangePicker {...props} openOn="2026-10-31" onApply={vi.fn()} />)
+    act(() => screen.getByRole('button', { name: 'Saturday, October 31, 2026' }).focus())
+    await user.keyboard('{PageDown}')
+    expect(document.activeElement).toHaveAccessibleName('Monday, November 30, 2026')
+  })
 
   it('hides presets crossing either bound and accepts a range touching both', async () => {
     const user = userEvent.setup()

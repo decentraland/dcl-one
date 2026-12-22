@@ -8,6 +8,7 @@ import type { Entity } from '@dcl/ecs';
 import SceneInspector from './SceneInspector';
 
 const mocks = vi.hoisted(() => ({
+  hasScene: true,
   sdk: {
     components: { Scene: { componentId: 1 } },
     operations: { updateValue: () => {}, dispatch: async () => {} },
@@ -24,7 +25,9 @@ vi.mock('../../../hoc/withSdk', () => ({
       />
     ),
 }));
-vi.mock('../../../hooks/sdk/useHasComponent', () => ({ useHasComponent: () => true }));
+vi.mock('../../../hooks/sdk/useHasComponent', () => ({
+  useHasComponent: () => mocks.hasScene,
+}));
 vi.mock('../../../hooks/sdk/useComponentInput', () => ({
   useComponentInput: () => ({
     getInputProps: () => ({ value: '', onChange: () => {} }),
@@ -68,12 +71,16 @@ vi.mock('../../Container', () => ({
 vi.mock('./SceneInfoInput', () => ({ SceneInfoInput: () => null }));
 vi.mock('./Layout', () => ({ Layout: () => null }));
 
-function renderInspector() {
-  return render(
+function inspector() {
+  return (
     <DndProvider backend={HTML5Backend}>
       <SceneInspector entity={512 as Entity} />
-    </DndProvider>,
+    </DndProvider>
   );
+}
+
+function renderInspector() {
+  return render(inspector());
 }
 
 const thumbnailLabel = () =>
@@ -82,7 +89,23 @@ const thumbnailLabel = () =>
   );
 
 describe('SceneInspector', () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    mocks.hasScene = true;
+  });
+
+  describe('when the entity gets its Scene component after the first render', () => {
+    it('should go from rendering nothing to showing the fields', () => {
+      mocks.hasScene = false;
+      const { container, rerender } = renderInspector();
+      expect(container.innerHTML).toBe('');
+
+      mocks.hasScene = true;
+      rerender(inspector());
+
+      expect(thumbnailLabel()).toBeTruthy();
+    });
+  });
 
   describe('when the Details tab is open', () => {
     it('should label the thumbnail field with its info button', () => {

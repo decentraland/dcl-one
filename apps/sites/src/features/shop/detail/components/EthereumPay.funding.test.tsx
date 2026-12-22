@@ -157,7 +157,7 @@ describe("EthereumPay, short of MANA or ETH", () => {
 
   it("should tell how an order opened from the moved fee ended, and not go back to the review", async () => {
     const ready = { mana: { needed: 120n * MANA, balance: 150n * MANA }, eth: { likelyFee: 1n, maxFee: 2n, balance: 10n ** 18n } };
-    const review = { spender: "the Marketplace", price: 120n * MANA, approve: null, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["buy"] as const };
+    const review = { allowanceLeft: null, spender: "the Marketplace", price: 120n * MANA, approve: null, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["buy"] as const };
     show({ funds: ready, review });
     const { update } = mount();
     press("Continue");
@@ -177,7 +177,7 @@ describe("EthereumPay, short of MANA or ETH", () => {
 
   it("should go back to the checks when buying from the moved fee is closed without paying", () => {
     const funds = { mana: { needed: 120n * MANA, balance: 150n * MANA }, eth: { likelyFee: 10n ** 15n, maxFee: 2n * 10n ** 15n, balance: 0n } };
-    const review = { spender: "the Marketplace", price: 120n * MANA, approve: null, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["buy"] as const };
+    const review = { allowanceLeft: null, spender: "the Marketplace", price: 120n * MANA, approve: null, fee: { likely: 10n ** 15n, max: 2n * 10n ** 15n }, steps: ["buy"] as const };
     show({ funds: { ...funds, eth: { ...funds.eth, balance: 10n ** 18n } }, review });
     const { update } = mount();
     press("Continue");

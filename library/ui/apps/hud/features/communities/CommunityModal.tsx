@@ -9,7 +9,7 @@ import { Avatar, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirmati
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
-import deleteImage from '../../assets/confirmation/delete.png'
+import deleteImage from '../../assets/modal/illustration-delete.png'
 import kickIcon from '../../assets/confirmation/kick-icon.png'
 import banIcon from '../../assets/confirmation/ban-icon.png'
 import transferIcon from '../../assets/confirmation/transfer-icon.png'
@@ -470,23 +470,23 @@ const confirmationPicture = (community: Community): string => (community.thumbna
 /** The question before leaving, from the card's Joined button and its menu. */
 export function confirmLeave(community: Community): Promise<boolean> {
   return showConfirmation({
-    text: `Are you sure you want to leave '${community.name}'?`,
+    text: `Are you sure you want to leave ${community.name}?`,
     image: confirmationPicture(community),
     imageRim: true,
     quitBadge: true,
-    confirmLabel: 'YES',
-    cancelLabel: 'NO'
+    confirmLabel: 'LEAVE',
+    cancelLabel: 'CANCEL'
   })
 }
 
-/** The question before rejecting an invite: the picture is rimmed on a browse card, bare on the community's card. */
-export function confirmRejectInvite(community: Community, from: 'card' | 'browse'): Promise<boolean> {
+/** The question before rejecting an invite. */
+export function confirmRejectInvite(community: Community): Promise<boolean> {
   return showConfirmation({
-    text: `Are you sure you want to delete your invitation to the [${community.name}] Community?`,
+    text: `Are you sure you want to delete your invitation to ${community.name}?`,
     image: confirmationPicture(community),
-    imageRim: from === 'browse',
-    confirmLabel: 'YES',
-    cancelLabel: 'NO'
+    imageRim: true,
+    confirmLabel: 'DELETE INVITE',
+    cancelLabel: 'CANCEL'
   })
 }
 
@@ -700,9 +700,9 @@ export function CommunityModal({
             cancelLabel: 'CANCEL'
           })
         : action === 'kick'
-          ? showConfirmation({ text: `Are you sure you want to remove [${name}] from the [${community.name}] Community?`, image: kickIcon, user, confirmLabel: 'KICK', cancelLabel: 'CANCEL' })
+          ? showConfirmation({ text: `Are you sure you want to remove ${name} from ${community.name}?`, image: kickIcon, user, confirmLabel: 'REMOVE', cancelLabel: 'CANCEL' })
           : action === 'ban'
-            ? showConfirmation({ text: `Are you sure you want to ban [${name}] from the [${community.name}] Community?`, image: banIcon, user, confirmLabel: 'BAN', cancelLabel: 'CANCEL' })
+            ? showConfirmation({ text: `Are you sure you want to ban ${name} from ${community.name}?`, image: banIcon, user, confirmLabel: 'BAN', cancelLabel: 'CANCEL' })
             : Promise.resolve(true)
     void confirm.then((yes) => {
       if (yes) runMemberAction(member, action)
@@ -723,10 +723,9 @@ export function CommunityModal({
   }
   const confirmDelete = (): void => {
     void showConfirmation({
-      text: `Are you sure you want to delete [${community.name}] Community?`,
-      image: showCover ? community.thumbnail : defaultThumbnail,
-      imageRim: true,
-      confirmLabel: 'CONTINUE',
+      text: `Are you sure you want to delete ${community.name}?`,
+      image: deleteImage,
+      confirmLabel: 'DELETE',
       cancelLabel: 'CANCEL'
     }).then((yes) => {
       if (yes) onDelete?.(community.id)
@@ -760,7 +759,7 @@ export function CommunityModal({
   }, [showPlacesPlus])
   const confirmRemovePlace = (place: CommunityPlace): void => {
     void showConfirmation({
-      text: `Are you sure you want to delete [${place.title}] from [${community.name}]'s Places?`,
+      text: `Are you sure you want to remove ${place.title} from ${community.name}’s Places?`,
       subText: "Photos and events associated with this Place won't appear on the Community's profile anymore.",
       image: deleteImage,
       confirmLabel: 'DELETE',
@@ -874,7 +873,7 @@ export function CommunityModal({
                   variant="clear"
                   className={`${styles.wideBtn} ${styles.faintBtn}`}
                   onClick={() =>
-                    void confirmRejectInvite(community, 'card').then((yes) => {
+                    void confirmRejectInvite(community).then((yes) => {
                       if (!yes) return
                       onRejectInvite?.(community.id, inviteId)
                       // the card goes with the invite

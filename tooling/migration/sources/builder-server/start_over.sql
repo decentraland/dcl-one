@@ -8,7 +8,7 @@ DO $prerequisite$ BEGIN
 LOCK TABLE builder.collections, builder.items, builder.uploaded_contents, builder.item_contents,
            builder.virtual_third_parties, builder.collection_curations, builder.item_curations,
            builder.collection_events, builder.slot_usage_cheques, builder.collection_publications,
-           builder.validation_requests IN ACCESS EXCLUSIVE MODE;
+           builder.validation_requests, builder.validation_pictures IN ACCESS EXCLUSIVE MODE;
 \ir fingerprint.sql
 DO $kept$ BEGIN
   IF pg_temp.builder_adopted_count() > 0 THEN RAISE EXCEPTION
@@ -30,7 +30,7 @@ DO $start_over$ BEGIN
 TRUNCATE builder.collections, builder.items, builder.item_contents, builder.uploaded_contents,
          builder.virtual_third_parties, builder.collection_curations, builder.item_curations,
          builder.collection_events, builder.slot_usage_cheques, builder.collection_publications,
-         builder.validation_requests;
+         builder.validation_requests, builder.validation_pictures;
 DELETE FROM dcl_migration.builder_imported;
 DELETE FROM dcl_migration.checkpoint WHERE source = 'builder-server';
 COMMIT;

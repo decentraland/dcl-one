@@ -1,0 +1,30 @@
+{
+  "name": "Decentraland Shop",
+  "short_name": "DCL Shop",
+  "description": "Discover wearables and emotes to make your Decentraland avatar your own. Explore thousands of unique looks and find your style in seconds.",
+  "id": "/shop/",
+  "start_url": "/shop/overview",
+  "scope": "/shop/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0d0716",
+  "theme_color": "#691fa9",
+  "categories": [
+    "shopping",
+    "games",
+    "entertainment"
+  ],
+  "icons": [
+    {
+      "src": "/shop/dcl-mark.png",
+      "sizes": "576x576",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/shop/favicon.ico",
+      "sizes": "48x48",
+      "type": "image/x-icon"
+    }
+  ]
+}

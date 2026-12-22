@@ -11,21 +11,25 @@ import { isShopApiError } from "@shop/api/client";
 import { type ShopClient } from "@shop/api/shop";
 import type { ImportableListing } from "@catalyst-api/market/ImportableListing";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
-import type { ChainId } from "@shop/model/chain";
+import { isPolygon, type ChainId } from "@shop/model/chain";
+import { sameAddress } from "@shop/model/address";
+import { manaToken, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { CENTS_PER_CREDIT } from "@shop/model/money";
 import {
   cancelTrade,
+  GaslessCancelFailedError,
   createPrimaryUsdPeggedListing,
   ensureMinter,
   fetchTrade,
   hasApproval,
   isMarketplaceMinter,
   postTrade,
+  TRADE_ASSET,
   TradeNotFoundError,
   type Trade,
   type TradeCreation,
 } from "../../market/lib/trades";
-import type { WaitOptions } from "../../market/lib/tx";
+import { declined, TxRevertedError, type WaitOptions } from "../../market/lib/tx";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 /** How long an imported listing stays up: six months from the seller's confirmation. */
@@ -82,8 +86,23 @@ export type ImportPhase =
 
 const CLEAR_RETRY_DELAYS_MS = [3000, 3000, 4000, 5000, 6000, 8000, 8000];
 
+export function legacyConflict(error: unknown): boolean {
+  return isShopApiError(error) && error.status === 409 && error.code === "legacy_order_open";
+}
+
+export type CancelledOrder = { id: string; marketplaceAddress: string };
+
+/** The Shop's node can trail a confirmed cancellation. Only that exact order can be stale. */
+export function cancelledOrderConflict(error: unknown, cancelled?: CancelledOrder): boolean {
+  if (!cancelled || !isShopApiError(error) || !legacyConflict(error)) return false;
+  const body = error.body as { ok?: unknown; legacyOrder?: { orderId?: unknown; marketplaceAddress?: unknown } } | null;
+  const order = body?.legacyOrder;
+  return body?.ok === false && typeof order?.orderId === "string" && typeof order.marketplaceAddress === "string"
+    && /^0x[0-9a-f]{64}$/i.test(order.orderId) && order.orderId.toLowerCase() === cancelled.id.toLowerCase() && sameAddress(order.marketplaceAddress, cancelled.marketplaceAddress);
+}
+
 function stillOnSale(e: unknown): boolean {
-  if (isShopApiError(e) && e.status === 409) return true;
+  if (isShopApiError(e) && e.status === 409) return !legacyConflict(e);
   return /already an open order|status code 409/i.test((e as Error)?.message ?? "");
 }
 
@@ -96,7 +115,7 @@ function stillOnSale(e: unknown): boolean {
  */
 export async function postListingWithRetry(
   trade: TradeCreation,
-  opts: { review: ReviewToken; onPhase?: (phase: ImportPhase) => void; signal?: AbortSignal; post?: typeof postTrade; sleep?: (ms: number) => Promise<void> },
+  opts: { review: ReviewToken; cancelledOrder?: CancelledOrder; onPhase?: (phase: ImportPhase) => void; signal?: AbortSignal; post?: typeof postTrade; sleep?: (ms: number) => Promise<void> },
 ): Promise<Trade> {
   const post = opts.post ?? postTrade;
   const sleep =
@@ -121,10 +140,85 @@ export async function postListingWithRetry(
       // Accepted: returned to be tracked, whatever the signal or the review does after.
       return await post(trade, { review: opts.review });
     } catch (e) {
-      if (!stillOnSale(e) || attempt >= CLEAR_RETRY_DELAYS_MS.length) throw e;
+      // Allow one retry after three seconds for a node that still sees the order just removed.
+      if (legacyConflict(e)) {
+        if (attempt !== 0 || !cancelledOrderConflict(e, opts.cancelledOrder)) throw e;
+      } else if (!stillOnSale(e) || attempt >= CLEAR_RETRY_DELAYS_MS.length) throw e;
       await sleep(CLEAR_RETRY_DELAYS_MS[attempt]!);
     }
   }
+}
+
+/**
+ * What is known of an old listing's cancellation while it is sent. `may-be-sent`: the wallet signed it or was asked to send it,
+ * so from here a lost answer proves nothing. `not-sent`: it can't have taken effect. `confirmed`: it is down.
+ */
+export type CancellationStep = "may-be-sent" | "not-sent" | "confirmed";
+
+/** `provider`, unchanged in what it is asked and answers, telling what that says of a cancellation sent through it. */
+function watched(provider: Eip1193Provider, on: (step: CancellationStep) => void): { provider: Eip1193Provider; ended(e: unknown): void } {
+  let signatures = 0;
+  let sends = 0;
+  const request: Eip1193Provider["request"] = async (args) => {
+    if (args.method === "eth_sendTransaction") {
+      // The wallet sends this one itself, so it counts from the moment it is asked.
+      sends += 1;
+      on("may-be-sent");
+      try {
+        return await provider.request(args);
+      } catch (e) {
+        // The wallet's own answer to this very request, with no signature out: nothing was sent.
+        if (signatures === 0 && sends === 1 && declined(e)) on("not-sent");
+        throw e;
+      }
+    }
+    const answer = await provider.request(args);
+    if (args.method === "eth_signTypedData_v4") {
+      signatures += 1;
+      on("may-be-sent");
+    }
+    return answer;
+  };
+  return {
+    provider: new Proxy(provider, {
+      get(target, key, receiver) {
+        if (key === "request") return request;
+        const value = Reflect.get(target, key, receiver) as unknown;
+        return typeof value === "function" ? (value.bind(target) as unknown) : value;
+      },
+    }),
+    // A receipt that says it reverted, of the only one there was. Any other error says nothing of what went out.
+    ended(e) {
+      if (signatures + sends === 1 && e instanceof TxRevertedError) on("not-sent");
+    },
+  };
+}
+
+/** What a creator is told when the old listing read back is not the one the import showed. Nothing was asked of anyone. */
+export const OLD_LISTING_CHANGED_MESSAGE = "This listing changed since you opened this, so nothing was changed. Close and open it again to see it as it is now.";
+
+export class OldListingChangedError extends Error {
+  override name = "OldListingChangedError";
+  constructor() {
+    super(OLD_LISTING_CHANGED_MESSAGE);
+  }
+}
+
+/**
+ * Whether `old`, the listing read back for the import's row, is that row: the same trade, chain and registered marketplace,
+ * a classic order of the row's collection item, paid with the row's MANA. Nothing binds a cancellation to the row
+ * otherwise, and an email account's in-app signer asks nobody before it signs one. (Its signer is checked by
+ * `cancelTrade`, before it signs anything.)
+ */
+function isTheRow(old: Trade, item: ImportItem): boolean {
+  const [sent, ...moreSent] = old.sent;
+  const [received, ...moreReceived] = old.received;
+  if (!sent || !received || moreSent.length || moreReceived.length) return false;
+  if (old.id !== item.oldTradeId || old.chainId !== item.chainId || old.type !== "public_item_order") return false;
+  if (!marketplaceForTrade({ contract: old.contract, chainId: old.chainId })) return false;
+  if (sent.assetType !== TRADE_ASSET.COLLECTION_ITEM || !sameAddress(sent.contractAddress, item.contractAddress)) return false;
+  if (item.itemId === null || BigInt(sent.itemId) !== BigInt(item.itemId)) return false;
+  return received.assetType === TRADE_ASSET.ERC20 && sameAddress(received.contractAddress, manaToken(old.chainId).address) && BigInt(received.amount) === BigInt(item.manaWei);
 }
 
 /** The old listing was taken down but the new one did not post: the item is now unlisted. */
@@ -181,9 +275,13 @@ export async function importListing(
     /** The seller's confirmation (`@shop/model/review`): read right before each wallet or relay action. */
     review: ReviewToken;
     cancelOld?: boolean;
+    /** The old listing comes down through the relay only, never from the wallet: an email account's in-app signer pays no fee. */
+    relayOnly?: boolean;
     /** When the listing expires, as the seller confirmed it; six months from signing when not given. */
     expiresAtMs?: number;
     onPhase?: (phase: ImportPhase) => void;
+    /** What is known of the old listing's cancellation, as it happens. */
+    onCancellation?: (step: CancellationStep) => void;
     now?: () => number;
     wait?: WaitOptions;
     sleep?: (ms: number) => Promise<void>;
@@ -192,18 +290,29 @@ export async function importListing(
   if (item.listingType !== "primary" || !item.itemId) throw new ImportRestrictedError();
   if (!Number.isSafeInteger(priceCredits) || priceCredits < 1) throw new RangeError("A price is a whole number of credits, at least 1");
   const chainId = item.chainId as ChainId;
+  // The relay sends only on Polygon: anywhere else the cancellation would be the wallet's to send, and pay for.
+  if (opts.relayOnly && !isPolygon(chainId)) throw new Error("Moving a listing in with no fee works only on Polygon.");
   let removedOld = false;
   if (opts.cancelOld !== false) {
     const old = await fetchTrade(item.oldTradeId).catch((e: unknown) => {
       if (e instanceof TradeNotFoundError) return null;
       throw e;
     });
+    if (old && !isTheRow(old, item)) throw new OldListingChangedError();
     if (old) {
       opts.onPhase?.({ step: "cancelling" });
-      const cancelled = cancelTrade({ provider: opts.provider, review: opts.review, trade: old, wait: opts.wait });
+      const watch = watched(opts.provider, (step) => opts.onCancellation?.(step));
+      const cancelled = cancelTrade({ provider: watch.provider, review: opts.review, trade: old, mode: opts.relayOnly ? "gasless-only" : "auto", wait: opts.wait });
       opts.onPhase?.({ step: "confirming-cancel" });
-      await cancelled;
+      try {
+        await cancelled;
+      } catch (e) {
+        // A relay-only cancellation wraps what happened to it: a revert there still says nothing went out.
+        watch.ended(e instanceof GaslessCancelFailedError ? e.original : e);
+        throw e;
+      }
       removedOld = true;
+      opts.onCancellation?.("confirmed");
     }
   }
   try {

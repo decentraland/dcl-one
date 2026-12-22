@@ -45,6 +45,7 @@ export type ItemDraft = {
   utility: string
   tags: string[]
   blockVrmExport: boolean
+  useVertexColor: boolean
   /** Wearables only: the live preview's hides, else the manifest's hides and replaces. Saved and used by every triangle check. */
   hides: string[]
   playMode: EmotePlayMode
@@ -102,6 +103,7 @@ export function createDraft(file: File, { nameFromFile = true } = {}): ItemDraft
     utility: '',
     tags: [],
     blockVrmExport: false,
+    useVertexColor: true,
     hides: [],
     playMode: EmotePlayMode.SIMPLE,
     thumbnail: null,

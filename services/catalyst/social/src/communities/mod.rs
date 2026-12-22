@@ -14,8 +14,8 @@
 //! `fed` (over `crate::fed`). A member who leaves, is banned or is kicked from a
 //! private community leaves its voice room ([`State::evict_from_private_community_voice`]
 //! through the [`VoiceEviction`] the comms module attaches in `main`). The
-//! `onlyOnline` member filter reads the wallet topology (Pulse islands and World
-//! rooms) the social RPC's connectivity stream reads, attached in `serve`
+//! `onlyOnline` member filter reads the wallet topology (the Pulse population)
+//! the social RPC's connectivity stream reads, attached in `serve`
 //! ([`State::set_topology`]).
 //!
 //! Mount it twice: at the root (the old `social-api.decentraland.org` host
@@ -175,7 +175,7 @@ pub struct State {
     pub eip1654: Option<Arc<dyn Eip1654Validator>>,
     pub profiles: ProfilesCache,
     pub referral: Arc<referral::Referral>,
-    /// The wallet topology (Pulse islands and World rooms), attached with the
+    /// The wallet topology (the Pulse population), attached with the
     /// social RPC's (`serve`): who `onlyOnline` counts as online. Unattached, no one is.
     pub topology: std::sync::OnceLock<Arc<crate::comms::topology::Topology>>,
     /// One DAPPS document shared by moderator, compliance and referral decisions.
@@ -540,7 +540,7 @@ impl State {
                     }
                 },
                 None => {
-                    tracing::warn!(%community_id, %target, room = %crate::comms::rooms::community_voice_chat_room_name(&community_id), "no voice transport attached; the private community voice seat stays")
+                    tracing::warn!(%community_id, %target, "no voice transport attached, the private community voice seat stays")
                 }
             },
             Ok(_) => {}

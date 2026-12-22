@@ -20,12 +20,13 @@ vi.mock("@/data/lib/catalyst/marketplace/profile-collectibles", async (original)
 }));
 vi.mock("@/data/lib/auth/index", () => ({ useAuth: () => ({ identity: null, isConnected: false, address: null }) }));
 
-import { ShopCard } from "@dcl/one-ui";
+import { ShopCard, SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
 
 import type { ProfileAsset } from "@/data/lib/catalyst/marketplace/profile-collectibles";
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { PROFILE_COLLECTIBLES_PAGE, profileKeys } from "@/data/lib/profile/queries";
 
+import { ProfileShell } from "./ProfileShell";
 import { ProfileAssetsScreen } from "./ProfileAssetsScreen";
 
 const A = "0x09bc69a986e1b37fb01ef36124f4c2e14fa0ab6b";
@@ -58,17 +59,16 @@ function profile(): ProfileVM {
   return { ...emptyProfile(A), name: "Billyjuice", nameColor: "#ff8362" };
 }
 
-function show({ own = true } = {}) {
+function show({ own = true, locale }: { own?: boolean; locale?: SitesLocale } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfileAssetsScreen profile={profile()} own={own} tabs={tabs} onTab={vi.fn()} /> }],
+    [{ path: "*", element: <ProfileShell profile={profile()} own={own} tabs={tabs} active="assets" onTab={vi.fn()}>
+      <ProfileAssetsScreen profile={profile()} />
+    </ProfileShell> }],
     { initialEntries: [`/profile/${A}/assets`] },
   );
-  render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  const app = <QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>;
+  render(locale ? <SitesLocaleContext.Provider value={{ locale, onSelect: () => {} }}>{app}</SitesLocaleContext.Provider> : app);
   return { client, router };
 }
 
@@ -252,19 +252,23 @@ describe("ProfileAssetsScreen", () => {
     beforeEach(() => {
       net.fetchProfileAssets.mockResolvedValue(page([asset(1)], 30));
       net.fetchProfileAssetCount.mockImplementation(async (_owner: string, category: string) =>
-        category === "ens" ? 1 : 0,
+        category === "parcel" ? 1 : 0,
       );
       show();
     });
 
     it("should show a category with inventory beyond the loaded page", async () => {
-      expect(await screen.findByRole("tab", { name: "Names" })).toBeTruthy();
+      expect(await screen.findByRole("tab", { name: "Lands" })).toBeTruthy();
     });
 
     it("should hide categories with no inventory", async () => {
-      await screen.findByRole("tab", { name: "Names" });
-      expect(screen.queryByRole("tab", { name: "Lands" })).toBeNull();
+      await screen.findByRole("tab", { name: "Lands" });
       expect(screen.queryByRole("tab", { name: "Estates" })).toBeNull();
+    });
+
+    it("should always offer Names, so an owner without one can get one", async () => {
+      await screen.findByRole("tab", { name: "Lands" });
+      expect(screen.getByRole("tab", { name: "Names" })).toBeTruthy();
     });
   });
 
@@ -281,6 +285,28 @@ describe("ProfileAssetsScreen", () => {
     it("should leave the unverified category accessible", async () => {
       expect(await screen.findByRole("tab", { name: "Lands" })).toBeTruthy();
       expect(screen.queryByRole("tab", { name: "Estates" })).toBeNull();
+    });
+  });
+
+  describe("when the owner holds no NAME and picks Names", () => {
+    beforeEach(async () => {
+      net.fetchProfileAssets.mockImplementation(async (_a: string, params: { category?: string }) =>
+        page(params.category ? [] : [asset(1)]),
+      );
+      net.fetchProfileAssetCount.mockResolvedValue(0);
+      show();
+      await screen.findByRole("link", { name: "Power Up 1" });
+      await user.click(screen.getByRole("tab", { name: "Names" }));
+    });
+
+    it("should show the NAMEs empty state with the way to get one", async () => {
+      expect(await screen.findByText("No NAMEs yet", { selector: "p" })).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Get a name" }).getAttribute("href")).toBe("/shop/names");
+    });
+
+    it("should not count zero assets instead", async () => {
+      await screen.findByText("No NAMEs yet", { selector: "p" });
+      expect(screen.queryByText("0 assets")).toBeNull();
     });
   });
 
@@ -536,6 +562,20 @@ describe("ProfileAssetsScreen", () => {
     it("should not show the error state", () => {
       expect(screen.queryByText("Assets are unavailable right now.")).toBeNull();
     });
+  });
+
+  it("announces the next page and its failure in Spanish", async () => {
+    const first = Array.from({ length: PROFILE_COLLECTIBLES_PAGE }, (_, n) => asset(n));
+    let fail!: (error: Error) => void;
+    net.fetchProfileAssets
+      .mockResolvedValueOnce(page(first, first.length + 1))
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    show({ locale: "es" });
+    await user.click(await screen.findByRole("button", { name: "Cargar más" }));
+    expect(await screen.findByText("Cargando más activos")).toBeTruthy();
+    fail(new Error("503"));
+    expect(await screen.findByText("No se pudieron cargar más activos.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reintentar" })).toBeTruthy();
   });
 
   describe("when Load more is clicked", () => {

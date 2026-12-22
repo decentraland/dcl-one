@@ -300,7 +300,9 @@ describe('the in-world purchase with MANA', () => {
     it('omits credit sufficiency when checkout could not read the wallet balance', async () => {
       const p = page(world(), { creditsBalance: async () => { throw new Error('balance unavailable') } })
       await p.open(true)
-      await p.until('method')
+      const { view } = await p.until('method')
+      // The price is known, the balance not: the Credits can't be picked, and nothing says they fall short.
+      expect(view).toMatchObject({ credits: { price: 12, balance: null, pays: false }, mana: { pays: true } })
       expect(p.analytics.mock.calls).toEqual([
         [BUYER, 'Shop Started Checkout', { checkout_source: 'cart', cart_size: 1 }]
       ])
@@ -516,6 +518,8 @@ describe('the in-world purchase with MANA', () => {
       await p.open()
       const { view, handlers } = await p.until('method')
       expect(view).toMatchObject({ credits: { price: null, pays: false }, mana: { pays: true } })
+      // Nothing to compare the MANA with: no rate.
+      expect((view as { mana: object }).mana).not.toHaveProperty('rate')
       handlers.onPay?.('mana')
       await p.until('success')
       expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })

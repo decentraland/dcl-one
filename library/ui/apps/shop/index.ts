@@ -1,6 +1,7 @@
 export { ShopFooter } from './ShopFooter'
 export { default as ShopChrome, ShopNavigation } from './ShopChrome'
 export type { ShopNavSet, ShopNavTab, ShopSection } from './ShopChrome'
+export { fitsManaAction, ShopManaAction, type ShopManaActionProps } from './ShopManaAction'
 export { ShopManaMark } from './ShopManaMark'
 export * from './ShopSearch'
 export { ShopHeldCredits } from './ShopHeldCredits'
@@ -49,6 +50,7 @@ export {
   ShopCategoryFilter,
   ShopCategoryButton,
   ShopCategoryLandsIcon,
+  ShopCategoryNamesIcon,
   ShopFilterSection,
   ShopFilterSidebar,
   ShopRarityFilter
@@ -117,7 +119,6 @@ export {
   namePricePosition,
   type ShopNamesFiltersProps
 } from './names/ShopNamesFilters'
-export { ShopSellForm, ShopRemoveListingActions } from './ShopSellForm'
 export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'
 export { ShopOutfitDetail } from './ShopOutfitDetail'
@@ -149,6 +150,7 @@ export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
 // The design system's modal-illustration `error` (a red cross in a white ring), for an app's own failure screen; Modal's
 // illustration slot takes the caller's artwork.
 export { default as shopModalIllustrationErrorUrl } from './assets/modal/illustration-error-cross.png'
+export { default as shopModalIllustrationSuccessUrl } from './assets/modal/illustration-success.png'
 export { HolidayLights } from './holiday/HolidayLights'
 export { HolidaySnowflake } from './holiday/HolidaySnowflake'
 export { Snowfall, type SnowArea, type SnowDepth } from './holiday/Snowfall'
@@ -163,6 +165,9 @@ export {
   ShopActivityOffers,
   ShopItemActivity,
   ShopLatestSales,
+  ShopActivityRentals,
+  ShopUserCell,
+  type ShopRentalRow,
   type ShopActivityTab,
   type ShopListingSort,
   type ShopOwnerSort,
@@ -174,8 +179,12 @@ export {
   type ShopSaleRow,
   type ShopActivityProfile
 } from './ShopItemActivity'
+export { ShopBidList, ShopBidItem, type ShopBidListProps, type ShopBidItemProps } from './ShopBids'
 export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSuggestedReason'
 export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
+export { ShopApproveOffers, ShopOffersUnauthorized, type ShopApproveOffersProps, type ShopOffersUnauthorizedProps } from './ShopApproveOffers'
+export { ShopCancelOffer, ShopOfferCancelled, type ShopCancelOfferProps } from './ShopCancelOffer'
+export { ShopContractLink, type ShopContractLinkProps } from './ShopContractLink'
 export { ShopEthereumChecks, type ShopEthereumChecksProps } from './ShopEthereumChecks'
 export { ShopEthereumNotice, type ShopEthereumNoticeProps, type ShopEthereumNoticeReason } from './ShopEthereumNotice'
 export { ShopEthereumReview, type ShopEthereumBlock, type ShopEthereumItem, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'
@@ -185,6 +194,7 @@ export {
   type ShopEthereumDoneStep,
   type ShopEthereumFeeMovedStep,
   type ShopEthereumRefusal,
+  type ShopEthereumPurpose,
   type ShopEthereumSendProps,
   type ShopEthereumSendState,
   type ShopEthereumSentStep
@@ -210,6 +220,7 @@ export {
 export {
   ShopSendOffer,
   type ShopSendOfferApproval,
+  type ShopSendOfferEthereum,
   type ShopSendOfferItem,
   type ShopSendOfferNetwork,
   type ShopSendOfferProps,

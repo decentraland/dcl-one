@@ -31,12 +31,12 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use collectibles::{
     base_wearables,
-    wearables::{UsedWearables, Wearable, WearableCategory, WearableModel, WearableUrn},
+    wearables::{Wearable, WearableCategory, WearableModel, WearableUrn},
     CollectibleError, CollectibleManager, Emote, EmoteUrn,
 };
 #[cfg(feature = "explorer")]
 use console::DoAddConsoleCommand;
-use hover_glow::{can_glow, set_hover_glows};
+use hover_glow::set_hover_glows;
 use scene_material::{
     SceneBound, SceneBounds, SceneMaterial, SCENE_MATERIAL_FACIAL_FEATURE_MESH_TAG,
     SCENE_MATERIAL_NO_DITHERING_MESH_TAG, SCENE_MATERIAL_OUTLINE_MESH_TAG,
@@ -89,6 +89,7 @@ pub mod point_at_marker;
 mod processing_timing;
 #[cfg(feature = "explorer")]
 mod reaction;
+mod remote_ik;
 #[cfg(feature = "explorer")]
 pub(crate) mod remote_timeline;
 pub mod spring_bones;
@@ -260,6 +261,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(reaction::ReactionPlugin);
         app.add_plugins(JumpMarkerPlugin);
         app.add_plugins(GhostAvatarPlugin);
+        app.add_plugins(remote_ik::RemoteIkPlugin);
         app.add_plugins(FootIkPlugin);
         app.add_plugins(HeadIkPlugin);
         app.add_plugins(ik_debug::IkDebugPlugin);
@@ -793,6 +795,13 @@ pub struct AvatarLoadFailures {
 /// A body or wearable the avatar failed to build from, and whether its failure may pass on a
 /// retry.
 type FailedUrn = (WearableUrn, bool);
+
+fn drawn_opaque(alpha_mode: AlphaMode) -> bool {
+    matches!(
+        alpha_mode,
+        AlphaMode::Opaque | AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage
+    )
+}
 
 /// Whether a mesh of `model` glows while its avatar is hovered: a wearable opts out with
 /// `outlineCompatible: false`, whatever the outline setting.
@@ -1362,7 +1371,7 @@ fn update_render_avatar(
                     Transform::from_rotation(Quat::from_rotation_y(PI)),
                     Visibility::default(),
                     definition,
-                    UsedWearables(urns),
+                    collectibles::UsedCollectibles(urns),
                 ))
                 .id();
             reports.write(AvatarLoadReport::now(
@@ -2028,7 +2037,7 @@ fn process_avatar(
                     ));
                     set_hover_glows(
                         &mut mesh,
-                        hover_glows(def.body.model.as_ref()) && can_glow(mat.alpha_mode),
+                        hover_glows(def.body.model.as_ref()) && drawn_opaque(mat.alpha_mode),
                     );
                 }
             }
@@ -2411,7 +2420,7 @@ fn process_avatar(
                         ));
                         set_hover_glows(
                             &mut mesh,
-                            hover_glows(Some(model)) && can_glow(mat.alpha_mode),
+                            hover_glows(Some(model)) && drawn_opaque(mat.alpha_mode),
                         );
                     }
                 }
