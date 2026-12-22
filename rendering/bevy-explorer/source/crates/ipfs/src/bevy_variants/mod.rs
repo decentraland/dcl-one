@@ -1394,7 +1394,7 @@ impl IpfsIo {
             Some(bytes) => (SharedBytes(Arc::new(bytes)), true),
             None => {
                 let token = self.reqno.fetch_add(1, Ordering::SeqCst);
-                let (download, task) = self.share_download_with(
+                let (download, task) = self.share_download(
                     key,
                     token,
                     path.to_owned(),

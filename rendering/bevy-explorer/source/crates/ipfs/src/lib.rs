@@ -10,7 +10,7 @@ mod failed_remotes;
 use common::sync::MutexExt;
 #[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
-use download::{InFlightDownloads, RequestMetrics};
+use download::{FetchPolicy, InFlightDownloads, RequestMetrics};
 pub use failed_remotes::{may_pass_on_retry, DownloadFailed, RETRY_AFTER as DOWNLOAD_RETRY_AFTER};
 use failed_remotes::{FailedRemotes, Repeat};
 mod priority_gate;
@@ -805,6 +805,33 @@ const REALM_LANDING_WAIT: Duration = Duration::from_secs(30);
 /// manifest (each left out, as when it fails) end within 90 s.
 const REALM_ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
+/// How a landing reads a world's scene definitions while none is known: one attempt, its headers
+/// waited for `realm_answer_limit`, and a transfer that keeps going never cut.
+const LANDING_DEFINITION_FETCH: FetchPolicy = FetchPolicy {
+    headers_timeout: REALM_ANSWER_LIMIT,
+    idle_timeout: Duration::from_secs(10),
+    max_attempts: 1,
+    max_body: None,
+};
+
+/// The scene definition at `path`, downloaded under `policy` if given: `None` if it is not one,
+/// `Err` whether a read that failed may pass when asked again.
+async fn read_definition(
+    ipfs: &Arc<IpfsIo>,
+    path: &IpfsPath,
+    policy: Option<FetchPolicy>,
+) -> Result<Option<EntityDefinition>, bool> {
+    let hash = path.context_free_hash().unwrap().unwrap();
+    let pathbuf = std::path::PathBuf::from(path);
+    let mut reader = ipfs.read_with(&pathbuf, policy).await.map_err(|error| {
+        may_pass_on_retry(&bevy::asset::AssetLoadError::AssetReaderError(error))
+    })?;
+    Ok(EntityDefinitionLoader
+        .load_internal(&mut reader, &(), || hash)
+        .await
+        .ok())
+}
+
 /// The way back from a realm change whose landing cannot fetch the new realm's scenes.
 ///
 /// It keeps the place the player was last in the world: the realm, as the change to it asked for
@@ -819,6 +846,10 @@ const REALM_ANSWER_LIMIT: Duration = Duration::from_secs(30);
 /// itself arms nothing.
 #[derive(Resource)]
 pub struct RealmFallback {
+    /// The realm [`change_realm`] set last, none for one that did not connect.
+    set: Option<SetRealm>,
+    /// How many times [`change_realm`] has set a realm.
+    set_count: u64,
     /// Where the player was last in the world, kept while they are.
     last_in_world: Option<Place>,
     landing: Option<RealmLanding>,
@@ -836,15 +867,21 @@ impl Default for RealmFallback {
     }
 }
 
-/// A realm the player was in the world in, and where.
+/// A realm as [`change_realm`] set it, which a change back asks for again.
 #[derive(Clone)]
-struct Place {
-    /// The about the realm was set from, which tells whether it is still the current realm.
-    about_url: String,
+struct SetRealm {
     /// The realm's address, as the change to it resolved it.
     realm: String,
     content_server_override: Option<String>,
     secret: Option<String>,
+}
+
+/// A realm the player was in the world in, and where.
+#[derive(Clone)]
+struct Place {
+    realm: SetRealm,
+    /// Which realm setting it was, see `RealmFallback::set_count`.
+    set_count: u64,
     parcel: IVec2,
 }
 
@@ -869,6 +906,8 @@ impl RealmFallback {
     /// failures at least `retry_spacing` apart.
     pub fn new(landing_wait: Duration, retry_spacing: Duration) -> Self {
         Self {
+            set: None,
+            set_count: 0,
             last_in_world: None,
             landing: None,
             changing: false,
@@ -910,33 +949,26 @@ impl RealmFallback {
 fn remember_where_the_player_is(
     mut fallback: ResMut<RealmFallback>,
     player: Query<&Transform, (With<PrimaryUser>, Without<OutOfWorld>)>,
-    current_realm: Res<CurrentRealm>,
-    ipfs: Res<IpfsResource>,
     world_hold: Option<Res<WorldHold>>,
 ) {
     let Ok(transform) = player.single() else {
         return;
     };
+    // a lobby is no realm to go back to
+    if world_hold.is_some() {
+        fallback.last_in_world = None;
+        return;
+    }
     let parcel = vec3_to_parcel(transform.translation);
+    let set_count = fallback.set_count;
     match fallback.last_in_world.as_mut() {
-        Some(place) if place.about_url == current_realm.about_url && world_hold.is_none() => {
-            place.parcel = parcel;
-        }
-        // a lobby is no realm to go back to
-        _ if world_hold.is_some() => fallback.last_in_world = None,
+        Some(place) if place.set_count == set_count => place.parcel = parcel,
         _ => {
-            fallback.last_in_world = ipfs
-                .realm_config_receiver
-                .borrow()
-                .as_ref()
-                .filter(|config| config.connected && config.about_url == current_realm.about_url)
-                .map(|config| Place {
-                    about_url: config.about_url.clone(),
-                    realm: config.asked_as.clone(),
-                    content_server_override: config.content_server_override.clone(),
-                    secret: config.secret.clone(),
-                    parcel,
-                });
+            fallback.last_in_world = fallback.set.clone().map(|realm| Place {
+                realm,
+                set_count,
+                parcel,
+            });
         }
     }
 }
@@ -946,6 +978,7 @@ fn remember_where_the_player_is(
 fn return_after_a_failed_landing(
     mut fallback: ResMut<RealmFallback>,
     arrivals: Res<Arrivals>,
+    in_world: Query<(), (With<PrimaryUser>, Without<OutOfWorld>)>,
     mut changes: ParamSet<(EventReader<ChangeRealmEvent>, EventWriter<ChangeRealmEvent>)>,
     mut target: ResMut<RealmInitialLocation>,
     mut print: EventWriter<PrintConsoleLine>,
@@ -953,7 +986,9 @@ fn return_after_a_failed_landing(
     let Some(landing) = fallback.landing.as_ref() else {
         return;
     };
-    if arrivals.0 > landing.arrivals {
+    // an arrival counted since the landing, in the world now: not one in the realm left, counted
+    // a frame late
+    if arrivals.0 > landing.arrivals && !in_world.is_empty() {
         fallback.landing = None;
         return;
     }
@@ -966,7 +1001,7 @@ fn return_after_a_failed_landing(
     } = fallback.landing.take().unwrap();
     warn!(
         "the scenes of `{failed_realm}` failed to load: back to `{}` at {}",
-        back.realm, back.parcel
+        back.realm.realm, back.parcel
     );
     print.write(PrintConsoleLine::new(format!(
         "🔴 Teleport was not fully successful to {failed_realm} world!"
@@ -975,10 +1010,15 @@ fn return_after_a_failed_landing(
         parcel: back.parcel,
         spawn_point: None,
     };
-    fallback.returning = Some((back.realm.clone(), back.secret));
+    let SetRealm {
+        realm,
+        content_server_override,
+        secret,
+    } = back.realm;
+    fallback.returning = Some((realm.clone(), secret));
     changes.p1().write(ChangeRealmEvent {
-        new_realm: back.realm,
-        content_server_override: back.content_server_override,
+        new_realm: realm,
+        content_server_override,
         response: RpcResultSender::default(),
         // the player is told whether they got back
         report: true,
@@ -1200,7 +1240,8 @@ pub fn change_realm(
                     connected,
                     secret,
                     spawn_parcel,
-                    ..
+                    asked_as,
+                    content_server_override,
                 }) = &*realm_change.borrow_and_update()
                 {
                     let mut config = about.configurations.clone().unwrap_or_default();
@@ -1227,6 +1268,13 @@ pub fn change_realm(
                     };
                     // with the realm, before the comms login it starts
                     world_secret.0 = secret.clone();
+                    // what a change back to it asks for
+                    fallback.set_count += 1;
+                    fallback.set = connected.then(|| SetRealm {
+                        realm: asked_as.clone(),
+                        content_server_override: content_server_override.clone(),
+                        secret: secret.clone(),
+                    });
                 }
             }
         }
@@ -2092,51 +2140,47 @@ impl IpfsIo {
                 let ipfs = self.clone();
                 IoTaskPool::get().spawn_compat(async move {
                     let mut results = Vec::default();
-                    let loader = EntityDefinitionLoader;
-                    let mut unread = 0;
-                    // Until one definition is read, a realm whose scenes are not known yet waits
-                    // `realm_answer_limit` in all, not the content download's own attempts, and
-                    // the request fails if none can be read for a reason that may pass (the
-                    // content server, not the scenes): it is asked for again. A realm with known
-                    // scenes leaves the unreadable ones out, as before.
-                    let started = Instant::now();
-                    let mut answered = realm_scenes_known;
-
-                    for path in paths.iter() {
-                        let hash = path.context_free_hash().unwrap().unwrap();
-                        let pathbuf = std::path::PathBuf::from(path);
-                        let read = if answered {
-                            Some(ipfs.read(&pathbuf).await)
-                        } else {
-                            let left = ipfs.realm_answer_limit.saturating_sub(started.elapsed());
-                            platform::within(left, ipfs.read(&pathbuf)).await
-                        };
-                        let mut reader = match read {
-                            Some(Ok(reader)) => reader,
-                            Some(Err(error)) => {
-                                if failed_remotes::may_pass_on_retry(
-                                    &bevy::asset::AssetLoadError::AssetReaderError(error),
-                                ) {
-                                    unread += 1;
-                                }
-                                continue;
+                    if realm_scenes_known {
+                        // an unreadable scene is left out
+                        for path in paths.iter() {
+                            if let Ok(Some(ent)) = read_definition(&ipfs, path, None).await {
+                                results.push(ent);
                             }
-                            None => {
-                                return Err(anyhow!(
-                                    "no scene definition answered within {:?}",
-                                    ipfs.realm_answer_limit
-                                ))
+                        }
+                        return Ok(results);
+                    }
+                    // None of the realm's scenes is known: all are read at once, each in one
+                    // attempt, so a content server that never answers fails the request within
+                    // `realm_answer_limit` while a slow but progressing transfer completes. The
+                    // request fails if none could be read and one failed for a reason that may
+                    // pass (the content server, not the scenes): it is asked for again.
+                    let policy = FetchPolicy {
+                        headers_timeout: ipfs.realm_answer_limit,
+                        ..LANDING_DEFINITION_FETCH
+                    };
+                    let reads = paths
+                        .into_iter()
+                        .map(|path| {
+                            let ipfs = ipfs.clone();
+                            IoTaskPool::get().spawn_compat(async move {
+                                read_definition(&ipfs, &path, Some(policy)).await
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let (mut read_any, mut may_pass) = (false, false);
+                    for read in reads {
+                        match read.await {
+                            Ok(ent) => {
+                                read_any = true;
+                                results.extend(ent);
                             }
-                        };
-                        answered = true;
-
-                        if let Ok(ent) = loader.load_internal(&mut reader, &(), || hash).await {
-                            results.push(ent)
+                            Err(pass) => may_pass |= pass,
                         }
                     }
-
-                    if !realm_scenes_known && unread > 0 && unread == paths.len() {
-                        return Err(anyhow!("none of {unread} scene definitions could be read"));
+                    if !read_any && may_pass {
+                        return Err(anyhow!(
+                            "none of the realm's scene definitions could be read"
+                        ));
                     }
                     Ok(results)
                 })
@@ -2631,6 +2675,16 @@ impl IpfsIo {
         self: &'a Arc<Self>,
         path: &'a Path,
     ) -> Result<Box<dyn Reader + 'a>, AssetReaderError> {
+        self.read_with(path, None).await
+    }
+
+    /// [`Self::read`], downloading under `policy` instead of the file's own when it is given. A
+    /// read that joins a download already in flight shares the policy that one started with.
+    async fn read_with<'a>(
+        self: &'a Arc<Self>,
+        path: &'a Path,
+        policy: Option<FetchPolicy>,
+    ) -> Result<Box<dyn Reader + 'a>, AssetReaderError> {
         platform::compat(async move {
             let wrap_err = |e: anyhow::Error| {
                 if e.to_string().contains("file not found") {
@@ -2861,7 +2915,14 @@ impl IpfsIo {
             let Some(key) = cache_key else {
                 let data = self
                     .clone()
-                    .download(token, path.to_owned(), remote, None, scene)
+                    .download(
+                        token,
+                        path.to_owned(),
+                        remote,
+                        None,
+                        scene,
+                        policy.unwrap_or(FetchPolicy::CONTENT),
+                    )
                     .await?;
                 return Ok(Box::new(AsyncCursor::new(data)));
             };
@@ -2870,7 +2931,9 @@ impl IpfsIo {
             // download of its own behind everything requested since. By url, not by hash: a
             // name the hash check can't verify is shared unchecked, and a scene names its own
             // server
-            let (download, task) = self.share_download(key, token, path.to_owned(), remote, scene);
+            let policy = policy.unwrap_or_else(|| self.fetch_policy(&remote));
+            let (download, task) =
+                self.share_download(key, token, path.to_owned(), remote, scene, policy);
             let joined = task.is_none();
             if let Some(task) = task {
                 IoTaskPool::get().spawn_compat(task).detach();
@@ -3716,10 +3779,12 @@ mod tests {
         RealmLanding {
             failed_realm: "away".to_owned(),
             back: Place {
-                about_url: "home/about".to_owned(),
-                realm: "home".to_owned(),
-                content_server_override: None,
-                secret: None,
+                realm: SetRealm {
+                    realm: "home".to_owned(),
+                    content_server_override: None,
+                    secret: None,
+                },
+                set_count: 1,
                 parcel: IVec2::ZERO,
             },
             landed_at,
@@ -3804,30 +3869,41 @@ mod tests {
         away_server.join().unwrap();
     }
 
-    /// A content server on loopback that takes requests and never answers. Returns its address.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn silent_content_server() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            let mut held = Vec::new();
-            for stream in listener.incoming() {
-                held.push(stream);
-            }
-        });
-        address
-    }
-
     // A world whose content server never answers fails the request for its scenes within the
     // realm's answer limit, while none of them is known.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_world_whose_content_never_answers_fails_its_first_request_in_time() {
+        let started = super::Instant::now();
+        let result = first_world_request(silent_realm(0, |_| unreachable!()));
+        assert!(result.is_err());
+        assert!(started.elapsed() < super::Duration::from_secs(5));
+    }
+
+    // A world whose definitions fail for different reasons, one gone and one that may come back,
+    // fails the request, so it is asked for again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_world_whose_definitions_fail_for_mixed_reasons_fails_its_first_request() {
+        let content = silent_realm(2, |n| {
+            let status = if n == 0 {
+                "404 Not Found"
+            } else {
+                "503 Service Unavailable"
+            };
+            format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+        });
+        assert!(first_world_request(content).is_err());
+    }
+
+    /// The answer to a request for two scenes of a world on `content` while none of its scenes is
+    /// known.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn first_world_request(content: String) -> Result<Vec<super::EntityDefinition>, anyhow::Error> {
         use super::*;
         use common::util::TaskExt;
 
         bevy::tasks::IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
-        let content = silent_content_server();
         let ipfs = Arc::new(IpfsIo {
             realm_answer_limit: Duration::from_millis(500),
             ..IpfsIo::new(
@@ -3842,6 +3918,17 @@ mod tests {
                 tokio::sync::mpsc::unbounded_channel().0,
             )
         });
+        // the loader asks once the realm is set
+        ipfs.realm_config_sender.send_replace(Some(RealmConfig {
+            about_url: String::new(),
+            address: String::new(),
+            about: Default::default(),
+            connected: true,
+            secret: None,
+            spawn_parcel: None,
+            asked_as: String::new(),
+            content_server_override: None,
+        }));
         let urn = format!("urn:decentraland:entity:bafyunread?=&baseUrl={content}/contents/");
         let paths = vec![
             IpfsPath::new_from_urn::<EntityDefinition>(&urn).unwrap(),
@@ -3856,15 +3943,13 @@ mod tests {
             },
             None,
         );
-        let result = loop {
+        loop {
             if let Some(result) = task.complete() {
-                break result;
+                return result;
             }
             assert!(started.elapsed() < Duration::from_secs(10), "no answer");
             std::thread::sleep(Duration::from_millis(10));
-        };
-        assert!(result.is_err());
-        assert!(started.elapsed() < Duration::from_secs(5));
+        }
     }
 
     /// An `IpfsIo` caching under a fresh folder, and that folder.
@@ -4025,7 +4110,8 @@ mod tests {
                 "first".into(),
                 format!("http://{address}/first"),
                 None,
-                None
+                None,
+                super::FetchPolicy::CONTENT,
             )
             .await
             .is_err());

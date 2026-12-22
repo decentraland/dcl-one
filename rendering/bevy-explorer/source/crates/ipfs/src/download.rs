@@ -86,30 +86,20 @@ fn send_broke(error: &anyhow::Error) -> bool {
 }
 
 impl IpfsIo {
-    pub(super) fn share_download(
-        self: &Arc<Self>,
-        key: CacheKey,
-        token: u16,
-        path: PathBuf,
-        remote: String,
-        scene: Option<String>,
-    ) -> (
-        SharedReader,
-        Option<impl ConditionalSendFuture<Output = ()> + 'static>,
-    ) {
+    /// How the file at `remote` is downloaded.
+    pub(super) fn fetch_policy(&self, remote: &str) -> FetchPolicy {
         // a far LOD the client named is a variant: one short attempt, the scene's own meshes
         // being the fallback
-        let policy = if self.is_named_far_lod(&remote) {
+        if self.is_named_far_lod(remote) {
             crate::bevy_variants::VARIANT_FETCH
         } else {
             FetchPolicy::CONTENT
-        };
-        self.share_download_with(key, token, path, remote, scene, policy)
+        }
     }
 
-    /// [`Self::share_download`] under its own timeouts and attempts. Readers that join an
+    /// One download per url, under `policy`'s timeouts and attempts. Readers that join an
     /// in-flight download share the policy it was started with.
-    pub(super) fn share_download_with(
+    pub(super) fn share_download(
         self: &Arc<Self>,
         key: CacheKey,
         token: u16,
@@ -183,6 +173,7 @@ impl IpfsIo {
         )
     }
 
+    /// Downloads `remote` under `policy`'s timeouts and attempts.
     pub(super) async fn download(
         self: Arc<Self>,
         token: u16,
@@ -190,6 +181,7 @@ impl IpfsIo {
         remote: String,
         cache_key: Option<CacheKey>,
         scene: Option<String>,
+        policy: FetchPolicy,
     ) -> Result<SharedBytes, AssetReaderError> {
         let (_reader, attempts) = DownloadReaders::first(
             &self.request_slots,
@@ -198,14 +190,10 @@ impl IpfsIo {
             self.preview_request_delay(),
         );
         self.request_metrics
-            .measure(self.clone().download_inner(
-                token,
-                path,
-                remote,
-                cache_key,
-                attempts,
-                FetchPolicy::CONTENT,
-            ))
+            .measure(
+                self.clone()
+                    .download_inner(token, path, remote, cache_key, attempts, policy),
+            )
             .await
     }
 

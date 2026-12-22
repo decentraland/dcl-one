@@ -2455,9 +2455,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   counted twice), at least 30 s after the landing and with no other change under way. The player
   then reads "Teleport was not fully successful to … world!", and the way back reports its own
   outcome. The 30 s keep a short outage from ending a landing, and outlast the HUD's 2 s poll of
-  the realm. A city's request fails after its content server's 30 s; a world's, while none of its
-  scenes is known, when its first definition has not been read in 30 s or none can be read, so a
-  content server that hangs sends the player back in about 90 s. Failures for other parcels, or
+  the realm. A city's request fails after its content server's 30 s. A world's, while none of its
+  scenes is known, reads every definition at once in one attempt each, waiting 30 s for headers
+  but never cutting a transfer that keeps going, and fails when none can be read, so a content
+  server that hangs sends the player back in about 90 s. Failures for other parcels, or
   while the player is in the world, end nothing, and an arrival in the world ends the landing. A
   realm entered from a lobby, or by a way back, has no way back: a landing there that cannot fetch
   its scenes still ends on the 2-minute Connection Error. A landing scene whose definition loads

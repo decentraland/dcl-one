@@ -1092,6 +1092,7 @@ fn realm_app_taking_changes() -> (App, Entity) {
         .add_event::<ChangeRealmEvent>()
         .add_event::<PrintConsoleLine>()
         .init_resource::<WorldCommsSecret>()
+        .add_event::<AppError>()
         .add_systems(Update, ipfs::realm_change_systems());
     app.world()
         .resource::<IpfsResource>()
@@ -1203,6 +1204,33 @@ impl ListGate {
     }
 }
 
+/// A request read from `stream`: its request line, trimmed, and its body.
+fn read_request(stream: &std::net::TcpStream) -> Option<(String, String)> {
+    use std::io::{BufRead, BufReader, Read};
+
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line).ok()?;
+    let mut length = 0;
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let mut body = vec![0; length];
+    let _ = reader.read_exact(&mut body);
+    Some((
+        request_line.trim().to_owned(),
+        String::from_utf8_lossy(&body).into_owned(),
+    ))
+}
+
 /// The requests a stub content server has seen: the request line and the body.
 type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
 
@@ -1217,7 +1245,7 @@ fn stub_content_server(
     gate: ListGate,
     entities_gate: ListGate,
 ) -> (String, Seen) {
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::Write;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/content", listener.local_addr().unwrap());
@@ -1234,30 +1262,12 @@ fn stub_content_server(
                 log.clone(),
             );
             std::thread::spawn(move || {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut request_line = String::new();
-                if reader.read_line(&mut request_line).is_err() {
+                let Some((request_line, request_body)) = read_request(&stream) else {
                     return;
-                }
-                let mut length = 0;
-                loop {
-                    let mut header = String::new();
-                    if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
-                        break;
-                    }
-                    if let Some((name, value)) = header.split_once(':') {
-                        if name.eq_ignore_ascii_case("content-length") {
-                            length = value.trim().parse().unwrap_or(0);
-                        }
-                    }
-                }
-                let mut request_body = vec![0; length];
-                let _ = reader.read_exact(&mut request_body);
-                let request_line = request_line.trim().to_owned();
-                log.lock().unwrap().push((
-                    request_line.clone(),
-                    String::from_utf8_lossy(&request_body).into_owned(),
-                ));
+                };
+                log.lock()
+                    .unwrap()
+                    .push((request_line.clone(), request_body));
                 let (status, body) =
                     if request_line.starts_with("GET /content/entities/active/scenes ") {
                         gate.wait();
@@ -1740,7 +1750,7 @@ fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
 /// A realm on loopback whose `GET /about` answers with `about` of its address and whose content
 /// server answers every request with a 503. Returns its address.
 fn realm_whose_content_fails(about: fn(&str) -> serde_json::Value) -> String {
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::Write;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
@@ -1750,24 +1760,9 @@ fn realm_whose_content_fails(about: fn(&str) -> serde_json::Value) -> String {
             let Ok(mut stream) = stream else { return };
             let about = about.clone();
             std::thread::spawn(move || {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut request_line = String::new();
-                if reader.read_line(&mut request_line).is_err() {
+                let Some((request_line, _)) = read_request(&stream) else {
                     return;
-                }
-                let mut length = 0;
-                loop {
-                    let mut header = String::new();
-                    if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
-                        break;
-                    }
-                    if let Some((name, value)) = header.split_once(':') {
-                        if name.eq_ignore_ascii_case("content-length") {
-                            length = value.trim().parse().unwrap_or(0);
-                        }
-                    }
-                }
-                let _ = reader.read_exact(&mut vec![0; length]);
+                };
                 let (status, body) = if request_line.starts_with("GET /about ") {
                     ("200 OK", about)
                 } else {
@@ -1873,7 +1868,6 @@ fn a_landing_whose_world_scenes_cannot_be_read_goes_back() {
 #[test]
 fn failed_requests_around_a_player_in_the_world_end_no_landing() {
     let (mut app, player) = realm_app_taking_changes();
-    app.add_event::<AppError>();
     change_to(&mut app, player, &realm_whose_content_fails(city_about));
     app.world_mut().entity_mut(player).remove::<OutOfWorld>();
 
