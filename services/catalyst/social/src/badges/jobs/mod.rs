@@ -257,7 +257,8 @@ fn missing(position: i64, keys: &[i64], room: usize) -> (Vec<(i64, i64)>, usize)
 /// A source read by an id cursor.
 pub(crate) struct IdSource {
     pub name: &'static str,
-    /// `SELECT <columns> FROM <table> <alias>`, without a WHERE.
+    /// `SELECT <columns> FROM <table> <alias>`, without a WHERE. The key is
+    /// the first column: the gap re-read orders by it.
     pub select: &'static str,
     /// The qualified id column.
     pub key: &'static str,
@@ -380,32 +381,21 @@ where
     let now = crate::shared::now_utc();
     let mut restamp = false;
     if !loaded.is_empty() {
-        // With a single late range PostgreSQL can otherwise walk the
-        // source from its oldest key to satisfy ORDER BY before joining.
-        rows = if let [gap] = loaded.as_slice() {
-            sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "{select} WHERE {key} BETWEEN $1 AND $2 ORDER BY {key} LIMIT $3",
-                select = source.select,
-                key = source.key,
-            )))
-            .bind(gap.lo)
-            .bind(gap.hi)
-            .bind(limit)
-            .fetch_all(&mut *conn)
-            .await?
-        } else {
-            sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "{select} JOIN unnest($1::bigint[], $2::bigint[]) AS g(lo, hi) \
-               ON {key} BETWEEN g.lo AND g.hi ORDER BY {key} LIMIT $3",
-                select = source.select,
-                key = source.key,
-            )))
-            .bind(loaded.iter().map(|g| g.lo).collect::<Vec<_>>())
-            .bind(loaded.iter().map(|g| g.hi).collect::<Vec<_>>())
-            .bind(limit)
-            .fetch_all(&mut *conn)
-            .await?
-        };
+        // Probe each gap by the key's index. A range join walks the source
+        // from its oldest key to satisfy ORDER BY. Gaps never overlap.
+        rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT s.* FROM unnest($1::bigint[], $2::bigint[]) AS g(lo, hi) \
+             CROSS JOIN LATERAL ({select} WHERE {key} BETWEEN g.lo AND g.hi \
+                                 ORDER BY {key} LIMIT $3) s \
+             ORDER BY 1 LIMIT $3",
+            select = source.select,
+            key = source.key,
+        )))
+        .bind(loaded.iter().map(|g| g.lo).collect::<Vec<_>>())
+        .bind(loaded.iter().map(|g| g.hi).collect::<Vec<_>>())
+        .bind(limit)
+        .fetch_all(&mut *conn)
+        .await?;
         let found: Vec<i64> = rows.iter().map(Keyed::key).collect();
         gaps = subtract(&loaded, &found);
         // Expire only after a complete re-read: a truncated one did not look
