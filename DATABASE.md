@@ -217,7 +217,10 @@ the data and its operations.
    `SELECT t.*` and a definition an older binary put back count as changes.
    The replacement takes ACCESS EXCLUSIVE, which every read of the view waits
    behind until the commit: it comes after every other object, or just before
-   the first new object that names the view, in the same bounded attempts.
+   the first new object that names the view, with the views the layout lists
+   before it, in the same bounded attempts. The comparison waits for the view's
+   tables in bounded attempts too. A deadlock is not tried again: the locks an
+   earlier step took are part of it, so the run fails and frees them.
    The drain of [the deleter queue](#the-deleter-queue) marks each snapshot
    window whose rows it superseded with `content.snapshots.outdated` (step
    `0026_content_snapshots_outdated`, a constant default without a rewrite;

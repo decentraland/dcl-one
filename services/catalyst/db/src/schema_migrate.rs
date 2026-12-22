@@ -2268,7 +2268,7 @@ pub enum MigrateError {
         attempts: u32,
     },
     #[error(
-        "view {view}: the lock to replace it was not granted in {attempts} attempts (a query or a session read it each time; the log names the sessions). Nothing was applied; the next run tries again."
+        "view {view}: the locks to compare and replace it were not granted in {attempts} attempts (a session read it, or altered a table it reads, each time; the log names the sessions that read it). Nothing was applied; the next run tries again."
     )]
     ViewLock { view: String, attempts: u32 },
     #[error(
@@ -2546,14 +2546,15 @@ async fn update_view(
     let Some(replace) = view_replacement(sql) else {
         return Ok(());
     };
-    if view_unchanged(conn, view, sql).await? {
+    let refused = || MigrateError::ViewLock {
+        view: view.to_owned(),
+        attempts: TRIGGER_LOCK_ATTEMPTS,
+    };
+    if view_unchanged(conn, view, sql).await?.ok_or_else(refused)? {
         return Ok(());
     }
     if !run_bounded(conn, view, view, TableLock::AccessExclusive, &replace).await? {
-        return Err(MigrateError::ViewLock {
-            view: view.to_owned(),
-            attempts: TRIGGER_LOCK_ATTEMPTS,
-        });
+        return Err(refused());
     }
     tracing::info!(%view, "schema migrate: view replaced; its reads wait for this run's commit");
     done.views.push(Object::Relation(view.to_owned()));
@@ -2563,19 +2564,21 @@ async fn update_view(
 /// Whether `sql` would leave `view` as it is: `sql` is created under another
 /// name, rolled back, and PostgreSQL's own text of the two is compared. That
 /// also sees a column a step added under a `SELECT t.*`, and a definition an
-/// older binary put back, which a stored digest of `sql` would not.
+/// older binary put back, which a stored digest of `sql` would not. None when
+/// a session held one of the view's tables exclusively in every bounded attempt.
 async fn view_unchanged(
     conn: &mut sqlx::PgConnection,
     view: &str,
     sql: &str,
-) -> Result<bool, MigrateError> {
+) -> Result<Option<bool>, MigrateError> {
     let probe = format!("{view}_probe");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "SAVEPOINT view_probe; {}",
-        sql.replacen(view, &probe, 1)
-    )))
-    .execute(&mut *conn)
-    .await?;
+    let create = sql.replacen(view, &probe, 1);
+    sqlx::raw_sql("SAVEPOINT view_probe")
+        .execute(&mut *conn)
+        .await?;
+    if !run_bounded(conn, &probe, view, TableLock::AccessExclusive, &create).await? {
+        return Ok(None);
+    }
     let same: bool = sqlx::query_scalar(
         "SELECT pg_get_viewdef(v.oid) = pg_get_viewdef(p.oid) \
                 AND v.reloptions IS NOT DISTINCT FROM p.reloptions \
@@ -2588,16 +2591,16 @@ async fn view_unchanged(
     sqlx::raw_sql("ROLLBACK TO SAVEPOINT view_probe; RELEASE SAVEPOINT view_probe")
         .execute(conn)
         .await?;
-    Ok(same)
+    Ok(Some(same))
 }
 
 /// Runs `sql`, which takes `lock` on `relation` for `object`, in bounded
 /// attempts; whether one succeeded. Each waits at most
-/// [`TRIGGER_LOCK_TIMEOUT`]; one that times out, or that a deadlock check
-/// ends, is rolled back to its savepoint, the sessions holding a conflicting
-/// lock are logged, the others go on for [`TRIGGER_LOCK_PAUSE`], and the next
-/// attempt starts. The statements after it wait with the session's own
-/// `lock_timeout` again, as after [`run_exclusive`].
+/// [`TRIGGER_LOCK_TIMEOUT`]; one that times out is rolled back to its
+/// savepoint, the sessions holding a conflicting lock on `relation` are
+/// logged, the others go on for [`TRIGGER_LOCK_PAUSE`], and the next attempt
+/// starts. The statements after it wait with the session's own `lock_timeout`
+/// again, as after [`run_exclusive`].
 async fn run_bounded(
     conn: &mut sqlx::PgConnection,
     object: &str,
@@ -2630,7 +2633,9 @@ async fn run_bounded(
                     .await?;
                 return Ok(true);
             }
-            Err(e) if retryable_code(sqlstate(&e).as_deref()) => {
+            // Not a deadlock: the locks an earlier step took stay held, so the
+            // next attempt could meet the same one.
+            Err(e) if sqlstate(&e).as_deref() == Some("55P03") => {
                 // Also undoes the attempt's set_config: the next statement
                 // waits with the session's own value.
                 sqlx::raw_sql("ROLLBACK TO SAVEPOINT bounded_lock")
@@ -2889,7 +2894,8 @@ async fn migrate_in_one(
     //    commit, concurrently (`build_concurrently`).
     let mut deferred: Vec<(String, String)> = Vec::new();
     //    A view that was there before waits for the end, or for the first new
-    //    object that reads it.
+    //    object that reads it, and then goes with those listed before it: it
+    //    can read a column they gain.
     let mut views: Vec<(&str, &str)> = Vec::new();
     for p in &plan {
         match &p.step {
@@ -2901,13 +2907,10 @@ async fn migrate_in_one(
                     deferred.push((name.clone(), p.sql.clone()));
                     continue;
                 }
-                if views.iter().any(|(view, _)| p.sql.contains(view))
+                if let Some(last) = views.iter().rposition(|(view, _)| p.sql.contains(view))
                     && !exists(&mut tx, object).await?
                 {
-                    let (read, rest) = views.into_iter().partition(|(v, _)| p.sql.contains(v));
-                    views = rest;
-                    let read: Vec<(&str, &str)> = read;
-                    for (view, sql) in read {
+                    for (view, sql) in views.drain(..=last) {
                         update_view(&mut tx, view, sql, &mut done).await?;
                     }
                 }
@@ -6392,20 +6395,26 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
 
     /// A changed view behind a session that keeps reading it: each attempt is
     /// bounded, so a second reader is held for one at most, and the run fails
-    /// with nothing applied. Once the reader ends, a run replaces the view
-    /// before it creates the new view that reads its new column.
+    /// with nothing applied. Once the reader ends, a run replaces the view, then
+    /// the view that reads its new column, before it creates the new one that
+    /// reads that one. An exclusive lock on the view's table is waited for in
+    /// bounded attempts too.
     #[tokio::test]
     async fn a_changed_view_in_use_waits_a_bounded_time_per_attempt() {
         let objects = "CREATE VIEW cx.wider AS SELECT id, v FROM cx.t;\n\
-            CREATE VIEW cx.top AS SELECT max(v) AS v FROM cx.wider";
+            CREATE VIEW cx.over AS SELECT id, v FROM cx.wider;\n\
+            CREATE VIEW cx.top AS SELECT max(v) AS v FROM cx.over";
         let Some((db, layout)) = concurrent_fixture("cx-view-held", objects).await else {
             return;
         };
         let pool = db.pool.clone();
-        sqlx::raw_sql("CREATE VIEW cx.wider AS SELECT id FROM cx.t")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::raw_sql(
+            "CREATE VIEW cx.wider AS SELECT id FROM cx.t; \
+             CREATE VIEW cx.over AS SELECT id FROM cx.wider",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let mut reader = pool.begin().await.unwrap();
         sqlx::raw_sql(
             "SET LOCAL idle_in_transaction_session_timeout = 0; SELECT count(*) FROM cx.wider",
@@ -6446,8 +6455,25 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
         };
         assert!(!top().await, "nothing was applied");
         reader.rollback().await.unwrap();
+
+        let mut ddl = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "SET LOCAL idle_in_transaction_session_timeout = 0; \
+             LOCK TABLE cx.t IN ACCESS EXCLUSIVE MODE",
+        )
+        .execute(&mut *ddl)
+        .await
+        .unwrap();
+        let failed = run().await.unwrap_err();
+        assert!(
+            matches!(failed, MigrateError::ViewLock { .. }),
+            "{failed:?}"
+        );
+        ddl.rollback().await.unwrap();
+
         let done = run().await.unwrap();
-        assert_eq!(done.views, [Object::Relation("cx.wider".into())]);
+        let replaced = ["cx.wider", "cx.over"].map(|view| Object::Relation(view.into()));
+        assert_eq!(done.views, replaced);
         assert!(top().await);
         db.drop().await;
     }
