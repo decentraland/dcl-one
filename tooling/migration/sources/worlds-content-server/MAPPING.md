@@ -3,6 +3,11 @@
 Pinned at `decentraland/worlds-content-server@10af5255bb04` (migrations
 `0002`..`0031`). Runs after `places`. The steps run in this order.
 
+A spawn-only write advances `updated_at` without changing `settings_version`.
+For equal versions the `world` step keeps a newer local non-null spawn and
+its timestamp across replays. The remaining fields and access lists still
+load. A bare local row without a spawn and a mirrored row take the import.
+
 | Step | Upstream | Target | Rule |
 | --- | --- | --- | --- |
 | `world` | `worlds` | `worlds.worlds`, `world_permissions` (`access`), `world_access_communities` | One row per `lower(name)`. A lowercase spelling wins over a mixed-case one, otherwise the newest wins. The row is imported as local (`mirror_source` NULL). The `access` JSONB is split into `access_type`, `access_secret_hash` (the bcrypt hash, verified the same way by the node) and `access_nft`. A restricted setting with no secret or nft, or with an unknown type, becomes an empty `allow-list`, so it fails closed; the load prints a notice with their count and up to 20 names. `access.wallets` and `access.communities` (UUIDs only) replace the world's `access` grants and community rows. A local world whose settings the node changed after upstream last did (a newer `updated_at` and a higher `settings_version`) is left alone with its access lists, and counted in a notice; mirrored rows are always replaced. A `content_rating` outside `RP/E/T/A/R` becomes NULL; `categories` is capped at 20. |

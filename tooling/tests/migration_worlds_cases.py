@@ -179,6 +179,31 @@ class WorldsMigrationCases:
         self.assertEqual(self.sql(db, "SELECT address FROM worlds.world_permissions WHERE world_name = 'kept.dcl.eth';")
                          .strip(), x)
 
+    def test_world_replay_keeps_a_newer_spawn_only_edit_until_upstream_changes_again(self):
+        db = self.world_fixture('worlds_spawn_replay')
+        load = self.world_stage() + self.migration_sql('worlds-content-server', 'world', 'load')
+        self.sql(db, """INSERT INTO public.worlds (name, spawn_coordinates, settings_version, created_at, updated_at)
+            VALUES ('entrance.dcl.eth', '1,0', 7, '2026-01-01', '2026-01-02'),
+                   ('bare.dcl.eth', '2,0', 0, '2026-01-01', '2026-01-02');
+            INSERT INTO worlds.worlds (name, updated_at) VALUES ('bare.dcl.eth', '2026-01-03');""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, 'SELECT spawn_coordinates FROM worlds.worlds ORDER BY name;').splitlines(),
+                         ['2,0', '1,0'])
+
+        # A signed spawn-only write advances updated_at without bumping settings_version.
+        self.sql(db, """UPDATE worlds.worlds SET spawn_coordinates = '3,0', updated_at = '2026-01-03'
+            WHERE name = 'entrance.dcl.eth';""")
+        read = """SELECT spawn_coordinates, settings_version, updated_at::date FROM worlds.worlds
+                  WHERE name = 'entrance.dcl.eth';"""
+        for _ in range(2):
+            self.sql(db, load)
+            self.assertEqual(self.sql(db, read).strip(), '3,0\t7\t2026-01-03')
+
+        self.sql(db, """UPDATE public.worlds SET spawn_coordinates = '4,0', updated_at = '2026-01-04'
+            WHERE name = 'entrance.dcl.eth';""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '4,0\t7\t2026-01-04')
+
     def test_world_import_access_changes_advance_host_revision_only_for_access(self):
         db = self.world_fixture('worlds_host_access_revision')
         load = self.migration_sql('worlds-content-server', 'world', 'load')

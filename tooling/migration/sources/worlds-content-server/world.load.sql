@@ -26,9 +26,8 @@ DO $coerced$ DECLARE n bigint; names text; BEGIN
     'worlds-content-server/world: % worlds had an unknown or incomplete access setting and became empty allow-lists: %', n, names;
   END IF; END $coerced$;
 
--- The worlds this batch writes: new, mirrored, or local rows whose settings
--- the node did not change after upstream's row (settings_version bumps on
--- every settings write; a bare row from a grant edit keeps 0).
+-- Keep newer local versioned settings together with their access lists.
+-- A spawn-only edit does not bump settings_version, so handle it separately below.
 CREATE TEMP TABLE wcs_world_apply AS
 SELECT s.name
 FROM stage s LEFT JOIN worlds.worlds w ON w.name = s.name
@@ -80,7 +79,15 @@ ON CONFLICT (name) DO UPDATE SET
     access_type = EXCLUDED.access_type,
     access_secret_hash = EXCLUDED.access_secret_hash,
     access_nft = EXCLUDED.access_nft,
-    spawn_coordinates = EXCLUDED.spawn_coordinates,
+    -- Retain the timestamp too, or a second replay would undo the edit.
+    -- A bare row from a grant edit has no spawn and still takes the import.
+    (spawn_coordinates, updated_at) = (
+        SELECT CASE WHEN keep_spawn THEN w.spawn_coordinates ELSE EXCLUDED.spawn_coordinates END,
+               CASE WHEN keep_spawn THEN w.updated_at ELSE EXCLUDED.updated_at END
+        FROM (SELECT w.mirror_source IS NULL AND w.spawn_coordinates IS NOT NULL
+                 AND w.settings_version = EXCLUDED.settings_version
+                 AND w.updated_at > EXCLUDED.updated_at AS keep_spawn) AS local_edit
+    ),
     title = EXCLUDED.title,
     description = EXCLUDED.description,
     content_rating = EXCLUDED.content_rating,
@@ -91,8 +98,7 @@ ON CONFLICT (name) DO UPDATE SET
     thumbnail_hash = EXCLUDED.thumbnail_hash,
     settings_version = greatest(w.settings_version, EXCLUDED.settings_version),
     mirror_source = NULL,
-    created_at = EXCLUDED.created_at,
-    updated_at = EXCLUDED.updated_at;
+    created_at = EXCLUDED.created_at;
 
 -- The allow-list wallets are `access` grants; the row carries the whole list,
 -- so the world's set is replaced (with their parcel rows, by cascade).
