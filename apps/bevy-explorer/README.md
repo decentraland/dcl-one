@@ -97,6 +97,7 @@ events carry `deployment=dcl_dev` and retain `environment=dev`.
 | `bevy-explorer-ci.yml` | Selected engine checks and consumer build dependencies | Web app, tested Linux headless package, platform packages and APIs/Sites images, the `benchmark` runner for each *Test Suite* platform (Windows, macOS, Linux) |
 | `bevy-explorer-benchmark-dispatch.yml` | After successful PR CI, rechecks the current head and web artifact ID, then automatically dispatches the PR-versus-main benchmark through `dcl-perf-dispatch` | Link to the private run in the hosted job summary. See the [benchmark guide](../../rendering/bevy-explorer/docs/guidelines/benchmark.md). |
 | `bevy-explorer-ci-status.yml` | After each `bevy-explorer-ci.yml` run of a PR that selected an explorer job | The *Build* and *Tests* sections of the PR's [CI status comment](#bevy-explorer-ci-status) |
+| `main-ci-alerts.yml` | After each push run of `bevy-explorer-ci.yml` on `main` that passes or fails, re-runs included; by hand as a dry run | A Slack message (`SLACK_CI_ALERTS_WEBHOOK`) when a job starts failing, while `main` stays red (after 4, 8 and 16 failed runs) and when it recovers |
 | `bevy-explorer-scenes.yml` | Graphical scene tests (main pushes, nightly 03:17 UTC, manual) | Verdict, logs, screenshots |
 | `bevy-explorer-desktop.yml` | Manual Linux/Windows AMD64 packaging | Desktop archives |
 | `bevy-explorer-headless-build.yml` | Reusable platform compilation; Windows, macOS and Linux ARM64 run beside Linux smoke | Engine + sidecar archives; platform npm tarballs |
