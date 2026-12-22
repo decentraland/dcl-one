@@ -179,7 +179,8 @@ impl From<GrantError> for HandshakeOutcome {
     }
 }
 
-/// What the WebTransport host dropped before the server saw it.
+/// What the WebTransport host dropped: stale inbound datagrams, outbound datagrams and messages
+/// over their size cap, and sessions refused because the host was full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WtDrop {
     DatagramStale,

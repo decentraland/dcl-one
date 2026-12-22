@@ -10,6 +10,8 @@ This page does not list every family Pulse registers. These have no section here
 `pulse_scene_listener_aoi_clipped_total`, `pulse_scene_listener_parcels`,
 `pulse_statistics_members`, `pulse_statistics_members_change_bytes`,
 `pulse_statistics_checkpoint_bytes` and `pulse_statistics_forced_recoveries_total`.
+`pulse_cluster_lookups_total` counts only decoded plain cluster lookups, so it is not the
+denominator for `pulse_cluster_lookups_refused_total`, which covers all four lookup kinds.
 
 The C# server exported its series with a `dcl_pulse_` prefix. Every series here starts with
 `pulse_`: a query that selected `dcl_pulse_<name>` selects `pulse_<name>`, unless the table below
@@ -90,10 +92,11 @@ carries an application relay field (join, leave or send; fields 12 to 14) over 4
 over-cap frame like any other. Only when the cap is raised above 4096 does such a message reach
 the server; it is then counted and ends the connection at once.
 
-`pulse_webtransport_drops_total{kind}` counts what the WebTransport host dropped: `datagram_stale`,
-`datagram_oversize`, `message_oversize`, and `refused_full`, a session refused because the host was
-full, which also counts as `pulse_disconnects_total{reason="server_full"}`. These series are
-recorded once per base tick.
+`pulse_webtransport_drops_total{kind}` counts what the WebTransport host dropped: `datagram_stale`
+(an inbound datagram), `datagram_oversize` and `message_oversize` (outbound sends over their size
+cap, so a server-side problem, not client abuse), and `refused_full`, a session refused because
+the host was full, which also counts as `pulse_disconnects_total{reason="server_full"}`. These
+series are recorded once per base tick.
 
 ## Transport traffic
 
@@ -274,9 +277,9 @@ admitted: one refused afterwards (the server is full, or the pre-auth limit) cou
 `pulse_simulation_tick_overruns_total` counts base ticks whose simulation work took strictly longer
 than the base tick period. The duration is the one `pulse_simulation_tick_duration_seconds` records.
 The Rust and C# overrun counts are not directly comparable. Rust times more work per tick, which
-pushes its count up; it takes one sample per base tick, which pulls it down. With
-`MissedTickBehavior::Burst` a saturated loop shows up in `pulse_simulation_tick_delay_seconds`
-rather than as overruns.
+pushes its count up; it takes one sample per base tick, which pulls it down. Missed ticks are not
+replayed (`MissedTickBehavior::Delay`), so a saturated loop counts an overrun on every tick, while
+`pulse_simulation_tick_delay_seconds` shows only how late each tick started and does not accumulate.
 
 `pulse_recovery_pending_operations` is the takeover operations still awaiting completion across the
 retained recovery records, and `pulse_recovery_capacity_blocked` is 1 while recovery capacity blocks
@@ -318,7 +321,7 @@ parts), `process_resident_memory_bytes` (the working set on Windows) and
 | `ip_limit_refused_total{class}` | `pulse_disconnects_total{reason="ip_connection_limit_exceeded"}` and `{reason="scene_listener_ip_limit_exceeded"}` | replaced | One reason for each class. |
 | `banned_refused_total` | `pulse_disconnects_total{reason="banned"}` | replaced | Also counts a connected wallet banned later. |
 | `handshake_replay_rejected_total` | `pulse_disconnects_total{reason="handshake_replay_rejected"}` | replaced | |
-| `input_rate_throttled_total` | `pulse_disconnects_total{reason="input_rate_exceeded"}` | replaced | |
+| `input_rate_throttled_total` | `pulse_messages_ignored_total{reason="input_rate"}` and `pulse_disconnects_total{reason="input_rate_exceeded"}` | replaced | The first counts each dropped input. The second counts connections ended for sustained overflow, or for sending too much while a handshake was held. |
 | `discrete_event_throttled_total` | `pulse_disconnects_total{reason="discrete_event_rate_exceeded"}` | replaced | |
 | `field_validation_failed_total` | `pulse_disconnects_total{reason=~"invalid_.*_field"}` | replaced | Matches the input, emote, teleport, handshake and scene-listener reasons. |
 | `handshake_attempts_exceeded_total` | `pulse_handshakes_total{outcome="attempts_exceeded"}` | replaced | The peer is then disconnected with `auth_failed`; the outcome tells this cause apart from the others. |
