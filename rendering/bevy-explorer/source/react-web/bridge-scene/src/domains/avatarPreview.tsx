@@ -890,6 +890,8 @@ async function fitAvatar(ctx: Ctx, request: NonNullable<PreviewZoomRequest['fit'
   if (avatarEntity == null || rect == null || region !== 'avatarPreview' || disposeIn > 0) return cancel()
   pendingFit = cancel
   const current = (): boolean => pendingFit === cancel
+  // A measured Fit changes focus and zoom together when the bounds arrive.
+  const target = shopStage == null ? FRAMING.body : framingTo
   let value = fallback
   if (BevyApi.getAvatarTurnBounds != null) {
     while (current() && showLoad != null && !showLoad.done) await waitFrames(1)
@@ -900,14 +902,14 @@ async function fitAvatar(ctx: Ctx, request: NonNullable<PreviewZoomRequest['fit'
       if (!current()) return
       // One-shot emotes can end without a stop message from the HUD.
       if (!AvatarShape.getOrNull(avatar)?.expressionTriggerId) measuredTurn = bounds
-      if (bounds != null) value = turnZoom(bounds, framingTo, CAMERA_PITCH, rect, fit, request) ?? fallback
+      if (bounds != null) value = turnZoom(bounds, target, CAMERA_PITCH, rect, fit, request) ?? fallback
     } catch {
       if (!current()) return
       measuredTurn = null
     }
   }
   pendingFit = undefined
-  resetView(framingTo)
+  resetView(target)
   zoom = value
   zoomShift = 0
   applyFraming(framing)
@@ -1036,7 +1038,10 @@ export function registerAvatarPreview(ctx: Ctx): void {
     if (msg.outfitChanged) {
       syncShape()
       if ((userView || to !== framingTo || pendingFit) && shownLoaded && showLoad != null && !showLoad.done) showLoad.holdReset = true
-    } else if (showLoad?.holdReset && to !== framingTo) showLoad.holdReset = false
+    } else if (showLoad?.holdReset) {
+      showLoad.holdReset = false
+      applyFraming(framing)
+    }
     cancelFit()
     if (to === framingTo && !userView) return
     scrollTarget = null
@@ -1289,13 +1294,12 @@ export async function captureAvatarThumbnail(): Promise<string | null> {
 async function takeThumbnail(): Promise<string | null> {
   if (stage !== 'backpack' || avatarEntity == null || cameraEntity == null || BevyApi.consoleCommand == null) return null
   const camera = cameraEntity
-  // An outfit can replace the avatar during capture. The camera belongs to the open preview.
-  const current = (): boolean => stage === 'backpack' && cameraEntity === camera
-  if (standbyEntity != null) {
-    const requested = lastShapeKey
-    await lookShown()
-    if (!current() || shownKey !== requested) return null
-  }
+  syncShape()
+  const requested = lastShapeKey
+  // The camera can outlive an outfit. Only save a picture of the requested look.
+  const current = (): boolean => stage === 'backpack' && cameraEntity === camera && shownKey === requested && lastShapeKey === requested
+  if (showLoad != null) await lookShown()
+  if (!current()) return null
   const turned = Transform.get(avatarEntity).rotation
   const yaw = (2 * Math.atan2(turned.y, turned.w) * 180) / Math.PI - 180
   return await pictureOf(CAPTURE_LAYER, yaw, current)

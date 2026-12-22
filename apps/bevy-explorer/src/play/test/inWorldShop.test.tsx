@@ -1962,10 +1962,10 @@ describe('in-world shop', () => {
     await userEvent.click(fit)
     expect(props.zoom).toHaveBeenLastCalledWith(PREVIEW_MIN_ZOOM, 0.5)
     await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
-    expect(props.zoom).toHaveBeenLastCalledWith(1, 0.5)
+    expect(props.zoom).toHaveBeenLastCalledWith(1, 0.5, 'outfit')
     await userEvent.click(fit)
     await userEvent.click(screen.getByRole('button', { name: 'TAKE OFF' }))
-    expect(props.zoom).toHaveBeenLastCalledWith(1, 0.5)
+    expect(props.zoom).toHaveBeenLastCalledWith(1, 0.5, 'outfit')
   })
 
   it('tries an item on over the current look and takes it off again, then restores the look on close', async () => {

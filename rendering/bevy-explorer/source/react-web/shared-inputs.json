@@ -13994,7 +13994,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
-      "sha256": "c113c876bfea4c1f12572ac5e0620a3261c31506bf78bf1cd6137219129f29fb"
+      "sha256": "70f629931a2f5cbc1adf1130e10cf3ef153408d9230315cb3355029bd3d5bbee"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bindings.ts",
@@ -14342,7 +14342,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarPreviewShop.test.ts",
-      "sha256": "e39d512166b2d2b60b4b5bf838346c3b7b9004df9e2820b47c5c80a3014a5c53"
+      "sha256": "94b612e5af4a31c6bdfa271b1eb40a34cd02566d60d3c1bc4650486d754ebf58"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
@@ -17834,7 +17834,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "sha256": "834a4de3744cf42b9666bd9144e9cd9b68f92eadecd6a654ab9ad013bf2f8ac5"
+      "sha256": "4670a0df7e37318c7c2f861dc80951e0ebabc7b23f92a5d0775cab44414431d4"
     },
     {
       "path": "library/ui/apps/hud/features/engine/BootProgress.module.css",
@@ -18694,7 +18694,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "6bb540b8c12630797db784ac5dfdbb977111781e293840d0495567d3910d0a97"
+      "sha256": "aedb5dc2e07521c5738eb2af73dc0a26dfd8bf3297022cf4d6afee72cd21e066"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19030,7 +19030,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/avatarDragSurface.test.tsx",
-      "sha256": "f15461325e7507a56fbb6279b8e8c7d7e7b1e9f90e4ba24b8db37dbe0770d975"
+      "sha256": "8190705521186bac35151a1716d575491e1f5aa1390ccd6c67bf8887ae2ceddc"
     },
     {
       "path": "library/ui/apps/hud/test/avatarTurner.test.ts",
@@ -19798,7 +19798,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
-      "sha256": "ecb92ac4a1c9681f3b345afd3b22819aa5a4b65620158f38d3e192771134a9c2"
+      "sha256": "d23e5df9a22c54aebb0617361d4221b11465951672a79cd9e32098c500b3012f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",

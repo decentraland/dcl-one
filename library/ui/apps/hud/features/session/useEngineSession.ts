@@ -1734,6 +1734,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     driverRef.current?.send({ kind: 'getCommunities' })
   }, [])
   const [signinStageReady, setSigninStageReady] = useState(false)
+  const fitTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
   const fitReply = useRef<{ requestId: number; applied: (value: number, cancelled?: boolean) => void } | null>(null)
   const [avatarPreviewReady, setAvatarPreviewReady] = useState(false)
   const previewOpen = useRef(false)
@@ -3291,6 +3292,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'previewFitted':
           if (fitReply.current?.requestId === msg.requestId) {
+            fitTimer.clear()
             fitReply.current.applied(msg.zoom, msg.cancelled)
             fitReply.current = null
           }
@@ -5130,12 +5132,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       const fit = request
       const requestId = nextRequestId()
       fitReply.current = { requestId, applied: fit.applied }
+      // A bridge reload can lose the reply. Let the player try again.
+      fitTimer.start(() => {
+        if (fitReply.current?.requestId !== requestId) return
+        fitReply.current = null
+        fit.applied(zoom, true)
+      })
       driverRef.current?.send({ kind: 'previewZoom', zoom, anchor, fit: { requestId, panel: fit.panel, inset: fit.inset } })
     } else {
+      fitTimer.clear()
       fitReply.current = null
       driverRef.current?.send({ kind: 'previewZoom', zoom, anchor, ...(request === 'outfit' && { outfitChanged: true }) })
     }
-  }, [])
+  }, [fitTimer])
   const scrollPreview = useCallback((delta: number) => {
     driverRef.current?.send({ kind: 'previewScroll', delta })
   }, [])
@@ -5761,6 +5770,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       if (region === 'avatarPreview') {
         setAvatarPreviewRect(rect)
         if (rect == null) {
+          fitTimer.clear()
           fitReply.current = null
           previewOpen.current = false
           setPreviewIsBase(null)
@@ -5787,7 +5797,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }
       driverRef.current?.send({ kind: 'engineViewport', region, rect, dpr, ...(focus != null && rect != null ? { focus } : {}), ...(clip != null && rect != null ? { clip } : {}) })
     },
-    [previewReadyFallback, expectMinimapCamera]
+    [fitTimer, previewReadyFallback, expectMinimapCamera]
   )
   const setLobbyStage = useCallback((options: { preset?: string; idleEmotes?: boolean }) => {
     lobbyStageOptions.current = { ...lobbyStageOptions.current, ...options }

@@ -501,6 +501,44 @@ describe('camera timing when a wearable changes', () => {
     }
   })
 
+  it('releases the view for a second category with the same framing', async () => {
+    const page = await dressed(null)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.wear('urn:hat')
+    page.equipReset()
+    page.emit({ kind: 'previewFocus', focus: 'head', outfitChanged: true } as PageToScene)
+    page.frame(1)
+    expect(page.camera()).toBeCloseTo(BODY / PREVIEW_MIN_ZOOM)
+    page.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
+    expect(page.camera()).toBeCloseTo(HEAD)
+  })
+
+  it.each(['failed', 'replaced'])('never stores a different outfit’s picture when the requested one is %s', async (cause) => {
+    const page = await dressed(null)
+    const { captureAvatarThumbnail } = await import('../../bridge-scene/src/domains/avatarPreview')
+    api.consoleCommand = vi.fn().mockResolvedValue('PNG')
+    try {
+      if (cause === 'failed') {
+        page.wear('urn:failed')
+        page.report(2, 3)
+      }
+      const picture = captureAvatarThumbnail()
+      await tick()
+      if (cause === 'replaced') {
+        page.wear('urn:replacement')
+        page.report(2, 4)
+      }
+      for (let i = 0; i < 8; i++) {
+        page.frame(1 / 60)
+        await tick()
+      }
+      expect(await picture).toBeNull()
+      expect(api.consoleCommand).not.toHaveBeenCalled()
+    } finally {
+      delete api.consoleCommand
+    }
+  })
+
   it('releases a pending Fit when the selected category also frames the whole body', async () => {
     const page = await dressed(null)
     api.getAvatarTurnBounds = vi.fn().mockResolvedValue(wide)
@@ -575,7 +613,6 @@ describe('camera timing when a wearable changes', () => {
     page.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
     page.frame(1)
     expect(page.camera()).toBeCloseTo(HEAD)
-    page.emit({ kind: 'previewFocus', focus: 'body' } as PageToScene)
     page.emit({ kind: 'previewZoom', zoom: 1, anchor: 0.5, fit: { requestId: 8, panel: WINDOW, inset: 32 } } as PageToScene)
     page.wear('urn:hat')
     page.emit({ kind: 'previewFocus', focus: 'head', outfitChanged: true } as PageToScene)

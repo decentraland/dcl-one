@@ -36,6 +36,23 @@ describe('wearables domain', () => {
     expect(h.driver.last('previewZoom')).toMatchObject({ zoom: 1, outfitChanged: true })
   })
 
+  it('releases Fit if the bridge loses the reply and ignores a late response', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    const applied = vi.fn()
+    vi.useFakeTimers()
+    try {
+      act(() => h.session().backpack.zoom(1, 0.5, { panel: { x: 0, y: 0, width: 300, height: 500 }, inset: 32, applied }))
+      const requestId = h.driver.last('previewZoom')!.fit!.requestId
+      act(() => vi.advanceTimersByTime(BRIDGE_CALL_TIMEOUT_MS))
+      expect(applied).toHaveBeenCalledWith(1, true)
+      h.driver.emit({ kind: 'previewFitted', requestId, zoom: 0.5 })
+      expect(applied).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('opening the backpack fetches wearables + emotes once', async () => {
     const h = renderSession()
     await enterAsGuest(h)

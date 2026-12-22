@@ -149,10 +149,10 @@ export function AvatarDragSurface({
     if (fitting.current != null) return
     clearCameraInput()
     const scale = fitAtNormalSize ? 1 : PREVIEW_MIN_ZOOM
-    framePreview?.(true)
     const surface = self.current
     const panel = surface?.getBoundingClientRect()
     if (!surface?.offsetHeight || !panel?.width || !panel.height) {
+      framePreview?.(true)
       fitted.current = framePreview != null
       zoom.current = sent.current = scale
       onZoom?.(scale, 0.5)

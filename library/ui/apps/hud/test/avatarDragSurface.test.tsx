@@ -118,7 +118,7 @@ describe('AvatarDragSurface', () => {
     el.getBoundingClientRect = () => new DOMRect(0, 0, 240, 400)
     fireEvent.click(view.getByRole('button', { name: 'Fit avatar in view' }))
     act(() => onZoom.mock.calls[0][2].applied(1))
-    expect(framePreview).toHaveBeenLastCalledWith(true)
+    framePreview.mockClear()
     fireEvent.wheel(el, { deltaY: -100 })
     await waitFor(() => expect(framePreview).toHaveBeenLastCalledWith(false))
     expect(onScroll).not.toHaveBeenCalled()
