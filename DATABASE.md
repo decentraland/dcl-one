@@ -5505,12 +5505,20 @@ the scheduling write fails the pass and the existing job backoff applies.
 Run `catalyst schema migrate` before deploying the new worker. The additive
 object pass creates the failure table, which older workers ignore.
 
-The favorite-discount announcement (`shop::coupons::favorites`) reads a user's
+On each wake or five-minute fallback, `shop::coupons::favorites` classifies
+unannounced coupons in one PostgreSQL snapshot. The statement closes terminal
+coupons and selects up to 20 eligible ones, in order of fewest attempts,
+largest discount, earliest `effective_since` and coupon ID. Future starts and
+deferred retries stay eligible for later passes. Only the selected page
+needs catalogue lookups.
+
+The favorite-discount announcement reads a user's
 recent `item_discounted` notices and inserts the new ones in one transaction
 that first takes `pg_advisory_xact_lock(hashtext('favorite-discount-caps'))`,
 so the daily cap and the item cooldown are read after any announcement it
-waited for. One lock for every announcement: the job runs one at a time, and
-the lock is held for one coupon's read and insert.
+waited for. The lock covers one coupon's read and insert. Both terminal
+closure and delivery preserve the first committed announcement time, even
+if another pass selected the same coupon before waiting for a lock.
 
 ## Notification writer
 
