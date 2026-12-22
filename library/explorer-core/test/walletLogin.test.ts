@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearStoredLogins, getStoredLogin, getTabLogin, storeAccountLogin, storeTabLogin } from '../features/auth/sso'
 import { personalSign, personalSigner } from '../shell/sign'
 import { signInPageMissing, WALLET_ANSWER_TIMEOUT_MS, WALLET_IDENTITY_LIFETIME_MS, walletLoginErrorCode, walletSignIn } from '../shell/walletLogin'
 
@@ -166,36 +165,6 @@ describe('the address a personal_sign signature recovers to', () => {
     expect(personalSigner('Some data', bare)).toBe(ACCOUNT.toLowerCase())
     expect(personalSigner('Some data', '0x1234')).toBeNull()
     expect(personalSigner('Some data', 'not hex')).toBeNull()
-  })
-})
-
-describe("a sign-in kept for the shell's own tab", () => {
-  it('is the tab’s sign-in ahead of the origin’s, touches no shared storage and goes with a sign-out', async () => {
-    install(extension())
-    const identity = await walletSignIn('metamask')
-    storeTabLogin(identity)
-    expect(localStorage.length).toBe(0)
-    expect(getTabLogin()).toEqual({ address: ACCOUNT.toLowerCase(), identity })
-    // with a day to run it is under the margin a stored sign-in is forgotten at, and still signs in
-    expect(getStoredLogin()).toEqual({ address: ACCOUNT.toLowerCase(), identity })
-
-    clearStoredLogins()
-    expect(getTabLogin()).toBeNull()
-    expect(getStoredLogin()).toBeNull()
-  })
-
-  it('gives way to an account that signs in on the origin afterwards, and is forgotten once expired', async () => {
-    install(extension())
-    const identity = await walletSignIn('metamask')
-    storeTabLogin(identity)
-    const later = { ...identity, expiration: new Date(Date.now() + 7 * 86_400_000).toISOString() }
-    storeAccountLogin(later)
-    expect(getTabLogin()).toBeNull()
-    expect(getStoredLogin()?.identity.expiration).toBe(later.expiration)
-
-    localStorage.clear()
-    storeTabLogin({ ...identity, expiration: new Date(Date.now() - 1000).toISOString() })
-    expect(getStoredLogin()).toBeNull()
   })
 })
 

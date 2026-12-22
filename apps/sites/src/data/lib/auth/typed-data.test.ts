@@ -7,7 +7,7 @@ import { collectionV2, ERC721_ABI } from "@shop/market/lib/contracts";
 import { markMagicSession } from "./magic-session";
 import { playShopWallet } from "./shop-wallet";
 import { recordSignIn } from "./signin-kind";
-import { signTypedData } from "./typed-data";
+import { managedSignIn, signedInAs, signTypedData } from "./typed-data";
 import { setThirdwebSession } from "./thirdweb";
 
 const magic = vi.hoisted(() => ({ isLoggedIn: vi.fn(), request: vi.fn() }));
@@ -164,6 +164,19 @@ describe("the wallet for gifts in the web Explorer", () => {
     expect(window.ethereum?.request).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a string", "yes"],
+    ["a number", 1],
+  ] as const)("rejects a social session whose login answer is %s, not exactly true, before signing", async (_, loggedIn) => {
+    recordSignIn(sender, "managed");
+    markMagicSession();
+    magic.isLoggedIn.mockResolvedValue(loggedIn);
+    magic.request.mockResolvedValue([sender]);
+    await expect(signGift()).rejects.toMatchObject({ code: 4100 });
+    expect(magic.request).not.toHaveBeenCalled();
+    expect(window.ethereum?.request).not.toHaveBeenCalled();
+  });
+
   it("stops if the site signs out while Magic checks its account", async () => {
     recordSignIn(sender, "managed");
     markMagicSession();
@@ -185,5 +198,100 @@ describe("the wallet for gifts in the web Explorer", () => {
     setThirdwebSession(null);
     await expect(signGift(emailWallet)).rejects.toMatchObject({ code: 4100 });
     expect(window.ethereum?.request).not.toHaveBeenCalled();
+  });
+});
+
+describe("the sign-in a confirmation is held to", () => {
+  const account = "0x1111111111111111111111111111111111111111";
+
+  it("holds while its thirdweb session lasts, and ends for good on a new one of the same account or a sign-out", () => {
+    recordSignIn(account, "managed");
+    setThirdwebSession({ token: "example-session-1", address: account });
+    const renewed = signedInAs(account);
+    const signedOut = signedInAs(account);
+    expect([renewed(), signedOut()]).toEqual([true, true]);
+    setThirdwebSession({ token: "example-session-2", address: account });
+    expect(renewed()).toBe(false);
+    setThirdwebSession({ token: "example-session-1", address: account });
+    expect(renewed()).toBe(false);
+    setThirdwebSession(null);
+    expect(signedOut()).toBe(false);
+  });
+
+  it("holds while its Magic sign-in lasts, and ends on the next one or on a thirdweb session taking over", () => {
+    recordSignIn(account, "managed");
+    markMagicSession();
+    const next = signedInAs(account);
+    const takenOver = signedInAs(account);
+    expect([next(), takenOver()]).toEqual([true, true]);
+    setThirdwebSession({ token: "example-session-1", address: account });
+    expect(takenOver()).toBe(false);
+    setThirdwebSession(null);
+    markMagicSession();
+    expect(next()).toBe(false);
+  });
+
+  it("holds for a browser wallet's account, which has no sign-in here to change", () => {
+    const held = signedInAs(account);
+    setThirdwebSession({ token: "example-session-1", address: "0x2222222222222222222222222222222222222222" });
+    expect(held()).toBe(true);
+  });
+});
+
+describe("a confirmed operation's signature, held to the sign-in it began under", () => {
+  const from = "0x1111111111111111111111111111111111111111";
+  const answering = (signature: string, during: () => void = () => {}) =>
+    vi.fn(async () => {
+      during();
+      return new Response(JSON.stringify({ signature }));
+    });
+
+  it("is made by that thirdweb session alone, and not handed back once another took its place", async () => {
+    recordSignIn(from, "managed");
+    setThirdwebSession({ token: "example-session-1", address: from });
+    const first = managedSignIn(from);
+    const proxy = answering("0xenc");
+    vi.stubGlobal("fetch", proxy);
+    await expect(signTypedData(META_TX, from, { live: () => true, signIn: first })).resolves.toBe("0xenc");
+    // A new sign-in of the same account before the signer is asked: nothing is asked.
+    setThirdwebSession({ token: "example-session-2", address: from });
+    await expect(signTypedData(META_TX, from, { live: () => true, signIn: first })).rejects.toMatchObject({ code: 4100 });
+    expect(proxy).toHaveBeenCalledTimes(1);
+    // One while the proxy signs: what it answers is dropped.
+    const second = managedSignIn(from);
+    vi.stubGlobal("fetch", answering("0xlate", () => setThirdwebSession({ token: "example-session-3", address: from })));
+    await expect(signTypedData(META_TX, from, { live: () => true, signIn: second })).rejects.toMatchObject({ code: 4100 });
+  });
+
+  it("is made by that Magic sign-in alone: a thirdweb session or the next Magic sign-in during its proof stops it", async () => {
+    recordSignIn(from, "managed");
+    for (const during of [() => setThirdwebSession({ token: "example-session-1", address: from }), () => markMagicSession()]) {
+      setThirdwebSession(null);
+      markMagicSession();
+      const pinned = managedSignIn(from);
+      magic.isLoggedIn.mockResolvedValue(true);
+      magic.request.mockReset().mockImplementationOnce(async () => {
+        during();
+        return [from];
+      });
+      await expect(signTypedData(META_TX, from, { live: () => true, signIn: pinned })).rejects.toMatchObject({ code: 4100 });
+      expect(magic.request).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("takes a confirmation only whole: its end without the sign-in it was confirmed under doesn't compile", () => {
+    // @ts-expect-error a confirmed signature names the sign-in it was confirmed under
+    const half = () => signTypedData(META_TX, from, { live: () => true });
+    expect(half).toBeTypeOf("function");
+  });
+
+  it("asks nothing with no sign-in to hold to, never the developer identity, nor once its confirmation ended", async () => {
+    const proxy = answering("0xenc");
+    vi.stubGlobal("fetch", proxy);
+    await expect(signTypedData(META_TX, from, { live: () => true, signIn: null })).rejects.toMatchObject({ code: 4100 });
+    recordSignIn(from, "managed");
+    setThirdwebSession({ token: "example-session-1", address: from });
+    await expect(signTypedData(META_TX, from, { live: () => false, signIn: managedSignIn(from) })).rejects.toMatchObject({ name: "ReviewEndedError" });
+    expect(proxy).not.toHaveBeenCalled();
   });
 });
