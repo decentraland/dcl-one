@@ -199,10 +199,52 @@ class WorldsMigrationCases:
             self.sql(db, load)
             self.assertEqual(self.sql(db, read).strip(), '3,0\t7\t2026-01-03')
 
-        self.sql(db, """UPDATE public.worlds SET spawn_coordinates = '4,0', updated_at = '2026-01-04'
+        # Other upstream fields can change after the local edit without changing the source spawn.
+        wallet = '0x' + 'a' * 40
+        self.sql(db, f"""UPDATE public.worlds SET title = 'Retitled', updated_at = '2026-01-04',
+            access = '{{"type":"allow-list","wallets":["{wallet}"]}}' WHERE name = 'entrance.dcl.eth';""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, """SELECT spawn_coordinates, title, access_type FROM worlds.worlds
+            WHERE name = 'entrance.dcl.eth';""").strip(), '3,0\tRetitled\tallow-list')
+        self.assertEqual(self.sql(db, "SELECT address FROM worlds.world_permissions WHERE permission = 'access';")
+                         .strip(), wallet)
+
+        self.sql(db, """UPDATE public.worlds SET spawn_coordinates = '4,0', updated_at = '2026-01-05'
             WHERE name = 'entrance.dcl.eth';""")
         self.sql(db, load)
-        self.assertEqual(self.sql(db, read).strip(), '4,0\t7\t2026-01-04')
+        self.assertEqual(self.sql(db, read).strip(), '4,0\t7\t2026-01-05')
+
+    def test_world_replay_imports_an_upstream_spawn_after_an_unrelated_local_write(self):
+        db = self.world_fixture('worlds_spawn_publish')
+        load = self.world_stage() + self.migration_sql('worlds-content-server', 'world', 'load')
+        self.sql(db, """INSERT INTO public.worlds (name, spawn_coordinates, settings_version, created_at, updated_at)
+            VALUES ('published.dcl.eth', '1,0', 0, '2026-01-01', '2026-01-02');
+            INSERT INTO worlds.worlds (name, spawn_coordinates, updated_at)
+            VALUES ('published.dcl.eth', '0,0', '2026-01-03');""")
+        read = 'SELECT spawn_coordinates FROM worlds.worlds;'
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '1,0')
+
+        # Republishing a scene advances updated_at but keeps the existing spawn and version.
+        self.sql(db, """UPDATE public.worlds SET spawn_coordinates = '4,0', updated_at = '2026-01-04';
+            UPDATE worlds.worlds SET updated_at = '2026-01-05';""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '4,0')
+
+        # Both sides changed the spawn, with the local edit later.
+        self.sql(db, """UPDATE public.worlds SET spawn_coordinates = '5,0', updated_at = '2026-01-06';
+            UPDATE worlds.worlds SET spawn_coordinates = '6,0', updated_at = '2026-01-07';""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '6,0')
+        self.assertEqual(self.sql(db, 'SELECT spawn_coordinates FROM dcl_migration.world_spawn_loaded;')
+                         .strip(), '4,0')
+
+        # Recreating the target World should not inherit its predecessor's edit.
+        self.sql(db, """DELETE FROM worlds.worlds;
+            INSERT INTO worlds.worlds (name, spawn_coordinates, created_at, updated_at)
+            VALUES ('published.dcl.eth', '0,0', '2026-01-08', '2026-01-08');""")
+        self.sql(db, load)
+        self.assertEqual(self.sql(db, read).strip(), '5,0')
 
     def test_world_import_access_changes_advance_host_revision_only_for_access(self):
         db = self.world_fixture('worlds_host_access_revision')

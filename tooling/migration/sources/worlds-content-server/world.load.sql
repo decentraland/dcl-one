@@ -79,14 +79,23 @@ ON CONFLICT (name) DO UPDATE SET
     access_type = EXCLUDED.access_type,
     access_secret_hash = EXCLUDED.access_secret_hash,
     access_nft = EXCLUDED.access_nft,
-    -- Retain the timestamp too, or a second replay would undo the edit.
-    -- A bare row from a grant edit has no spawn and still takes the import.
+    -- Republishing a scene or blocking a World also touches updated_at.
+    -- Only compare timestamps if both spawns diverged from the last import.
     (spawn_coordinates, updated_at) = (
         SELECT CASE WHEN keep_spawn THEN w.spawn_coordinates ELSE EXCLUDED.spawn_coordinates END,
-               CASE WHEN keep_spawn THEN w.updated_at ELSE EXCLUDED.updated_at END
-        FROM (SELECT w.mirror_source IS NULL AND w.spawn_coordinates IS NOT NULL
-                 AND w.settings_version = EXCLUDED.settings_version
-                 AND w.updated_at > EXCLUDED.updated_at AS keep_spawn) AS local_edit
+               CASE WHEN keep_spawn THEN greatest(w.updated_at, EXCLUDED.updated_at)
+                    ELSE EXCLUDED.updated_at END
+        FROM (SELECT EXISTS (
+            SELECT 1 FROM dcl_migration.world_spawn_loaded l
+            WHERE l.world_name = w.name AND l.created_at = w.created_at
+              AND l.created_at = EXCLUDED.created_at AND w.mirror_source IS NULL
+              AND w.settings_version = EXCLUDED.settings_version
+              AND w.spawn_coordinates IS NOT NULL
+              AND w.spawn_coordinates IS DISTINCT FROM EXCLUDED.spawn_coordinates
+              AND w.spawn_coordinates IS DISTINCT FROM l.spawn_coordinates
+              AND (EXCLUDED.spawn_coordinates IS NOT DISTINCT FROM l.spawn_coordinates
+                   OR w.updated_at > EXCLUDED.updated_at)
+        ) AS keep_spawn) AS local_edit
     ),
     title = EXCLUDED.title,
     description = EXCLUDED.description,
@@ -99,6 +108,17 @@ ON CONFLICT (name) DO UPDATE SET
     settings_version = greatest(w.settings_version, EXCLUDED.settings_version),
     mirror_source = NULL,
     created_at = EXCLUDED.created_at;
+
+-- A retained local edit must never become the baseline for the next replay.
+INSERT INTO dcl_migration.world_spawn_loaded AS l (world_name, created_at, spawn_coordinates)
+SELECT w.name, w.created_at, w.spawn_coordinates
+FROM stage s JOIN wcs_world_apply a ON a.name = s.name
+JOIN worlds.worlds w ON w.name = s.name
+WHERE w.spawn_coordinates IS NOT DISTINCT FROM s.spawn_coordinates
+ON CONFLICT (world_name) DO UPDATE SET
+    created_at = EXCLUDED.created_at,
+    spawn_coordinates = EXCLUDED.spawn_coordinates
+WHERE (l.created_at, l.spawn_coordinates) IS DISTINCT FROM (EXCLUDED.created_at, EXCLUDED.spawn_coordinates);
 
 -- The allow-list wallets are `access` grants; the row carries the whole list,
 -- so the world's set is replaced (with their parcel rows, by cascade).

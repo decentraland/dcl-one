@@ -3,10 +3,16 @@
 Pinned at `decentraland/worlds-content-server@10af5255bb04` (migrations
 `0002`..`0031`). Runs after `places`. The steps run in this order.
 
-A spawn-only write advances `updated_at` without changing `settings_version`.
-For equal versions the `world` step keeps a newer local non-null spawn and
-its timestamp across replays. The remaining fields and access lists still
-load. A bare local row without a spawn and a mirrored row take the import.
+The `world` step records each imported spawn in `dcl_migration.world_spawn_loaded`.
+For equal settings versions it compares the local and upstream spawns with that
+record. A changed, non-null local spawn survives when upstream still has the
+imported spawn. If both changed, the later `updated_at` wins, with ties going
+to upstream. A republish or block that only changes the local timestamp
+cannot hide an upstream edit. The other fields and access lists still load.
+
+Without a record for the same name and creation time, the first applicable
+import takes the upstream spawn. This includes upgrades from older loaders.
+Mirrored rows always take the import.
 
 | Step | Upstream | Target | Rule |
 | --- | --- | --- | --- |

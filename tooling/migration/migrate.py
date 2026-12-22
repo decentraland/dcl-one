@@ -205,6 +205,12 @@ CREATE TABLE IF NOT EXISTS dcl_migration.badge_catalog_loaded (
     id text PRIMARY KEY,
     fingerprint text NOT NULL
 );
+-- The spawn the world step last imported for this incarnation of the World.
+CREATE TABLE IF NOT EXISTS dcl_migration.world_spawn_loaded (
+    world_name text PRIMARY KEY,
+    created_at timestamp NOT NULL,
+    spawn_coordinates text
+);
 -- What world_permission wrote per grant; a grant revoked upstream is deleted only while the node
 -- row still holds these timestamps and parcels (sorted; NULL: recorded before parcels were).
 CREATE TABLE IF NOT EXISTS dcl_migration.world_permission_loaded (
