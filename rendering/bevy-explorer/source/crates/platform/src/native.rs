@@ -353,6 +353,10 @@ mod tests {
         bevy::tasks::block_on(async {
             let mut socket = websocket_holding(address, LIMIT).await.unwrap();
             while !socket.next().await.unwrap().unwrap().is_text() {}
+            // The server reads now: with room again, the socket takes messages as before.
+            futures_util::SinkExt::flush(&mut socket.inner)
+                .await
+                .unwrap();
             socket.send("still here".into()).await.unwrap();
         });
         let kept = server.join().unwrap() * PAYLOAD;
