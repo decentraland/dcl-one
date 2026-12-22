@@ -305,7 +305,11 @@ time plus the DNS server's own cache.
 
 When every process lacks the file, the last 404 passes through with its headers,
 `Cache-Control` included. While a listed process can't be reached, a missing
-file answers 502 instead, since that process may have it.
+file can answer 502 or 504 instead, when that process was the last one asked.
+
+The gateway never takes a Sites process out for failed requests, because one
+odd request could then take out all of them. A request to a process that
+vanished waits two seconds and goes to another, until its address leaves the name.
 
 ### Connector handoff
 

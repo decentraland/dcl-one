@@ -41,6 +41,16 @@ class Build(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.asked.append(self.path)
+        if self.path.startswith("/fonts/move?"):
+            self.send_response(302)
+            self.send_header("Location", "/play/" + self.path.partition("?")[2])
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        if self.path == "/fonts/oversized":
+            self.send_response(200)
+            self.send_header("X-Oversized", "x" * 20_000)
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
         found = self.path == f"/assets/{self.server.name}.js"
         body = self.server.name.encode() if found else b"missing"
         self.send_response(200 if found else 404)
@@ -97,6 +107,15 @@ class SitesReleaseTest(test_ready_nginx.GatewayFixture):
         while self.request(path)[0] == status and time.monotonic() < deadline:
             time.sleep(0.2)
 
+    def assert_settles_on_404(self, path):
+        """Six in a row: any order of the processes left answers the same."""
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if all(self.request(path)[0] == 404 for _ in range(6)):
+                return
+            time.sleep(0.2)
+        self.fail(f"{path} still asks a stopped process")
+
     def test_each_build_gets_its_own_files_from_any_process(self):
         for _ in range(6):
             self.assertEqual(self.request("/assets/old.js"), (200, b"old"))
@@ -117,6 +136,18 @@ class SitesReleaseTest(test_ready_nginx.GatewayFixture):
             self.assertEqual(self.request(path)[0], 404)
             self.assertEqual((self.old.asked + self.new.asked).count(path), 1)
 
+    def test_a_redirect_that_repeats_a_long_query_passes(self):
+        query = "q=" + "a" * 6_000
+        self.assertEqual(self.request("/fonts/move?" + query)[0], 302)
+        self.assertEqual(self.headers["Location"], "/play/" + query)
+
+    def test_answers_nginx_refuses_withdraw_no_process(self):
+        for _ in range(8):
+            self.assertEqual(self.request("/fonts/oversized")[0], 502)
+        for name in ("old", "new"):
+            self.assertEqual(self.request(f"/assets/{name}.js"), (200, name.encode()))
+        self.assertEqual(self.request("/fonts/gone.woff2")[0], 404)
+
     def test_processes_join_and_leave_by_name(self):
         self.assertEqual(self.request("/assets/surge.js")[0], 404)
         self.names.pods = ("127.0.0.2", "127.0.0.3", "127.0.0.4")
@@ -126,7 +157,7 @@ class SitesReleaseTest(test_ready_nginx.GatewayFixture):
         for _ in range(4):
             self.assertEqual(self.request("/assets/new.js"), (200, b"new"))
             self.assertEqual(self.request("/assets/surge.js"), (200, b"surge"))
-        self.assertEqual(self.request("/assets/gone.js")[0], 502)
+        # 502 when the stopped process was the last one asked.
+        self.assertIn(self.request("/assets/gone.js")[0], (404, 502))
         self.names.pods = ("127.0.0.3", "127.0.0.4")
-        self.wait_while("/assets/gone.js", 502)
-        self.assertEqual(self.request("/assets/gone.js"), (404, b"missing"))
+        self.assert_settles_on_404("/assets/gone.js")

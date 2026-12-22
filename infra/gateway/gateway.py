@@ -379,7 +379,10 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
             # pool answers locally, including aliases and variable proxy_pass.
             return ("\n".join(f"server {peer} max_fails=0;" for peer in members[name])
                     or f"server unix:{folder}/status.sock;")
-        return "\n".join(f"server {host} resolve max_fails=2 fail_timeout=10s;" for host in cfg[name])
+        # nginx blames a process for what a request can cause, such as a response header over the
+        # buffer. With several Sites processes that would withdraw them all, one odd request each.
+        limits = "max_fails=0" if name == "sites" else "max_fails=2 fail_timeout=10s"
+        return "\n".join(f"server {host} resolve {limits};" for host in cfg[name])
 
     upstreams = ""
     for name in ("apis", "sites", "scene_insights", "primary"):
@@ -450,6 +453,11 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
 
     def proxy(route, extra="", *, stream=False, suffix=""):
         target = route
+        if route == "sites":
+            # A redirect can repeat the whole query. A process that vanished takes no part in
+            # max_fails, so leave time to ask another one.
+            extra = ("proxy_connect_timeout 2s;\n"
+                     "proxy_buffer_size 16k; proxy_busy_buffers_size 16k;\n") + extra
         if route in buffered and not stream:
             target = buffered[route]
             if active:
