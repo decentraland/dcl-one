@@ -1398,11 +1398,14 @@ fn scheme_of(s: &str) -> Option<String> {
     (b[end] == b':').then(|| s[..end].to_ascii_lowercase())
 }
 
+/// Stands for a URL whose host can't be read, in place of its text.
+const UNPARSEABLE: &str = "a URL that does not parse";
+
 /// The hosts a configured value names: each URL in it, wherever a scheme
 /// starts (comma lists, `1=` entries and `fixed-adapter:` prefixes
 /// included), and the bare `host[:port]` a `*_HOST` key or `NATS_URL` takes.
 /// A URL that does not parse but names a host (a special scheme, or `//`
-/// after the scheme) is returned whole, so it is refused rather than passed.
+/// after the scheme) is refused as [`UNPARSEABLE`]: it may hold a password.
 fn named_hosts(key: &str, value: &str) -> Vec<String> {
     let bare = key.ends_with("_HOST") || key.ends_with("NATS_URL");
     let mut hosts = Vec::new();
@@ -1415,7 +1418,7 @@ fn named_hosts(key: &str, value: &str) -> Vec<String> {
             if !token.starts_with('/') {
                 match url::Url::parse(&format!("x://{token}")) {
                     Ok(url) => hosts.extend(host_of(&url)),
-                    Err(_) => hosts.push(token.to_string()),
+                    Err(_) => hosts.push(UNPARSEABLE.to_string()),
                 }
             }
             continue;
@@ -1435,7 +1438,7 @@ fn named_hosts(key: &str, value: &str) -> Vec<String> {
                     if SPECIAL_SCHEMES.contains(&scheme.as_str())
                         || candidate[scheme.len() + 1..].starts_with("//") =>
                 {
-                    hosts.push(token.to_string())
+                    hosts.push(UNPARSEABLE.to_string())
                 }
                 Err(_) => {}
             }
@@ -1494,6 +1497,33 @@ fn refuse_remote_hosts(posture: Posture, config: &Config, env: &Lookup) -> anyho
         Some((key, host)) => Err(outside_host(posture, key, &host)),
         None => Ok(()),
     }
+}
+
+/// Apply the same host policy to explicit flags, after rejecting secrets on
+/// the command line. The environment selects the posture before clap runs.
+pub fn check_argv_hosts(
+    config: &Config,
+    args: &clap::ArgMatches,
+    env: &Lookup,
+) -> anyhow::Result<()> {
+    let Some(posture) = from_env(env)?.filter(|p| *p != Posture::Mirror) else {
+        return Ok(());
+    };
+    let values = Config::env_arguments()
+        .iter()
+        .filter(|(_, id)| {
+            args.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine)
+        })
+        .flat_map(|(key, id)| {
+            args.get_raw(id.as_str())
+                .into_iter()
+                .flatten()
+                .map(move |v| (key.as_str(), v.to_string_lossy().into_owned()))
+        });
+    if let Some((key, host)) = remote_host(&own_hosts(config), values) {
+        return Err(outside_host(posture, key, &host));
+    }
+    Ok(())
 }
 
 /// `NODE_POSTURE` as `env` holds it; `None` when unset or empty.
