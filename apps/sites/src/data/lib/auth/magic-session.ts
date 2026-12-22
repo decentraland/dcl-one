@@ -49,22 +49,17 @@ type MagicLogin = { rpcProvider: Eip1193; user: { isLoggedIn(): Promise<boolean>
 /**
  * What Magic says of `account`'s login: `current`, or `ended` only when it plainly answered that the account isn't the
  * one logged in (logged out, no account, or another address). Any other answer is `unknown`; a read that fails throws.
- * With `literal`, only a login answer of exactly `true` can be `current`: any other truthy answer is `unknown`, and
- * Magic is asked nothing more.
+ * Every caller signs on the answer, and a signature can move the account's own funds, so only a login answer of exactly
+ * `true` can be `current`: any other one is `unknown`, and Magic is asked nothing more.
  */
-export async function magicAccountState(
-  magic: MagicLogin,
-  account: string,
-  { literal = false }: { literal?: boolean } = {},
-): Promise<"current" | "ended" | "unknown"> {
+export async function magicAccountState(magic: MagicLogin, account: string): Promise<"current" | "ended" | "unknown"> {
   const loggedIn: unknown = await magic.user.isLoggedIn();
   if (loggedIn === false) return "ended";
-  if (!loggedIn || (literal && loggedIn !== true)) return "unknown";
+  if (loggedIn !== true) return "unknown";
   const accounts = await magic.rpcProvider.request({ method: "eth_accounts" });
   if (!Array.isArray(accounts)) return "unknown";
   const [first] = accounts as unknown[];
   if (typeof first === "string" && first.toLowerCase() === account.toLowerCase()) return "current";
-  if (loggedIn !== true) return "unknown";
   return accounts.length === 0 || (typeof first === "string" && /^0x[0-9a-fA-F]{40}$/.test(first)) ? "ended" : "unknown";
 }
 
