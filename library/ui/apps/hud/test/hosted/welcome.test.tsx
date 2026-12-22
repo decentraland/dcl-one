@@ -323,6 +323,31 @@ describe('welcome page', () => {
     })
   })
 
+  it.each([false, true])('retries a released link after signing out before arrival (native %s)', async (native) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+    await withUrl('/?realm=club.dcl.eth&position=4,-2', async () => {
+      const driver = native ? manual() : new LaunchRecordingDriver(false)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: true, newProfile: false })
+      await waitFor(() => expect(driver.sentOf('acceptWelcome')).toHaveLength(1))
+      driver.emit({ kind: 'welcomeAccepted', ok: true })
+      await waitFor(() => expect(driver.sentOf('teleport')).toHaveLength(1))
+      const first = driver.last('teleport')!
+      act(() => h.session().logout())
+      await waitFor(() => expect(h.session().phase).toBe('login'))
+      driver.clearSent()
+      await signIn(h)
+      driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      await waitFor(() => expect(driver.last('teleport')).toMatchObject({ realm: 'club.dcl.eth', x: 4, y: -2 }))
+      driver.emit({ kind: 'travelResult', travelId: first.travelId!, realm: first.realm!, ok: false, message: 'superseded' })
+      driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      expect(driver.sentOf('teleport')).toHaveLength(1)
+      expect(h.session().travellingTo).toBe('club.dcl.eth')
+      expect(h.session().travelError).toBeNull()
+    })
+  })
+
   it('forgets the page on sign-out', async () => {
     const h = renderSession(undefined, manual())
     await signIn(h)

@@ -1764,6 +1764,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // for the terms (undefined = none): it goes there once the welcome page is done.
   const welcomeLink = useRef<Destination>(null)
   const heldDest = useRef<Destination | undefined>(undefined)
+  // A trip released by welcome is the host's to retry until the player enters.
+  const releasedDest = useRef<Destination | undefined>(undefined)
   // Native only: the engine holds the world on its own realm rather than enter the launch's, which
   // its rule does not trust (`realmHeld`, lib/trustedRealm.ts; src/lib.rs). The launch gate has let
   // the realm through by the time a session exists, so it is travelled to, like a link held for the
@@ -4858,6 +4860,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     heldDest.current = undefined
     welcomeLink.current = null
     if (dest === undefined || lobbyRef.current) return false
+    releasedDest.current = dest
     travelFromLobby(dest)
     return true
   }, [travelFromLobby])
@@ -5612,8 +5615,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setWelcomeSaving(false)
     setWelcomeError(null)
     welcomeLink.current = null
-    // A link launched under the terms hold is still waiting for its first trip.
+    // Re-arm only a trip sent by welcome. The engine retries a direct link itself.
     if (urlDestination.current?.kind !== 'world') heldDest.current = undefined
+    else heldDest.current ??= releasedDest.current
+    releasedDest.current = undefined
     visitedTitle.current = ''
     pendingLogin.current = null
     // nothing to put back: a /hud_login's sign-in the engine still holds goes with the rest
@@ -6185,7 +6190,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         : 'world'
 
   useEffect(() => {
-    if (phase === 'world') urlDestination.current = null
+    if (phase === 'world') {
+      urlDestination.current = null
+      releasedDest.current = undefined
+    }
   }, [phase])
 
   // Verifying your account: signed in to the lobby's held world, waiting for the sign-in and the
