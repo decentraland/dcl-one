@@ -1418,7 +1418,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   onZoom={zoom}
                   fitClassName={styles.fitView}
                   fitAtNormalSize={fitAtNormalSize}
-                  lookKey={JSON.stringify([tryingOn, ...equipped.map((item) => item.urn).sort()])}
+                  lookKey={JSON.stringify([tryingOn, equipped.map((item) => item.urn).sort(), [...forceRender].sort()])}
                 />
               )}
             </div>

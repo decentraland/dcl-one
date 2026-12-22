@@ -83,14 +83,6 @@ vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ ge
 vi.mock('../../bridge-scene/node_modules/@dcl/react-ecs/dist/index.js', () => ({ default: { createElement: () => null }, UiEntity: () => null }))
 const draft = vi.hoisted(() => ({ look: null as Record<string, unknown> | null }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => draft.look }))
-vi.mock('../../bridge-scene/src/http', () => ({ catalystBase: async () => 'https://example.invalid' }))
-vi.mock('../../bridge-scene/src/domains/collections', () => ({
-  thumbnailUrl: () => undefined,
-  resolveDefsByUrnChecked: async () => ({
-    defs: new Map(['shirt', 'coat', 'skin'].map((item) => ['urn:' + item, { data: { category: item === 'skin' ? 'skin' : 'upper_body' } }])),
-    failed: new Set()
-  })
-}))
 const { api } = vi.hoisted(() => ({ api: {} as Record<string, unknown> }))
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))
 
@@ -153,13 +145,13 @@ describe('camera timing when a wearable changes', () => {
     const wear = (urn: string | null): void => preview.emit({ kind: 'previewAvatar', urns: urn ? [urn] : null } as PageToScene)
     const zoom = (value: number): void => preview.emit({ kind: 'previewZoom', zoom: value, anchor: 0.5 } as PageToScene)
     wear(null)
-    const avatar = [...ecs.stores.get('AvatarShape')!.keys()][0]
-    const report = (timestamp: number, currentState: number): void => {
+    const target = (): number => [...ecs.stores.get('AvatarShape')!.keys()].at(-1)!
+    const report = (timestamp: number, currentState: number, avatar = target()): void => {
       ecs.stores.get('AssetLoadLoadingState')!.set(avatar, [{ timestamp, currentState }] as never)
       preview.frame(1 / 60)
     }
     report(1, 4)
-    return { ...preview, wear, zoom, report }
+    return { ...preview, wear, zoom, report, target }
   }
 
   const requestFit = (page: Awaited<ReturnType<typeof dressed>>): void =>
@@ -214,7 +206,8 @@ describe('camera timing when a wearable changes', () => {
       requestFit(page)
       page.wear('urn:coat')
       await tick()
-      expect(page.send).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'previewFitted' }))
+      expect(page.send).toHaveBeenCalledWith({ kind: 'previewFitted', requestId: 7, zoom: 2, cancelled: true })
+      expect(page.send).not.toHaveBeenCalledWith({ kind: 'previewFitted', requestId: 7, zoom: expect.any(Number) })
     } finally {
       delete api.getAvatarTurnBounds
     }
@@ -244,7 +237,7 @@ describe('camera timing when a wearable changes', () => {
       const rect = change === 'close' ? null : { ...WINDOW, width: 450 }
       page.emit({ kind: 'engineViewport', region: 'avatarPreview', rect, dpr: 1 } as PageToScene)
       await tick()
-      expect(page.send).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'previewFitted' }))
+      expect(page.send).toHaveBeenCalledWith({ kind: 'previewFitted', requestId: 7, zoom: 1, cancelled: true })
     } finally {
       delete api.getAvatarTurnBounds
     }
@@ -298,8 +291,9 @@ describe('camera timing when a wearable changes', () => {
     page.wear('urn:a')
     page.zoom(1)
     page.report(2, 1)
+    const old = page.target()
     page.wear('urn:b')
-    page.report(1, 4)
+    page.report(4, 4, old)
     expect(page.camera()).toBeCloseTo(SHOP_FRAMING.range / PREVIEW_MIN_ZOOM)
     page.zoom(1.5)
     page.report(3, 4)
@@ -313,7 +307,7 @@ describe('camera timing when a wearable changes', () => {
     page.emit({ kind: 'previewPan', dy: 40 } as PageToScene)
     const panned = [page.camera(), page.height()]
     page.wear('urn:hat')
-    page.emit({ kind: 'previewFocus', focus: 'body' } as PageToScene)
+    page.emit({ kind: 'previewFocus', focus: 'body', outfitChanged: true } as PageToScene)
     page.frame(1)
     expect([page.camera(), page.height()]).toEqual(panned)
     page.zoom(PREVIEW_MIN_ZOOM)
@@ -373,22 +367,104 @@ describe('camera timing when a wearable changes', () => {
     expect(page.camera()).toBeCloseTo(BODY * 2)
   })
 
-  it('resets immediately when a skin hides the changed shirt', async () => {
+  it('opens the preview when a new look supersedes the initial load', async () => {
+    const page = await openShop('catalog')
+    draft.look = { bodyShape: 'urn:body', wearables: ['urn:shirt'], forceRender: [] }
+    page.emit({ kind: 'previewAvatar', urns: null } as PageToScene)
+    page.emit({ kind: 'previewAvatar', urns: ['urn:coat'] } as PageToScene)
+    const target = [...ecs.stores.get('AvatarShape')!.keys()].at(-1)!
+    ecs.stores.get('AssetLoadLoadingState')!.set(target, [{ timestamp: 1, currentState: 4 }] as never)
+    for (let i = 0; i < 15; i++) {
+      page.frame(1 / 60)
+      await Promise.resolve()
+    }
+    expect(page.send).toHaveBeenCalledWith({ kind: 'avatarPreviewReady' })
+  })
+
+  it('returns to the visible look and fits without a report for an abandoned try-on', async () => {
+    const page = await dressed('catalog')
+    const current = page.target()
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.wear('urn:uncached')
+    page.zoom(1)
+    const discarded = page.target()
+    page.wear(null)
+    expect(page.camera()).toBeCloseTo(SHOP_FRAMING.range)
+    const measure = vi.fn().mockResolvedValue(wide)
+    api.getAvatarTurnBounds = measure
+    try {
+      requestFit(page)
+      await tick()
+      expect(measure).toHaveBeenCalledWith(current, expect.any(Number))
+      const fitted = page.camera()
+      page.report(5, 4, discarded)
+      expect(page.camera()).toBe(fitted)
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('keeps a fitted hat at whole-body framing until the new hat appears', async () => {
     const page = await dressed(null)
-    const { resolveEquippedSet } = await import('../../bridge-scene/src/domains/wearables')
-    const shape = 'urn:decentraland:off-chain:base-avatars:BaseMale'
-    await resolveEquippedSet(['urn:shirt', 'urn:coat', 'urn:skin'], { bodyShape: shape })
-    page.emit({ kind: 'previewAvatar', urns: ['urn:skin', 'urn:shirt'] } as PageToScene)
     page.zoom(PREVIEW_MIN_ZOOM)
-    page.emit({ kind: 'previewAvatar', urns: ['urn:skin', 'urn:coat'] } as PageToScene)
+    const fitted = page.camera()
+    page.wear('urn:hat')
     page.zoom(1)
-    expect(page.camera()).toBeCloseTo(BODY)
-    page.zoom(PREVIEW_MIN_ZOOM)
-    draft.look = { ...draft.look, forceRender: ['upper_body'] }
-    page.zoom(1)
-    expect(page.camera()).toBeCloseTo(BODY / PREVIEW_MIN_ZOOM)
+    page.emit({ kind: 'previewFocus', focus: 'head', outfitChanged: true } as PageToScene)
+    page.frame(1)
+    expect(page.camera()).toBe(fitted)
     page.report(2, 4)
-    expect(page.camera()).toBeCloseTo(BODY)
+    expect(page.camera()).toBeCloseTo(HEAD)
+  })
+
+  it('waits for the newest request even if an earlier build finishes later', async () => {
+    const page = await dressed(null)
+    const measure = vi.fn().mockResolvedValue(wide)
+    api.getAvatarTurnBounds = measure
+    try {
+      page.wear('urn:a')
+      const earlier = page.target()
+      page.wear('urn:b')
+      const latest = page.target()
+      expect(latest).not.toBe(earlier)
+      requestFit(page)
+      page.report(5, 4, earlier)
+      await tick()
+      expect(measure).not.toHaveBeenCalled()
+      page.report(6, 4, latest)
+      await tick()
+      expect(measure).toHaveBeenCalledWith(latest, expect.any(Number))
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('keeps the visible avatar when a replacement fails', async () => {
+    const page = await dressed(null)
+    const visible = page.target()
+    page.wear('urn:failed')
+    page.report(2, 3)
+    const measure = vi.fn().mockResolvedValue(wide)
+    api.getAvatarTurnBounds = measure
+    try {
+      requestFit(page)
+      await tick()
+      expect(measure).toHaveBeenCalledWith(visible, expect.any(Number))
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('bounds the effect of a distant stray vertex', async () => {
+    const page = await dressed(null)
+    api.getAvatarTurnBounds = vi.fn().mockResolvedValue({ ...wide, radius: 1e6 })
+    try {
+      requestFit(page)
+      await tick()
+      expect(page.camera()).toBeCloseTo(BODY / (PREVIEW_MIN_ZOOM / 4))
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
   })
 
   it('releases the camera if the renderer never reports a replacement', async () => {

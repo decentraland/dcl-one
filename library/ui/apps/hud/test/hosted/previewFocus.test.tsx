@@ -45,7 +45,7 @@ describe('avatar preview focus', () => {
     view.rerender(page('urn:hat'))
     expect(backpack.zoom).toHaveBeenCalledTimes(2)
     view.rerender(page('urn:new-hat'))
-    expect(backpack.focus).toHaveBeenLastCalledWith('head')
+    expect(backpack.focus).toHaveBeenLastCalledWith('head', true)
     expect(backpack.zoom).toHaveBeenLastCalledWith(1, 0.5)
     fireEvent.click(fit)
     fireEvent.click(screen.getByRole('button', { name: 'Feet' }))
@@ -66,7 +66,7 @@ describe('avatar preview focus', () => {
     backpack.focus.mockClear()
     const hat = { urn: 'urn:hat', category: 'hat', equipped: true, name: 'Hat', rarity: 'base' }
     view.rerender(<BackpackPage {...props} backpack={{ ...backpack, equipped: [hat] }} />)
-    expect(backpack.focus).toHaveBeenCalledWith('body')
+    expect(backpack.focus).toHaveBeenCalledWith('body', true)
     fireEvent.wheel(surface, { deltaY: -100 })
     await waitFor(() => expect(backpack.scroll).toHaveBeenCalledWith(6))
     expect(backpack.scroll).toHaveBeenCalledTimes(1)

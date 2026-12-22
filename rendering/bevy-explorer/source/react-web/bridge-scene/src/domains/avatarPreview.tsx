@@ -21,7 +21,6 @@ import type { Entity } from '@dcl/ecs'
 import type { Ctx } from '../bridge'
 import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, type EngineViewportRequest, type FeatureFlag, type PreviewFocus, type PreviewNametag, type PreviewStageTheme, type PreviewZoomRequest } from '@explorer-core/engine/protocol'
 import { currentLook } from './avatarDraft'
-import { visibleWearables } from './wearables'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { LOBBY_BACKGROUNDS_FLAG, LOBBY_STAGE_PRESETS, chosenStagePreset, offeredStagePresets } from '@explorer-core/engine/lobbyStage'
 import { BevyApi } from '../bevy-api'
@@ -122,7 +121,7 @@ const LOBBY_LOOK_FRAMES = 600
 // Frames for a loaded avatar's parts to be drawn in: on the web build some were still missing 0.2 s
 // after the engine's report, and all were there by 0.7 s.
 const LOOK_DRAWN_FRAMES = 45
-// The lobby's standby avatar lives on a layer no camera draws: a look loads there out of sight.
+// A standby avatar loads on a layer no camera draws.
 const STANDBY_LAYER = 11
 // A new look's entrance: the avatar on show turns its back, and the new one, loaded, turns to the
 // front from its back, each over this long. Yaws, one way round: 180 faces the camera.
@@ -182,7 +181,14 @@ let previewClip: Rect | null = null
 let emoteTrigger = 0
 let lastShapeKey = ''
 // A camera command cancels the request. Only a new look invalidates the measurement.
-let pendingFit: PreviewZoomRequest['fit']
+let pendingFit: (() => void) | undefined
+
+function cancelFit(): void {
+  const reply = pendingFit
+  pendingFit = undefined
+  reply?.()
+}
+
 let measuredTurn: ReturnType<NonNullable<typeof BevyApi.getAvatarTurnBounds>> | null = null
 let cheerPending = false
 // The lobby stage swaps between two avatars, one on show and one standing by, so that a new look
@@ -202,7 +208,6 @@ let wanted: { key: string; shape: ShapeData } | null = null
 let showLoad: LoadWatch | null = null
 let standbyLoad: LoadWatch | null = null
 let shownLoaded = false
-let lookLoad: { watch: LoadWatch; done: () => void } | null = null
 
 /** An avatar's load on its entity, from the engine's reports since it was given its look. */
 type LoadWatch = {
@@ -506,8 +511,9 @@ function pollEmotes(dt: number): void {
 // The Backpack's avatar, its look loaded and drawn by the camera, is ready for the page to show.
 async function announceAvatarPreview(ctx: Ctx): Promise<void> {
   const generation = ++stageGeneration
-  const avatar = avatarEntity
-  const current = (): boolean => generation === stageGeneration && stage === 'backpack' && region === 'avatarPreview' && avatar != null && avatarEntity === avatar
+  // A different look can replace the first avatar before the camera opens.
+  const camera = cameraEntity
+  const current = (): boolean => generation === stageGeneration && stage === 'backpack' && region === 'avatarPreview' && camera != null && cameraEntity === camera && disposeIn === 0
   for (let waited = 0; current() && !shownLoaded && waited < 2 * LOBBY_LOOK_FRAMES; waited += 5) await waitFrames(5)
   await waitFrames(CAPTURE_FRAMES)
   if (current()) ctx.send({ kind: 'avatarPreviewReady' })
@@ -619,7 +625,7 @@ function fitCamera(): void {
 }
 
 function clearPreview(): void {
-  pendingFit = undefined
+  cancelFit()
   measuredTurn = null
   avatarEntity = null
   standbyEntity = null
@@ -640,9 +646,59 @@ function clearPreview(): void {
   previewClip = null
 }
 
-/** Re-read the look into the shape when it changes (a pick from the page, an equip via React →
- *  setAvatar). The Backpack's preview changes in place; the lobby stage loads the new look on its
- *  standby and swaps to it once loaded. */
+// Load each replacement on its own entity. A report then identifies the exact
+// request, even when an item fails or the renderer skips a hidden wearable.
+function prepareReplacement(current: Entity, key: string, shape: ShapeData): void {
+  if (standbyEntity != null) {
+    engine.removeEntity(standbyEntity)
+    standbyEntity = null
+  }
+  if (key === shownKey && shownLoaded) {
+    if (showLoad?.holdReset) applyFraming(framing)
+    showLoad = null
+    return
+  }
+  const next = engine.addEntity()
+  const transform = Transform.get(current)
+  Transform.create(next, { position: { ...transform.position }, rotation: { ...transform.rotation }, scale: { ...transform.scale } })
+  if (shownLoaded) {
+    standbyEntity = next
+    CameraLayers.create(next, { layers: [STANDBY_LAYER] })
+  } else {
+    // The first look was superseded before it reached the screen.
+    engine.removeEntity(current)
+    avatarEntity = next
+    CameraLayers.create(next, { layers: [BACKPACK_LAYER, CAPTURE_LAYER] })
+  }
+  setShape(next, shape)
+  showLoad = { ...watchLoad(next), holdReset: showLoad?.holdReset }
+}
+
+function finishPreviewLoad(): void {
+  if (showLoad == null || avatarEntity == null) return
+  pollLoad(showLoad)
+  if (!showLoad.done) return
+  if (standbyEntity != null) {
+    // Keep the working avatar if the replacement failed or timed out.
+    if (latestLoad(standbyEntity)?.state !== LOADING_FINISHED) {
+      engine.removeEntity(standbyEntity)
+      standbyEntity = null
+      if (showLoad.holdReset) applyFraming(framing)
+      showLoad = null
+      return
+    }
+    Transform.getMutable(standbyEntity).rotation = { ...Transform.get(avatarEntity).rotation }
+    CameraLayers.getMutable(standbyEntity).layers = [BACKPACK_LAYER, CAPTURE_LAYER]
+    engine.removeEntity(avatarEntity)
+    avatarEntity = standbyEntity
+    standbyEntity = null
+  }
+  shownKey = lastShapeKey
+  shownLoaded = true
+  if (showLoad.holdReset) applyFraming(framing)
+  showLoad = null
+}
+
 export function syncShape(): void {
   if (avatarEntity == null) return
   const current = currentLook()
@@ -650,9 +706,13 @@ export function syncShape(): void {
   const shape = shapeOf(current, previewUrns)
   const key = shapeKey(shape)
   if (key === lastShapeKey) return
-  pendingFit = undefined
+  cancelFit()
   measuredTurn = null
   lastShapeKey = key
+  if (region === 'avatarPreview' && stage === 'backpack' && AvatarShape.has(avatarEntity)) {
+    prepareReplacement(avatarEntity, key, shape)
+    return
+  }
   if (key === shownKey && stage === 'lobby' && AvatarShape.has(avatarEntity)) {
     // the look on show again (a change taken back before its swap): it turns back to the front
     wanted = null
@@ -662,22 +722,10 @@ export function syncShape(): void {
     return
   }
   if (stage !== 'lobby' || standbyEntity == null || !AvatarShape.has(avatarEntity)) {
-    const first = !AvatarShape.has(avatarEntity)
-    // A hidden replacement or a no-op force-render edit changes the draft, but the
-    // renderer emits no load report for an unchanged appearance.
-    const before = AvatarShape.getOrNull(avatarEntity)
-    const watching = shownLoaded && region === 'avatarPreview' && (BevyApi.getAvatarTurnBounds != null || zoom !== 1 || userView || showLoad?.holdReset)
-    const changed = watching && before != null && (
-      before.bodyShape !== shape.bodyShape ||
-      JSON.stringify(visibleWearables(before.wearables, before.bodyShape, before.forceRender ?? [])) !==
-        JSON.stringify(visibleWearables(shape.wearables, shape.bodyShape, shape.forceRender))
-    )
     setShape(avatarEntity, shape)
     if (stage === 'lobby') shownKey = key
-    // A replacement loads behind the visible avatar without reopening the loading cover.
-    if (first || stage === 'lobby') shownLoaded = false
-    if (!shownLoaded) showLoad = watchLoad(avatarEntity)
-    else if (changed) showLoad = { ...watchLoad(avatarEntity), holdReset: showLoad?.holdReset }
+    shownLoaded = false
+    showLoad = watchLoad(avatarEntity)
     return
   }
   wanted = { key, shape }
@@ -812,15 +860,16 @@ export function deliverNametag(
 
 async function fitAvatar(ctx: Ctx, request: NonNullable<PreviewZoomRequest['fit']>, fallback: number): Promise<void> {
   syncShape()
-  const avatar = avatarEntity
-  if (avatar == null || rect == null || region !== 'avatarPreview' || disposeIn > 0) return
-  pendingFit = request
-  const current = (): boolean => pendingFit === request && avatar === avatarEntity
+  cancelFit()
+  const cancel = (): void => ctx.send({ kind: 'previewFitted', requestId: request.requestId, zoom, cancelled: true })
+  if (avatarEntity == null || rect == null || region !== 'avatarPreview' || disposeIn > 0) return cancel()
+  pendingFit = cancel
+  const current = (): boolean => pendingFit === cancel
   let value = fallback
   if (BevyApi.getAvatarTurnBounds != null) {
-    // Measure only after the replacement is visible.
     while (current() && showLoad != null) await waitFrames(1)
     if (!current()) return
+    const avatar = avatarEntity
     try {
       measuredTurn ??= BevyApi.getAvatarTurnBounds(avatar, CAMERA_PITCH)
       const bounds = await measuredTurn
@@ -841,7 +890,7 @@ async function fitAvatar(ctx: Ctx, request: NonNullable<PreviewZoomRequest['fit'
 }
 
 function cancelReplacement(): void {
-  pendingFit = undefined
+  cancelFit()
   // Release the camera while keeping the load report available for Fit.
   if (shownLoaded && showLoad != null) showLoad.holdReset = false
 }
@@ -959,13 +1008,12 @@ export function registerAvatarPreview(ctx: Ctx): void {
   ctx.on('previewFocus', (msg) => {
     if (stage !== 'backpack' || region === 'signin' || shopStage != null) return
     const to = FRAMING[msg.focus] ?? FRAMING.body
-    pendingFit = undefined
-    if (to === framingTo && !userView) return
-    // Randomize and undo can change the draft between the regular shape polls.
-    if (userView) {
+    cancelFit()
+    if (msg.outfitChanged) {
       syncShape()
-      if (shownLoaded && showLoad != null) showLoad.holdReset = true
-    } else if (showLoad?.holdReset) cancelReplacement()
+      if (userView && shownLoaded && showLoad != null) showLoad.holdReset = true
+    } else if (showLoad?.holdReset && to !== framingTo) showLoad.holdReset = false
+    if (to === framingTo && !userView) return
     scrollTarget = null
     userView = false
     framingFrom = framing
@@ -991,22 +1039,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
       pollStage(dt)
       pollEmotes(dt)
     } else if (stage === 'backpack' && showLoad != null) {
-      pollLoad(showLoad)
-      if (showLoad.done) {
-        if (showLoad.holdReset) applyFraming(framing)
-        showLoad = null
-        shownLoaded = true
-      }
-    }
-    if (lookLoad != null) {
-      // a Backpack closed meanwhile loads nothing more
-      if (stage === 'backpack' && avatarEntity === lookLoad.watch.entity) pollLoad(lookLoad.watch)
-      else lookLoad.watch.done = true
-      if (lookLoad.watch.done) {
-        const { done } = lookLoad
-        lookLoad = null
-        done()
-      }
+      finishPreviewLoad()
     }
   })
   ctx.push((dt) => {
@@ -1074,7 +1107,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
       void fitAvatar(ctx, msg.fit, next)
       return
     }
-    pendingFit = undefined
+    cancelFit()
     if (next === 1 && zoom !== 1) {
       syncShape()
       if (shownLoaded && showLoad != null) showLoad.holdReset = true
@@ -1124,6 +1157,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
   // The Shop's emote try-on and the Backpack's selected emote: played on the preview avatar, again for every
   // ask; null stops it (an empty trigger on a scene's avatar is the engine's stop).
   ctx.on('previewEmote', (msg) => {
+    measuredTurn = null
     playEmote(msg.urn ?? '')
   })
 
@@ -1171,14 +1205,10 @@ export function registerAvatarPreview(ctx: Ctx): void {
  *  for an earlier call when a later one changes the look again. */
 export async function lookShown(): Promise<void> {
   if (stage !== 'backpack' || avatarEntity == null) return
-  const before = lastShapeKey
-  const watch = watchLoad(avatarEntity)
   syncShape()
-  if (lastShapeKey === before) return
-  lookLoad?.done()
-  await new Promise<void>((resolve) => {
-    lookLoad = { watch, done: resolve }
-  })
+  const watch = showLoad
+  if (watch == null) return
+  while (watch === showLoad && stage === 'backpack') await waitFrames(1)
   await waitFrames(LOOK_DRAWN_FRAMES)
 }
 

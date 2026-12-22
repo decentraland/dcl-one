@@ -1,5 +1,5 @@
 import type { AvatarTurnBounds } from '@explorer-core/engine/generated'
-import type { PreviewZoomRequest, ScreenRect } from '@explorer-core/engine/protocol'
+import { PREVIEW_MIN_ZOOM, type PreviewZoomRequest, type ScreenRect } from '@explorer-core/engine/protocol'
 
 // The avatar preview's orthographic view, as plain arithmetic: the Shop's framings, and how far a zoomed view may
 // move inside its framing.
@@ -114,5 +114,6 @@ export function turnZoom(
   const across = Math.min(x - left, right - x) - inset
   if (!(ppm > 0 && above > 0 && below > 0 && across > 0)) return null
   const scale = Math.min(1, across / (radius * ppm), top > 0 ? above / (top * ppm) : 1, bottom < 0 ? below / (-bottom * ppm) : 1)
-  return Number.isFinite(scale) && scale > 0 ? scale : null
+  // Bound the effect of an outlier vertex while allowing four times the ordinary wheel range.
+  return Number.isFinite(scale) && scale > 0 ? Math.max(PREVIEW_MIN_ZOOM / 4, scale) : null
 }

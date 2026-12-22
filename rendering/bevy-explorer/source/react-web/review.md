@@ -316,8 +316,8 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       zoom stays fixed. Equip another wearable and check that normal framing returns when the
       new look appears, even when the wings extend past the edges. In Backpack, changing categories
       or scrolling inward after fitting restores category framing. Closing the page resets the zoom.
-      The Shop backdrop covers the preview
-      until the engine signals readiness or the three-second fallback expires. Switching menu
+      Fit uses the pose at the time of the click. An emote can extend outside that view.
+      The Shop backdrop covers the preview until the engine signals readiness or the three-second fallback expires. Switching menu
       tabs must never reveal the world.
 - [ ] **Passport avatar** (`bridge-scene/src/domains/passportPreview.tsx`,
       `library/ui/apps/hud/features/profile/PassportAvatar.tsx`): a passport, yours or another

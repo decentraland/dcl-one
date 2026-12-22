@@ -108,6 +108,24 @@ describe('AvatarDragSurface', () => {
     expect(zoom).toBeLessThan(0.7)
   })
 
+  it('keeps the displayed zoom while Fit waits and after a cancellation', async () => {
+    const { el, onZoom, view } = surface()
+    const fit = view.getByRole('button', { name: 'Fit avatar in view' })
+    Object.defineProperty(el, 'offsetHeight', { value: 400 })
+    el.getBoundingClientRect = () => new DOMRect(0, 0, 240, 400)
+    fit.getBoundingClientRect = () => new DOMRect(200, 360, 40, 40)
+    fireEvent.click(fit)
+    onZoom.mock.calls[0][2].applied(1, true)
+    fireEvent.click(fit)
+    fireEvent.wheel(el, { deltaY: -100 })
+    await frame()
+    expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(1)
+    onZoom.mock.calls[1][2].applied(0.45)
+    fireEvent.wheel(el, { deltaY: -100 })
+    await frame()
+    expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(1)
+  })
+
   it('fits the avatar on every click and cancels a queued wheel zoom', async () => {
     const { el, onZoom, view } = surface()
     const fit = view.getByRole('button', { name: 'Fit avatar in view' })

@@ -209,6 +209,7 @@ export type BevyApiInterface = {
   /** Replace the text of the chat bubble still showing `messageId` (its translation, or the
    *  original back); a message no bubble shows is ignored. */
   setChatBubbleText: (messageId: string, message: string) => void
+  /** Engines without mesh measurement use the zoom supplied by the HUD. */
   getAvatarTurnBounds?: (entity: number, pitchDegrees: number) => Promise<AvatarTurnBounds | null>
   /** Puts the engine's own nametag on one of this scene's avatars (an AvatarShape entity), or takes it away (null).
    *  The tag goes with the avatar's shape. Optional: absent on runtimes that predate it. */

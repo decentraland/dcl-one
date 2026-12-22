@@ -2647,6 +2647,8 @@ export type PreviewFocus = 'body' | 'head' | 'top' | 'bottom' | 'shoes'
 export interface PreviewFocusRequest {
   kind: 'previewFocus'
   focus: PreviewFocus
+  /** Restore the selected category when the equipped look becomes visible. */
+  outfitChanged?: boolean
 }
 
 /** The Shop's stage around the preview avatar: where the page draws its stage image on screen, in CSS
@@ -3231,7 +3233,7 @@ export type SceneToPage =
   | LobbyStagePresetsMessage
   | SigninStageReadyMessage
   | AvatarPreviewReadyMessage
-  | { kind: 'previewFitted'; requestId: number; zoom: number }
+  | { kind: 'previewFitted'; requestId: number; zoom: number; cancelled?: boolean }
   | PassportPreviewStateMessage
   | MinimapReadyMessage
   | GalleryMessage

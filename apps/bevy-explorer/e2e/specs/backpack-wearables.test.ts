@@ -17,6 +17,8 @@
 // still clicked and must read selected. Port, TestWearablesPagination: an account with one page of
 // wearables has no pager; the scenario is then skipped with that reason, which the report counts
 // apart from a pass.
+// The Fit scenario checks the HUD action on repeated clicks and reopening. The bridge
+// camera tests check the resulting framing and its lifetime.
 import assert from 'node:assert/strict'
 import { spec, until } from '../driver/index.ts'
 import {

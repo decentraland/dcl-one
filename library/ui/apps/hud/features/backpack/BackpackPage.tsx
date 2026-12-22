@@ -539,8 +539,10 @@ export function BackpackPage({
   const safeEmotePage = Math.min(emotePage, emotePageCount - 1)
 
   // Reframe on each selection, even when two categories share a focus and the user has panned.
-  const framePreview = useCallback((wholeBody: boolean) => {
-    backpack.focus(!wholeBody && tab === 'wearables' && section === 'categories' ? previewFocusFor(cat) : 'body')
+  const framePreview = useCallback((wholeBody: boolean, outfitChanged?: boolean) => {
+    const focus = !wholeBody && tab === 'wearables' && section === 'categories' ? previewFocusFor(cat) : 'body'
+    if (outfitChanged) backpack.focus(focus, true)
+    else backpack.focus(focus)
   }, [backpack.focus, tab, section, cat])
 
   // Open on the requested tab (the emote wheel's "Customise [E]" requests 'emotes'). Only fires on the
@@ -722,7 +724,7 @@ export function BackpackPage({
                 onZoom={backpack.zoom}
                 fitClassName={styles.fitView}
                 fitAtNormalSize={backpack.fitAtNormalSize}
-                lookKey={JSON.stringify(backpack.equipped.map((item) => item.urn).sort())}
+                lookKey={JSON.stringify([backpack.equipped.map((item) => item.urn).sort(), [...backpack.forceRender].sort()])}
                 framePreview={framePreview}
                 onScroll={tab === 'wearables' ? backpack.scroll : null}
                 onPan={tab === 'wearables' ? backpack.pan : undefined}

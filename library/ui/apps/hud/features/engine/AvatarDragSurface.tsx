@@ -27,7 +27,7 @@ const cancelFrame = (id: number): void => {
 export type ZoomPreview = (zoom: number, anchor: number, fit?: {
   panel: ScreenRect
   inset: number
-  applied: (zoom: number) => void
+  applied: (zoom: number, cancelled?: boolean) => void
 }) => void
 
 export function AvatarDragSurface({
@@ -51,7 +51,7 @@ export function AvatarDragSurface({
   /** The worn items, independent of catalogue refreshes and selection. */
   lookKey?: string
   /** The Backpack normally frames the selected category. Fitting starts from the whole body. */
-  framePreview?: (wholeBody: boolean) => void
+  framePreview?: (wholeBody: boolean, outfitChanged?: boolean) => void
   /** Receives PREVIEW_SCROLL_PER_NOTCH per notch, positive to zoom in.
    *  Omit to use camera zoom or pass null to disable wheel zoom. */
   onScroll?: ((delta: number) => void) | null
@@ -119,6 +119,7 @@ export function AvatarDragSurface({
     if (drag.current?.pointer === pointer) drag.current = null
   }
 
+  const previousLook = useRef(lookKey)
   // Changing the outfit or category resets framing but preserves rotation.
   useLayoutEffect(() => {
     clearCameraInput()
@@ -127,19 +128,21 @@ export function AvatarDragSurface({
     if (sent.current !== 1 || fitting.current) handlers.current.onZoom?.(1, 0.5)
     fitting.current = false
     sent.current = 1
-    framePreview?.(false)
+    if (lookKey !== previousLook.current) framePreview?.(false, true)
+    else framePreview?.(false)
+    previousLook.current = lookKey
   }, [lookKey, framePreview])
 
   const fitAvatar = (event: React.MouseEvent<HTMLButtonElement>): void => {
     releasePointerFocus(event)
     clearCameraInput()
     const scale = fitAtNormalSize ? 1 : PREVIEW_MIN_ZOOM
-    fitted.current = !fitAtNormalSize
     framePreview?.(true)
-    zoom.current = sent.current = scale
     const surface = self.current
     const panel = surface?.getBoundingClientRect()
     if (!surface?.offsetHeight || !panel?.width || !panel.height) {
+      fitted.current = !fitAtNormalSize
+      zoom.current = sent.current = scale
       onZoom?.(scale, 0.5)
       return
     }
@@ -150,9 +153,10 @@ export function AvatarDragSurface({
     onZoom?.(scale, 0.5, {
       panel: { x: panel.left, y: top, width: panel.width, height: bottom - top },
       inset: 32 * unit,
-      applied: (value) => {
+      applied: (value, cancelled) => {
         if (!fitting.current) return
         fitting.current = false
+        if (cancelled) return
         fitted.current = value < 1
         zoom.current = sent.current = value
       }

@@ -310,7 +310,7 @@ export interface BackpackState {
   /** Fallback for built-in outfits when no mesh measurement is available. */
   fitAtNormalSize?: boolean
   /** Frame part of the preview avatar (follows the selected category). */
-  focus: (focus: PreviewFocus) => void
+  focus: (focus: PreviewFocus, outfitChanged?: boolean) => void
   /** Where the Shop draws its stage image on screen, for the scene to draw behind the preview avatar, and how its
    *  page draws the avatar (the catalogue's framing, unless given); null gives the preview the Backpack's backdrop
    *  back. */
@@ -1734,7 +1734,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     driverRef.current?.send({ kind: 'getCommunities' })
   }, [])
   const [signinStageReady, setSigninStageReady] = useState(false)
-  const fitReply = useRef<{ requestId: number; applied: (value: number) => void } | null>(null)
+  const fitReply = useRef<{ requestId: number; applied: (value: number, cancelled?: boolean) => void } | null>(null)
   const [avatarPreviewReady, setAvatarPreviewReady] = useState(false)
   const previewOpen = useRef(false)
   const previewReadyFallback = useFallbackTimer(AVATAR_PREVIEW_READY_TIMEOUT_MS)
@@ -3291,7 +3291,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'previewFitted':
           if (fitReply.current?.requestId === msg.requestId) {
-            fitReply.current.applied(msg.zoom)
+            fitReply.current.applied(msg.zoom, msg.cancelled)
             fitReply.current = null
           }
           break
@@ -5102,8 +5102,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setPreviewIsBase(urns == null ? null : urns.length > 0 && urns.every(isBaseWearable))
     driverRef.current?.send({ kind: 'previewAvatar', urns })
   }, [])
-  const focusPreview = useCallback((focus: PreviewFocus) => {
-    driverRef.current?.send({ kind: 'previewFocus', focus })
+  const focusPreview = useCallback((focus: PreviewFocus, outfitChanged?: boolean) => {
+    driverRef.current?.send({ kind: 'previewFocus', focus, ...(outfitChanged && { outfitChanged }) })
   }, [])
   const stagePreview = useCallback((rect: { x: number; y: number; width: number; height: number } | null, framing?: PreviewStageFraming, theme?: PreviewStageTheme) => {
     driverRef.current?.send({ kind: 'previewStage', rect, ...(framing != null ? { framing } : {}), ...(theme != null ? { theme } : {}) })

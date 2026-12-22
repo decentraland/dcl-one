@@ -406,6 +406,9 @@ module.exports.setChatBubbleText = function(messageId, message) {
     Deno.core.ops.op_set_chat_bubble_text(messageId, message)
 }
 
+// Measure the visible avatar over a full turn about its pivot. pitchDegrees is the
+// camera's downward tilt from horizontal. Returns { radius, top, bottom } in world
+// metres relative to the pivot, or null if no processed avatar can be measured.
 module.exports.getAvatarTurnBounds = async function(entity, pitchDegrees) {
     return await Deno.core.ops.op_get_avatar_turn_bounds(entity, pitchDegrees)
 }

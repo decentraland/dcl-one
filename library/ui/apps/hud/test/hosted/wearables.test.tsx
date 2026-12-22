@@ -17,6 +17,23 @@ describe('wearables domain', () => {
     equipped
   })
 
+  it('applies only the matching Fit acknowledgement, once', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    const callback = vi.fn()
+    const fit = { panel: { x: 0, y: 40, width: 500, height: 850 }, inset: 32, applied: callback }
+    act(() => h.session().backpack.zoom(PREVIEW_MIN_ZOOM, 0.5, fit))
+    const first = h.driver.last('previewZoom')!.fit!.requestId
+    act(() => h.session().backpack.zoom(PREVIEW_MIN_ZOOM, 0.5, fit))
+    const current = h.driver.last('previewZoom')!.fit!.requestId
+    h.driver.emit({ kind: 'previewFitted', requestId: first, zoom: 0.45 })
+    expect(callback).not.toHaveBeenCalled()
+    h.driver.emit({ kind: 'previewFitted', requestId: current, zoom: 0.7 })
+    h.driver.emit({ kind: 'previewFitted', requestId: current, zoom: 0.8 })
+    expect(callback).toHaveBeenCalledTimes(1)
+    expect(callback.mock.calls[0][0]).toBe(0.7)
+  })
+
   it('opening the backpack fetches wearables + emotes once', async () => {
     const h = renderSession()
     await enterAsGuest(h)
