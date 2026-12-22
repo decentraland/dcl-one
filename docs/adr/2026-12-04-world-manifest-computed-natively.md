@@ -97,10 +97,11 @@ node.
   the two documents agree when every count is 0.
 - The lists are in a different order from Places' document. A reader that
   depends on the order would differ; none is known.
-- The shrink hold is counted in the memory of the process that holds the
-  job's lease. A restart, a lease change, a pass that waits for content or a
-  pass that fails starts the hour again. That includes a failure of the
-  write that would accept the smaller manifest.
+- The pass marker keeps when the shrink hold began, so a restart or a lease
+  change goes on with it when the last pass is at most five minutes old. A
+  pass that waits for content or a pass that fails starts the hour again.
+  That includes a failure of the write that would accept the smaller
+  manifest.
 - The sync guard reads the configuration of the process that runs the job. In
   a fleet where that process does not sync while another one does, the job
   can publish before the sync finishes.

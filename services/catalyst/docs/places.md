@@ -305,7 +305,7 @@ A list that is too short hides scenes from every explorer that reads it, so the 
   keep the last stored document, potentially indefinitely, or receive 503
   with `Retry-After: 60` without one. With both switches off, the job
   publishes the scenes the node holds.
-- **The city shrank drastically.** A manifest with under half the held one's occupied parcels is kept back for one hour of unbroken computation, then accepted. The job logs an error when it starts holding (`the computed world manifest has under half the held one's occupied parcels`) and a warning when it accepts. The hour is counted by the process that holds the job's lease, so a restart starts it again. So does any pass that did not compute the smaller manifest: one that waited for content, one that failed, or one whose manifest was no longer under half.
+- **The city shrank drastically.** A manifest with under half the held one's occupied parcels is kept back for one hour of unbroken computation, then accepted. The job logs an error when it starts holding (`the computed world manifest has under half the held one's occupied parcels`) and a warning when it accepts. `worldManifestNative.heldSince` tells when the hour began. A restart or a change of the job's holder goes on with it unless more than five minutes passed without a computation. Any pass that did not compute the smaller manifest starts it again: one that waited for content, one that failed, or one whose manifest was no longer under half.
 - **No Genesis scene is active.** There is no manifest without an occupied parcel. Nothing is written, a held one is removed after the same hour, and the route answers 503 (`source: world-manifest`).
 
 A change is also published at most once a minute.
