@@ -73,7 +73,7 @@ async fn a_refused_connect_counts_its_reason() {
         .on_connect(&mut transports, 2, Some(IP.into()), None, 0)
         .await
         .unwrap();
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     assert_only(
         &handle.render(),
@@ -124,7 +124,7 @@ async fn a_rate_limit_disconnect_counts_once() {
         .await
         .unwrap();
     server.apply(&mut transports, 1, action, 0).await.unwrap();
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     let rendered = handle.render();
     assert_only(&rendered, DisconnectReason::InputRateExceeded, 1);
@@ -155,12 +155,14 @@ async fn a_disconnect_is_counted_once_per_connection() {
             .await
             .unwrap();
     }
+    server.flush_metrics(&mut transports);
+    assert_only(&handle.render(), DisconnectReason::PacketCorrupted, 1);
     server.on_oversized_frame(&mut transports, 1).await.unwrap();
     server
         .on_corrupt_frame(&mut transports, 1, 1000)
         .await
         .unwrap();
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
     assert_only(&handle.render(), DisconnectReason::PacketCorrupted, 1);
 
     // Once the transport reports the slot free, a new connection on it counts for itself.
@@ -171,6 +173,33 @@ async fn a_disconnect_is_counted_once_per_connection() {
         .unwrap();
     server.on_oversized_frame(&mut transports, 1).await.unwrap();
     assert_only(&handle.render(), DisconnectReason::PacketCorrupted, 2);
+}
+
+#[tokio::test]
+async fn a_relay_delivery_to_a_client_that_already_left_counts_no_server_disconnect() {
+    use crate::protocol::pulse::decentraland::pulse::ApplicationPeerLeft;
+    use crate::pulse::application_relay::state::Delivery;
+
+    let (handle, _guard) = recorder();
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    // A WebTransport peer the worker already removed: the send finds no peer to write to.
+    let gone = crate::pulse::server::ENET_CAPACITY_U32 + 1;
+    server.admitted_connections.insert(gone);
+    let notice = Delivery {
+        target: gone,
+        unreliable: false,
+        message: ServerMessage {
+            message: Some(server_message::Message::ApplicationPeerLeft(
+                ApplicationPeerLeft::default(),
+            )),
+        },
+    };
+    let _ = server
+        .deliver_application(&mut transports, vec![notice], vec![])
+        .await;
+    server.flush_metrics(&mut transports);
+    assert_only(&handle.render(), DisconnectReason::AuthFailed, 0);
 }
 
 #[test]
@@ -192,7 +221,7 @@ fn open_and_closed_connections_are_counted_per_transport() {
             .await
             .unwrap();
         server.on_disconnect(&mut transports, 0).await.unwrap();
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
 
         let rendered = handle.render();
         for (series, want) in [
@@ -333,7 +362,7 @@ async fn a_bad_signature_counts_verify_failed() {
     let action = server.dispatch(1, channel::RELIABLE, &player_handshake(b"{}"), 1000, 0);
     assert!(matches!(action, Action::Reply(_)));
     server.apply(&mut transports, 1, action, 0).await.unwrap();
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     let rendered = handle.render();
     assert_outcomes(&rendered, &[("verify_failed", 1)]);
@@ -451,7 +480,7 @@ async fn unauthenticated_input_counts_ignored_unauthenticated() {
             Action::Ignore
         );
     }
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     let rendered = handle.render();
     for transport in ["enet", "webtransport"] {
@@ -464,7 +493,7 @@ async fn unauthenticated_input_counts_ignored_unauthenticated() {
         }
     }
     // A second flush adds nothing: the tally was taken.
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
     assert_eq!(
         reading(
             &handle.render(),
@@ -489,7 +518,7 @@ async fn corrupt_packets_are_counted_before_the_budget_disconnects() {
             Action::Ignore
         );
     }
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     let rendered = handle.render();
     assert_eq!(
@@ -517,23 +546,25 @@ fn webtransport_drops_record_deltas_across_flushes() {
     let listening = testing::listen(1);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async move {
-        let (transports, _connected) = testing::connect(listening, 1).await;
-        let atomics = transports.wt_metrics().expect("a WebTransport host");
+        let (mut transports, _connected) = testing::connect(listening, 1).await;
         let mut server = PulseServer::new();
         let stale = "pulse_webtransport_drops_total{kind=\"datagram_stale\"}";
 
+        let atomics = transports.wt_metrics().expect("a WebTransport host");
         atomics.datagrams_dropped_stale.fetch_add(3, Relaxed);
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
         assert_eq!(reading(&handle.render(), stale), 3);
+        let atomics = transports.wt_metrics().expect("a WebTransport host");
         atomics.datagrams_dropped_stale.fetch_add(2, Relaxed);
-        server.flush_metrics(&transports);
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
+        server.flush_metrics(&mut transports);
         assert_eq!(reading(&handle.render(), stale), 5);
         // The atomics stay cumulative: other readers still see every drop.
+        let atomics = transports.wt_metrics().expect("a WebTransport host");
         assert_eq!(atomics.datagrams_dropped_stale.load(Relaxed), 5);
 
         atomics.peers_refused_full.fetch_add(1, Relaxed);
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
         let rendered = handle.render();
         assert_eq!(
             reading(
@@ -590,7 +621,7 @@ fn input_queued_behind_an_ended_peer_counts_pending_disconnect_on_its_transport(
             server.dispatch(wt_peer, channel::RELIABLE, &[0x0A, 0xFF], 0, 0),
             Action::Ignore
         );
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
 
         let rendered = handle.render();
         for (series, want) in [
@@ -653,6 +684,33 @@ impl AvatarAuthority for NobodyAdmitted {
 }
 
 #[tokio::test]
+async fn input_from_a_never_admitted_webtransport_peer_counts_under_webtransport() {
+    let (handle, _guard) = recorder();
+    let mut transports = enet_transports(4).await;
+    let mut server = PulseServer::new();
+    // A WebTransport session refused in `on_connect` never enters `connection_transports`, but
+    // frames already in flight from it still arrive: its slot id starts at the ENet capacity.
+    let peer = crate::pulse::server::ENET_CAPACITY_U32;
+    let input = client_msg(client_message::Message::Input(PlayerStateInput {
+        state: Some(PlayerState::default()),
+        sample_ms: None,
+    }));
+    assert_eq!(
+        server.dispatch(peer, channel::UNRELIABLE_SEQUENCED, &input, 0, 0),
+        Action::Ignore
+    );
+    server.flush_metrics(&mut transports);
+
+    let rendered = handle.render();
+    for (transport, want) in [("webtransport", 1), ("enet", 0)] {
+        let series = format!(
+            "pulse_messages_ignored_total{{transport=\"{transport}\",reason=\"unauthenticated\"}}"
+        );
+        assert_eq!(reading(&rendered, &series), want, "{series}");
+    }
+}
+
+#[tokio::test]
 async fn every_ignored_reason_is_counted_where_the_server_ignores() {
     use crate::protocol::pulse::decentraland::pulse::{ApplicationJoin, SceneContentRegistration};
 
@@ -691,7 +749,10 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
         ),
         (
             IgnoredReason::NotPendingAuth,
-            Box::new(pending_disconnect),
+            Box::new(|server| {
+                server.peers.get_mut(&1).unwrap().connection_state =
+                    PeerConnectionState::Disconnecting;
+            }),
             channel::RELIABLE,
             &handshake,
         ),
@@ -749,13 +810,13 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
 
     for (reason, setup, channel, data) in cases {
         let (handle, _guard) = recorder();
-        let (mut server, transports) = server_with_peer(setup).await;
+        let (mut server, mut transports) = server_with_peer(setup).await;
         assert_eq!(
             server.dispatch(1, channel, data, 1000, 1000),
             Action::Ignore,
             "{reason:?}"
         );
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
 
         let rendered = handle.render();
         for other in IgnoredReason::ALL {
@@ -773,7 +834,7 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
 async fn a_handshake_from_a_peer_whose_state_was_removed_counts_pending_disconnect() {
     let (handle, _guard) = recorder();
     let (bytes, _, now_ms) = signed_handshake_request().await;
-    let (mut server, transports) = server_with_peer(|server| {
+    let (mut server, mut transports) = server_with_peer(|server| {
         // The server ended the peer and removed its state; the transport has not released it.
         server.peers.remove(&1);
     })
@@ -784,7 +845,7 @@ async fn a_handshake_from_a_peer_whose_state_was_removed_counts_pending_disconne
             Action::Ignore
         );
     }
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     assert_eq!(
         reading(
@@ -793,6 +854,27 @@ async fn a_handshake_from_a_peer_whose_state_was_removed_counts_pending_disconne
         ),
         2
     );
+}
+
+#[tokio::test]
+async fn a_handshake_from_a_peer_being_ended_counts_pending_disconnect() {
+    let (handle, _guard) = recorder();
+    let (bytes, _, now_ms) = signed_handshake_request().await;
+    let (mut server, mut transports) = server_with_peer(pending_disconnect).await;
+    for data in [player_handshake(&[]), listener_handshake(&bytes)] {
+        assert_eq!(
+            server.dispatch(1, channel::RELIABLE, &data, now_ms, 0),
+            Action::Ignore
+        );
+    }
+    server.flush_metrics(&mut transports);
+
+    let rendered = handle.render();
+    for (reason, want) in [("pending_disconnect", 2), ("not_pending_auth", 0)] {
+        let series =
+            format!("pulse_messages_ignored_total{{transport=\"enet\",reason=\"{reason}\"}}");
+        assert_eq!(reading(&rendered, &series), want, "{series}");
+    }
 }
 
 #[test]
@@ -819,7 +901,7 @@ fn an_oversized_webtransport_message_with_an_application_relay_field_counts_as_c
                 ..
             }
         ));
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
 
         let rendered = handle.render();
         assert_eq!(
@@ -860,7 +942,7 @@ async fn a_banned_wallet_counts_one_banned_disconnect() {
         }
     ));
     server.apply(&mut transports, 1, action, 0).await.unwrap();
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     assert_only(&handle.render(), DisconnectReason::Banned, 1);
 }
