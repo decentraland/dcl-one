@@ -2502,18 +2502,19 @@ async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_
         .await
         .unwrap()
     };
+    // The walk hands the row to a detached write.
+    let recorded = |height: u64| async move {
+        for _ in 0..200 {
+            if let Some(row) = observation().await.filter(|row| row.1 == height as i64) {
+                return row;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("no observation of block {height}");
+    };
     assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
     assert!(observation().await.is_none());
-
-    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 0);
-    // Neither a malformed probe nor another network affects publication.
-    for id in [0, 11_155_111] {
-        chain.chain_id.store(id, Ordering::SeqCst);
-        let out = indexer::run_job_pass(&state, &ctx).await.unwrap();
-        assert!(out.published && out.requests == 0);
-        assert!(observation().await.is_none());
-    }
-    chain.chain_id.store(1, Ordering::SeqCst);
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 1);
     *chain.block_number_hold.lock() = Some(0);
     let (result, held_at) = tokio::join!(indexer::run_job_pass(&state, &ctx), async {
         chain.block_number_held.notified().await;
@@ -2523,10 +2524,10 @@ async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_
     });
     let out = result.unwrap();
     assert!(out.published && out.requests == 0);
-    let (id, height, observed_at) = observation().await.unwrap();
-    assert_eq!((id, height), (1, (START + 50) as i64));
+    let (id, _, observed_at) = recorded(START + 50).await;
+    assert_eq!(id, 1);
     assert!(observed_at <= held_at);
-    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 2);
 
     sqlx::raw_sql(
         "DELETE FROM meta.index_head;
@@ -2544,8 +2545,84 @@ async fn only_the_scheduled_walk_records_a_verified_head_even_when_caught_up_or_
         format!("{error:#}").contains("publication failed"),
         "{error:#}"
     );
-    assert_eq!(observation().await.unwrap().1, (START + 51) as i64);
-    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 4);
+    recorded(START + 51).await;
+    assert_eq!(chain.identity_calls.load(Ordering::SeqCst), 3);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_endpoint_on_another_chain_leaves_the_index_untouched() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let (chain, _) = fixture_chain();
+    let url = serve(chain.clone()).await;
+    let state = |replay_from_block| {
+        let settings = Settings {
+            rpc_url: Some(url.clone()),
+            index_enabled: true,
+            requests_per_pass: 1_000,
+            replay_from_block,
+            ..Settings::for_tests()
+        };
+        state_over(db.pool.clone(), settings)
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    // The whole index, publication included, as one comparable text.
+    let index = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT concat_ws('|',
+                (SELECT json_agg(c)::text FROM land_authz.index_cursor c),
+                (SELECT json_agg(e ORDER BY block_number, log_index)::text FROM land_authz.authz_event e),
+                (SELECT json_agg(t ORDER BY token_address, token_id)::text FROM land_authz.token_right t),
+                (SELECT json_agg(a ORDER BY token_address, account, operator, kind)::text FROM land_authz.account_right a),
+                (SELECT json_agg(l ORDER BY land_token_id)::text FROM land_authz.estate_land l))",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    assert!(
+        indexer::run_pass(&state(None), &ctx)
+            .await
+            .unwrap()
+            .published
+    );
+    let published = index().await;
+    assert!(published.contains("add_land"), "{published}");
+
+    // The other chain also has the cursor's height, under another hash.
+    chain.fork_from.store(START, Ordering::SeqCst);
+    let logs_read = chain.calls.lock().len();
+    for (id, refusal) in [
+        (11_155_111, "serves chain 11155111, not 1"),
+        (0, "eth_chainId"),
+    ] {
+        chain.chain_id.store(id, Ordering::SeqCst);
+        for replay_from in [None, Some(START), Some(START + 100)] {
+            let error = indexer::run_job_pass(&state(replay_from), &ctx)
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").contains(refusal), "{error:#}");
+            assert_eq!(
+                index().await,
+                published,
+                "chain {id}, replay {replay_from:?}"
+            );
+        }
+    }
+    assert_eq!(chain.calls.lock().len(), logs_read);
+    let heads: i64 = sqlx::query_scalar("SELECT count(*) FROM meta.index_head")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(heads, 0);
+
+    // The index's own chain with that fork is a real reorg, and is undone.
+    chain.chain_id.store(1, Ordering::SeqCst);
+    let out = indexer::run_pass(&state(None), &ctx).await.unwrap();
+    assert!(out.reorg_rewound_to.is_some());
+    assert_ne!(index().await, published);
     db.drop().await;
 }
 
@@ -2933,8 +3010,8 @@ async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishe
     assert!(out.published && out.requests == 0, "{out:?}");
     assert_eq!(
         chain.requests.load(Ordering::SeqCst) - requests_before,
-        5,
-        "the cursor block's header, the checkpoint's header between it and a \
+        6,
+        "the chain id, the cursor block's header, the checkpoint's header between it and a \
          second read of it, and two eth_blockNumber calls; no eth_getLogs"
     );
     let requests_before = chain.requests.load(Ordering::SeqCst);
@@ -2942,8 +3019,8 @@ async fn the_indexer_catches_up_under_a_budget_resumes_after_a_kill_and_publishe
     assert!(out.published && out.requests == 0, "{out:?}");
     assert_eq!(
         chain.requests.load(Ordering::SeqCst) - requests_before,
-        3,
-        "with a current checkpoint: the cursor block's header and two eth_blockNumber calls"
+        4,
+        "with a current checkpoint: the chain id, the cursor block's header and two eth_blockNumber calls"
     );
     assert!(
         can_deploy(&s2, (37, 55), ALICE)
@@ -5416,9 +5493,9 @@ async fn a_switch_defers_behind_a_fold_left_running_and_a_same_registries_rewind
         return;
     };
     let pool = &db.pool;
+    let chain = FakeChain::new(START + 50, vec![], 100, 1000);
     let configured = Settings {
-        // Never asked: a deferred replay ends the pass before any request.
-        rpc_url: Some("http://127.0.0.1:9".into()),
+        rpc_url: Some(serve(chain.clone()).await),
         index_enabled: true,
         replay_from_block: Some(START),
         rebind_lock_timeout: SHORT_LOCK_TIMEOUT,
@@ -5487,6 +5564,8 @@ async fn a_switch_defers_behind_a_fold_left_running_and_a_same_registries_rewind
     assert!(!out.published && out.folded.is_none(), "{out:?}");
     assert!(!state.replay_requested.load(Ordering::SeqCst));
     assert_eq!(registries().await, old_registries);
+    // A deferred replay ends the pass once the chain is known.
+    assert_eq!(chain.requests.load(Ordering::SeqCst), 1);
 
     // Once the fold commits, its link stands, and the switch goes through.
     folding.commit().await.unwrap();
@@ -5558,7 +5637,7 @@ async fn a_switch_refuses_a_database_shared_with_another_network() {
     };
     let pool = &db.pool;
     let configured = Settings {
-        rpc_url: Some("http://127.0.0.1:9".into()),
+        rpc_url: Some(serve(FakeChain::new(START + 50, vec![], 100, 1000)).await),
         index_enabled: true,
         replay_from_block: Some(START),
         ..Settings::for_tests()
@@ -5766,9 +5845,9 @@ async fn a_pass_whose_new_cursor_waits_on_the_admission_ends_without_an_error() 
         return;
     };
     let pool = &db.pool;
+    let chain = FakeChain::new(START + 50, vec![], 100, 1000);
     let configured = Settings {
-        // Never asked: the pass ends before any request.
-        rpc_url: Some("http://127.0.0.1:9".into()),
+        rpc_url: Some(serve(chain.clone()).await),
         index_enabled: true,
         rebind_lock_timeout: SHORT_LOCK_TIMEOUT,
         ..Settings::for_tests()
@@ -5790,6 +5869,7 @@ async fn a_pass_whose_new_cursor_waits_on_the_admission_ends_without_an_error() 
     let out = indexer::run_pass(&state, &ctx).await.unwrap();
     assert!(!out.published && out.folded.is_none(), "{out:?}");
     assert!(cursor(pool, NETWORK_MAINNET).await.unwrap().is_none());
+    assert_eq!(chain.requests.load(Ordering::SeqCst), 1);
 
     admitting.rollback().await.unwrap();
     let row = indexer::ensure_cursor(pool, &configured).await.unwrap();

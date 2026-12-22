@@ -71,6 +71,7 @@ def lean():
     scheduling()
     adaptive()
     progress()
+    land()
     return translated + generation(fold) + idle()
 
 
@@ -205,3 +206,12 @@ def idle():
              'current.checked_through == next_through': 'same'}
     terms = [atoms[' '.join(x.split())] for x in guard.split('&&')]
     return 'def skipWalk (present clean same : Bool) := ' + ' && '.join(terms) + '\n'
+
+
+def land():
+    source = rust(SERVICE / 'land-authz/src/indexer.rs')
+    sequence(source, 'let served = source.chain_id().await.context("eth_chainId")?.value;',
+             'ensure!( served == expected,')
+    publication = source.split('async fn run_pass_to_publication(', 1)[1]
+    sequence(publication, 'check_chain(&source, &settings.network).await?;', 'begin_replay(',
+             'ensure_cursor(', 'check_cursor_block(', 'sync_range(')
