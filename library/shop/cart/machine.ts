@@ -6,17 +6,20 @@
 //                  failed/expired  failed (a rejection before broadcast, or a confirmed revert)
 //
 // `submitted` is entered the moment a transaction is handed to a wallet or the relay, before any hash
-// is known: from then on the group may have been broadcast, so it is only ever watched, never re-run.
+// is known: from then on the group may have been broadcast, so it is only ever watched, never re-run. A MANA
+// group whose answer was lost may send again the very payment it signed (`payment`), and nothing else.
 // A resume re-runs idle, failed and expired groups (and authorizing ones, releasing their credits
 // first), watches submitted and pending ones, and leaves confirmed ones alone.
 
-import type { GroupFailure, GroupProgress, GroupStatus, PurchaseState } from "../model/purchase";
+import type { GroupFailure, GroupProgress, GroupStatus, PurchaseState, SignedPayment } from "../model/purchase";
 import type { CartGroup } from "./partition";
 
 export type GroupEvent =
   | { type: "authorize" }
   | { type: "authorized"; creditIds: string[] }
   | { type: "submit" }
+  /** The relayed payment about to be sent, or none: the wallet sends its own transaction instead. */
+  | { type: "signed"; payment: SignedPayment | null }
   | { type: "hash"; txHash: string }
   | { type: "observed" }
   | { type: "confirmed"; txHash?: string }
@@ -52,6 +55,8 @@ export function canTransition(group: GroupProgress, event: GroupEvent): boolean 
     case "submit":
     case "expired":
       return group.status === "authorizing";
+    case "signed":
+      return group.status === "submitted" && group.txHash === null;
     case "hash":
       return group.status === "submitted" || group.status === "pending";
     case "observed":
@@ -68,19 +73,21 @@ export function transition(group: GroupProgress, event: GroupEvent, now: number 
   const base = { ...group, updatedAt: now };
   switch (event.type) {
     case "authorize":
-      return { ...base, status: "authorizing", failure: null, txHash: null, creditIds: [], attempts: group.attempts + 1 };
+      return { ...base, status: "authorizing", failure: null, txHash: null, creditIds: [], attempts: group.attempts + 1, payment: undefined };
     case "authorized":
       return { ...base, creditIds: [...event.creditIds] };
     case "submit":
       return { ...base, status: "submitted" };
+    case "signed":
+      return { ...base, payment: event.payment ?? undefined };
     case "hash":
       return { ...base, txHash: event.txHash };
     case "observed":
       return { ...base, status: "pending" };
     case "confirmed":
-      return { ...base, status: "confirmed", txHash: event.txHash ?? group.txHash, failure: null };
+      return { ...base, status: "confirmed", txHash: event.txHash ?? group.txHash, failure: null, payment: undefined };
     case "failed":
-      return { ...base, status: "failed", failure: event.failure };
+      return { ...base, status: "failed", failure: event.failure, payment: undefined };
     case "expired":
       return { ...base, status: "expired" };
   }
@@ -103,6 +110,24 @@ export function newCheckout(account: string, groups: CartGroup[], now: number = 
       attempts: 0,
     })),
   };
+}
+
+/** Whether the group was handed off and hasn't ended: it may be on its way. */
+export function groupInFlight(group: Pick<GroupProgress, "status">): boolean {
+  return group.status === "submitted" || group.status === "pending";
+}
+
+/** Whether `stored` holds a group in flight that `mine` doesn't follow: another page started it. */
+export function startedElsewhere(stored: PurchaseState | null, mine: PurchaseState | null): boolean {
+  return (stored?.groups ?? []).some(
+    (g) => groupInFlight(g) && !(mine?.id === stored?.id && mine?.groups.some((m) => m.keyId === g.keyId && m.attempts === g.attempts)),
+  );
+}
+
+/** Whether another page moved on a group in flight that `mine` follows too. */
+export function movedElsewhere(stored: PurchaseState | null, mine: PurchaseState | null): boolean {
+  if (!stored || stored.id !== mine?.id) return false;
+  return mine.groups.some((m) => groupInFlight(m) && stored.groups.some((g) => g.keyId === m.keyId && g.attempts === m.attempts && g.updatedAt > m.updatedAt));
 }
 
 export function applyEvent(state: PurchaseState, keyId: string, event: GroupEvent, now: number = Date.now()): PurchaseState {

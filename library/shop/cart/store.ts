@@ -16,7 +16,7 @@ import {
 } from "../model/purchase";
 import { decodePaymentMethod, decodePurchaseOffer, encodePurchaseOffer } from "../model/wire";
 import type { PaymentMethod } from "../model/settlement";
-import { applyEvent, newCheckout, type GroupEvent } from "./machine";
+import { applyEvent, movedElsewhere, newCheckout, startedElsewhere, type GroupEvent } from "./machine";
 import type { CartGroup } from "./partition";
 
 import type { CartStorage } from "./storage";
@@ -59,6 +59,13 @@ export type CartStore = {
   startCheckout(groups: CartGroup[]): PurchaseState;
   dispatch(keyId: string, event: GroupEvent): PurchaseState;
   replaceCheckout(state: PurchaseState | null): void;
+  /**
+   * Takes the stored checkout when another page started a purchase in it, or moved on one this page follows too, and says
+   * whether it did. Read before anything that pays, so two tabs of one cart never pay for it twice.
+   */
+  syncCheckout(): boolean;
+  /** Whether storage holds the checkout exactly as this page does: what a reload would find. */
+  checkoutKept(): boolean;
 };
 
 const EMPTY: CartSnapshot = Object.freeze({ account: null, lines: [], checkout: null }) as CartSnapshot;
@@ -127,7 +134,8 @@ function readLines(storage: CartStorage | null, key: string): CartLine[] {
   }
 }
 
-function readCheckout(storage: CartStorage | null, account: string | null): PurchaseState | null {
+/** The checkout `storage` holds for `account` (lowercase), if one can be read. */
+export function readCheckout(storage: CartStorage | null, account: string | null): PurchaseState | null {
   if (!storage || !account) return null;
   try {
     const raw = storage.getItem(CHECKOUT_KEY_PREFIX + account);
@@ -151,13 +159,15 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
     return snapshot;
   }
 
-  function persist(next: CartSnapshot) {
+  function persist(next: CartSnapshot, prev: CartSnapshot | null) {
     const s = storage();
     if (!s) return;
     try {
       if (next.lines.length > 0) s.setItem(cartKey(next.account), JSON.stringify({ version: 1, lines: next.lines.map(encodeLine) }));
       else s.removeItem(cartKey(next.account));
-      if (next.account) {
+      // Only a checkout this page changed, and never over a purchase another page has in flight: its record is what keeps
+      // that purchase from being paid twice.
+      if (next.account && next.checkout !== prev?.checkout && !startedElsewhere(readCheckout(s, next.account), next.checkout ?? prev?.checkout ?? null)) {
         if (next.checkout) s.setItem(CHECKOUT_KEY_PREFIX + next.account, JSON.stringify(next.checkout));
         else s.removeItem(CHECKOUT_KEY_PREFIX + next.account);
       }
@@ -167,8 +177,9 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
   }
 
   function commit(next: CartSnapshot, save = true) {
+    const prev = snapshot;
     snapshot = next;
-    if (save) persist(next);
+    if (save) persist(next, prev);
     for (const listener of listeners) listener();
   }
 
@@ -282,6 +293,21 @@ export function createCartStore(opts: { storage: () => CartStorage | null; now?:
       const s = current();
       if (state && state.account !== s.account) throw new Error("a checkout belongs to its own account");
       commit({ ...s, checkout: state });
+    },
+    syncCheckout() {
+      const s = current();
+      const stored = readCheckout(storage(), s.account);
+      if (!startedElsewhere(stored, s.checkout) && !movedElsewhere(stored, s.checkout)) return false;
+      commit({ ...s, checkout: stored }, false);
+      return true;
+    },
+    checkoutKept() {
+      const s = current();
+      try {
+        return !!s.account && !!s.checkout && storage()?.getItem(CHECKOUT_KEY_PREFIX + s.account) === JSON.stringify(s.checkout);
+      } catch {
+        return false;
+      }
     },
   };
   return store;

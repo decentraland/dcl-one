@@ -3,6 +3,7 @@ import "../../test-setup";
 // Buy now's dialog over the cart's own fakes (checkout/demo): the screens upstream's BuyModal shows, and that the
 // purchase goes through the cart's checkout without ever touching the buyer's cart.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { CHECKOUT_KEY_PREFIX } from "@shop/checkout/persistenceKeys";
 import { StrictMode, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
@@ -758,6 +759,19 @@ describe("Buy now's dialog", () => {
     // The manager is approved exactly the 1.7 MANA shown, never an unlimited allowance.
     const manager = requireContracts(CHAIN.POLYGON).creditsManager!.address.toLowerCase();
     expect(demo.relay.posts.map(relayedApproval).filter((a) => a !== null)).toEqual([{ owner: BOOK.buyer.toLowerCase(), spender: manager, amount: 17n * 10n ** 17n }]);
+  });
+
+  it("the split isn't started while the cart's payment for the item has no answer: the dialog says to check that one", async () => {
+    const { demo, lineId } = renderBuy({ session: "web3", balanceCents: 30, handlers: { authorizeCredit: singleCredit } }, { tweak: holdMana(2n * 10n ** 18n) });
+    const buyer = BOOK.buyer.toLowerCase();
+    const payment = { to: BOOK.buyer, data: "0xda", nonce: "0", fromBlock: null, firstSentAt: 1, unansweredAt: 1 };
+    localStorage.setItem(CHECKOUT_KEY_PREFIX + buyer, JSON.stringify({ id: "cart", account: buyer, createdAt: 1, groups: [{ keyId: "k", lineIds: [lineId], status: "submitted", payment }] }));
+    const step = await within(await settledDialog()).findByTestId("payment-method-step");
+    await waitFor(() => expect(within(step).getByRole("button", { name: "Buy" })).toBeEnabled());
+    await act(async () => fireEvent.click(within(step).getByRole("button", { name: "Buy" })));
+    expect(await screen.findByText(/already have a payment for this item waiting for an answer/)).toBeInTheDocument();
+    expect(demo.shop.log.filter((r) => r.name === "authorizeCredit")).toEqual([]);
+    expect(demo.relay.posts).toEqual([]);
   });
 
   it("Buy now offers the split only while the page's rollout says so; off, short Credits are a top-up", async () => {

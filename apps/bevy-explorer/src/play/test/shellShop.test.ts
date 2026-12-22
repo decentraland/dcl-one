@@ -123,7 +123,7 @@ function setup(
     tick?: number
     /** The chain's receipts by hash (a missing hash has none yet). */
     receipts?: Record<string, 'success' | 'reverted'>
-    /** What the chain says a hash's transaction is (./manaEvidence), for purchases checked against their own call. */
+    /** What the chain says a hash's transaction is (chain/manaEvidence), for purchases checked against their own call. */
     evidence?: ShellShopServices['manaEvidence']
     /** The node's record of one credit (its status and the hash it indexed); none by default. */
     creditRecordOf?: ShellShopServices['creditRecordOf']

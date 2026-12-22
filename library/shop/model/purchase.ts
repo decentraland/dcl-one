@@ -121,6 +121,23 @@ export type GroupFailure = {
   feeFreeNote?: string;
 };
 
+/**
+ * A MANA payment as it was signed for the relay. Sent again as is it can run at most once, since its signature names one
+ * nonce: a group whose answer was lost sends these bytes again, and no others, until it ends.
+ */
+export type SignedPayment = {
+  /** The contract it runs at, and the signed execution. */
+  to: string;
+  data: string;
+  /** The meta-transaction nonce it names, in decimal. */
+  nonce: string;
+  /** A finalized block from before it was sent, in decimal: the chain is read from here. Null when none could be read. */
+  fromBlock: string | null;
+  /** When it first went to the relay, and when it last went and no answer came back (epoch ms). */
+  firstSentAt: number;
+  unansweredAt: number;
+};
+
 /** One confirmation group's progress inside a checkout. */
 export type GroupProgress = {
   keyId: string;
@@ -136,6 +153,8 @@ export type GroupProgress = {
   updatedAt: number;
   /** How many times the group was started; a resume increments it. */
   attempts: number;
+  /** The relayed MANA payment the group sent, kept until it ends. */
+  payment?: SignedPayment;
 };
 
 export type PurchaseState = {

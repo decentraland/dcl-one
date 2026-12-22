@@ -27,6 +27,7 @@ import CartCheckoutModal, { type CartCheckoutPhase, type CheckoutLine } from "./
 import CartLineRow from "./components/CartLineRow";
 import { ShopCartSummary as CartSummary } from "@dcl/one-ui";
 import CheckoutGroups from "./components/CheckoutGroups";
+import { unanswered, UNANSWERED_TEXT } from "./unanswered";
 import { ShopFlowBanner as FlowBanner } from "@dcl/one-ui";
 import { ShopPaymentCtas as PaymentCtas } from "@dcl/one-ui";
 import { cartRails } from "@shop/checkout/lib/cart-rails";
@@ -176,6 +177,9 @@ function CartScreen() {
 
   const inFlight = !!co.checkout && !!co.summary && !co.summary.complete;
   const broadcasting = !!co.checkout?.groups.some((g) => g.status === "submitted" || g.status === "pending");
+  // One payment is in flight at a time (executor runGroups), so at most one waits on an answer.
+  const canSendAgain = !!services.locks;
+  const lost = unanswered(co.checkout?.groups.find((g) => unanswered(g, canSendAgain) !== null), canSendAgain);
   const lineUnitsOf = (l: (typeof co.lines)[number]) => (l.asset.token.kind === "item" ? l.quantity : 1);
   const units = co.lines.reduce((n, l) => n + lineUnitsOf(l), 0);
   const isGone = (id: string) => co.offMarket.includes(id) || (co.changesByLine[id] ?? []).some((c) => c.kind === "unavailable" || (c.kind === "insufficientStock" && c.available === 0));
@@ -324,9 +328,11 @@ function CartScreen() {
                   </span>
                 }
               >
-                {broadcasting
-                  ? "Payments that were sent are only watched, never sent twice. Those that didn't go out can be retried."
-                  : "Only the payments that didn't complete will run again."}
+                {lost
+                  ? UNANSWERED_TEXT[lost]
+                  : broadcasting
+                    ? "Payments that were sent are only watched, never sent twice. Those that didn't go out can be retried."
+                    : "Only the payments that didn't complete will run again."}
               </FlowBanner>
             ) : null}
             {co.settlementIssues?.unsupported.length ? (
@@ -389,11 +395,13 @@ function CartScreen() {
                     group this session cannot pay (MANA without a web3 wallet) says so before. */}
                 {signedOut || (!co.checkout && Object.keys(co.results).length === 0 && co.walletNeededKeys.length === 0) ? null : (
                   <CheckoutGroups
+                    canSendAgain={canSendAgain}
                     groups={co.partition?.groups ?? []}
                     lines={co.lines}
                     progress={co.checkout?.groups ?? []}
                     results={co.results}
                     walletNeededKeys={co.walletNeededKeys}
+                    running={co.running}
                   />
                 )}
                 <PaymentCtas

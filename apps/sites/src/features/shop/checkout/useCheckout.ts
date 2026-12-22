@@ -1,6 +1,6 @@
 // from: shop@94584a5c:app/src/pages/Cart.tsx (checkout, confirmPurchase, chargeOrTopUp, the sign-in and
 //       top-up resumes), app/src/hooks/useCartAvailability.ts
-import { NO_REVIEW, type ReviewToken } from "@shop/model/review";
+import { NO_REVIEW, reviewAttempt, type ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -29,6 +29,7 @@ import { RESUME_CART_KEY, reviewCart, type CartReview, type ResolvedLine } from 
 import { releaseAuthorizing, resumeCheckout, runGroups, watchGroup, type ApprovalRequest, type CheckoutDeps, type GroupResult } from "@dcl/one-ui/apps/shop/checkout/purchase/executor";
 import type { RailContext } from "@dcl/one-ui/apps/shop/checkout/purchase/rail";
 import { purchaseIntent } from "@dcl/one-ui/apps/shop/checkout/purchase/intent";
+import { unansweredElsewhere } from "@dcl/one-ui/apps/shop/checkout/purchase/unanswered";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { PurchaseIntent } from "@shop/market/lib/purchaseIntent";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
@@ -171,7 +172,7 @@ export type CheckoutView = {
   /** A payment the buyer started by hand: a resume armed by sign-in must not start a second one. */
   holdAutoConfirm(): void;
   resume(): Promise<void>;
-  /** CHECK AGAIN: follows the groups in flight and starts nothing. */
+  /** CHECK AGAIN: follows the groups in flight, sending again only a payment already signed that got no answer. */
   checkAgain(): Promise<void>;
   discardCheckout(): Promise<void>;
   dismissTopUp(): void;
@@ -523,6 +524,7 @@ export function useCheckout(
       relayerUrl: services.relayerUrl,
       fetchImpl: services.fetchImpl,
       gasless: services.gasless,
+      locks: services.locks,
       wait: services.wait,
       review,
     };
@@ -557,9 +559,9 @@ export function useCheckout(
   const deps = useCallback(
     (review: ReviewToken, intent?: PurchaseIntent): CheckoutDeps | null => {
       const ctx = railContext(review, intent);
-      return ctx ? { ctx, store: services.cart, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, approvalStepAlways: web2 } : null;
+      return ctx ? { ctx, store: services.cart, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, manaEvidence: services.manaEvidence, unansweredElsewhere: (lineIds) => unansweredElsewhere(ctx.buyer, lineIds, services.cart.getSnapshot().checkout), approvalStepAlways: web2 } : null;
     },
-    [railContext, services.cart, requestApproval, web2],
+    [railContext, services.cart, services.manaEvidence, requestApproval, web2],
   );
 
   const settle = useCallback(
@@ -731,6 +733,8 @@ export function useCheckout(
       const runnable = payableGroups.filter((g) => g.lineIds.every((id) => resolved.has(id)));
       narrowReview(reviewedCart.current, runnable);
       if (runnable.length === 0) return;
+      // Another tab may have paid from this cart meanwhile: its purchase is shown and followed, and nothing starts.
+      if (services.cart.syncCheckout()) return;
       let existing = services.cart.getSnapshot().checkout;
       if (existing && inProgress(existing)) existing = await releaseAuthorizing(d, existing);
       if (!existing || !inProgress(existing)) services.cart.startCheckout(runnable);
@@ -756,42 +760,47 @@ export function useCheckout(
     }
   }, [account, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf, intentOf]);
 
-  /** Follows the groups in flight, and starts nothing. */
+  /** Follows the groups in flight, and starts no new payment: the buyer's check may only send again what they signed. */
   const watchInFlight = useCallback(
-    async (state: PurchaseState, d: CheckoutDeps) => {
+    async (state: PurchaseState) => {
+      // A token of its own: what may be sent again is already signed, whatever became of the listing since.
+      const d = deps(reviewAttempt());
+      if (!d) return;
       const out: Record<string, GroupResult> = {};
       for (const g of state.groups) if (g.status === "submitted" || g.status === "pending") out[g.keyId] = await watchGroup(d, g);
       setResults((prev) => ({ ...prev, ...out }));
       finish(inFlightGroups, out, new Map());
     },
-    [inFlightGroups, finish],
+    [deps, inFlightGroups, finish],
   );
 
   /**
-   * CHECK AGAIN, while a group is in flight: a status check, never a purchase. A group that waited on the one in
+   * CHECK AGAIN, while a group is in flight: a status check, never a new purchase. A group that waited on the one in
    * flight starts only from the buyer's own Resume or Confirm, even when this check sees the one in flight settle.
    */
   const checkAgain = useCallback(async () => {
+    services.cart.syncCheckout();
     const state = services.cart.getSnapshot().checkout;
-    const d = deps(NO_REVIEW);
-    if (!state || !d) return;
+    if (!state) return;
     setRunning(true);
     try {
-      await watchInFlight(state, d);
+      await watchInFlight(state);
     } finally {
       setRunning(false);
     }
-  }, [services.cart, deps, watchInFlight]);
+  }, [services.cart, watchInFlight]);
 
   const resume = useCallback(async () => {
+    // A purchase another tab has in flight is followed, not run beside.
+    const elsewhere = services.cart.syncCheckout();
     const state = services.cart.getSnapshot().checkout;
     // The buyer's Resume is a confirmation of its own: a new token, for the unfinished groups it shows.
     const d = deps(attempts.begin(), intentOf(resumableGroups));
     if (!state || !d) return;
     setRunning(true);
     try {
-      if (!canResume) {
-        await watchInFlight(state, d);
+      if (!canResume || elsewhere) {
+        await watchInFlight(state);
         return;
       }
       // Only the unfinished groups this buyer can pay (resumableGroups).
