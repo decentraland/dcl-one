@@ -44,17 +44,36 @@ impl ServeSample {
             // Hold the slot until the query finishes, including on warm scrapes.
             let _guard = last;
             record_budget_sample(crate::gatekeeper::webhook::durable::sample_budget(&pool)).await;
+            record_sample(
+                &declarations::ISLAND_CLEANUP_SAMPLE_OK,
+                "island cleanup",
+                crate::gatekeeper::admission::cluster::safety::sample_held(&pool),
+            )
+            .await;
         };
         // Only the first scrape needs to wait for an initial observation.
         let task = crate::shared::task::spawn(refresh);
         if cold && let Err(error) = task.await {
-            tracing::warn!(%error, "webhook budget sampling task failed");
+            tracing::warn!(%error, "database sampling task failed");
         }
     }
 }
 
-/// Record failures inside the task because warm scrapes do not await the handle.
 async fn record_budget_sample(query: impl Future<Output = Result<(), sqlx::Error>>) {
+    record_sample(
+        &declarations::WEBHOOK_BUDGET_SAMPLE_OK,
+        "webhook budget",
+        query,
+    )
+    .await;
+}
+
+/// Record failures inside the task because warm scrapes do not await the handle.
+async fn record_sample(
+    sample_ok: &dcl_metrics::GaugeFamily<0>,
+    sample: &str,
+    query: impl Future<Output = Result<(), sqlx::Error>>,
+) {
     use futures::FutureExt;
     let result = tokio::time::timeout(
         std::time::Duration::from_millis(500),
@@ -64,21 +83,19 @@ async fn record_budget_sample(query: impl Future<Output = Result<(), sqlx::Error
     let ok = match result {
         Ok(Ok(Ok(()))) => true,
         Ok(Ok(Err(error))) => {
-            tracing::warn!(%error, "webhook budget sample failed");
+            tracing::warn!(sample, %error, "database sample failed");
             false
         }
         Ok(Err(_)) => {
-            tracing::warn!("webhook budget sample panicked");
+            tracing::warn!(sample, "database sample panicked");
             false
         }
         Err(_) => {
-            tracing::warn!("webhook budget sample timed out");
+            tracing::warn!(sample, "database sample timed out");
             false
         }
     };
-    declarations::WEBHOOK_BUDGET_SAMPLE_OK
-        .handle([])
-        .set(if ok { 1.0 } else { 0.0 });
+    sample_ok.handle([]).set(if ok { 1.0 } else { 0.0 });
 }
 
 pub fn prometheus_builder() -> anyhow::Result<PrometheusBuilder> {

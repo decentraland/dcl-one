@@ -3039,6 +3039,22 @@ summed across replicas. Cleanup cannot release pending obligations or durable
 room, identity and ingress watermarks. Budget saturation rejects new receipts;
 backoff does not free the space held by an unavailable required receiver.
 
+## Wallets held by island cleanup
+
+An unfinished island removal keeps its wallet out of nearby chat and voice. Scraping `/metrics`
+samples these gauges from the shared database under the same five-second and 500 ms limits as the
+webhook budget. Every replica reports the same rows: aggregate with `max`, never `sum`.
+
+| Gauge | Meaning |
+| --- | --- |
+| `comms_island_superseded_takeover_wallets` | Wallets held by an unfinished takeover of a Pulse that a newer one replaced. The connector finishes these in a few minutes, so a count that stays above zero means it cannot. |
+| `comms_island_superseded_takeover_oldest_age_seconds` | Seconds since the oldest of those takeovers was recorded, zero when there are none. It counts from the takeover and not from the restart. |
+| `comms_island_uncertain_cleanup_wallets` | Wallets held by a removal sent over 30 seconds ago whose outcome was never learned. Nothing retries these. |
+| `comms_island_uncertain_cleanup_oldest_age_seconds` | Seconds since the oldest of those removals was sent, zero when there are none. |
+| `comms_island_cleanup_sample_ok` | One after a successful sample and zero after a failed one, which keeps the earlier values. |
+
+A wallet with an uncertain removal counts only as uncertain.
+
 ## Category-filtered sales pages
 
 PostgreSQL 17.6 held 307,988 synthetic sales (280,425 Polygon, 27,563 Ethereum) with 9,560 Ethereum v1 resales across 42 contracts. The 307,982 classified assets included 68,156 emotes, all on Polygon. The original shallow wearable query sorted 221,823 rows for 24. With 389 intervening transfers per v1 Issue, the original cold first-sale query took 15.415 s and read 227,577 PostgreSQL blocks. The fixture models the distribution and transfer history. Live data supplied the network totals.

@@ -508,6 +508,7 @@ crate::shared::send_sync_once! {
         /// The guarded client: the LAND operators and the lease authorizations
         /// (user-influenced URLs).
         pub http: Outbound,
+        island_removal_http: livekit::RemovalHttp,
         pub settings: Settings,
         pub livekit: LiveKit,
         pub moderation: Moderation,
@@ -615,6 +616,8 @@ impl CommsState {
             island_safety: admission::cluster::safety::SafetyStore::new(pool.clone()),
             pool,
             http,
+            island_removal_http: livekit::RemovalHttp::new()
+                .expect("the removal client is built from fixed settings"),
             settings,
             marketplace,
             name_owners: None,
@@ -1042,6 +1045,16 @@ impl CommsState {
     pub fn room_service(&self) -> livekit::RoomServiceClient<'_> {
         livekit::RoomServiceClient::new(
             self.http.raw(),
+            &self.livekit.api_url,
+            &self.livekit.api_key,
+            &self.livekit.api_secret,
+        )
+    }
+
+    /// RoomService for island removals, whose outcome decides admission.
+    pub(crate) fn island_removals(&self) -> livekit::RoomServiceClient<'_> {
+        livekit::RoomServiceClient::for_removals(
+            &self.island_removal_http,
             &self.livekit.api_url,
             &self.livekit.api_key,
             &self.livekit.api_secret,

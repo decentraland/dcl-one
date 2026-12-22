@@ -871,11 +871,15 @@ removal; its confirmed durable floor survives acknowledgment and compaction. Mai
 visits at most 16 wallets/pass and deletes at most 64 eligible receipts plus 64 attempts per
 wallet while preserving floors, unknown and unacknowledged work. These bounds limit
 mutations, not candidate scans or latency. A strict definite rejection can prepare a new
-immutable attempt under current authority. Typed room-missing can permit ensuring the room
-and rechecking; creation is never completion. Positively settled self-hosted quarantine
-requires a full maximum 60-second issuer lifetime plus 60-second verifier leeway and
-2-second safety allowance, including a fresh process's monotonic observation, before a
-separately recorded final removal. Unknown final work stays closed.
+immutable attempt under current authority, and so can a removal LiveKit provably never
+received. Island removals use their own HTTP client, which never redirects, retries or keeps an
+idle connection: a refused connection, an unresolved name or a connect timeout then happened
+before anything was written. A read timeout, a reset or a 5xx stays unknown. Typed
+room-missing can permit ensuring the room and rechecking; creation is never completion.
+Positively settled self-hosted quarantine requires a full maximum 60-second issuer lifetime
+plus 60-second verifier leeway and 2-second safety allowance, including a fresh process's
+monotonic observation, before a separately recorded final removal. Unknown final work stays
+closed.
 
 Internal admission stamps carry exact wallet/session/realm/cluster/source/version, Pulse
 floor, durable generation/floor and chosen credential `nbf` through existing assignment JSON
@@ -894,6 +898,12 @@ output atomic with later ownership/policy changes.
 
 Lost hints and lost confirmed acknowledgments can recover while Pulse retains its ledger;
 positively confirmed fenced recovery and replica refresh use the same durable safety.
+When a newer Pulse replaces the one that recorded a takeover, the island subscriber finishes it
+from its stored receipt, whether or not the wallet is connected: it removes the predecessor,
+waits out self-hosted tokens for every room, removes again and retires the receipt
+([ADR](../../../../docs/adr/2026-11-16-pulse-generation-fencing.md#amendment-on-2026-12-22)).
+This work runs in the maintenance share. [METRICS.md](../../../../METRICS.md#wallets-held-by-island-cleanup)
+lists the gauges for wallets still held.
 Gatekeeper restart preserves hazards; it does not turn unknown outcomes into completion.
 Recovery procedures must establish safe admission, participant cleanup and token lifecycle
 boundaries before reopening traffic. Verify those requirements, deployment routing and
