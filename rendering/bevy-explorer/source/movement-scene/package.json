@@ -3,8 +3,8 @@
   "description": "Portable scene that computes the Explorer player's movement",
   "version": "1.0.0",
   "dependencies": {
-    "@dcl/sdk": "npm:@dcl-regenesislabs/sdk@7.35.3-49055900232.commit-24ba291",
-    "@dcl/js-runtime": "npm:@dcl-regenesislabs/js-runtime@7.35.3-49055900232.commit-24ba291"
+    "@dcl/sdk": "npm:@dcl-regenesislabs/sdk@7.36.1-51048947064.commit-7feec6c",
+    "@dcl/js-runtime": "npm:@dcl-regenesislabs/js-runtime@7.36.1-51048947064.commit-7feec6c"
   },
   "devDependencies": {
     "@types/node": "26.4.0",

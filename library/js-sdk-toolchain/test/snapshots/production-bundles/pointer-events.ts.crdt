@@ -1,4 +1,4 @@
-SCENE_COMPILED_JS_SIZE_PROD=335.5k bytes
+SCENE_COMPILED_JS_SIZE_PROD=314.8k bytes
 (start empty vm 0.21.0-3680274614.commit-1808aa1)
   OPCODES ~= 0k
   MALLOC_COUNT = 1005
@@ -9,9 +9,9 @@ EVAL test/snapshots/production-bundles/pointer-events.js
   REQUIRE: ~system/EngineApi
   REQUIRE: ~system/Runtime
   REQUIRE: ~system/Runtime
-  OPCODES ~= 94k
-  MALLOC_COUNT = 20152
-  ALIVE_OBJS_DELTA ~= 4.48k
+  OPCODES ~= 89k
+  MALLOC_COUNT = 19118
+  ALIVE_OBJS_DELTA ~= 4.22k
 CALL onStart()
   OPCODES ~= 1k
   MALLOC_COUNT = -14
@@ -45,4 +45,4 @@ CALL onUpdate(0.1)
   OPCODES ~= 5k
   MALLOC_COUNT = 0
   ALIVE_OBJS_DELTA ~= 0.00k
-  MEMORY_USAGE_COUNT ~= 1381.62k bytes
+  MEMORY_USAGE_COUNT ~= 1318.74k bytes

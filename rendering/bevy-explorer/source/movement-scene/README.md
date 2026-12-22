@@ -19,11 +19,12 @@ corepack pnpm@12.21.0 run build
 
 `build` bundles `src/index.ts` into `bin/game.js` and type-checks it.
 
-The scene builds with the SDK published from the `experimental-bevy`
-branch of `decentraland/js-sdk-toolchain`, its final build (the version is in `package.json`).
-The SDK in `library/js-sdk-toolchain` does not export `AvatarMovement` or
-`AvatarMovementInfo`, and its `raycastSystem` has no `shape` or `includeWorld` option
-([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)); the scene uses all of them.
+The scene builds with an SDK preview from a pull request of this repository (the version is in
+`package.json`). A release of the SDK in `library/js-sdk-toolchain` does not export
+`AvatarMovement` or `AvatarMovementInfo`
+([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)), so the preview is built from a
+commit that empties `NON_EXPOSED_LIST` (`scripts/protocol-buffer-generation/index.ts`) and is
+reverted before the pull request merges. A new field in either component needs a new preview.
 
 ## Tests
 
