@@ -20,8 +20,46 @@ import type { ResolveInput } from './resolve.js'
  * resolution and remove the temporary fallback if appropriate.
  */
 
-// The fallback is resolveByName and setsFittingVariantProperties in this file; resolve.ts calls them and adds
-// the capture-side identity-name-match warning, and diagnostics.ts holds the name-* reasons.
+// The fallback is identifyByManifest, resolveByName and setsFittingVariantProperties in this file; resolve.ts
+// calls them and adds the capture-side identity-name-match warning, and diagnostics.ts holds the name-* reasons.
+
+// Without a capture the tracked mapping manifest still holds every mapped set's own name and variants. A name
+// equal to a set's name, with exactly the variant properties of one of its variants, says as much as a node id,
+// so the set continues down the node id path, where a property the mapping does not read is a warning. Nothing is
+// inferred: a missing property, an extra one, another value or a second set that fits leaves the name to
+// resolveByName.
+function identifyByManifest(
+  sets: FigmaSet[],
+  mappings: ParsedMapping[],
+  name: string,
+  variantProperties: Readonly<Record<string, string>> = {}
+): { setId: string; warning: Diagnostic } | undefined {
+  const requested = Object.entries(variantProperties)
+  const fits = sets.filter(
+    (set) =>
+      set.name === name &&
+      set.variants.some(
+        ({ props }) =>
+          Object.keys(props).length === requested.length &&
+          requested.every(
+            ([property, value]) => Object.hasOwn(props, property) && props[property] === value
+          )
+      )
+  )
+  if (fits.length !== 1) return undefined
+  const [{ setId }] = fits as [FigmaSet]
+  // An entry no mapping names any more identifies nothing the library can render.
+  const mapping = mappings.find((candidate) => candidate.figma?.nodeId === setId)
+  if (!mapping) return undefined
+  return {
+    setId,
+    warning: diagnostic(
+      'identity-name-match',
+      `Identified "${name}" by name (manifest) as ${mapping.header.component}: the name and the variant properties are exactly those of one tracked Figma set.`,
+      { name, matchedBy: 'manifest', component: mapping.header.component }
+    )
+  }
+}
 
 type NameMatch = { mapping: ParsedMapping; matchedBy: 'component' | 'id' | 'alias' }
 
@@ -197,5 +235,11 @@ function resolveByName(
   }
 }
 
-export { matchMappingsByName, nameCompatibility, resolveByName, setsFittingVariantProperties }
+export {
+  identifyByManifest,
+  matchMappingsByName,
+  nameCompatibility,
+  resolveByName,
+  setsFittingVariantProperties
+}
 export type { Compatibility, NameMatch }
