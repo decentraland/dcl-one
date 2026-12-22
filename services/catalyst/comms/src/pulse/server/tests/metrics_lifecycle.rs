@@ -155,6 +155,8 @@ async fn a_disconnect_is_counted_once_per_connection() {
             .await
             .unwrap();
     }
+    server.flush_metrics(&mut transports);
+    assert_only(&handle.render(), DisconnectReason::PacketCorrupted, 1);
     server.on_oversized_frame(&mut transports, 1).await.unwrap();
     server
         .on_corrupt_frame(&mut transports, 1, 1000)
@@ -720,7 +722,10 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
         ),
         (
             IgnoredReason::NotPendingAuth,
-            Box::new(pending_disconnect),
+            Box::new(|server| {
+                server.peers.get_mut(&1).unwrap().connection_state =
+                    PeerConnectionState::Disconnecting;
+            }),
             channel::RELIABLE,
             &handshake,
         ),
@@ -822,6 +827,27 @@ async fn a_handshake_from_a_peer_whose_state_was_removed_counts_pending_disconne
         ),
         2
     );
+}
+
+#[tokio::test]
+async fn a_handshake_from_a_peer_being_ended_counts_pending_disconnect() {
+    let (handle, _guard) = recorder();
+    let (bytes, _, now_ms) = signed_handshake_request().await;
+    let (mut server, mut transports) = server_with_peer(pending_disconnect).await;
+    for data in [player_handshake(&[]), listener_handshake(&bytes)] {
+        assert_eq!(
+            server.dispatch(1, channel::RELIABLE, &data, now_ms, 0),
+            Action::Ignore
+        );
+    }
+    server.flush_metrics(&mut transports);
+
+    let rendered = handle.render();
+    for (reason, want) in [("pending_disconnect", 2), ("not_pending_auth", 0)] {
+        let series =
+            format!("pulse_messages_ignored_total{{transport=\"enet\",reason=\"{reason}\"}}");
+        assert_eq!(reading(&rendered, &series), want, "{series}");
+    }
 }
 
 #[test]
