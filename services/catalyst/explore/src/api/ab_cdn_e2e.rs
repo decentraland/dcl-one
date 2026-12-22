@@ -230,6 +230,8 @@ impl Pod {
             denylist: String::new(),
             feature_flags: String::new(),
             registry: String::new(),
+            registry_metadata: None,
+            registry_denylist: None,
             ab_cdn: upstream.origin.clone(),
             satellite_maps: String::new(),
         });

@@ -1,6 +1,8 @@
 //! Registry gateway with uncached source responses. Profiles are served by Catalyst
-//! itself (`shop::market::profiles::registry`); the read routes below go to the
-//! backend named by `EXPLORER_REGISTRY_SOURCE_URL`:
+//! itself (`shop::market::profiles::registry`). Metadata reads use
+//! `EXPLORER_REGISTRY_METADATA_SOURCE_URL` and `/denylist` uses
+//! `EXPLORER_REGISTRY_DENYLIST_SOURCE_URL`. Each omitted base inherits
+//! `EXPLORER_REGISTRY_SOURCE_URL`. Each selected base follows the same rules.
 //!
 //! - a loopback URL is the local abgen runtime with native Registry state; it
 //!   also receives the signed-fetch headers and the bound `x-original-path`;
@@ -174,7 +176,7 @@ async fn active(
     if let Err(response) = pointers_rule(&body) {
         return response;
     }
-    if state.settings.sources.registry.is_empty() {
+    if state.settings.sources.metadata_source().1.is_empty() {
         return Json(json!([])).into_response();
     }
     match forward(
@@ -184,7 +186,7 @@ async fn active(
         &uri,
         &headers,
         body,
-        Conditional::Strip,
+        Read::Active,
     )
     .await
     {
@@ -216,7 +218,7 @@ async fn versions(
     if let Err(response) = pointers_rule(&body) {
         return response;
     }
-    if state.settings.sources.registry.is_empty() {
+    if state.settings.sources.metadata_source().1.is_empty() {
         return Json(json!([])).into_response();
     }
     read(state, original_uri, method, uri, headers, body).await
@@ -421,7 +423,7 @@ async fn read(
         &uri,
         &headers,
         body,
-        Conditional::Forward,
+        Read::Metadata,
     )
     .await
     {
@@ -616,7 +618,7 @@ async fn denylist(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let source = if state.settings.sources.registry.is_empty() {
+    let source = if state.settings.sources.moderation_source().1.is_empty() {
         Vec::new()
     } else {
         match forward(
@@ -626,7 +628,7 @@ async fn denylist(
             &uri,
             &headers,
             body,
-            Conditional::Strip,
+            Read::Denylist,
         )
         .await
         {
@@ -722,14 +724,13 @@ fn merge_denylists(source: Vec<Box<RawValue>>, local: &[crate::content::denylist
     serde_json::to_vec(&raws).expect("raw JSON values serialize")
 }
 
-/// Whether the client's `If-None-Match` and `If-Modified-Since` reach the
-/// backend.
+/// Choose the source by handler, independent of the incoming path or alias.
+/// Only unchanged metadata can use a client's conditional headers.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Conditional {
-    Forward,
-    /// For an answer the gateway may rewrite, whose validators would not
-    /// describe what the client receives.
-    Strip,
+enum Read {
+    Metadata,
+    Active,
+    Denylist,
 }
 
 /// One backend call: its status, the kept headers and the buffered body, or
@@ -741,9 +742,13 @@ async fn forward(
     uri: &Uri,
     headers: &HeaderMap,
     body: Bytes,
-    conditional: Conditional,
+    read: Read,
 ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Response> {
-    let source = &state.settings.sources.registry;
+    let sources = &state.settings.sources;
+    let (_, source) = match read {
+        Read::Denylist => sources.moderation_source(),
+        Read::Active | Read::Metadata => sources.metadata_source(),
+    };
     if source.is_empty() {
         return Err(message(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -790,8 +795,7 @@ async fn forward(
         for (name, value) in headers {
             let name = name.as_str();
             if matches!(name, "content-type" | "accept")
-                || (conditional == Conditional::Forward
-                    && matches!(name, "if-none-match" | "if-modified-since"))
+                || (read == Read::Metadata && matches!(name, "if-none-match" | "if-modified-since"))
                 || (native && name.starts_with("x-identity-"))
             {
                 request = request.header(name, value);
