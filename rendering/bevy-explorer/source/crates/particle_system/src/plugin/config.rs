@@ -20,6 +20,21 @@ pub const PARTICLE_SIZE: u64 = 80;
 /// The ring offset and count share a u32 mesh tag.
 pub const MAX_CAPACITY: u32 = u16::MAX as u32;
 pub const WORKGROUP_SIZE: u32 = 64;
+/// Live particles one scene may hold across its emitters before their rates are scaled down.
+pub const MAX_SCENE_PARTICLES: u32 = 1000;
+/// How far below the plain budget ratio an over-budget scene's rates go, so it sinks back under.
+const OVER_BUDGET_EXTRA_CUT: f32 = 0.2;
+
+/// The factor on every emission rate of a scene holding `live` particles: 1 within the budget,
+/// then the budget's share of the live count less a margin, down to 0 at five times the budget.
+/// Bursts are not scaled.
+pub fn scene_rate_multiplier(live: u32) -> f32 {
+    if live <= MAX_SCENE_PARTICLES {
+        1.
+    } else {
+        (MAX_SCENE_PARTICLES as f32 / live as f32 - OVER_BUDGET_EXTRA_CUT).max(0.)
+    }
+}
 
 /// Feature bits. Each selects a shader def; the uniform always carries every value.
 pub mod features {
@@ -503,7 +518,9 @@ impl Spawner {
             .collect();
     }
 
-    pub fn tick(&mut self, dt: f32, config: &EmitterConfig) -> Spawn {
+    /// One step, with the continuous rate times `rate_multiplier`; bursts keep their counts.
+    pub fn tick(&mut self, dt: f32, config: &EmitterConfig, rate_multiplier: f32) -> Spawn {
+        let rate = config.rate * rate_multiplier;
         let start = self.time;
         self.time += dt;
 
@@ -513,12 +530,12 @@ impl Spawner {
             (CYCLE_DURATION - start).clamp(0., dt)
         };
         let owed = self.accumulator;
-        self.accumulator += config.rate * emitting;
+        self.accumulator += rate * emitting;
         let whole = self.accumulator.floor();
         self.accumulator -= whole;
         let rate_count = whole as u32;
         let mut count = rate_count;
-        let per_step = config.rate * dt;
+        let per_step = rate * dt;
         let (first, step) = if rate_count > 0 && per_step > 0. {
             ((1. - owed) / per_step, 1. / per_step)
         } else {
@@ -855,7 +872,7 @@ mod tests {
         let mut start = 0.;
         let mut times = Vec::new();
         for dt in steps {
-            let spawn = spawner.tick(*dt, config);
+            let spawn = spawner.tick(*dt, config, 1.);
             for n in 0..spawn.rate_count {
                 let at = spawn.first + n as f32 * spawn.step;
                 assert!(
@@ -887,12 +904,12 @@ mod tests {
         // 10 a second: most 16 ms steps spawn nothing
         let config = rate(10.);
         let mut spawner = Spawner::new(&config);
-        let spawn = spawner.tick(0.016, &config);
+        let spawn = spawner.tick(0.016, &config, 1.);
         assert_eq!(spawn, Spawn::default());
         // and a system with no rate at all never divides by it
         let config = rate(0.);
         let mut spawner = Spawner::new(&config);
-        assert_eq!(spawner.tick(0.016, &config), Spawn::default());
+        assert_eq!(spawner.tick(0.016, &config, 1.), Spawn::default());
     }
 
     #[test]
@@ -906,7 +923,7 @@ mod tests {
             probability: 1.,
         }];
         let mut spawner = Spawner::new(&config);
-        let spawn = spawner.tick(0.05, &config);
+        let spawn = spawner.tick(0.05, &config, 1.);
         assert_eq!((spawn.count, spawn.rate_count), (12, 5));
     }
 }

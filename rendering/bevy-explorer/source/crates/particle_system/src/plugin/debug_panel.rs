@@ -1,5 +1,8 @@
-use super::{ActiveScenes, ParticleEmitter};
-use bevy::prelude::*;
+use super::{
+    config::{scene_rate_multiplier, MAX_SCENE_PARTICLES},
+    scene_live_particles, ActiveScenes, ParticleEmitter,
+};
+use bevy::{platform::collections::HashMap, prelude::*};
 use bevy_console::ConsoleCommand;
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 
@@ -15,6 +18,11 @@ impl Plugin for ParticleDebugPanelPlugin {
                     ("Live particles in active scenes", "live"),
                     ("Emitters", "emitters"),
                     ("Allocated slots", "capacity"),
+                    (
+                        "Fullest active scene's particles (live / budget)",
+                        "scene_budget",
+                    ),
+                    ("Fullest active scene's emission rate scale", "rate_scale"),
                 ],
                 actions: &[],
                 inputs: &[],
@@ -22,7 +30,8 @@ impl Plugin for ParticleDebugPanelPlugin {
     }
 }
 
-/// Read live CPU particle rings for emitters in scenes containing the player.
+/// Read live CPU particle rings for emitters in scenes containing the player, and how the
+/// fullest of those scenes stands against its particle budget.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/particle_state")]
 struct ParticleState;
@@ -44,9 +53,23 @@ fn particle_state(
             live += u64::from(emitter.ring.alive());
             capacity += u64::from(emitter.capacity);
         }
+        let mut scene_live = HashMap::new();
+        scene_live_particles(emitters.iter(), &mut scene_live);
+        let fullest = scene_live
+            .iter()
+            .filter(|(scene, _)| active.contains(*scene))
+            .map(|(_, live)| *live)
+            .max()
+            .unwrap_or(0);
         cmd.reply_ok(
-            serde_json::json!({ "live": live, "capacity": capacity, "emitters": count })
-                .to_string(),
+            serde_json::json!({
+                "live": live,
+                "capacity": capacity,
+                "emitters": count,
+                "scene_budget": [fullest, MAX_SCENE_PARTICLES],
+                "rate_scale": scene_rate_multiplier(fullest),
+            })
+            .to_string(),
         );
     }
 }
