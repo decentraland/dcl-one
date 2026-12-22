@@ -336,7 +336,8 @@ deadlines and reports. A slow mount delays only its own next pass.
   After three failures in a row an operation gives its lease to another pod,
   whose mount may be healthy.
   - `storage-staging-sweep` checks the last successful walk of each CID
-    tree on acquisition and schedules the earliest next walk.
+    tree on acquisition and schedules the earliest next walk. It fails while
+    a tree is unavailable, and retries after 5 seconds to 5 minutes.
   - `content-partial-uploads-cleanup` reclaims expired uploads on nodes
     taking writes, using the configured cleanup interval.
   - `worlds-partial-upload-cleanup` reclaims expired Worlds uploads at

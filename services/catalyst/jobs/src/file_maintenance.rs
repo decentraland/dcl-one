@@ -387,6 +387,46 @@ mod tests {
         assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
     }
 
+    /// No peer took the lease, so the sweep that yielded it is the next holder.
+    #[tokio::test]
+    async fn a_failed_sweep_that_takes_its_lease_back_runs_without_the_first_delay() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let settings = crate::LeaseSettings {
+            namespace: format!("files-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(50),
+            ..Default::default()
+        };
+        let interval = Duration::from_secs(2);
+        let jobs = Jobs::with_leases(pool, settings.clone());
+        let (tx, mut passes) = tokio::sync::mpsc::unbounded_channel();
+        jobs.register_file_sweep(
+            "delayed-failing-sweep",
+            PeriodicCfg::every(interval).after_first_interval(),
+            move |ctx| {
+                let _ = tx.send((
+                    ctx.lease().unwrap().acquisition(),
+                    tokio::time::Instant::now(),
+                ));
+                async { anyhow::bail!("this mount is gone") }
+            },
+        );
+        FileMaintenance::default().spawn(&jobs);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let pass = tokio::time::timeout(Duration::from_secs(60), passes.recv())
+                .await
+                .expect("a pass");
+            seen.push(pass.unwrap());
+        }
+        assert_ne!(seen[2].0, seen[3].0, "the third failure gave the lease up");
+        assert!(settings.handoff_wait(3) < interval);
+        let took = seen[3].1 - seen[2].1;
+        assert!(took >= interval && took < 2 * interval, "{took:?}");
+        assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
+    }
+
     #[tokio::test]
     async fn delayed_file_sweep_waits_for_first_interval_with_a_real_lease() {
         let Some(pool) = catalyst_db::scratch::pool(4).await else {

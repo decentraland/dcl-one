@@ -652,9 +652,10 @@ impl Route {
             }
             self.trace.lock().state = None;
             self.refresh_parent_error(&ctx);
-            // Apply startup jitter on every acquisition, including takeover.
+            // Apply startup jitter on every acquisition, including takeover. A route that
+            // failed has already waited out its retry delay.
             let delay = self.cfg.first_delay(&self.name);
-            if !delay.is_zero() {
+            if self.failures == 0 && !delay.is_zero() {
                 self.due = Instant::now() + delay;
                 return self;
             }

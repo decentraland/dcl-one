@@ -1998,10 +1998,12 @@ fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
     jobs.register_file_sweep_with_delay(
         storage::STAGING_SWEEP_JOB,
-        jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
+        // A walk picks its own next time; this one is for failed passes.
+        jobs::PeriodicCfg::every(Duration::from_secs(5))
+            .with_error_backoff(Duration::from_secs(5 * 60)),
         move |ctx| {
             let storage = storage.clone();
-            async move { Ok(storage.sweep_due_staging(ctx.cancel).await) }
+            async move { Ok(storage.sweep_due_staging(ctx.cancel).await?) }
         },
     );
 }
