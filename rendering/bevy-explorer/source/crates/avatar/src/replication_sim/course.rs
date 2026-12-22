@@ -3,7 +3,7 @@
 //! is drawn moving sideways of its own body with and without that turn. The turn moves nothing but
 //! the heading, so one run gives both: the heading as drawn, and the same less the turn.
 
-use bevy::math::Vec3;
+use bevy::math::{Vec3, Vec3Swizzles};
 
 use super::{
     cells::{every_scenario, stalled_every_play, RUNS},
@@ -19,25 +19,60 @@ const COUNTED_TURN: f32 = 0.175;
 /// How many times over the report plays each scenario's script.
 const PLAYS: usize = 4;
 
+/// The start of a catch-up, over which its sideways motion is also given alone: its first seconds
+/// and its first metres.
+const OPENING_SECS: f64 = 0.3;
+const OPENING_M: f32 = 2.0;
+
+/// How far the avatar moved across the ground, and how much of that sideways of its facing without
+/// the turn and with it, metres.
+#[derive(Debug, Clone, Copy, Default)]
+struct Moved {
+    all: f32,
+    without: f32,
+    with: f32,
+}
+
+impl Moved {
+    fn add(self, other: Self) -> Self {
+        Self {
+            all: self.all + other.all,
+            without: self.without + other.without,
+            with: self.with + other.with,
+        }
+    }
+
+    fn words(&self) -> String {
+        format!(
+            "{:.1} m, sideways {:.1} m without and {:.1} m with",
+            self.all, self.without, self.with
+        )
+    }
+}
+
 /// What the turn to the course did over some runs.
 #[derive(Debug, Clone, Copy, Default)]
 struct Turns {
     /// How long the runs were watched, seconds.
     secs: f64,
-    /// Stretches turned further than [`COUNTED_TURN`].
+    /// Turns that went further than [`COUNTED_TURN`], each from its start to its end back at the
+    /// heading.
     count: u32,
     /// Time with any turn at all, seconds.
     turned_secs: f64,
-    /// Over that time, how far the avatar moved across its facing without the turn and with it,
-    /// metres.
-    without_m: f32,
-    with_m: f32,
+    /// Over that time.
+    moved: Moved,
+    /// Over the first [`OPENING_SECS`] of each turn counted.
+    first_secs: Moved,
+    /// Over the first [`OPENING_M`] of each turn counted.
+    first_metres: Moved,
 }
 
 impl Turns {
     fn of(recording: &Recording) -> Self {
         let mut turns = Self::default();
-        let mut counted = false;
+        // The turn under way.
+        let mut turning = Self::default();
         for pair in recording.observer.windows(2) {
             let dt = pair[1].t - pair[0].t;
             turns.secs += dt;
@@ -45,17 +80,41 @@ impl Turns {
                 .playback
                 .and_then(|playback| playback.course_turn)
                 .unwrap_or_default();
-            let far = turn.abs() > COUNTED_TURN;
-            turns.count += u32::from(far && !counted);
-            counted = far;
-            if turn != 0.0 {
-                let step = pair[1].pos - pair[0].pos;
-                turns.turned_secs += dt;
-                turns.without_m += sideways(step, pair[1].yaw - turn);
-                turns.with_m += sideways(step, pair[1].yaw);
+            if turn == 0.0 {
+                turns = turns.add(std::mem::take(&mut turning).ended());
+                continue;
+            }
+            let step = pair[1].pos - pair[0].pos;
+            let moved = Moved {
+                all: step.xz().length(),
+                without: sideways(step, pair[1].yaw - turn),
+                with: sideways(step, pair[1].yaw),
+            };
+            if turning.turned_secs < OPENING_SECS {
+                turning.first_secs = turning.first_secs.add(moved);
+            }
+            if turning.moved.all < OPENING_M {
+                turning.first_metres = turning.first_metres.add(moved);
+            }
+            turning.turned_secs += dt;
+            turning.moved = turning.moved.add(moved);
+            if turn.abs() > COUNTED_TURN {
+                turning.count = 1;
             }
         }
-        turns
+        turns.add(turning.ended())
+    }
+
+    /// One turn, its opening kept only if it is counted.
+    fn ended(self) -> Self {
+        if self.count > 0 {
+            return self;
+        }
+        Self {
+            first_secs: Moved::default(),
+            first_metres: Moved::default(),
+            ..self
+        }
     }
 
     fn add(self, other: Self) -> Self {
@@ -63,24 +122,23 @@ impl Turns {
             secs: self.secs + other.secs,
             count: self.count + other.count,
             turned_secs: self.turned_secs + other.turned_secs,
-            without_m: self.without_m + other.without_m,
-            with_m: self.with_m + other.with_m,
+            moved: self.moved.add(other.moved),
+            first_secs: self.first_secs.add(other.first_secs),
+            first_metres: self.first_metres.add(other.first_metres),
         }
     }
 
     fn words(&self) -> String {
-        let speed = |metres: f32| f64::from(metres) / self.turned_secs.max(f64::EPSILON);
         format!(
-            "{} turns in {:.0} s ({:.1} a minute), turned {:.1} s, sideways meanwhile \
-             {:.1} m without and {:.1} m with ({:.2} and {:.2} m/s)",
+            "{} turns in {:.0} s ({:.1} a minute), turned {:.1} s: {}; first {OPENING_SECS} s: {}; \
+             first {OPENING_M} m: {}",
             self.count,
             self.secs,
             f64::from(self.count) * 60.0 / self.secs,
             self.turned_secs,
-            self.without_m,
-            self.with_m,
-            speed(self.without_m),
-            speed(self.with_m),
+            self.moved.words(),
+            self.first_secs.words(),
+            self.first_metres.words(),
         )
     }
 }
@@ -125,7 +183,9 @@ fn on_a_bad_network_the_turn_takes_out_sideways_motion() {
     let turns = turns(&Scenario::strafe(), &Net::N9);
     println!("course N9 strafe | {}", turns.words());
     assert!(turns.count > 0, "{}", turns.words());
-    assert!(turns.with_m < 0.6 * turns.without_m, "{}", turns.words());
+    for moved in [turns.moved, turns.first_metres] {
+        assert!(moved.with < 0.6 * moved.without, "{}", turns.words());
+    }
 }
 
 /// Prints the turns of every scenario on every network, and each network's sum.

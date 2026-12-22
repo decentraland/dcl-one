@@ -83,9 +83,11 @@ const COURSE_OFFSET_SECS: f64 = EXTRAPOLATE_REACH_SECS;
 /// Drawn slower than this across the ground, m/s, the avatar has no course to face: a slow walk's
 /// pace, below which the path and an offset closing against it nearly cancel out.
 const COURSE_SPEED_MIN: f64 = 1.0;
-/// How fast the avatar turns to its course and back, rad/s: a quarter turn in 0.25 s, a turn rather
-/// than a pop.
-const COURSE_TURN_RATE: f64 = std::f64::consts::TAU;
+/// How fast the avatar turns to its course and back, rad/s: a quarter turn in 83 ms, five frames at
+/// 60 a second, and an about-turn in twice that. People turn sharply, and until the avatar faces its
+/// course it slides along it sideways. A steady pace has no slow end to slide through, as an easing
+/// one has, and shows no turn whole in one frame.
+const COURSE_TURN_RATE: f64 = 3.0 * std::f64::consts::TAU;
 /// Fritsch–Carlson: a cubic segment is monotone when its end slopes, as multiples of the
 /// chord's, lie within this radius.
 const MONOTONE_RADIUS_SQ: f64 = 9.0;
@@ -3606,7 +3608,8 @@ mod tests {
         // A sender that runs east at 6 m/s facing north, the way a yaw of zero faces. Its states
         // from 1.0 s to 2.4 s are lost, so the avatar halts 1.2 m past the last one and then runs
         // some 7 m to its path, east: it faces east while it does, and north before and after.
-        // With no state lost it faces north throughout.
+        // With no state lost it faces north throughout. The turn is over early in the run: of its
+        // first 2 m the avatar slides under 0.7 m sideways.
         let strafe: Vec<_> = (0..=100)
             .map(|k| {
                 let s = 0.1 * f64::from(k);
@@ -3625,8 +3628,15 @@ mod tests {
         let (frames, sampler, _) = play_jump(&gap, in_view);
         assert_eq!(sampler.snaps(), 0);
         let step = (COURSE_TURN_RATE / 60.0) as f32;
+        let (mut run, mut sideways) = (0.0, 0.0);
         for pair in frames.windows(2) {
             let ((_, before), (t, pose)) = (pair[0], pair[1]);
+            // The run, east, starts from the halt with the turn.
+            if (run > 0.0 || pose.course_turn != 0.0) && run < 2.0 {
+                let moved = pose.position.x - before.position.x;
+                run += moved;
+                sideways += moved * pose.yaw.cos().abs();
+            }
             let turned = wrap_angle(pose.yaw - before.yaw).abs();
             assert!(turned <= step + 1e-4, "{t}: turned {turned} rad in a frame");
             let off = |yaw: f32| wrap_angle(pose.yaw - yaw).to_degrees().abs();
@@ -3636,6 +3646,8 @@ mod tests {
                 assert!(off(0.0) < 0.01, "{t}: {}° off north", off(0.0));
             }
         }
+        assert!(run >= 2.0, "ran {run} m");
+        assert!(sideways < 0.7, "{sideways} m sideways of the first {run} m");
     }
 
     #[test]
