@@ -18,7 +18,7 @@ You can also see and edit the same data in the Creator Hub:
 
 1. Open **Places** in the Creator Hub.
 2. Open the scene that runs the Multiplayer Server.
-3. Select **Storage** under **Multiplayer Server**. The same group has **Server logs**, the live log of the scene's server.
+3. Select **Storage** under **Multiplayer Server**. The same group has **Server logs**, the live log of the scene's server. **Server logs** appears only when the Creator Hub's settings for the network you use name a scene insights service.
 
 Storage is shown only for scenes that use a Multiplayer Server, and only to the scene's owner and the wallets that can deploy it.
 

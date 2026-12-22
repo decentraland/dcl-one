@@ -20,12 +20,20 @@ import {
   worldPlaces,
 } from '/@/lib/places';
 import { toWeeklyVisitors, weeklyTrend } from '/@/lib/placeAnalytics.adapter';
-import { Worlds } from '/@/lib/worlds';
+import { WorldRoleType, Worlds } from '/@/lib/worlds';
 import type { AppState } from '/@/modules/store';
 import { accountChanged, isSignedInAccount } from '/@/modules/store/account';
-import { fetchENSList } from '/@/modules/store/ens';
+import {
+  type ContributableNames,
+  fetchContributableNames,
+  fetchENSList,
+} from '/@/modules/store/ens';
 import { fetchLandList } from '/@/modules/store/land';
-import { fetchDeployedWorlds, groupLandDeployments } from '/@/modules/store/management/utils';
+import {
+  fetchDeployedWorlds,
+  fetchWorldSceneList,
+  groupLandDeployments,
+} from '/@/modules/store/management/utils';
 import { createAsyncThunk } from '/@/modules/store/thunk';
 
 /**
@@ -54,6 +62,11 @@ export type PlacesState = {
   /** The Worlds and LAND the wallet holds with nothing published on them. */
   emptyHoldings: EmptyHolding[];
   holdings: Part;
+  /**
+   * Whether the last read listed the Worlds the wallet may only stream to. When it could not,
+   * `places` lacks their scenes and the page offers to read again.
+   */
+  streamOnlyListed: boolean;
   window: MetricsWindow;
   filter: PlaceFilter;
   sortBy: PlaceSort;
@@ -73,6 +86,7 @@ export const initialState: Async<PlacesState> = {
   catalogue: idle(),
   emptyHoldings: [],
   holdings: idle(),
+  streamOnlyListed: true,
   window: MetricsWindow.LAST_30_DAYS,
   filter: 'all',
   sortBy: 'visitors',
@@ -84,29 +98,62 @@ export const initialState: Async<PlacesState> = {
   error: null,
 };
 
-/** The wallet's world scenes and Genesis City scenes, one place each. */
-async function collectPlaces(address: string, lands: Land[]) {
+/** The scenes of the Worlds the wallet may only stream to, or null when one could not be read. */
+async function streamOnlyWorlds(worldsApi: Worlds, names: string[]) {
+  const listed = await Promise.all(
+    names.map(async name => ({ name, scenes: await fetchWorldSceneList(worldsApi, name) })),
+  );
+  if (listed.some(({ scenes }) => scenes === null)) return null;
+  return listed.map(({ name, scenes }) => ({
+    name,
+    owner: undefined,
+    role: WorldRoleType.COLLABORATOR,
+    streamOnly: true,
+    scenes: scenes ?? [],
+  }));
+}
+
+/**
+ * The wallet's world scenes and Genesis City scenes, one place each, with the scenes of the
+ * Worlds it may only stream to. Those come from the NAME permissions read, which the empty
+ * Worlds reuse; when it fails the list goes without them and says so.
+ */
+async function collectPlaces(
+  address: string,
+  lands: Land[],
+  readNames: () => Promise<ContributableNames>,
+) {
   const worldsApi = new Worlds();
   const landsApi = new Lands();
-  const [worlds, landScenes] = await Promise.all([
+  const [worlds, landScenes, contributable] = await Promise.all([
     fetchDeployedWorlds(worldsApi, address),
     ownedCoords(lands).length ? landsApi.fetchLandPublishedScenes(ownedCoords(lands)) : [],
+    readNames().catch(() => null),
   ]);
-  return [
+  const streamOnly = contributable
+    ? await streamOnlyWorlds(worldsApi, contributable.streamOnly)
+    : null;
+  const places = [
     ...worldPlaces(
-      worlds.map(({ project, scenes }) => ({
-        name: project.id,
-        owner: project.owner,
-        role: project.role,
-        scenes,
-      })),
+      [
+        ...worlds.map(({ project, scenes }) => ({
+          name: project.id,
+          owner: project.owner,
+          role: project.role,
+          scenes,
+        })),
+        ...(streamOnly ?? []),
+      ],
       hash => worldsApi.getContentSrcUrl(hash),
     ),
     ...landPlaces(lands, groupLandDeployments(lands, landScenes), hash =>
       landsApi.getContentSrcUrl(hash),
     ),
   ];
+  return { places, contributable, streamOnlyListed: streamOnly !== null };
 }
+
+type PlacesRead = Awaited<ReturnType<typeof collectPlaces>> & { lands: Land[] };
 
 /**
  * The read of the place list under way, which callers that ask meanwhile share. A fresh read can be
@@ -117,7 +164,7 @@ let reading: {
   address: string;
   fresh: boolean;
   joinable: boolean;
-  read: Promise<{ places: Place[]; lands: Land[] }>;
+  read: Promise<PlacesRead>;
 } | null = null;
 
 /**
@@ -128,18 +175,19 @@ let reading: {
  */
 export const fetchPlaces = createAsyncThunk(
   'places/fetchPlaces',
-  async (args: { fresh?: boolean } | void, { dispatch, getState, requestId }) => {
+  async (args: { fresh?: boolean } | void, { dispatch, getState, requestId }): Promise<Place[]> => {
     const address = AuthServerProvider.getAccount();
     if (!address) throw new Error('No connected account found');
     const fresh = !!args?.fresh;
     if (reading?.address !== address || (fresh && !(reading.fresh && reading.joinable))) {
-      const read = (async () => {
+      const read = (async (): Promise<PlacesRead> => {
         const land = getState().land;
         const lands =
           !args?.fresh && land.status === 'succeeded'
             ? land.data
             : (await dispatch(fetchLandList({ address })).unwrap()).land;
-        return { places: await collectPlaces(address, lands), lands };
+        const readNames = () => dispatch(fetchContributableNames({ address })).unwrap();
+        return { ...(await collectPlaces(address, lands, readNames)), lands };
       })();
       const current = { address, fresh, joinable: true, read };
       reading = current;
@@ -149,12 +197,15 @@ export const fetchPlaces = createAsyncThunk(
       };
       read.then(done, done);
     }
-    const { places, lands } = await reading.read;
+    const { places, lands, contributable, streamOnlyListed } = await reading.read;
     // Only the latest request of the signed-in account attaches anything.
     if (getState().places.requestId !== requestId) return places;
+    dispatch(slice.actions.streamOnlyRead(streamOnlyListed));
     void dispatch(fetchPlaceMetrics(places));
     void dispatch(fetchCatalogue(places));
-    void dispatch(fetchEmptyHoldings({ address, places, lands }));
+    void dispatch(
+      fetchEmptyHoldings({ address, places, lands, contributable: contributable ?? undefined }),
+    );
     return places;
   },
 );
@@ -196,10 +247,15 @@ async function catalogueRows(query: URLSearchParams): Promise<CataloguePlace[]> 
 export const fetchEmptyHoldings = createAsyncThunk(
   'places/fetchEmptyHoldings',
   async (
-    { address, places, lands }: { address: string; places: Place[]; lands: Land[] },
+    {
+      address,
+      places,
+      lands,
+      contributable,
+    }: { address: string; places: Place[]; lands: Land[]; contributable?: ContributableNames },
     { dispatch },
   ) => {
-    const names = await dispatch(fetchENSList({ address })).unwrap();
+    const names = await dispatch(fetchENSList({ address, contributable })).unwrap();
     return emptyHoldings(names, lands, places, address);
   },
 );
@@ -242,6 +298,9 @@ const slice = createSlice({
   name: 'places',
   initialState,
   reducers: {
+    streamOnlyRead: (state, action: PayloadAction<boolean>) => {
+      state.streamOnlyListed = action.payload;
+    },
     setFilter: (state, action: PayloadAction<PlaceFilter>) => {
       state.filter = action.payload;
     },

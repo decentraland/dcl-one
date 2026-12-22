@@ -56,6 +56,8 @@ export function ServerLogsSection({ place }: { place: Place }) {
   const [cursor, setCursor] = useState<string | null>(null);
   const [live, setLive] = useState(false);
   const [tailError, setTailError] = useState<string | null>(null);
+  /** A failed "Older" page: the lines already shown stay. */
+  const [olderError, setOlderError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const filters = useMemo(
     () => ({ level: level === 'all' ? undefined : level, q: query }),
@@ -77,6 +79,7 @@ export function ServerLogsSection({ place }: { place: Place }) {
     request.current = controller;
     setState({ status: 'loading' });
     setCursor(null);
+    setOlderError(null);
     fetchLogs(place, filters, controller.signal)
       .then(page => {
         if (controller.signal.aborted) return;
@@ -92,6 +95,7 @@ export function ServerLogsSection({ place }: { place: Place }) {
   const older = async () => {
     const controller = request.current;
     if (!cursor || !controller || lines.length >= MAX_LINES) return;
+    setOlderError(null);
     try {
       const page = await fetchLogs(place, { ...filters, cursor }, controller.signal);
       if (controller.signal.aborted) return;
@@ -102,7 +106,9 @@ export function ServerLogsSection({ place }: { place: Place }) {
       );
       setCursor(page.nextCursor);
     } catch (error) {
-      if (!controller.signal.aborted) setState(toFailure(error));
+      if (!controller.signal.aborted) {
+        setOlderError(error instanceof Error ? error.message : String(error));
+      }
     }
   };
 
@@ -124,7 +130,8 @@ export function ServerLogsSection({ place }: { place: Place }) {
       .then(() => setLive(false))
       .catch(error => {
         if (controller.signal.aborted) return;
-        setTailError(error instanceof Error ? error.message : String(error));
+        const message = error instanceof Error ? error.message : String(error);
+        setTailError(message || t('place.logs.tail_failed'));
         setLive(false);
       });
     return () => controller.abort();
@@ -220,6 +227,11 @@ export function ServerLogsSection({ place }: { place: Place }) {
                   </li>
                 ))}
               </ol>
+              {olderError && (
+                <Alert severity="error">
+                  {t('place.logs.older_failed', { reason: olderError })}
+                </Alert>
+              )}
               {cursor && lines.length < MAX_LINES && (
                 <Button
                   variant="text"

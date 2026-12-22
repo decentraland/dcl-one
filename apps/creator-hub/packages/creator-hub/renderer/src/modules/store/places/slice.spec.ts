@@ -9,7 +9,8 @@ import type { Place } from '../../../lib/places';
 import { WorldRoleType, type WorldScene } from '../../../lib/worlds';
 import { createTestStore } from '../../../../tests/utils/testStore';
 import type * as ManagementUtils from '../management/utils';
-import { fetchDeployedWorlds } from '../management/utils';
+import { fetchDeployedWorlds, fetchWorldSceneList } from '../management/utils';
+import { fetchContributableNames } from '../ens';
 import { accountChanged } from '../account';
 import { actions, selectors, visibleRows, type PlaceRow } from './slice';
 
@@ -23,7 +24,20 @@ vi.mock('/@/config', () => ({
 vi.mock('../management/utils', async importOriginal => ({
   ...(await importOriginal<typeof ManagementUtils>()),
   fetchDeployedWorlds: vi.fn(),
+  fetchWorldSceneList: vi.fn(),
 }));
+vi.mock('/@/modules/store/ens', async () => {
+  const actual = await import('../ens');
+  const answer = <T>(read: () => Promise<T>) => {
+    const value = read();
+    return Object.assign(value, { unwrap: () => value });
+  };
+  return {
+    ...actual,
+    fetchContributableNames: vi.fn(() => () => answer(async () => ({ names: [], streamOnly: [] }))),
+    fetchENSList: vi.fn(() => () => answer(async () => [])),
+  };
+});
 vi.mock('/@/modules/store/land', async () => {
   const actual = await import('../land');
   const asDispatchedThunk = <T>(value: T) =>
@@ -226,6 +240,35 @@ describe('places slice', () => {
       expect(fetchDeployedWorlds).toHaveBeenCalledTimes(2);
       answer(worlds);
       await earlier;
+    });
+  });
+
+  describe('when the wallet may only stream to a World', () => {
+    it("should list that World's scenes with the streamer role", async () => {
+      vi.mocked(fetchContributableNames).mockImplementation((() => () => {
+        const value = Promise.resolve({ names: [], streamOnly: ['stage.dcl.eth'] });
+        return Object.assign(value, { unwrap: () => value });
+      }) as never);
+      vi.mocked(fetchWorldSceneList).mockResolvedValue([scene('bafkreis', '0,0', 'Stage')]);
+
+      await store.dispatch(actions.fetchPlaces({ fresh: true }));
+
+      const stage = store.getState().places.places.find(place => place.world === 'stage.dcl.eth');
+      expect(stage?.role).toBe('streamer');
+      expect(store.getState().places.streamOnlyListed).toBe(true);
+    });
+
+    it('should keep the rest of the list and say so when those Worlds cannot be read', async () => {
+      vi.mocked(fetchContributableNames).mockImplementation((() => () => {
+        const value = Promise.reject(new Error('names down'));
+        value.catch(() => {});
+        return Object.assign(value, { unwrap: () => value });
+      }) as never);
+
+      await store.dispatch(actions.fetchPlaces({ fresh: true }));
+
+      expect(store.getState().places.places).toHaveLength(2);
+      expect(store.getState().places.streamOnlyListed).toBe(false);
     });
   });
 

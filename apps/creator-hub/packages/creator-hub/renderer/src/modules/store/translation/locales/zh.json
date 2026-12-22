@@ -2062,7 +2062,9 @@
       "empty_land": "Genesis City · 尚未发布",
       "publish": "发布场景",
       "open_world": "打开 World 页面",
-      "open_land": "打开 LAND 页面"
+      "open_land": "打开 LAND 页面",
+      "holdings_loading": "正在查找尚未发布内容的 World 和 LAND…",
+      "holdings_failed": "部分 World 和 LAND 无法列出。"
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, other {# 个地块}}"
@@ -2071,6 +2073,9 @@
     "role": {
       "owner": "所有者",
       "land_manager": "LAND 管理员",
+      "lessor": "出租方",
+      "tenant": "承租方",
+      "streamer": "主播",
       "collaborator": "协作者"
     },
     "trend": {
@@ -2188,6 +2193,8 @@
       "stop_live": "停止实时",
       "empty": "没有匹配的日志。",
       "older": "显示更早的日志",
+      "tail_failed": "服务器结束了实时日志，未给出原因。",
+      "older_failed": "无法加载更早的日志：{reason}",
       "truncated": "（已截断）",
       "status_tip": "页面是否在跟随服务器日志，或最后一行的写入时间。",
       "errors_today_tip": "已加载的行中，自午夜以来写入的错误行。"

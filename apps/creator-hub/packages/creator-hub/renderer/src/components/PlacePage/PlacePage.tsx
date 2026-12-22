@@ -45,7 +45,7 @@ export type MenuOptions = { analytics: boolean; gatekeeper: boolean; insights: b
 
 /**
  * The side menu for a place: Analytics behind its flag, Multiplayer Server only when the scene runs
- * one. Admins, Bans and Live need the network's gatekeeper and Server logs its scene insights
+ * one and the account may publish it. Admins, Bans and Live need the network's gatekeeper and Server logs its scene insights
  * service; a network that names neither leaves those sections out.
  */
 export function placeMenu(place: Place, options: MenuOptions): MenuGroup[] {
@@ -72,7 +72,8 @@ export function placeMenu(place: Place, options: MenuOptions): MenuGroup[] {
       { label: t('place.menu.live'), items: [{ value: 'live', label: t('place.menu.streaming') }] },
     );
   }
-  if (place.multiplayer) {
+  // A streamer has no deployment grant, which the server's storage and logs ask for.
+  if (place.multiplayer && place.role !== 'streamer') {
     groups.push({
       label: t('place.menu.multiplayer'),
       items: [

@@ -56,13 +56,21 @@ A creator tool signs a scene-management request as itself:
 
 | Route | Used for | Authority (unchanged) |
 | --- | --- | --- |
-| `POST`, `DELETE /scene-admin` | Admins | owner or admin |
-| `GET /scene-bans`, `GET /scene-bans/addresses` | Bans list | owner, admin or scene manager |
-| `POST`, `DELETE /scene-bans` | Ban, unban | owner or admin |
-| `PUT /scene-screens` | Screen video | owner or admin |
-| `GET`, `POST`, `PUT`, `DELETE /scene-stream-access` | Stream key | scene manager |
-| `GET /cast/generate-stream-link` | Stream link | owner or admin |
-| `GET /cast/presenters`, `PUT`, `DELETE /cast/presenters/{id}` | Presenters | owner or admin |
+| `POST`, `DELETE /scene-admin` | Admins | scene manager |
+| `GET /scene-bans`, `GET /scene-bans/addresses` | Bans list | scene manager |
+| `POST`, `DELETE /scene-bans` | Ban, unban | scene manager |
+| `PUT /scene-screens` | Screen video | scene manager |
+| `GET`, `POST`, `PUT`, `DELETE /scene-stream-access` | Stream key | scene manager of the key's scene |
+| `GET /cast/generate-stream-link` | Stream link | scene manager of the key's scene |
+| `GET /cast/presenters`, `PUT`, `DELETE /cast/presenters/{id}` | Presenters | scene manager |
+
+A scene manager is what `scene_manager_decision` admits: the owner or an explicit
+admin, or else an extended holder of the place, the addresses `/scene-admin` lists
+beside the explicit admins (a World `deployment` or `streaming` grantee, a LAND
+operator or its tenant). For the stream key and stream link of a World scene, a
+grantee counts only when its grant covers the whole World or one of the scene's
+parcels, and an explicit admin only when whoever granted it holds World-wide
+authority (`streaming::world_scene_admin`).
 
 `GET /scene-admin` already accepts any signed caller. `GET /scene-screens`, which
 answers any wallet, now also takes the creator-tool signer, so the Creator Hub reads

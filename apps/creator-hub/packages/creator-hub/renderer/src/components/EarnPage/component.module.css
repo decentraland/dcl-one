@@ -1,11 +1,12 @@
 :global(html:has(.EarnPage)) {
-  scroll-padding-top: calc(130px + var(--cf-sticky-extra, 0px));
+  /* Where the Earn page's sticky parts stop: under the fixed top bar (`--topbar-height` in
+     Navbar/styles.css, which is set below the root and so can't be read here). */
+  --cf-sticky-top: 48px;
+  scroll-padding-top: calc(var(--cf-sticky-top) + var(--cf-sticky-extra, 0px));
 }
 
+/* The top bar and the sidebar are fixed, so this only spaces the page below them. */
 .stickyNavbar {
-  position: sticky;
-  top: 0;
-  z-index: 3;
   padding-bottom: 30px;
 }
 

@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createIdentityKeys } from './identity';
-import { createScopedIdentity, readEvents, scenePath, scopedLoginMessage } from './sceneInsights';
+import {
+  createScopedIdentity,
+  readEvents,
+  scenePath,
+  scopedLoginMessage,
+  tailErrorReason,
+} from './sceneInsights';
 
 vi.mock('/@/config', () => ({ config: { get: () => '' } }));
 vi.mock('./auth', () => ({ AuthServerProvider: { getAccount: () => undefined } }));
@@ -94,5 +100,30 @@ describe('readEvents', () => {
       ['log', '{"msg":"hello"}'],
       ['message', 'plain'],
     ]);
+  });
+
+  it('should stop reading and pass on what the handler throws', async () => {
+    const events: string[] = [];
+    const read = readEvents(
+      streamOf('event: error\ndata: {"error":"tail closed"}\n\nevent: log\ndata: {}\n\n'),
+      event => {
+        events.push(event);
+        if (event === 'error') throw new Error('tail closed');
+      },
+    );
+
+    await expect(read).rejects.toThrow('tail closed');
+    expect(events).toEqual(['error']);
+  });
+});
+
+describe('tailErrorReason', () => {
+  it("should read the server's reason from the error event", () => {
+    expect(tailErrorReason('{"error":"Too many open tails"}')).toBe('Too many open tails');
+  });
+
+  it('should use the text itself when it is not the JSON shape', () => {
+    expect(tailErrorReason('gone')).toBe('gone');
+    expect(tailErrorReason('')).toBe('');
   });
 });

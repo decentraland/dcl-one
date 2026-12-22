@@ -23,17 +23,17 @@ The [Creator Hub](https://decentraland.org/create) includes an **Analytics** sec
 
 Data is tracked per scene. If a World contains multiple scenes, each scene appears as a separate entry in the list, with its own metrics.
 
-Worlds and LAND you can publish to but that have no scene published yet are listed after the scenes, marked **nothing published**. Click one to open its World or LAND page, where you edit its settings and collaborators.
+Worlds and LAND you can publish to but that have no scene published yet are listed after the scenes, marked **nothing published**. Click one to open its World or LAND page, where you edit its settings and collaborators. They are read after the scenes, so they appear a moment later; if they can't be read, the list says so and offers **Try again**.
 
 ## The places list
 
 The list shows one row per scene, with the following fields:
 
-- **Your role**: Owner, World collaborator, or LAND manager.
+- **Your role**: Owner, Collaborator (a World you may publish to), Streamer (a World you may only stream to), LAND manager, Tenant (LAND you rent), or Lessor (LAND you rent out).
 - **Visitors, last week**: Distinct users who visited your scene in the last complete week of the daily export, and the change from the week before.
 - **Now**: People in the scene right now.
 
-Click a row to open its place page. You can filter the list to Worlds, Genesis City or your pinned scenes, sort it, search by name, and pin the scenes you care about most to the top. A row's **⋮** menu unpublishes its scene.
+Click a row to open its place page. You can filter the list to Worlds, Genesis City or your pinned scenes, sort it, search by name, and pin the scenes you care about most to the top. A row's **⋮** menu opens the World or LAND page and unpublishes the scene. Unpublish is offered to the owner, a LAND manager and a tenant; not to a World collaborator, a streamer, or a lessor, who can't publish there while the LAND is rented out.
 
 ## The place page
 

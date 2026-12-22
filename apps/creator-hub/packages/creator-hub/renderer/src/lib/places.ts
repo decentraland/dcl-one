@@ -5,7 +5,21 @@ import { RoleType, coordsToId, ownedCoords, parseCoords } from './land';
 import type { MetricLocation } from './metricsApi';
 
 /** What the signed-in wallet is to a place, as the place list knows it. */
-export type PlaceRole = 'owner' | 'land_manager' | 'collaborator';
+/**
+ * The account's part in a place. A LAND's lessor has rented it out and a tenant rents it; a
+ * streamer may only stream into a World's scenes.
+ */
+export type PlaceRole =
+  | 'owner'
+  | 'lessor'
+  | 'tenant'
+  | 'land_manager'
+  | 'collaborator'
+  | 'streamer';
+
+/** Whether the account may take a place's scene down: who can publish there, but no World collaborator. */
+export const canUnpublish = (place: Pick<Place, 'role'>) =>
+  place.role === 'owner' || place.role === 'tenant' || place.role === 'land_manager';
 
 /**
  * One deployed scene: a world scene or a Genesis City scene. Every section of the Places pages
@@ -93,6 +107,8 @@ export type WorldWithScenes = {
   name: string;
   owner: string | undefined;
   role: WorldRoleType | RoleType;
+  /** The wallet may only stream into this World's scenes. */
+  streamOnly?: boolean;
   scenes: WorldScene[];
 };
 
@@ -122,7 +138,11 @@ export function worldPlaces(
         base: base!,
         parcels,
         landId: null,
-        role: world.role === WorldRoleType.OWNER ? 'owner' : 'collaborator',
+        role: world.streamOnly
+          ? 'streamer'
+          : world.role === WorldRoleType.OWNER
+            ? 'owner'
+            : 'collaborator',
         entityId: scene.entityId,
         description: metadata?.display?.description ?? '',
         thumbnail: thumbnailOf(metadata, scene.entity?.content, contentUrl),
@@ -134,8 +154,12 @@ export function worldPlaces(
   });
 }
 
-const landRole = (role: RoleType): PlaceRole =>
-  role === RoleType.OWNER || role === RoleType.LESSOR ? 'owner' : 'land_manager';
+const LAND_ROLES: Partial<Record<RoleType, PlaceRole>> = {
+  [RoleType.OWNER]: 'owner',
+  [RoleType.LESSOR]: 'lessor',
+  [RoleType.TENANT]: 'tenant',
+};
+const landRole = (role: RoleType): PlaceRole => LAND_ROLES[role] ?? 'land_manager';
 
 /** The Genesis City scenes on the wallet's LAND, one place each. */
 export function landPlaces(
@@ -227,6 +251,8 @@ export type EmptyHolding = {
 
 /** The page of the World or LAND a place is published on, where its settings and roles live. */
 export function holdingPath(place: Place): string | null {
+  // A streamer has no part in the World itself.
+  if (place.role === 'streamer') return null;
   if (place.world) return `/places/world/${encodeURIComponent(place.world)}`;
   if (place.landId) return `/places/land/${encodeURIComponent(place.landId)}`;
   return null;

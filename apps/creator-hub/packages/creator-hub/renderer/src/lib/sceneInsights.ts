@@ -183,21 +183,31 @@ export async function readEvents(
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let end: number;
-    while ((end = buffer.search(/\r?\n\r?\n/)) !== -1) {
-      const block = buffer.slice(0, end);
-      buffer = buffer.slice(end).replace(/^\r?\n\r?\n/, '');
-      let event = 'message';
-      const data: string[] = [];
-      for (const line of block.split(/\r?\n/)) {
-        if (line.startsWith('event:')) event = line.slice(6).trim();
-        else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+  try {
+    await readBlocks();
+  } catch (error) {
+    // `onEvent` threw (the server reported an error): stop reading the stream.
+    await reader.cancel().catch(() => {});
+    throw error;
+  }
+
+  async function readBlocks() {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let end: number;
+      while ((end = buffer.search(/\r?\n\r?\n/)) !== -1) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end).replace(/^\r?\n\r?\n/, '');
+        let event = 'message';
+        const data: string[] = [];
+        for (const line of block.split(/\r?\n/)) {
+          if (line.startsWith('event:')) event = line.slice(6).trim();
+          else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+        }
+        if (data.length) onEvent(event, data.join('\n'));
       }
-      if (data.length) onEvent(event, data.join('\n'));
     }
   }
 }
@@ -206,6 +216,17 @@ export async function readEvents(
  * Follows the scene's new log lines until `signal` aborts. Resolves when the server ends the
  * stream; rejects with the server's reason when it refuses.
  */
+/** The message of the tail's `error` event, `{"error": "..."}`. */
+export function tailErrorReason(data: string) {
+  try {
+    const reason = JSON.parse(data)?.error;
+    if (typeof reason === 'string' && reason) return reason;
+  } catch {
+    // Not JSON: the text itself is the reason.
+  }
+  return data;
+}
+
 export async function tailLogs(
   place: Pick<Place, 'world' | 'base'>,
   filters: Pick<LogQuery, 'level' | 'q'>,
@@ -219,6 +240,7 @@ export async function tailLogs(
   );
   if (!response.body) return;
   await readEvents(response.body, (event, data) => {
+    if (event === 'error') throw new Error(tailErrorReason(data));
     if (event !== 'log') return;
     try {
       onLog(JSON.parse(data));

@@ -2062,7 +2062,9 @@
       "empty_land": "Genesis City · nada publicado",
       "publish": "Publicar una escena",
       "open_world": "Abrir página del World",
-      "open_land": "Abrir página del LAND"
+      "open_land": "Abrir página del LAND",
+      "holdings_loading": "Buscando Worlds y LAND sin nada publicado…",
+      "holdings_failed": "No se pudieron listar algunos Worlds y LAND."
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, one {# parcela} other {# parcelas}}"
@@ -2071,6 +2073,9 @@
     "role": {
       "owner": "Dueño",
       "land_manager": "Administrador de LAND",
+      "lessor": "Arrendador",
+      "tenant": "Inquilino",
+      "streamer": "Streamer",
       "collaborator": "Colaborador"
     },
     "trend": {
@@ -2188,6 +2193,8 @@
       "stop_live": "Detener en vivo",
       "empty": "Ninguna línea coincide.",
       "older": "Ver líneas anteriores",
+      "tail_failed": "El servidor cerró el registro en vivo sin dar un motivo.",
+      "older_failed": "No se pudieron cargar las líneas anteriores: {reason}",
       "truncated": "(cortada)",
       "status_tip": "Si la página sigue el registro del servidor, o cuándo se escribió su última línea.",
       "errors_today_tip": "Líneas de error escritas desde la medianoche, entre las cargadas."

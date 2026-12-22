@@ -4,9 +4,11 @@ import { signedFetch } from './signedFetch';
 import {
   CREATOR_TOOL_SIGNER,
   SceneToolError,
+  allPages,
   creatorToolMetadata,
   gatekeeper,
   presenters,
+  sceneBans,
   storageMetadata,
 } from './sceneTools';
 
@@ -144,5 +146,50 @@ describe('presenters', () => {
 
       expect(await presenters.list(WORLD_SCENE)).toEqual(['0xa']);
     });
+  });
+});
+
+describe('allPages', () => {
+  it('should read page after page until a short page', async () => {
+    const page = vi.fn(async (offset: number) => ({
+      rows: Array.from({ length: offset < 200 ? 100 : 30 }, (_, i) => offset + i),
+    }));
+
+    const rows = await allPages(page);
+
+    expect(rows).toHaveLength(230);
+    expect(page.mock.calls.map(([offset]) => offset)).toEqual([0, 100, 200]);
+  });
+
+  it('should stop once it holds the total the server reports', async () => {
+    const page = vi.fn(async () => ({
+      rows: Array.from({ length: 100 }, (_, i) => i),
+      total: 100,
+    }));
+
+    expect(await allPages(page)).toHaveLength(100);
+    expect(page).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('sceneBans', () => {
+  beforeEach(() => {
+    vi.mocked(signedFetch).mockReset();
+  });
+
+  it('should list every ban, past the first hundred', async () => {
+    const bans = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({ bannedAddress: `0x${from + i}`, name: '' }));
+    vi.mocked(signedFetch)
+      .mockResolvedValueOnce(answer(200, { results: bans(0, 100), total: 120 }))
+      .mockResolvedValueOnce(answer(200, { results: bans(100, 20), total: 120 }));
+
+    const list = await sceneBans.list(WORLD_SCENE);
+
+    expect(list).toHaveLength(120);
+    expect(vi.mocked(signedFetch).mock.calls.map(([url]) => String(url))).toEqual([
+      expect.stringContaining('/scene-bans?limit=100&offset=0'),
+      expect.stringContaining('/scene-bans?limit=100&offset=100'),
+    ]);
   });
 });

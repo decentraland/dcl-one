@@ -305,6 +305,54 @@ describe('PlacesPage', () => {
     });
   });
 
+  describe("when the account's part differs by place", () => {
+    it('should tag a tenant, name a LAND manager and a lessor, and offer Unpublish to neither streamer nor lessor', async () => {
+      renderPage([
+        { ...FARM, key: 'land:1,1', name: 'Rented', landId: '1,1', role: 'tenant' },
+        { ...FARM, key: 'land:2,2', name: 'Leased out', landId: '2,2', role: 'lessor' },
+        FARM,
+        {
+          ...GATE,
+          key: 'world:stage.dcl.eth@0,0',
+          name: 'Stage',
+          world: 'stage.dcl.eth',
+          role: 'streamer',
+        },
+      ]);
+
+      const role = (name: string) => within(screen.getByRole('row', { name: new RegExp(name) }));
+      expect(role('Rented').getByText('Tenant')).toBeTruthy();
+      expect(role('Leased out').getByText('Lessor')).toBeTruthy();
+      expect(role('Farm').getByText('LAND manager')).toBeTruthy();
+      expect(role('Stage').getByText('Streamer')).toBeTruthy();
+      fireEvent.click(role('Rented').getByRole('button', { name: 'Options for Rented' }));
+      expect(screen.getByRole('menuitem', { name: 'Unpublish scene' })).toBeTruthy();
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      for (const name of ['Leased out', 'Stage']) {
+        fireEvent.click(role(name).getByRole('button', { name: `Options for ${name}` }));
+        expect(screen.queryByRole('menuitem', { name: 'Unpublish scene' })).toBeNull();
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      }
+    });
+  });
+
+  describe('when the Worlds and LAND with nothing published cannot be listed', () => {
+    it('should keep the places, say so and read again on Try again', async () => {
+      const store = renderPage([GATE]);
+      const args = { address: '0xdead', places: [GATE], lands: [] };
+      act(() => {
+        store.dispatch(fetchEmptyHoldings.pending('failed', args));
+        store.dispatch(fetchEmptyHoldings.rejected(new Error('names down'), 'failed', args));
+      });
+
+      expect(screen.getByText('Some Worlds and LAND could not be listed.')).toBeTruthy();
+      expect(rowNames()).toEqual(['Gate']);
+      const before = store.getState().places.requestId;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(store.getState().places.requestId).not.toBe(before);
+    });
+  });
+
   describe('when the Worlds storage budget is known', () => {
     const stats = { usedSpace: '2097152', maxAllowedSpace: '10485760' } as never;
 

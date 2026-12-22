@@ -75,7 +75,7 @@ The following factors can make a publication slower:
 
 ## Managing Worlds
 
-The Creator Hub lists your Worlds in the **Places** section of its sidebar, including Worlds with nothing published yet. A World with nothing published opens its page from its row; for a World with scenes, choose **Open World page** in a scene's row menu or at the top of its place page. There you can edit its Details, Scenes, Settings, and Collaborators.
+The Creator Hub lists your Worlds in the **Places** section of its sidebar, including Worlds with nothing published yet. A World with nothing published opens its page from its row; for a World with scenes, choose **Open World page** in a scene's row menu or at the top of its place page. There you can edit its Details, Scenes, Settings, and Collaborators. Worlds where you may only stream are listed too: their scenes show the **Streamer** role and open the scene's streaming tools, not the World page.
 
 ### World storage budget
 

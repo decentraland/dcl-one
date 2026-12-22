@@ -203,17 +203,37 @@ export const sceneAdmins = {
     gatekeeper(t, 'DELETE', '/scene-admin', { admin }, r),
 };
 
+/** The most a list route answers at once, on both the gatekeeper and the storage server. */
+const PAGE = 100;
+/** The storage server refuses offsets past this; nothing here lists that many. */
+const MAX_OFFSET = 100_000;
+
+/** Every row of a list route, page after page, until a short page or the reported total. */
+export async function allPages<T>(
+  page: (offset: number) => Promise<{ rows: T[]; total?: number }>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let offset = 0; offset <= MAX_OFFSET; offset += PAGE) {
+    const answer = await page(offset);
+    rows.push(...answer.rows);
+    if (answer.rows.length < PAGE) break;
+    if (answer.total !== undefined && rows.length >= answer.total) break;
+  }
+  return rows;
+}
+
 export const sceneBans = {
-  list: async (t: SceneTarget, r?: Refresh) =>
-    (
-      await gatekeeper<{ results?: SceneBan[] } | null>(
+  list: (t: SceneTarget, r?: Refresh) =>
+    allPages(async offset => {
+      const answer = await gatekeeper<{ results?: SceneBan[]; total?: number } | null>(
         t,
         'GET',
-        '/scene-bans?limit=100',
+        `/scene-bans?limit=${PAGE}&offset=${offset}`,
         undefined,
         r,
-      )
-    )?.results ?? [],
+      );
+      return { rows: answer?.results ?? [], total: answer?.total };
+    }),
   add: (t: SceneTarget, bannedAddress: string, r?: Refresh) =>
     gatekeeper(t, 'POST', '/scene-bans', { banned_address: bannedAddress }, r),
   remove: (t: SceneTarget, bannedAddress: string, r?: Refresh) =>
@@ -284,29 +304,26 @@ export type StorageUsage = { usedBytes: number; maxTotalSizeBytes: number };
 
 type Listing<T> = { data?: T[]; pagination?: { total?: number } } | null;
 
-const rowsOf = <T>(page: Listing<T>): T[] => page?.data ?? [];
-
 const storage = <T>(t: SceneTarget, path: string, method = 'GET', body?: unknown) =>
   send<T>(STORAGE_URL(), path, method, storageMetadata(t), body);
 
+const storageList = <T>(t: SceneTarget, path: string) =>
+  allPages(async offset => {
+    const answer = await storage<Listing<T>>(t, `${path}?limit=${PAGE}&offset=${offset}`);
+    return { rows: answer?.data ?? [], total: answer?.pagination?.total };
+  });
+
 /** World storage, signed by the wallet itself with the scene's realm and base parcel. */
 export const sceneStorage = {
-  values: async (t: SceneTarget) =>
-    rowsOf(await storage<Listing<StorageValue>>(t, '/values?limit=100')),
+  values: async (t: SceneTarget) => storageList<StorageValue>(t, '/values'),
   deleteValue: (t: SceneTarget, key: string) =>
     storage(t, `/values/${encodeURIComponent(key)}`, 'DELETE'),
   /** The addresses of the players with saved values. */
-  players: async (t: SceneTarget) =>
-    rowsOf(await storage<Listing<string>>(t, '/players?limit=100')),
+  players: async (t: SceneTarget) => storageList<string>(t, '/players'),
   playerValues: async (t: SceneTarget, address: string) =>
-    rowsOf(
-      await storage<Listing<StorageValue>>(
-        t,
-        `/players/${encodeURIComponent(address)}/values?limit=100`,
-      ),
-    ),
+    storageList<StorageValue>(t, `/players/${encodeURIComponent(address)}/values`),
   /** The names of the environment values; their values are never answered. */
-  envKeys: async (t: SceneTarget) => rowsOf(await storage<Listing<string>>(t, '/env?limit=100')),
+  envKeys: (t: SceneTarget) => storageList<string>(t, '/env'),
   putEnv: (t: SceneTarget, key: string, value: string) =>
     storage(t, `/env/${encodeURIComponent(key)}`, 'PUT', { value }),
   deleteEnv: (t: SceneTarget, key: string) =>

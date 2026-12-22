@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { RoleType } from './land';
+import { WorldRoleType, type WorldScene } from './worlds';
 
 import {
+  canUnpublish,
   emptyHoldings,
   holdingPath,
   liveCounts,
@@ -11,6 +13,7 @@ import {
   placePath,
   scenePlaceHref,
   withPlaceIds,
+  worldPlaces,
   type CataloguePlace,
   type Place,
 } from './places';
@@ -139,5 +142,70 @@ describe('holdingPath', () => {
       '/places/land/1%2C1',
     );
     expect(holdingPath({ ...place('land:1,1'), world: null, landId: null })).toBeNull();
+  });
+
+  it('should give a streamer no World page', () => {
+    expect(
+      holdingPath({ ...place('world:a.dcl.eth@0,0'), world: 'a.dcl.eth', role: 'streamer' }),
+    ).toBeNull();
+  });
+});
+
+describe('LAND roles', () => {
+  const land = (role: RoleType) => ({ id: `${role},0`, name: '', role, x: role, y: 0 }) as never;
+
+  it('should tell a lessor and a tenant from an owner and a manager', () => {
+    const roles = emptyHoldings(
+      [],
+      [RoleType.OWNER, RoleType.LESSOR, RoleType.TENANT, RoleType.OPERATOR, RoleType.MANAGER].map(
+        land,
+      ),
+      [],
+      '0xMe',
+    ).map(holding => holding.role);
+    expect(roles).toEqual(['owner', 'lessor', 'tenant', 'land_manager', 'land_manager']);
+  });
+});
+
+describe('canUnpublish', () => {
+  it('should let only those who may publish there take a scene down, no World collaborator', () => {
+    const roles = [
+      'owner',
+      'lessor',
+      'tenant',
+      'land_manager',
+      'collaborator',
+      'streamer',
+    ] as const;
+    expect(roles.filter(role => canUnpublish({ role }))).toEqual([
+      'owner',
+      'tenant',
+      'land_manager',
+    ]);
+  });
+});
+
+describe('worldPlaces', () => {
+  const scene = {
+    entityId: 'bafkreia',
+    parcels: ['0,0'],
+    entity: { content: [], metadata: { scene: { base: '0,0', parcels: ['0,0'] } } },
+  } as unknown as WorldScene;
+
+  it('should mark the scenes of a World the wallet may only stream to', () => {
+    const [streamed, owned] = worldPlaces(
+      [
+        {
+          name: 'stage.dcl.eth',
+          owner: undefined,
+          role: WorldRoleType.COLLABORATOR,
+          streamOnly: true,
+          scenes: [scene],
+        },
+        { name: 'mine.dcl.eth', owner: '0xme', role: WorldRoleType.OWNER, scenes: [scene] },
+      ],
+      hash => hash,
+    );
+    expect([streamed.role, owned.role]).toEqual(['streamer', 'owner']);
   });
 });

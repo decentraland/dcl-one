@@ -2062,7 +2062,9 @@
       "empty_land": "Genesis City · nothing published",
       "publish": "Publish a scene",
       "open_world": "Open World page",
-      "open_land": "Open LAND page"
+      "open_land": "Open LAND page",
+      "holdings_loading": "Looking for Worlds and LAND with nothing published…",
+      "holdings_failed": "Some Worlds and LAND could not be listed."
     },
     "where": {
       "genesis": "Genesis City {coords} · {parcels, plural, one {# parcel} other {# parcels}}"
@@ -2071,6 +2073,9 @@
     "role": {
       "owner": "Owner",
       "land_manager": "LAND manager",
+      "lessor": "Lessor",
+      "tenant": "Tenant",
+      "streamer": "Streamer",
       "collaborator": "Collaborator"
     },
     "trend": {
@@ -2188,6 +2193,8 @@
       "stop_live": "Stop live",
       "empty": "No log lines match.",
       "older": "Show older lines",
+      "tail_failed": "The server ended the live log: it gave no reason.",
+      "older_failed": "Older lines could not be loaded: {reason}",
       "truncated": "(cut)",
       "status_tip": "Whether the page is following the server's log, or when its last line was written.",
       "errors_today_tip": "Error lines written since midnight, among those loaded."

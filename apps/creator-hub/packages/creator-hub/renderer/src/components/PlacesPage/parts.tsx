@@ -1,23 +1,21 @@
 import { ArrowDropDownIcon, ArrowDropUpIcon, FiberManualRecordIcon } from '/@/atoms/icons-material';
 
-import { RoleType } from '/@/lib/land';
 import type { Place, PlaceRole } from '/@/lib/places';
-import { WorldRoleType } from '/@/lib/worlds';
 import { t } from '/@/modules/store/translation/utils';
 
-import { getRoleTag, RoleTag } from '../ManagePage/RoleTag';
+import { RoleTag, type RoleTagVariant } from '../ManagePage/RoleTag';
 import { formatCount, roleLabel } from './format';
 import styles from './parts.module.css';
 
-const MANAGE_ROLE: Record<PlaceRole, WorldRoleType | RoleType> = {
-  owner: WorldRoleType.OWNER,
-  collaborator: WorldRoleType.COLLABORATOR,
-  land_manager: RoleType.MANAGER,
+/** The roles shown as a tag; the others read as text. */
+const TAG: Partial<Record<PlaceRole, RoleTagVariant>> = {
+  collaborator: 'collaborator',
+  tenant: 'tenant',
 };
 
-/** The account's role as the Manage cards tag it; an owner, which they leave untagged, reads "Owner". */
+/** The account's role: a World collaborator or a tenant as a tag, any other role in words. */
 export function PlaceRoleValue({ place }: { place: Pick<Place, 'role'> }) {
-  const tag = getRoleTag(MANAGE_ROLE[place.role]);
+  const tag = TAG[place.role];
   return tag ? <RoleTag variant={tag} /> : <span>{roleLabel(place)}</span>;
 }
 

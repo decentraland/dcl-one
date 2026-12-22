@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Place } from '/@/lib/places';
+import { fetchLogs } from '/@/lib/sceneInsights';
 import { SceneToolError, presenters, sceneAdmins, streamAccess } from '/@/lib/sceneTools';
 import { fetchFeatureFlags } from '/@/modules/store/featureFlags';
 import { fetchPlaces } from '/@/modules/store/places';
@@ -37,6 +38,7 @@ vi.mock('/@/lib/sceneTools', async importOriginal => ({
 vi.mock('/@/lib/sceneInsights', async importOriginal => ({
   ...((await importOriginal()) as object),
   hasInsights: () => true,
+  fetchLogs: vi.fn(),
 }));
 
 const GATE: Place = {
@@ -104,6 +106,16 @@ describe('placeMenu', () => {
 
       expect(groups[0]).toEqual(['Performance', ['Overview', 'Analytics']]);
       expect(groups[3]).toEqual(['Multiplayer Server', ['Server logs', 'Storage']]);
+    });
+  });
+
+  describe('when the account may only stream to the scene', () => {
+    it('should leave out the Multiplayer Server, which asks for a deployment grant', () => {
+      const groups = labels(
+        placeMenu({ ...GATE, multiplayer: true, role: 'streamer' }, ALL_SERVICES),
+      );
+
+      expect(groups.map(([label]) => label)).toEqual(['Performance', 'Moderation', 'Live']);
     });
   });
 
@@ -230,6 +242,34 @@ describe('PlacePage', () => {
 
       await waitFor(() => expect(presenters.list).toHaveBeenCalledTimes(2));
       expect(await screen.findByText('No presenters.')).toBeTruthy();
+    });
+  });
+
+  describe('when older server log lines fail to load', () => {
+    it('should keep the lines already shown and say what failed', async () => {
+      vi.mocked(fetchLogs)
+        .mockResolvedValueOnce({
+          logs: [
+            {
+              id: 'a',
+              timestamp: '2026-12-21T08:59:58Z',
+              level: 'info',
+              source: 'scene',
+              message: 'round 14 started',
+              truncated: false,
+            },
+          ],
+          nextCursor: 'older',
+        } as never)
+        .mockRejectedValueOnce(new Error('insights down'));
+      renderPage('/places/uuid-gate/logs', [{ ...GATE, multiplayer: true }]);
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Show older lines' }));
+
+      expect(
+        await screen.findByText('Older lines could not be loaded: insights down'),
+      ).toBeTruthy();
+      expect(screen.getByText('round 14 started')).toBeTruthy();
     });
   });
 });

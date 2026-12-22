@@ -27,7 +27,7 @@
 
 .toolbar {
   position: sticky;
-  top: 130px;
+  top: var(--cf-sticky-top);
   z-index: 2;
 }
 
@@ -47,7 +47,7 @@
 
 .head {
   position: sticky;
-  top: calc(130px + var(--cf-toolbar-h));
+  top: calc(var(--cf-sticky-top) + var(--cf-toolbar-h));
   z-index: 2;
   padding-top: 30px;
 }
@@ -183,7 +183,7 @@
 
 .news {
   position: sticky;
-  top: 130px;
+  top: var(--cf-sticky-top);
   flex: 0 0 clamp(360px, calc(100% - 665px), 500px);
 }
 

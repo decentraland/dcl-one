@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
+import Alert from '/@/atoms/Alert';
 import Button from '/@/atoms/Button';
 import IconButton from '/@/atoms/IconButton';
 import { PushPinIcon } from '/@/atoms/icons-material';
@@ -8,7 +9,7 @@ import Text from '/@/atoms/Text';
 import { useDispatch, useSelector } from '#store';
 import { useAuth } from '/@/hooks/useAuth';
 import { useFeatureFlags } from '/@/hooks/useFeatureFlags';
-import { holdingPath, placePath, type EmptyHolding, type Place } from '/@/lib/places';
+import { canUnpublish, holdingPath, placePath, type EmptyHolding, type Place } from '/@/lib/places';
 import { FeatureFlag } from '/@/modules/store/featureFlags';
 import { actions as managementActions } from '/@/modules/store/management';
 import {
@@ -158,8 +159,7 @@ function Row({
           options={[
             { text: t('places.list.open'), handler: () => navigate(placePath(row.place)) },
             ...holdingOption(row.place, navigate),
-            // A World collaborator could only view its scenes before; keep it that way here.
-            ...(row.place.role === 'collaborator'
+            ...(!canUnpublish(row.place)
               ? []
               : [
                   {
@@ -239,6 +239,8 @@ export function PlacesPage() {
       state.places.emptyHoldings.some(holding => holding.kind === 'world'),
   );
   const holdingCount = useSelector(state => state.places.emptyHoldings.length);
+  const holdingsStatus = useSelector(state => state.places.holdings.status);
+  const streamOnlyListed = useSelector(state => state.places.streamOnlyListed);
   const hasStorageStats = useSelector(state => state.management.storageStats !== null);
   const sorts = useMemo(
     () => SORTS.filter(sort => analytics || sort.value !== 'visitors'),
@@ -393,6 +395,30 @@ export function PlacesPage() {
                   ))}
                 </tbody>
               </table>
+              {holdingsStatus === 'loading' && (
+                <Text
+                  variant="body2"
+                  tone="secondary"
+                  role="status"
+                >
+                  {t('places.list.holdings_loading')}
+                </Text>
+              )}
+              {(holdingsStatus === 'failed' || !streamOnlyListed) && (
+                <Alert
+                  severity="warning"
+                  action={
+                    <Button
+                      variant="text"
+                      onClick={() => dispatch(placesActions.fetchPlaces({ fresh: true }))}
+                    >
+                      {t('places.actions.retry')}
+                    </Button>
+                  }
+                >
+                  {t('places.list.holdings_failed')}
+                </Alert>
+              )}
               {visible.length === 0 && holdings.length === 0 && (
                 <Text
                   variant="body2"
