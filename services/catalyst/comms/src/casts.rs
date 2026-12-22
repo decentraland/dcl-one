@@ -25,6 +25,18 @@ pub fn u64_f64(n: u64) -> f64 {
     n.approx_f64()
 }
 
+/// A size as a counter increment.
+#[inline]
+pub fn usize_u64(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// Whole microseconds, saturated to `u32` (about 71 minutes).
+#[inline]
+pub fn micros_u32(d: Duration) -> u32 {
+    u32::try_from(micros(d)).unwrap_or(u32::MAX)
+}
+
 /// Whole milliseconds as a signed clock offset, saturated.
 #[inline]
 pub fn millis_i64(d: Duration) -> i64 {
