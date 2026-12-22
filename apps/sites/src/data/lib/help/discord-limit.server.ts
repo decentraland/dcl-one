@@ -18,7 +18,7 @@ export function bucket(
   scope: string, capacity: number, refillMs: number,
   pool = () => pairingDatabaseUrl() ? pairingPool() : undefined,
 ) {
-  const salt = randomBytes(16);
+  let salt: Buffer | undefined;
   const overflow = new Float64Array(256);
   const fullAt = new Map<string, number>();
   const maxDebt = (capacity - 1) * refillMs;
@@ -34,6 +34,8 @@ export function bucket(
     let until = fullAt.get(key);
     let slot: number | undefined;
     if (until === undefined && (fullAt.size >= 10_000 || overflowUntil > now)) {
+      // Cloudflare Workers allow randomness only in a request context.
+      salt ??= randomBytes(16);
       const index = createHmac("sha256", salt).update(key).digest().readUInt8(0);
       if (fullAt.size >= 10_000 || overflow[index] > now) {
         slot = index;

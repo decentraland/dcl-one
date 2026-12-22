@@ -1,8 +1,14 @@
+import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pairingPool } from "../catalyst/pool.server";
 import { allowVerification, bucket } from "./discord-limit.server";
 import { createInvite } from "./discord.server";
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const crypto = await importOriginal<typeof import("node:crypto")>();
+  return { ...crypto, randomBytes: vi.fn(crypto.randomBytes) };
+});
 
 vi.mock("../catalyst/pool.server", () => ({
   pairingDatabaseUrl: () => process.env.CATALYST_DATABASE_URL,
@@ -25,12 +31,16 @@ describe("Discord provider budgets", () => {
   it("shares bounded overflow slots without resetting a network when regular slots reopen", async () => {
     vi.stubEnv("CATALYST_DATABASE_URL", "");
     vi.useFakeTimers();
+    vi.mocked(randomBytes).mockClear();
     const check = bucket("test", 2, 120_000);
+    // Workers forbid randomness during module initialization.
+    expect(randomBytes).not.toHaveBeenCalled();
     for (let i = 0; i < 10_000; i++) await check(String(i));
     vi.advanceTimersByTime(60_000);
     expect(await check("extra")).toBe(true);
     expect(await check("extra")).toBe(true);
     expect(await check("extra")).toBe(false);
+    expect(randomBytes).toHaveBeenCalledTimes(1);
     expect(await check("0")).toBe(true);
     expect(await check("0")).toBe(false);
     vi.advanceTimersByTime(60_000);
