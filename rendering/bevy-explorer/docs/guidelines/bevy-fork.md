@@ -172,6 +172,9 @@ across workers:
   The first load sets the policy for that path. Only `Full` keeps the GLB binary
   chunk and copies it when a buffer references it. Other modes move the chunk
   into the temporary buffers.
+- A load holds the GLB file once. `VecReader::read_to_end` hands its bytes over to an empty
+  target, and the binary chunk stays in that allocation. Stock bevy copies the file into the
+  loader, then copies the chunk.
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
 - `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
@@ -204,14 +207,14 @@ across workers:
   bytes reads back from the same path.
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
-- The patched crates' tests (`bevy_image`, `bevy_gltf`, `bevy_animation`, `bevy_transform`,
-  `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
+- The patched crates' tests (`bevy_asset`, `bevy_image`, `bevy_gltf`, `bevy_animation`,
+  `bevy_transform`, `bevy_text`, `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
   dependencies, so `cargo test --all` never runs them. Write the tree with `python3
   tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
-  --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p
-  bevy_transform -p bevy_text --lib --features
-  bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
+  --manifest-path ../bevy/Cargo.toml -p bevy_asset -p bevy_image -p bevy_gltf -p bevy_animation
+  -p bevy_transform -p bevy_text --lib --features
+  bevy_asset/multi_threaded,bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
