@@ -508,7 +508,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, surface: Res
         Name::new("Terrain collider"),
         TerrainCollider::default(),
         SceneColliderData::default(),
-        GlobalGroundCollider,
+        GlobalGroundCollider::default(),
         Transform::default(),
     ));
 }
@@ -681,7 +681,11 @@ fn collider_heights(surface: &TerrainSurface, centre: IVec2) -> Vec<f32> {
 pub(crate) fn update_collider(
     surface: Res<TerrainSurface>,
     player: Query<&GlobalTransform, With<PrimaryUser>>,
-    collider: Single<(&mut TerrainCollider, &mut SceneColliderData)>,
+    collider: Single<(
+        &mut TerrainCollider,
+        &mut GlobalGroundCollider,
+        &mut SceneColliderData,
+    )>,
 ) {
     let Ok(player) = player.single() else {
         return;
@@ -690,7 +694,7 @@ pub(crate) fn update_collider(
     if !position.is_finite() {
         return;
     }
-    let (mut state, mut data) = collider.into_inner();
+    let (mut state, mut ground, mut data) = collider.into_inner();
     let centre = match state.centre {
         Some(centre)
             if (position.xz() - centre.as_vec2()).abs().max_element() < COLLIDER_RECENTRE =>
@@ -721,6 +725,7 @@ pub(crate) fn update_collider(
         return;
     }
     state.centre = Some(centre);
+    ground.extent = state.patch();
     let side = (COLLIDER_SIZE + 1) as usize;
     data.set_ground_heightfield(
         &collider_id(),

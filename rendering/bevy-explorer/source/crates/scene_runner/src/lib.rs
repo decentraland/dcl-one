@@ -843,7 +843,7 @@ impl ContainingScene<'_, '_> {
     }
 
     /// The live scene on `parcel`, or why there is none (yet).
-    pub(crate) fn parcel_scene(&self, parcel: IVec2) -> Result<Entity, NoParcelScene> {
+    pub fn parcel_scene(&self, parcel: IVec2) -> Result<Entity, NoParcelScene> {
         self.live(self.pointers.scene_hash(parcel)?)
     }
 

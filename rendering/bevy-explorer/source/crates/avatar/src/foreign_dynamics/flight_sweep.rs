@@ -195,11 +195,13 @@ pub(super) fn sweep_remote_flights(
         let drawn_from = if first { Vec3::ZERO } else { start };
         let by = arc_until + off - start;
         if !parcels.solid_at(run_on.from + start + by) {
+            // one not swept yet was drawn on the arc
+            let here = if first { run_on.so_far } else { start };
             sweep.leg = Leg {
                 since: run_on.ahead,
                 until,
-                start: drawn_from,
-                end: if first { drawn_from } else { sweep.leg.end },
+                start: here,
+                end: if first { here } else { sweep.leg.end },
                 off,
                 clear: false,
                 end_of_flight: Some(Stop::Obstacle),

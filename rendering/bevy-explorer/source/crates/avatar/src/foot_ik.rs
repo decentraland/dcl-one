@@ -851,7 +851,8 @@ mod tests {
                 None,
             );
         }
-        app.world_mut().spawn((GlobalGroundCollider, col_data));
+        app.world_mut()
+            .spawn((GlobalGroundCollider::default(), col_data));
 
         let root = app
             .world_mut()

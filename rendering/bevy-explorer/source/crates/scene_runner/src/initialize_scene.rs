@@ -1142,7 +1142,7 @@ impl ScenePointers {
 
     /// The hash of the scene on `parcel`, or why the parcel has none (yet). A scene refused to
     /// the player is still the parcel's scene here: [`Self::admitted_hash`] tells those apart.
-    pub fn scene_hash(&self, parcel: IVec2) -> Result<&str, NoParcelScene> {
+    pub(crate) fn scene_hash(&self, parcel: IVec2) -> Result<&str, NoParcelScene> {
         match self.get(parcel) {
             Some(PointerResult::Exists { hash, .. }) => Ok(hash),
             Some(PointerResult::Nothing) => Err(NoParcelScene::Empty),

@@ -63,11 +63,13 @@ use comms::{
 };
 use dcl_component::{transform_and_parent::DclTransformAndParent, SceneEntityId};
 use scene_runner::{
-    initialize_scene::{LiveScenes, ScenePointers},
+    initialize_scene::{LiveScenes, NoParcelScene, PortableScenes, ScenePointers},
     load_timing::scene_has_loaded,
     renderer_context::RendererSceneContext,
-    update_world::mesh_collider::{slide_avatar, ColliderId, SceneColliderData},
-    vec3_to_parcel,
+    update_world::mesh_collider::{
+        slide_avatar, ColliderId, GlobalGroundCollider, SceneColliderData,
+    },
+    vec3_to_parcel, ContainingScene,
 };
 
 use bevy_console::ConsoleCommand;
@@ -170,25 +172,30 @@ impl Plugin for PlayerMovementPlugin {
     }
 }
 
-/// The scenes on the parcels, as this client knows them.
+/// Where this client has the colliders of what it draws.
 #[derive(SystemParam)]
 struct ParcelScenes<'w, 's> {
-    pointers: Res<'w, ScenePointers>,
-    live: Res<'w, LiveScenes>,
+    scenes: ContainingScene<'w, 's>,
     contexts: Query<'w, 's, &'static RendererSceneContext, With<SceneColliderData>>,
+    terrain: Query<'w, 's, &'static GlobalGroundCollider>,
 }
 
 impl ParcelScenes<'_, '_> {
-    /// Whether what is seen of the scene at `position` has its colliders here: not one drawn from
-    /// afar or still loading. A parcel with no scene, or none known, has none to miss.
+    /// Whether what is seen at `position` has its colliders here. A scene drawn from afar or still
+    /// loading has not, and neither has the raised ground of the empty parcels away from the local
+    /// player. A parcel nothing is known of yet is drawn flat, at the world's floor.
     fn solid_at(&self, position: Vec3) -> bool {
-        let scene = self.pointers.scene_hash(vec3_to_parcel(position));
-        scene.map_or(true, |hash| {
-            let context = self.live.scenes.get(hash);
-            context
-                .and_then(|scene| self.contexts.get(*scene).ok())
-                .is_some_and(scene_has_loaded)
-        })
+        match self.scenes.parcel_scene(vec3_to_parcel(position)) {
+            Ok(scene) => self.contexts.get(scene).is_ok_and(scene_has_loaded),
+            Err(NoParcelScene::Unresolved) => true,
+            Err(NoParcelScene::Empty) => self.terrain.iter().all(|ground| {
+                ground.extent.is_some_and(|(least, greatest)| {
+                    let at = position.xz();
+                    at.cmpge(least).all() && at.cmple(greatest).all()
+                })
+            }),
+            Err(NoParcelScene::NotSpawned | NoParcelScene::Refused) => false,
+        }
     }
 }
 
@@ -209,6 +216,7 @@ pub(crate) fn add_playback_systems(app: &mut App) {
         .init_resource::<PulseCarriesSceneAnimation>()
         .init_resource::<ScenePointers>()
         .init_resource::<LiveScenes>()
+        .init_resource::<PortableScenes>()
         .add_systems(
             Update,
             (
@@ -2116,6 +2124,43 @@ mod tests {
         };
         assert!(ends_at(true).abs() < 0.01);
         assert!(ends_at(false) > 1.0);
+    }
+
+    /// Over the raised ground of an empty parcel a flight goes on only where the ground's collider
+    /// reaches, which is around the local player: elsewhere it would fall through a hill that is
+    /// seen.
+    #[test]
+    fn a_jump_over_empty_ground_flies_on_where_its_collider_reaches() {
+        let hill = (Vec3::new(0.0, 4.0, 0.0), Vec3::new(40.0, 1.0, 40.0));
+        let ends_at = |reach: Option<f32>| {
+            // past its reach the hill is seen and has no collider
+            let boxes = if reach == Some(32.0) {
+                vec![hill]
+            } else {
+                vec![]
+            };
+            let (mut app, avatar) = app_among(&boxes);
+            let mut pointers = ScenePointers::default();
+            for parcel in scene_runner::ring_parcels(IVec2::ZERO, 2) {
+                pointers.insert(
+                    parcel,
+                    scene_runner::initialize_scene::PointerResult::Nothing,
+                );
+            }
+            app.insert_resource(pointers);
+            app.world_mut().spawn(GlobalGroundCollider {
+                extent: reach.map(|reach| (Vec2::splat(reach - 64.0), Vec2::splat(reach))),
+            });
+            let mut states = jumper(&app, avatar, (WALKER_FROM, LAUNCH, PULL), 3);
+            for (_, ev) in &mut states {
+                let at = ev.translation.to_bevy_translation() + Vec3::Y * 5.0;
+                ev.translation = DclTranslation::from_bevy_translation(at);
+            }
+            drawn_through(&mut app, avatar, states, 3.0, 3.1)[0].y
+        };
+        assert!((ends_at(Some(32.0)) - 5.0).abs() < 0.01);
+        assert!(ends_at(Some(-32.0)) > 6.0);
+        assert!(ends_at(None) > 6.0);
     }
 
     /// A flight that leaves for a parcel whose scene has no colliders here ends before it goes far

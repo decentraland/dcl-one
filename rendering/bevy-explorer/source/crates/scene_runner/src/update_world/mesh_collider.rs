@@ -2123,8 +2123,12 @@ const GROUND_STEEP_EXCLUSIONS: usize = 3;
 pub use rapier3d_f64::prelude::SharedShape;
 
 /// Ground colliders outside any scene (the empty-parcel terrain). World raycasts include them.
-#[derive(Component)]
-pub struct GlobalGroundCollider;
+#[derive(Component, Default)]
+pub struct GlobalGroundCollider {
+    /// The least and greatest x and z the colliders reach to, m: ground drawn past them has none.
+    /// `None` while there are none.
+    pub extent: Option<(Vec2, Vec2)>,
+}
 
 fn update_scene_collider_data(
     mut commands: Commands,
