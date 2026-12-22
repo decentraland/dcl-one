@@ -22,7 +22,8 @@ pub const MAX_CAPACITY: u32 = u16::MAX as u32;
 pub const WORKGROUP_SIZE: u32 = 64;
 /// Live particles one scene may hold across its emitters before their rates are scaled down.
 pub const MAX_SCENE_PARTICLES: u32 = 1000;
-/// How far below the plain budget ratio an over-budget scene's rates go, so it sinks back under.
+/// Subtracted from an over-budget scene's budget ratio, so its rates reach zero at five times
+/// the budget.
 const OVER_BUDGET_EXTRA_CUT: f32 = 0.2;
 
 /// The factor on every emission rate of a scene holding `live` particles: 1 within the budget,

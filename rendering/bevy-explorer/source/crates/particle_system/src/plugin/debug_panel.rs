@@ -54,13 +54,13 @@ fn particle_state(
             capacity += u64::from(emitter.capacity);
         }
         let mut scene_live = HashMap::new();
-        scene_live_particles(emitters.iter(), &mut scene_live);
-        let fullest = scene_live
-            .iter()
-            .filter(|(scene, _)| active.contains(*scene))
-            .map(|(_, live)| *live)
-            .max()
-            .unwrap_or(0);
+        scene_live_particles(
+            emitters
+                .iter()
+                .filter(|emitter| active.contains(&emitter.scene_root)),
+            &mut scene_live,
+        );
+        let fullest = scene_live.values().copied().max().unwrap_or(0);
         cmd.reply_ok(
             serde_json::json!({
                 "live": live,
