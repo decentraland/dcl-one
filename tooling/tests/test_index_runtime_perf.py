@@ -75,7 +75,11 @@ async fn benchmark_committee_replay() {}
 async fn measure_committee() {
 }
 """
+        shared = index.replace("fn log_at(", "pub(super) fn log_at(")
+        with patch("subprocess.check_output", side_effect=[index, replay, shared, replay]):
+            MODULE["check_harness"]("baseline")
         for old_index, old_replay, problem in [
+                (shared.replace("encode_dense", "changed"), replay, "loopback RPC"),
                 (index.replace("benchmark_shared_idle_heads", "other"), replay, "lacks"),
                 (index.replace("encode_dense", "changed"), replay, "loopback RPC"),
                 (index.replace("alice", "other"), replay, "loopback RPC"),

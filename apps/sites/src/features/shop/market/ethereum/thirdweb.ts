@@ -7,7 +7,7 @@
 // internal name pinned by a test.
 import type { Hex } from "viem";
 
-import { getThirdwebSession } from "@/data/lib/auth/thirdweb/session";
+import { getThirdwebSession, thirdwebSessionFingerprint } from "@/data/lib/auth/thirdweb/session";
 import { thirdwebClientId } from "@/data/lib/auth/thirdweb/config";
 import type { EthereumChainId } from "@shop/market/lib/sendIntent";
 import { withDeadline } from "./deadline";
@@ -26,7 +26,11 @@ export type SignableTransaction = {
 
 export interface TransactionSigner {
   readonly address: string;
-  signTransaction(tx: SignableTransaction): Promise<Hex>;
+  /**
+   * Signs `tx`. `guard` is the attempt's own check (its deadline, its review, the wallet it picked), asked synchronously
+   * right before the wallet is: it throws once the attempt has ended, and then nothing is asked.
+   */
+  signTransaction(tx: SignableTransaction, guard: () => void): Promise<Hex>;
 }
 
 export type SignerFactory = (account: string, chainId: EthereumChainId) => Promise<TransactionSigner>;
@@ -55,6 +59,16 @@ export class InAppSignerUnavailableError extends Error {
   override name = "InAppSignerUnavailableError";
 }
 
+/**
+ * The attempt's wallet is no longer the account's to sign with: the page's own reads show it (the wallet picked for the
+ * account is no longer the one it would pick, because of a sign-out, another sign-in or a switch that went off, or the
+ * page let its client go), or Magic plainly answers that the account isn't logged in. Only those: a wallet that fails,
+ * times out or answers badly is an `InAppSignerUnavailableError` of its own.
+ */
+export class SignInEndedError extends InAppSignerUnavailableError {
+  override name = "SignInEndedError";
+}
+
 /** How long connecting may take. Within the sender's own deadline, so a connection that hangs is forgotten here first. */
 const CONNECT_DEADLINE_MS = 30_000;
 
@@ -68,7 +82,7 @@ export const thirdwebSigner: SignerFactory = (account, chainId) => {
   if (!session || session.address.toLowerCase() !== account.toLowerCase() || !clientId) {
     return Promise.reject(new InAppSignerUnavailableError("This account's in-app wallet isn't signed in here."));
   }
-  const cacheKey = `${account.toLowerCase()}:${chainId}:${session.token.length}:${session.token.slice(-8)}`;
+  const cacheKey = `${account.toLowerCase()}:${chainId}:${thirdwebSessionFingerprint(session)}`;
   const found = connected.get(cacheKey);
   if (found) return found;
   const made = withDeadline(CONNECT_DEADLINE_MS, () => connectInApp(account, chainId, clientId, session.token));
@@ -98,8 +112,9 @@ export async function connectInApp(
   if (!inApp.signTransaction) throw new InAppSignerUnavailableError("The in-app wallet can't sign a transaction.");
   return {
     address: inApp.address.toLowerCase(),
-    signTransaction: (tx) =>
-      inApp.signTransaction!({
+    signTransaction: async (tx, guard) => {
+      guard();
+      return inApp.signTransaction!({
         chainId: tx.chainId,
         nonce: tx.nonce,
         to: tx.to,
@@ -108,6 +123,7 @@ export async function connectInApp(
         gas: tx.gas,
         maxFeePerGas: tx.maxFeePerGas,
         maxPriorityFeePerGas: tx.maxPriorityFeePerGas,
-      }) as Promise<Hex>,
+      }) as Promise<Hex>;
+    },
   };
 }
